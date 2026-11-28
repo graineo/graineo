@@ -64,6 +64,7 @@ pub mod not_in_catalog;
 pub mod collection_file;
 pub mod collection_order;
 pub mod semantic;
+pub mod linalg;
 // SigLIP 2 for the semantic search (stages "Ausgewogen" and "Beste Treffer")
 pub mod sentencepiece;
 pub mod siglip;

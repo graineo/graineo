@@ -59,6 +59,7 @@ mod env;
 mod browse;
 mod view_folder;
 mod frame_watch;
+mod ui_watchdog;
 mod grid_scroll_test;
 mod grid_bench;
 mod import_bench;
@@ -213,6 +214,8 @@ mod update_ui;
 mod binning_ui;
 mod crash_log;
 mod gpu_guard;
+mod graphics_api;
+mod gpu_adapter;
 mod crossfade;
 mod file_migration;
 mod bug_report;
@@ -276,6 +279,11 @@ fn main() -> eframe::Result {
     library::backup_view::wait_for_parent();
     single_instance_or_exit();
     crash_log::start_note("library lock held, opening the window");
+    // Windows: graphics interface (setting, automatic fallback after a start that died in the driver), before any
+    // GPU instance is created
+    graphics_api::at_start();
+    // graphics card chosen in the settings (window and every computing device), before any GPU device
+    gpu_adapter::at_start();
     // the computer went down while graineo computed on the graphics card (blue screen): this run on the processor
     gpu_guard::at_start();
     let viewing = library::backup_view::active().is_some();
@@ -325,6 +333,14 @@ fn main() -> eframe::Result {
             // As in common photo apps: use the whole screen at startup (without fullscreen mode)
             .with_maximized(test_window.is_none())
             .with_icon(eframe::icon_data::from_png_bytes(brand::ICON_PNG).unwrap_or_default()),
+        wgpu_options: {
+            let mut w = eframe::egui_wgpu::WgpuConfiguration::default();
+            // the chosen graphics card (setting "Grafikkarte"); unset: egui-wgpu's high-performance choice
+            if let (Some(select), eframe::egui_wgpu::WgpuSetup::CreateNew(c)) = (gpu_adapter::window_selector(), &mut w.wgpu_setup) {
+                c.native_adapter_selector = Some(select);
+            }
+            w
+        },
         ..Default::default()
     };
     photo_display::prefer_float_surface();
@@ -1056,6 +1072,7 @@ impl App {
         theme::load(ctx);
         binning_ui::init();
         prefs::apply_gpu_setting(); // "Grafikkarte verwenden"
+        prefs::apply_hdr_default(); // "HDR-Leuchtkraft automatisch an"
         // Warm up the GPU paths (SPP noise reduction, other RAW formats: devices and shaders) so that even the first
         // image is refined quickly – after the setting is applied, one after another, a few seconds after the start
         if !cfg!(test) {
@@ -3615,7 +3632,8 @@ impl App {
         };
         let index = c.index;
         let current = Settings { view: View::Developed, ..self.entries[index].settings.clone() };
-        if ctx.input(|i| i.pointer.any_down()) {
+        // a drag or a wheel swing of the tone equalizer's photo mode becomes one step once it ends
+        if ctx.input(|i| i.pointer.any_down()) || tone_eq_ui::gesture_running() {
             return;
         }
         let key = self.history_key(index);
@@ -3993,6 +4011,15 @@ impl App {
         if pressed(egui::Key::Escape) && (tone_eq_ui::took_escape() || tone_eq_ui::keyboard_focus()) {
             return;
         }
+        // the tone equalizer's photo mode: Esc ends it first; T switches it in Develop, whatever tool is open
+        if pressed(egui::Key::Escape) && tone_eq_ui::end_adjust() {
+            return;
+        }
+        if shortcuts::pressed(ctx, tone_eq_ui::ADJUST_SHORTCUT) && self.tab == Tab::Develop && !self.darkroom.active && !self.lib.compare_open() {
+            if let Some(index) = self.current.as_ref().map(|c| c.index) {
+                tone_eq_ui::toggle_adjust(ctx, index);
+            }
+        }
         // Esc back to the grid – only if no tool needs Esc for itself (state before anything else)
         if pressed(egui::Key::Escape) && (masks_ui::finish(ctx) | remove_ui::finish(ctx)) {
             self.navigation.click.cancel();
@@ -4206,7 +4233,8 @@ impl App {
         if self.crop_mode.is_some() {
             return;
         }
-        if pressed(egui::Key::T) {
+        // ⇧T: toolbar (T alone is the tone equalizer's photo mode)
+        if shortcuts::pressed(ctx, "toolbar") && !self.lib.compare_open() {
             self.show_toolbar = !self.show_toolbar;
         }
         // Rating and flagging: `shortcuts_ordered` (immediate, active image, event order)
@@ -4645,8 +4673,11 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        ui_watchdog::frame_begin(ui.ctx()); // a UI thread that stops answering is reported with its stack
         frame_watch::begin(ui.ctx()); // Test hook: frame times with GRAINEO_FRAME_LOG
         frame_watch::repaint_causes(ui.ctx()); // Test hook: GRAINEO_REPAINT_LOG
+        close_popups_when_focus_lost(ui.ctx());
+        ui_watchdog::test_hang(ui.ctx()); // Test hook: GRAINEO_HANG_TEST
         theme::follow_system(ui.ctx()); // appearance "System": follow the OS theme live
         // End-of-pass callbacks are kept by egui until the program ends: register them once, not every frame
         // (registered per frame they piled up – after an hour most of the UI thread went into calling them)
@@ -4655,6 +4686,7 @@ impl eframe::App for App {
             ui.ctx().on_end_pass("i18n-audit", std::sync::Arc::new(|c| menu::i18n::audit_image(c)));
             ui.ctx().on_end_pass("zoom-test-frame", std::sync::Arc::new(|_| zoom_test_frame(false, 0.0)));
             ui.ctx().on_end_pass("frame-watch", std::sync::Arc::new(|_| frame_watch::end()));
+            ui.ctx().on_end_pass("ui-watchdog", std::sync::Arc::new(|_| ui_watchdog::frame_end()));
         });
         zoom_test_frame(true, self.zoom); // Test hook: frame times with GRAINEO_ZOOM_TEST
         remote_access::frame(self, ui.ctx()); // browser access: start by setting, changes made in the browser
@@ -4666,6 +4698,8 @@ impl eframe::App for App {
         }
         // after a crash of the computer while the graphics card computed: say once that the processor computes now
         gpu_guard::show_notice(ui.ctx());
+        // the previous start ended inside the graphics driver: say once that another interface is used now
+        graphics_api::show_notice(ui.ctx());
         // narrow window: collapse a side panel once when the window falls below the threshold
         if self.preview_full.is_none() {
             let dark = self.darkroom_active();
@@ -5258,6 +5292,7 @@ impl eframe::App for App {
         crash_log::test_panic(&ctx);
         crash_log::test_gpu_failures(&ctx);
         crash_log::check_device_lost();
+        graphics_api::frame_drawn();
         bug_report::frame(&ctx);
         perf_report::frame(&ctx);
         if stack::reload_needed() {
@@ -6542,9 +6577,14 @@ impl App {
         } else if resp.hovered() {
             // Mac convention: pinching or ⌘ + scrolling (egui turns it into zoom_delta) and
             // ⌥ + scrolling zoom; two-finger swipe / mouse wheel pans the zoomed image
-            let (pinch, swipe, alt) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta, i.modifiers.alt));
+            let (mut pinch, mut swipe, alt) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta, i.modifiers.alt));
             if let Some(t) = zoom::scroll_source(ui.ctx()) {
                 self.scroll_trackpad = t;
+            }
+            // the tone equalizer's photo mode takes the notched mouse wheel (tone_eq_ui::photo_mode); two fingers on a
+            // trackpad keep panning and zooming
+            if tone_eq_ui::adjust_on() && !self.scroll_trackpad {
+                (pinch, swipe) = (1.0, egui::Vec2::ZERO);
             }
             let mut factor = pinch;
             if matches!(self.tab, Tab::Develop | Tab::Sensor) {
@@ -7192,6 +7232,26 @@ impl App {
             self.wb_pick.taken.clear();
             self.wb_pick.image = None;
         }
+        {
+            // the pixel under the pointer for the tone equalizer graph (tone_eq_ui.rs): position in the whole image
+            let plain = self.crop_mode.is_none() && !self.compare && !self.show_before && !self.show_camera_jpeg && !self.wb_picker;
+            let at = resp.hover_pos().filter(|p| plain && rect.contains(*p) && avail.contains(*p)).map(|p| {
+                let u = (p - rect.min) / rect.size();
+                let q = frame.to_src([u.x, u.y]);
+                [q[0] / fw_px.max(1) as f32, q[1] / fh_px.max(1) as f32]
+            });
+            let index = self.current.as_ref().unwrap().index;
+            tone_eq_ui::photo_pointer(ui.ctx(), index, at);
+            let pointer = resp.hover_pos().or(resp.interact_pointer_pos()).filter(|p| plain && rect.contains(*p) && avail.contains(*p));
+            // test aid: the stand-in pointer of GRAINEO_TONE_EQ_TEST also gets the ring (screenshots)
+            let stand_in = tone_eq_ui::test_pointer().and_then(|[u, v]| {
+                let q = frame.from_src([u * fw_px as f32, v * fh_px as f32]);
+                Some(rect.min + egui::vec2(q[0], q[1]) * rect.size()).filter(|p| plain && avail.contains(*p))
+            });
+            let pointer = stand_in.or(pointer);
+            let alive = plain && self.tab == Tab::Develop && !self.darkroom.active && !self.measure && !self.loupe;
+            tone_eq_ui::photo_mode(ui, &resp, &painter, avail, index, pointer, at, alive, &mut self.entries[index].settings);
+        }
         if self.crop_mode.is_none() && !self.compare && !self.show_before && !self.show_camera_jpeg && !self.measure && !self.wb_picker {
             let index=self.current.as_ref().unwrap().index;
             masks_ui::overlay(ui,&resp,&painter,rect,&frame,[fw_px as f32,fh_px as f32],&mut self.entries[index].settings.local,index);
@@ -7461,8 +7521,8 @@ impl App {
                 // Sigma brakes the noise only when brightening with Fill Light (develop: brake with fill_light > 0)
                 let lifted = s.fill_light > 0.0;
                 raw_app::noise_brake(ui, &mut s.noise_brake, lifted, "");
-                // HDR rendition: gain map on export (the Foveon preview stays SDR)
-                hdr_output_ui::section(ui, s, false);
+                // HDR rendition: gain map on export (the Foveon preview stays SDR); automatic with "HDR-Leuchtkraft automatisch an" (X3F always reaches past white)
+                hdr_output_ui::section(ui, s, develop::HdrOutput::default_on());
                 if lr::subheading(ui, "Präsenz") {
                     s.clarity = d.clarity;
                     s.dehaze = d.dehaze;
@@ -10315,6 +10375,19 @@ fn hover_test_log(shown: Option<String>) {
     if g.as_ref().is_none_or(|(_, s)| *s != shown) {
         log(&format!("hover test {:.3}s: image shows {shown}", start.elapsed().as_secs_f64()));
         *g = Some((start, shown));
+    }
+}
+
+/// The window lost the focus (another app, Alt-Tab, ⌘-Tab): context menus and other popups close, as menus of the
+/// system do. An open menu otherwise waited for the next click when coming back (forum report: the window did not
+/// answer any more after Alt-Tab with the filmstrip menu open).
+fn close_popups_when_focus_lost(ctx: &egui::Context) {
+    static FOCUSED: AtomicBool = AtomicBool::new(true);
+    let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+    if FOCUSED.swap(focused, Ordering::Relaxed) && !focused && (egui::Popup::is_any_open(ctx) || ctx.any_popup_open()) {
+        egui::Popup::close_all(ctx);
+        log("window lost the focus: open menus closed");
+        ctx.request_repaint();
     }
 }
 

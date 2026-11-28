@@ -71,7 +71,7 @@ muda = "0.17"
 # Windows: menu bar on the window (HWND); preferred UI languages of the user (i18n/locale.rs)
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_Foundation"] }
 
 [dev-dependencies]
 # tests of the print files: read the compressed streams back

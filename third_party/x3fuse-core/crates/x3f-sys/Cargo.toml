@@ -39,6 +39,9 @@ libc = "0.2"
 # hot loops in src/process.rs. The per-pixel work is row-independent — see
 # the analysis at the head of process.rs.
 rayon = "1.10"
+# graineo: parallel TRUE decoding (resynchronising split, see crates/x3f-entropy)
+x3f-entropy = { path = "../x3f-entropy" }
+# Run-time choice of the instruction set (AVX2+FMA on x86_64) for a few hot loops; MIT OR Apache-2.0.
 
 [build-dependencies]
 bindgen = "0.71"

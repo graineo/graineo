@@ -1,5 +1,5 @@
 //! Semantic search without Python: a small reimplementation of both encoders in Rust,
-//! compute kernel via Apple Accelerate (`cblas_sgemm`, uses the AMX units of the M1).
+//! matrix products in `linalg` (Apple Accelerate on macOS, `matrixmultiply` on a thread pool elsewhere).
 //!
 //! - **Text:** `sentence-transformers/clip-ViT-B-32-multilingual-v1` (Apache-2.0) = DistilBERT
 //!   (multilingual, cased, 6 layers) → mean over all tokens → dense 768→512 (without bias)
@@ -17,18 +17,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-#[cfg(target_os = "macos")]
-#[link(name = "Accelerate", kind = "framework")]
-extern "C" {
-    fn cblas_sgemm(order: i32, ta: i32, tb: i32, m: i32, n: i32, k: i32, alpha: f32, a: *const f32, lda: i32, b: *const f32, ldb: i32, beta: f32, c: *mut f32, ldc: i32);
-}
 extern "C" {
     pub(crate) fn erff(x: f32) -> f32;
 }
-
-const ROW_MAJOR: i32 = 101;
-const NO_TRANS: i32 = 111;
-const TRANS: i32 = 112;
 
 /// C[m×n] = A[m×k] · B (B stored as [n×k], i.e. Bᵀ) – like `nn.Linear`.
 pub(crate) fn matmul_bt(a: &[f32], m: usize, k: usize, b: &[f32], n: usize) -> Vec<f32> {
@@ -40,15 +31,8 @@ pub(crate) fn matmul_bt(a: &[f32], m: usize, k: usize, b: &[f32], n: usize) -> V
     assert_eq!(Some(b.len()), n.checked_mul(k), "matrix B does not match the shape");
     let length = m.checked_mul(n).expect("matrix result is too large");
     let mut c = vec![0f32; length];
-    #[cfg(target_os = "macos")]
-    unsafe {
-        cblas_sgemm(ROW_MAJOR, NO_TRANS, TRANS, m as i32, n as i32, k as i32, 1.0, a.as_ptr(), k as i32, b.as_ptr(), k as i32, 0.0, c.as_mut_ptr(), n as i32);
-    }
-    #[cfg(not(target_os = "macos"))]
-    for i in 0..m {
-        for j in 0..n {
-            c[i * n + j] = (0..k).map(|t| a[i * k + t] * b[j * k + t]).sum();
-        }
+    if m > 0 {
+        crate::linalg::sgemm(false, true, m, n, k, a, k, b, k, &mut c, n);
     }
     c
 }

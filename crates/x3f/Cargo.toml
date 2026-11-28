@@ -7,7 +7,10 @@ license.workspace = true
 
 [dependencies]
 rayon = "1"
+# parallel TRUE decoding (Apache-2.0, part of the vendored x3fuse-core)
+x3f-entropy = { path = "../../third_party/x3fuse-core/crates/x3f-entropy" }
 thiserror = "2"
 
 [dev-dependencies]
 fuzzkit = { path = "../fuzzkit" }
+x3f-entropy = { path = "../../third_party/x3fuse-core/crates/x3f-entropy" }

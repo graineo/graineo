@@ -403,10 +403,14 @@ fn work_dir(base: &Path, extra: &[PathBuf]) -> Result<PathBuf> {
     std::fs::create_dir_all(dir.join("profiles"))?;
     for n in ["luts", "filters"] {
         if base.join(n).exists() {
+            #[cfg(unix)]
             std::os::unix::fs::symlink(base.join(n).canonicalize()?, dir.join(n))?;
+            #[cfg(not(unix))]
+            anyhow::bail!("color chart: needs symbolic links (Unix only)");
         }
     }
     for e in std::fs::read_dir(base.join("profiles"))?.flatten() {
+        #[cfg(unix)]
         let _ = std::os::unix::fs::symlink(e.path().canonicalize()?, dir.join("profiles").join(e.file_name()));
     }
     for f in extra {

@@ -45,6 +45,12 @@ impl TrueHuffman {
         Ok(Self { table })
     }
 
+    /// Table entry for the next 8 bits `b`: (code length, number of difference bits); length 0 = no code.
+    pub fn slot(&self, b: u8) -> (u8, u8) {
+        let s = self.table[b as usize];
+        (s.len, s.symbol)
+    }
+
     /// Is the next code in the stream a code of the table? (Bits that match no
     /// code only occur in damaged data.)
     #[inline(always)]

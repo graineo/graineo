@@ -3,6 +3,7 @@
 pub mod colorspace;
 pub mod fft_conv;
 pub mod gaussian;
+pub mod simd;
 pub mod image;
 pub mod interp;
 pub mod lut;

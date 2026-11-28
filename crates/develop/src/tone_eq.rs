@@ -565,6 +565,80 @@ pub fn hist_bin(zone_ev: f32) -> usize {
 pub struct HistSink {
     bins: Vec<std::sync::atomic::AtomicU32>,
     used: std::sync::atomic::AtomicBool,
+    /// Zone brightness on a coarse grid of the first image rendered (see [`ZoneMap`])
+    map: std::sync::OnceLock<MapCells>,
+}
+
+/// Long side of the [`ZoneMap`] at most (cells).
+pub const MAP_SIDE: usize = 1024;
+
+/// Zone brightness of a rendered image on a grid of every `step`-th pixel (long side at most [`MAP_SIDE`]): the value
+/// the curve is evaluated at ([`Apply::zone_ev`], mask with exposure offset and compensation), so the graph can mark
+/// where the pixel under the pointer sits without rendering again. The zone sliders never change it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZoneMap {
+    /// Size of the rendered image (the map covers it whole)
+    pub width: usize,
+    pub height: usize,
+    step: usize,
+    cols: usize,
+    rows: usize,
+    ev: Vec<f32>,
+}
+
+impl ZoneMap {
+    /// Zone brightness in EV at a position of the image given as fractions of its width and height (0 … 1), the
+    /// nearest sample; `None` outside the image or where nothing was rendered.
+    pub fn at(&self, u: f32, v: f32) -> Option<f32> {
+        if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+            return None;
+        }
+        let x = (u * self.width as f32).min(self.width as f32 - 0.5);
+        let y = (v * self.height as f32).min(self.height as f32 - 0.5);
+        let c = ((x / self.step as f32) as usize).min(self.cols - 1);
+        let r = ((y / self.step as f32) as usize).min(self.rows - 1);
+        self.ev.get(r * self.cols + c).copied().filter(|e| e.is_finite())
+    }
+}
+
+/// The cells of a [`ZoneMap`] while rows are rendered in parallel (f32 bits, NaN = not rendered).
+#[derive(Debug)]
+pub struct MapCells {
+    width: usize,
+    height: usize,
+    step: usize,
+    cols: usize,
+    cells: Vec<std::sync::atomic::AtomicU32>,
+}
+
+impl MapCells {
+    fn new(width: usize, height: usize) -> Self {
+        let step = width.max(height).div_ceil(MAP_SIDE).max(1);
+        let (cols, rows) = (width.div_ceil(step).max(1), height.div_ceil(step).max(1));
+        Self { width, height, step, cols, cells: (0..cols * rows).map(|_| std::sync::atomic::AtomicU32::new(f32::NAN.to_bits())).collect() }
+    }
+
+    /// Does row `y` hold samples? (Ask once per row, then [`Self::put`] each pixel.)
+    #[inline]
+    pub fn row(&self, y: usize) -> bool {
+        y % self.step == 0
+    }
+
+    /// Keep the zone brightness of pixel (x, y) if it is a sample (row already checked with [`Self::row`]).
+    #[inline]
+    pub fn put(&self, x: usize, y: usize, zone_ev: f32) {
+        if x % self.step == 0 {
+            let i = (y / self.step) * self.cols + x / self.step;
+            if let Some(c) = self.cells.get(i) {
+                c.store(zone_ev.to_bits(), std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn take(&self) -> ZoneMap {
+        let ev: Vec<f32> = self.cells.iter().map(|c| f32::from_bits(c.load(std::sync::atomic::Ordering::Relaxed))).collect();
+        ZoneMap { width: self.width, height: self.height, step: self.step, cols: self.cols, rows: ev.len() / self.cols, ev }
+    }
 }
 
 impl Default for HistSink {
@@ -575,7 +649,13 @@ impl Default for HistSink {
 
 impl HistSink {
     pub fn new() -> Self {
-        Self { bins: (0..HIST_BINS).map(|_| std::sync::atomic::AtomicU32::new(0)).collect(), used: std::sync::atomic::AtomicBool::new(false) }
+        Self { bins: (0..HIST_BINS).map(|_| std::sync::atomic::AtomicU32::new(0)).collect(), used: std::sync::atomic::AtomicBool::new(false), map: std::sync::OnceLock::new() }
+    }
+
+    /// The zone map of a `w × h` image being rendered: the first image sets its size, a later one of another size
+    /// (another stage of the same render) gets `None` and leaves it alone.
+    pub fn map(&self, w: usize, h: usize) -> Option<&MapCells> {
+        Some(self.map.get_or_init(|| MapCells::new(w, h))).filter(|m| (m.width, m.height) == (w, h) && w > 0 && h > 0)
     }
 
     /// Add the counts of one row (or any part of the image).
@@ -591,10 +671,16 @@ impl HistSink {
 
     /// Add the zone brightness of every pixel of a `w × h` image (`p(x, y)` = the pixel as the tone equalizer sees it).
     pub fn add_image(&self, t: &Apply, w: usize, h: usize, p: impl Fn(usize, usize) -> [f32; 3] + Sync) {
+        let map = self.map(w, h);
         (0..h).into_par_iter().for_each(|y| {
             let mut local = [0u32; HIST_BINS];
+            let row = map.filter(|m| m.row(y));
             for x in 0..w {
-                local[hist_bin(t.zone_ev(x, y, p(x, y)))] += 1;
+                let z = t.zone_ev(x, y, p(x, y));
+                local[hist_bin(z)] += 1;
+                if let Some(m) = row {
+                    m.put(x, y, z);
+                }
             }
             self.add(&local);
         });
@@ -604,6 +690,11 @@ impl HistSink {
     pub fn take(&self) -> Option<Vec<u32>> {
         use std::sync::atomic::Ordering::Relaxed;
         self.used.load(Relaxed).then(|| self.bins.iter().map(|b| b.load(Relaxed)).collect())
+    }
+
+    /// The zone map, `None` when no image was rendered.
+    pub fn take_map(&self) -> Option<ZoneMap> {
+        self.map.get().map(MapCells::take).filter(|m| m.ev.iter().any(|e| e.is_finite()))
     }
 }
 
@@ -615,11 +706,17 @@ thread_local! {
 /// collected (e.g. another view than the developed image). Rendering itself is unchanged: with the equalizer off the
 /// mask is computed only for the histogram and the gain stays exactly 1.
 pub fn collect<R>(f: impl FnOnce() -> R) -> (R, Option<Vec<u32>>) {
+    let (r, hist, _) = collect_map(f);
+    (r, hist)
+}
+
+/// Like [`collect`], and also the [`ZoneMap`] of what it renders.
+pub fn collect_map<R>(f: impl FnOnce() -> R) -> (R, Option<Vec<u32>>, Option<ZoneMap>) {
     let sink = Arc::new(HistSink::new());
     let prev = COLLECT.with(|c| c.replace(Some(sink.clone())));
     let r = f();
     COLLECT.with(|c| *c.borrow_mut() = prev);
-    (r, sink.take())
+    (r, sink.take(), sink.take_map())
 }
 
 /// The histogram collector of this thread (set by [`collect`]).
@@ -666,7 +763,36 @@ mod tests {
         assert_eq!(sink.take().unwrap()[3], 4);
         let ((), h) = collect(|| assert!(collector().is_some()));
         assert!(h.is_none());
+        let ((), _, m) = collect_map(|| ());
+        assert!(m.is_none());
         assert!(collector().is_none());
+    }
+
+    /// The zone map keeps the zone brightness of every step-th pixel and finds it again from a position in the image.
+    #[test]
+    fn zone_map_samples_and_looks_up() {
+        let sink = HistSink::new();
+        let (w, h) = (3000, 1000);
+        let m = sink.map(w, h).unwrap();
+        assert!(sink.map(10, 10).is_none(), "another size never takes over the map");
+        // zone brightness rising from left to right: −8 EV at x = 0, 0 EV at the right edge
+        let ev = |x: usize| -8.0 + 8.0 * x as f32 / w as f32;
+        for y in 0..h {
+            if m.row(y) {
+                for x in 0..w {
+                    m.put(x, y, ev(x));
+                }
+            }
+        }
+        let map = sink.take_map().unwrap();
+        assert!(map.cols <= MAP_SIDE && map.rows <= MAP_SIDE);
+        for u in [0.0, 0.25, 0.5, 0.99, 1.0] {
+            let got = map.at(u, 0.5).unwrap();
+            assert!((got - ev((u * w as f32) as usize)).abs() <= 8.0 * map.step as f32 / w as f32 + 1e-4, "{u}: {got}");
+        }
+        assert!(map.at(-0.1, 0.5).is_none() && map.at(0.5, 1.1).is_none());
+        // nothing rendered: no map
+        assert!(HistSink::new().take_map().is_none());
     }
 
     /// Neutral: all zones at 0 → not active (the image stays bit-identical), and the curve itself is exactly 1.

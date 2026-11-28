@@ -8,7 +8,6 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use wgpu::util::DeviceExt;
 
 pub mod false_color;
 pub mod xtrans;
@@ -54,14 +53,11 @@ fn entry_points(source: &'static str) -> impl Iterator<Item = &'static str> {
 impl Gpu {
     fn new() -> Option<Gpu> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::PRIMARY;
+        desc.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+        let backends = desc.backends;
         let instance = wgpu::Instance::new(desc);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
+        let adapter = // the card chosen in the settings ("Grafikkarte"), else the high-performance one
+        pollster::block_on(pools::request_adapter(&instance, backends))
         .ok()?;
         // Software renderers (e.g. WARP on Windows in a virtual machine): slower than the CPU and unreliable
         if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
@@ -168,7 +164,14 @@ impl Gpu {
             mapped_at_creation: data.is_some(),
         });
         if let Some(d) = data {
-            b.slice(..).get_mapped_range_mut().expect("wgpu: image buffer").copy_from_slice(bytemuck::cast_slice(d));
+            // out of memory or a lost device: counted as a GPU error, the job computes on the processor (no panic)
+            match b.slice(..).get_mapped_range_mut() {
+                Ok(mut m) => m.copy_from_slice(bytemuck::cast_slice(d)),
+                Err(e) => {
+                    pools::gpu_error("rawdev", &format!("image buffer: {e:?}"));
+                    return b;
+                }
+            }
             b.unmap();
         }
         b
@@ -184,7 +187,10 @@ impl Gpu {
         };
         let b = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("image u16"), size: (words * 4) as u64, usage, mapped_at_creation: true });
         {
-            let mut m = b.slice(..).get_mapped_range_mut().expect("wgpu: image buffer");
+            let Ok(mut m) = b.slice(..).get_mapped_range_mut() else {
+                pools::gpu_error("rawdev", "image buffer u16 could not be mapped");
+                return b;
+            };
             let bytes: &[u8] = bytemuck::cast_slice(data);
             m.slice(..bytes.len()).copy_from_slice(bytes); // the padding stays 0 (mapped at creation = zeroed)
         }
@@ -193,11 +199,7 @@ impl Gpu {
     }
 
     fn buffer_with(&self, data: &[f32]) -> wgpu::Buffer {
-        self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: None,
-            contents: bytemuck::cast_slice(if data.is_empty() { &[0f32] } else { data }),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-        })
+        pools::buffer_init(&self.device, None, bytemuck::cast_slice(if data.is_empty() { &[0f32] } else { data }), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST)
     }
 }
 

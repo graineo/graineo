@@ -16,6 +16,12 @@ use anyhow::{Context, Result};
 use develop::Settings;
 use rayon::prelude::*;
 
+#[cfg(not(unix))]
+fn peak_rss_mb() -> f64 {
+    f64::NAN
+}
+
+#[cfg(unix)]
 fn peak_rss_mb() -> f64 {
     let mut u: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };

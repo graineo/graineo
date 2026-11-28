@@ -829,11 +829,19 @@ fn file_name(p: &std::path::Path) -> String {
     p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Load the library at startup before the first frame: test hooks that need the rows at once (filters, image number,
-/// selection, a folder or file on the command line).
+/// Load the library in the UI thread for the whole run: test hooks that need the rows at once (filters, image number,
+/// selection; in a test run also a folder or file on the command line).
 fn foreground_start() -> bool {
     ["GRAINEO_LIBRARY_TEST", "GRAINEO_IMAGE", "GRAINEO_SELECTION"].iter().any(|k| std::env::var_os(k).is_some())
-        || std::env::args().nth(1).is_some_and(|a| !a.starts_with("-psn"))
+        || (started_with_path() && crate::env::var_os("GRAINEO_DATA_DIR").is_some())
+}
+
+/// Started with a folder or file (Explorer menu "Mit graineo ansehen", "Öffnen mit", command line): only the first
+/// load happens before the first frame, so the path finds its rows. Everything after it stays in the background as in
+/// every other start – before, the whole run loaded in the UI thread, including the new look into a viewed folder
+/// each time the window got the focus back.
+fn started_with_path() -> bool {
+    std::env::args().nth(1).is_some_and(|a| !a.starts_with("-psn"))
 }
 
 /// `v` (indices into `rows`) in the order "newest first, without date at the end; same time by name, original before
@@ -1203,8 +1211,9 @@ impl LibraryView {
         // 4 threads: an offline copy in the background occupies one for its whole development (two while idle), the
         // others decode visible tiles and the large previews ahead while paging
         b.generator = Some(Generator::new(cache, 4, Box::new(move |visible| if visible { c.request_repaint() } else { c.request_repaint_after(std::time::Duration::from_secs(1)) })));
-        // the window shows at once; the rows follow from the background (test runs: right away)
-        if b.loader.foreground {
+        // the window shows at once; the rows follow from the background (test runs and a path on the command line:
+        // right away)
+        if b.loader.foreground || started_with_path() {
             b.reload_now();
         } else {
             b.reload();
@@ -2165,8 +2174,20 @@ impl LibraryView {
         if let Some(b) = exposure {
             rows.push((crate::tr("Belichtung"), b));
         }
-        if let (Some(w), Some(h)) = (z.width, z.height) {
-            rows.push((crate::tr("Maße"), format!("{w} × {h}")));
+        // size in pixels as the photo is shown (upright): the opened photo knows its output size and crop; otherwise
+        // the size the library read, turned by the EXIF orientation (a folder only viewed has none before opening)
+        let stored = match (z.width, z.height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => {
+                let (w, h) = crate::info_rows::upright(w, h, z.orientation);
+                Some(crate::info_rows::size_text(w as usize, h as usize))
+            }
+            _ => None,
+        };
+        if let Some(s) = from_file(crate::info_rows::SIZE).or(stored) {
+            rows.push((crate::tr("Maße"), s));
+        }
+        if let Some(s) = from_file(crate::info_rows::CROPPED) {
+            rows.push((crate::tr("Ausschnitt"), s));
         }
         if let Some(g) = z.size {
             rows.push((crate::tr("Größe"), format!("{:.1} MB", g as f64 / 1e6).de_comma()));
@@ -3827,7 +3848,7 @@ impl LibraryView {
             let apple = self.roots.iter().any(|x| x.id == root && x.origin == library::apple_photos::ORIGIN);
             resp.context_menu(|ui| {
                 // groups: show – file commands – remove (destructive last)
-                if lr::menu_item(ui, crate::tr("Im Finder zeigen"), "", true) {
+                if lr::menu_item(ui, crate::system::show_label(), "", true) {
                     if let Some(s) = self.roots.iter().find(|x| x.id == root) {
                         crate::system::show(format!("{}{}", s.path, path));
                     }
@@ -6001,7 +6022,7 @@ impl LibraryView {
                     }
                     egui::CollapsingHeader::new(egui::RichText::new(crate::tr("Details")).small().color(lr::TEXT_DIM())).id_salt("lr-details").default_open(false).show(ui, |ui| {
                         report_table(ui, v);
-                        if ui.button(crate::tr("Bericht im Finder zeigen")).clicked() {
+                        if ui.button(crate::system::show_report_label()).clicked() {
                             show_report = true;
                         }
                     });
@@ -6659,7 +6680,7 @@ fn photo_menu(ui: &mut egui::Ui, in_quick: Option<bool>, present: bool, can_past
     item(ui, Menu::Rename, crate::tr("Umbenennen …"), String::new(), present);
     item(ui, Menu::Move, crate::tr("Verschieben nach …"), String::new(), present);
     item(ui, Menu::ShowFolder, crate::tr("Im Bibliotheksordner zeigen"), display("show_in_library_folder"), true);
-    item(ui, Menu::Finder, crate::tr("Im Finder zeigen"), display("show_in_finder"), present);
+    item(ui, Menu::Finder, crate::system::show_label(), display("show_in_finder"), present);
     ui.separator();
     if let Some(name) = collection {
         item(ui, Menu::RemoveFromCollection, &crate::trf!("Aus „{a}“ entfernen", a = name), "⌫".into(), true);

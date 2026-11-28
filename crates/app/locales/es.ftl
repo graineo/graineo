@@ -120,6 +120,7 @@ native-minimize = Minimizar
 native-fullscreen = Pantalla completa
 native-file-windows = Archivo
 menu-show-in-explorer = Mostrar en el Explorador
+menu-show-in-file-manager = Mostrar en el gestor de archivos
 native-minimize-windows = Minimizar
 native-zoom-windows = Maximizar
 native-zoom = Zoom

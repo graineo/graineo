@@ -342,6 +342,8 @@ pub fn full_banded(plan: &mut Plan, ctl: &Control, hook: Option<&DemosaicHook>, 
         ctl.report(base + 0.6 / (n * bands) as f32);
         ctl.check()?;
         let k = ks[i] as f32;
+        // division per colour (Foveon: per layer where measured); the weight keeps the common factor
+        let kc = plan.factor(i);
         let (a, b) = (plan.noise[i].0, plan.noise[i].1);
         let warp = plan.warps[i];
         let ident = i == ri;
@@ -409,7 +411,7 @@ pub fn full_banded(plan: &mut Plan, ctl: &Control, hook: Option<&DemosaicHook>, 
                     let s = sat[y0 * w + x0].max(sat[y0 * w + x1]).max(sat[y1 * w + x0]).max(sat[y1 * w + x1]);
                     (v, s)
                 };
-                let x_ref = v.map(|c| c / k);
+                let x_ref = [v[0] / kc[0], v[1] / kc[1], v[2] / kc[2]];
                 let hh = ramp(s);
                 let all_px = arow.as_deref_mut().map(|r| &mut r[xo]);
                 let sel_px = srow.as_deref_mut().zip(maps_ref).map(|(r, m)| {
@@ -506,6 +508,7 @@ pub fn preview(plan: &Plan, max_edge: usize, ctl: &Control) -> Result<Merged, Er
             }
         });
         let k = ks[i] as f32;
+        let kc = plan.factor(i);
         let (a, b) = plan.noise[i];
         let warp = plan.warps[i];
         let ident = i == ri;
@@ -536,7 +539,7 @@ pub fn preview(plan: &Plan, max_edge: usize, ctl: &Control) -> Result<Merged, Er
                     let v = std::array::from_fn(|c| (p00[c] * (1.0 - fx) + p10[c] * fx) * (1.0 - fy) + (p01[c] * (1.0 - fx) + p11[c] * fx) * fy);
                     (v, s)
                 };
-                let x_ref = v.map(|c| c / k);
+                let x_ref = [v[0] / kc[0], v[1] / kc[1], v[2] / kc[2]];
                 let hh = ramp(s);
                 let all_px = arow.as_deref_mut().map(|r| &mut r[xo]);
                 let sel_px = srow.as_deref_mut().zip(maps_ref).map(|(r, m)| {
@@ -609,7 +612,7 @@ pub fn preview_frames(plan: &Plan, max_edge: usize, ctl: &Control) -> Result<Vec
             own = binned(fm);
             &own
         };
-        let k = plan.k[i] as f32;
+        let kc = plan.factor(i);
         let warp = plan.warps[i];
         let mut px = vec![[0f32; 3]; qw * qh];
         px.par_chunks_mut(qw).enumerate().for_each(|(yo, row)| {
@@ -630,7 +633,7 @@ pub fn preview_frames(plan: &Plan, max_edge: usize, ctl: &Control) -> Result<Vec
                 let (fx, fy) = ((xs - x0 as f64) as f32, (ys - y0 as f64) as f32);
                 let p = |xx: usize, yy: usize| rgb[yy * pw + xx];
                 let (p00, p10, p01, p11) = (p(x0, y0), p(x1, y0), p(x0, y1), p(x1, y1));
-                *o = std::array::from_fn(|c| ((p00[c] * (1.0 - fx) + p10[c] * fx) * (1.0 - fy) + (p01[c] * (1.0 - fx) + p11[c] * fx) * fy) / k);
+                *o = std::array::from_fn(|c| ((p00[c] * (1.0 - fx) + p10[c] * fx) * (1.0 - fy) + (p01[c] * (1.0 - fx) + p11[c] * fx) * fy) / kc[c]);
             }
         });
         out.push(raw::development::downscale(&px, qw, qh, nw, nh));

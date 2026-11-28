@@ -1,5 +1,5 @@
 //! Compare features: similarities (dot product of normalized vectors) of many queries against many
-//! references, compute core via Accelerate; plus helpers for grouping.
+//! references, compute core via Accelerate on macOS, `matrixmultiply` (SIMD) elsewhere; plus helpers for grouping.
 
 #[cfg(target_os = "macos")]
 #[link(name = "Accelerate", kind = "framework")]
@@ -19,11 +19,10 @@ pub fn similarities(a: &[f32], n: usize, b: &[f32], m: usize, d: usize) -> Vec<f
     unsafe {
         cblas_sgemm(101, 111, 112, n as i32, m as i32, d as i32, 1.0, a.as_ptr(), d as i32, b.as_ptr(), d as i32, 0.0, c.as_mut_ptr(), m as i32);
     }
+    // SAFETY: lengths asserted above; Bᵀ is read through its strides (row stride 1, column stride d)
     #[cfg(not(target_os = "macos"))]
-    for i in 0..n {
-        for j in 0..m {
-            c[i * m + j] = (0..d).map(|k| a[i * d + k] * b[j * d + k]).sum();
-        }
+    unsafe {
+        matrixmultiply::sgemm(n, d, m, 1.0, a.as_ptr(), d as isize, 1, b.as_ptr(), 1, d as isize, 0.0, c.as_mut_ptr(), m as isize, 1);
     }
     c
 }

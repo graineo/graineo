@@ -14,6 +14,19 @@
 //! section end the selection. Graph after the tone equalizer of darktable
 //! (Aurélien Pierre); own implementation.
 //!
+//! While the graph is on screen, the pointer over the photo is marked in it (after darktable): the zone the pixel
+//! under the pointer falls into is lit, a line stands at its exact zone brightness with the value in EV. It is the
+//! brightness the equalizer works with (mask, exposure offset, compensation), read from a coarse map collected with
+//! the zone histogram ([`develop::tone_eq::ZoneMap`]); hovering never renders.
+//!
+//! "Tonwerte am Bild einstellen" (button beside "Maske", T): a mode in which the photo itself adjusts the zones.
+//! A notched mouse wheel over the photo raises or lowers the zone under the pointer (⇧ fine), a click and a vertical
+//! drag does the same (the zone is fixed when the button goes down); two fingers on a trackpad keep panning and
+//! zooming the view. Clicks and drags no longer pan or zoom in the mode. A pointer ring marks the spot; when the graph
+//! is not fully visible in the panel (section collapsed, scrolled away, another tool), a mini equalizer in the lower
+//! left of the photo shows the zones and the one under the pointer. Esc, T, the button, another photo or another view
+//! end the mode. One drag or one wheel swing is one step of the history.
+//!
 //! The section sits in Edit and not in the tool rail: it has no interaction in the image (sliders belong to a
 //! category, the rail is for tools). For the same reason a click into the photo does not pick a zone: clicks in the
 //! photo already belong to zoom, the colour picker and the tools of the rail.
@@ -22,7 +35,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use develop::tone_eq::{balance_ev, Curve, ToneEq, HIST_BINS, HIST_MIN_EV, HIST_PER_EV, MAX_EV, ZONES, ZONE_EV};
+use develop::tone_eq::{balance_ev, Curve, ToneEq, ZoneMap, HIST_BINS, HIST_MIN_EV, HIST_PER_EV, MAX_EV, ZONES, ZONE_EV};
 use develop::Settings;
 use eframe::egui::{self, Color32, Stroke};
 
@@ -57,7 +70,7 @@ pub fn section(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
         ui.add_space(4.0);
         graph(ui, s, index);
         ui.add_space(4.0);
-        mask_row(ui, s, &d);
+        mask_row(ui, s, &d, index);
         compensation_row(ui, s, &d, index);
     });
     if reset {
@@ -68,11 +81,11 @@ pub fn section(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
 
 /// Narrow row below the graph: smoothing and edge sharpness of the mask (short sliders, name above the track, value
 /// to the right of the name) and "Maske" (show the mask). Their explanation is in the help card of the section.
-fn mask_row(ui: &mut egui::Ui, s: &mut Settings, d: &ToneEq) {
+fn mask_row(ui: &mut egui::Ui, s: &mut Settings, d: &ToneEq, index: usize) {
     let width = ui.available_width();
     let toggle_w = ui.fonts_mut(|f| f.layout_no_wrap(crate::tr("Maske").to_owned(), egui::FontId::proportional(lr::UI_SIZE), crate::lr::TEXT_STRONG()).size().x) + 18.0;
     let gap = 10.0;
-    let slider_w = ((width - toggle_w - 2.0 * gap) / 2.0).max(40.0);
+    let slider_w = ((width - toggle_w - ADJUST_BUTTON.x - 3.0 * gap) / 2.0).max(40.0);
     let (row, _) = ui.allocate_exact_size(egui::vec2(width, MASK_ROW_HEIGHT), egui::Sense::hover());
     let a = egui::Rect::from_min_size(row.min, egui::vec2(slider_w, MASK_ROW_HEIGHT));
     let b = egui::Rect::from_min_size(egui::pos2(a.right() + gap, row.top()), egui::vec2(slider_w, MASK_ROW_HEIGHT));
@@ -81,6 +94,13 @@ fn mask_row(ui: &mut egui::Ui, s: &mut Settings, d: &ToneEq) {
     }
     mini_slider(ui, b, "Kanten", &mut s.tone_eq.edges, 0.0..=1.0, d.edges, 0.01, 2, EDGES_HINT);
     let t = egui::Rect::from_min_max(egui::pos2(row.right() - toggle_w, row.center().y - 11.0), egui::pos2(row.right(), row.center().y + 11.0));
+    // "Tonwerte am Bild einstellen": the photo mode (left of "Maske")
+    let k = egui::Rect::from_center_size(egui::pos2(t.left() - gap - ADJUST_BUTTON.x / 2.0, row.center().y), ADJUST_BUTTON);
+    let tip = lr::with_shortcut("Tonwerte am Bild einstellen", ADJUST_SHORTCUT);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(k));
+    if lr::icon_button_sized(&mut child, lr::Icon::Target, adjust_on(), &tip, ADJUST_BUTTON, 15.0) {
+        toggle_adjust(ui.ctx(), index);
+    }
     let mut on = s.tone_eq_mask;
     let r = ui.put(t, egui::Button::new(crate::tr("Maske")).selected(on));
     if r.clicked() {
@@ -189,21 +209,38 @@ struct GraphState {
     hist: Option<(usize, Vec<u32>)>,
     /// photo for which a render was already requested to collect the histogram (never twice in a row)
     requested: Option<usize>,
+    /// photo index and zone map collected with the histogram
+    map: Option<(usize, std::sync::Arc<ZoneMap>)>,
+    /// pass in which the graph was last drawn, and whether it was (partly / fully) inside the visible part of the panel
+    graph_pass: u64,
+    visible: bool,
+    full_visible: bool,
+    /// zone brightness under the pointer over the photo: photo index, EV and the pass that set it
+    pointer: Option<(usize, f32, u64)>,
 }
 
-static STATE: Mutex<GraphState> = Mutex::new(GraphState { drawn: None, hist: None, requested: None });
+static STATE: Mutex<GraphState> = Mutex::new(GraphState { drawn: None, hist: None, requested: None, map: None, graph_pass: 0, visible: false, full_visible: false, pointer: None });
 
 fn state() -> std::sync::MutexGuard<'static, GraphState> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Is the graph on screen (drawn in the last two seconds)? Then the preview render collects the zone histogram.
+/// Is the graph on screen (drawn in the last two seconds) or the photo mode on? Then the preview render collects the
+/// zone histogram and the zone map.
 pub fn graph_wanted() -> bool {
-    state().drawn.is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+    state().drawn.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) || adjust_on()
 }
 
-/// Result of the preview render: the zone histogram of photo `index` (`None`: not available for this view).
-pub fn store_hist(index: usize, hist: Option<Vec<u32>>) {
+/// Was the graph drawn in this or the previous pass and (partly or, with `full`, completely) visible in the panel?
+/// The panel is drawn before the photo, so the photo sees the state of this frame; a collapsed section, another tool
+/// or another view leaves the pass behind.
+fn graph_seen(ctx: &egui::Context, st: &GraphState, full: bool) -> bool {
+    ctx.cumulative_pass_nr().saturating_sub(st.graph_pass) <= 1 && if full { st.full_visible } else { st.visible }
+}
+
+/// Result of the preview render: the zone histogram and zone map of photo `index` (`None`: not available for this
+/// view; what belongs to another photo is dropped then).
+pub fn store_hist(index: usize, hist: Option<Vec<u32>>, map: Option<ZoneMap>) {
     let mut st = state();
     match hist {
         Some(h) if h.len() == HIST_BINS => st.hist = Some((index, h)),
@@ -213,13 +250,49 @@ pub fn store_hist(index: usize, hist: Option<Vec<u32>>) {
             }
         }
     }
+    match map {
+        Some(m) => st.map = Some((index, std::sync::Arc::new(m))),
+        None => {
+            if st.map.as_ref().is_some_and(|(i, _)| *i != index) {
+                st.map = None;
+            }
+        }
+    }
+}
+
+/// The pointer over photo `index`: `at` is its position in the whole uncropped image as fractions of width and height
+/// (`None`: not over the photo, or the photo shows something else, e.g. a comparison or the crop tool). Looks up the
+/// zone brightness there while the graph is on screen; called every frame the photo is drawn.
+pub fn photo_pointer(ctx: &egui::Context, index: usize, at: Option<[f32; 2]>) {
+    let at = test_pointer().or(at);
+    let mut st = state();
+    let shown = graph_seen(ctx, &st, false) || adjust_on();
+    let ev = at.filter(|_| shown).and_then(|[u, v]| st.map.as_ref().filter(|(i, _)| *i == index).and_then(|(_, m)| m.at(u, v)));
+    let before = st.pointer.map(|(i, e, _)| (i, e));
+    st.pointer = ev.map(|e| (index, e, ctx.cumulative_pass_nr()));
+    // the panel is drawn before the photo: show a change in the next frame
+    if st.pointer.map(|(i, e, _)| (i, e)) != before {
+        ctx.request_repaint();
+    }
+}
+
+/// Zone brightness under the pointer over photo `index`, if the photo set it in this or the previous pass.
+fn pointer_ev(ctx: &egui::Context, index: usize) -> Option<f32> {
+    let pass = ctx.cumulative_pass_nr();
+    state().pointer.filter(|(i, _, p)| *i == index && pass.saturating_sub(*p) <= 1).map(|(_, e, _)| e)
+}
+
+/// Exact brightness for the marker ("−3,42 EV"); the unit is the same in every language, as on the scale.
+fn ev_text(ev: f32) -> String {
+    let v = (ev * 100.0).round() / 100.0;
+    if v < 0.0 { format!("−{} EV", number(v, 2)) } else { format!("{} EV", number(v, 2)) }
 }
 
 /// Should the open photo be rendered once more to collect the zone histogram (graph shown, none for this photo yet)?
 /// Answers `true` only once per photo.
 pub fn needs_render(index: usize) -> bool {
     let mut st = state();
-    let shown = st.drawn.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+    let shown = st.drawn.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) || adjust_on();
     if !shown || st.hist.as_ref().is_some_and(|(i, _)| *i == index) || st.requested == Some(index) {
         return false;
     }
@@ -310,7 +383,16 @@ fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
     // this photo, and while the graph stays on screen (a collapsed section or another view ends it)
     let prev: Option<Selection> = ui.data(|d| d.get_temp(sel_id));
     let seen = state().drawn.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
-    state().drawn = Some(Instant::now());
+    {
+        let mut st = state();
+        st.drawn = Some(Instant::now());
+        st.graph_pass = ui.ctx().cumulative_pass_nr();
+        st.visible = ui.is_rect_visible(rect);
+        // fully visible with the scale below (a point of tolerance: no flicker while the panel scrolls by fractions)
+        st.full_visible = ui.clip_rect().expand(1.0).contains_rect(outer);
+    }
+    // the pixel under the pointer over the photo (zone brightness as the equalizer sees it)
+    let photo_ev = pointer_ev(ui.ctx(), index);
     let mut sel: Option<usize> = prev.and_then(|p| p.keep(index, seen));
     if let Some(z) = test_select() {
         // test aid: what a click on the point does (select it, focus the graph)
@@ -333,6 +415,12 @@ fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
             let x1 = rect.left() + rect.width() * (i + 1) as f32 / n as f32;
             painter.rect_filled(egui::Rect::from_min_max(egui::pos2(x0, rect.bottom() - hgt), egui::pos2(x1 + 0.3, rect.bottom())), 0.0, crate::lr::overlay(20));
         }
+    }
+    // the zone of the pixel under the pointer over the photo, lit behind grid and curve
+    if let Some(ev) = photo_ev {
+        let z = zone_at(ev.clamp(ZONE_EV[0], 0.0));
+        let band = egui::Rect::from_x_y_ranges(x_of(ZONE_EV[z] - 0.5)..=x_of(ZONE_EV[z] + 0.5), rect.y_range());
+        painter.rect_filled(band, 0.0, crate::lr::overlay(16));
     }
     let grid = Stroke::new(1.0, crate::lr::gray(0x2c));
     for ev in ZONE_EV {
@@ -469,7 +557,20 @@ fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
             egui::pos2(x_of(at(k)), y_of(base(ev) + curve.ev(ev)))
         })
         .collect();
+    // the exact zone brightness under the pointer over the photo: a line and its value (below the curve)
+    if let Some(ev) = photo_ev {
+        let x = x_of(ev.clamp(SHOW_MIN, SHOW_MAX));
+        painter.vline(x, rect.y_range(), Stroke::new(1.0, crate::lr::gray(0xc8)));
+        let (at, align) = if x > rect.center().x { (egui::pos2(x - 4.0, rect.top() + 3.0), egui::Align2::RIGHT_TOP) } else { (egui::pos2(x + 4.0, rect.top() + 3.0), egui::Align2::LEFT_TOP) };
+        painter.text(at, align, ev_text(ev), small.clone(), lr::TEXT());
+    }
     painter.add(egui::Shape::line(line, Stroke::new(1.5, lr::GOLD())));
+    if let Some(ev) = photo_ev {
+        // where the pixel sits on the correction
+        let e = ev.clamp(ZONE_EV[0], 0.0);
+        let c = egui::pos2(x_of(ev.clamp(SHOW_MIN, SHOW_MAX)), y_of(base(e) + curve.ev(e)));
+        painter.circle_stroke(c, 4.0, Stroke::new(1.5, crate::lr::gray(0xf0)));
+    }
     // the points (base shape plus zone value); the selected one gold, a hovered one lighter (display only)
     let hovered = if resp.hovered() && !resp.dragged() { pointer.and_then(|q| near(q, &s.tone_eq.zones)) } else { None };
     let hovered_col = if resp.hovered() { pointer.map(|q| zone_at(ev_of(q.x))) } else { None };
@@ -483,8 +584,10 @@ fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
         }
     }
     // no tooltip: it would cover the value rows; the controls are in the help card of the section.
-    // The value rows show the selected zone; without a selection the zone under the pointer (dimmed, read only).
-    let shown = sel.map(|z| (z, true)).or_else(|| hovered_col.map(|z| (z, false)));
+    // The value rows show the selected zone; without a selection the zone under the pointer in the graph or, failing
+    // that, over the photo (dimmed, read only).
+    let photo_zone = photo_ev.map(|ev| zone_at(ev.clamp(ZONE_EV[0], 0.0)));
+    let shown = sel.map(|z| (z, true)).or_else(|| hovered_col.or(photo_zone).map(|z| (z, false)));
     if value_row(ui, s, shown.map(|(z, active)| (z, base(ZONE_EV[z]), active))) {
         // back to the graph after Enter/Esc in the number field: the point stays selected
         ui.memory_mut(|m| m.request_focus(id));
@@ -650,6 +753,242 @@ fn test_select() -> Option<usize> {
     Some(z.min(ZONES - 1))
 }
 
+/// Shortcut of the photo mode (shortcuts.rs).
+pub const ADJUST_SHORTCUT: &str = "tone_eq_adjust";
+/// Size of the mode button in the mask row.
+const ADJUST_BUTTON: egui::Vec2 = egui::vec2(24.0, 22.0);
+/// One notch of a mouse wheel in the mode (EV), with ⇧.
+const WHEEL_STEP: f32 = 0.05;
+const WHEEL_FINE: f32 = 0.01;
+/// Dragging in the mode: points of vertical movement per EV (⇧ or ⌥: a fifth as fast).
+const DRAG_PER_EV: f32 = 150.0;
+/// A wheel swing ends this long after its last notch (one history step per swing).
+const SWING_END: Duration = Duration::from_millis(450);
+/// Radius of the pointer ring in the mode.
+const RING: f32 = 12.0;
+/// Size of the mini equalizer on the photo and its distance from the edge.
+const MINI: egui::Vec2 = egui::vec2(200.0, 96.0);
+const MINI_MARGIN: f32 = 14.0;
+
+/// One change gesture in the mode: the zone it acts on (fixed when it starts), the zones at its start and how far it
+/// moved the zone in EV.
+#[derive(Clone, Copy, Debug)]
+struct Gesture {
+    zone: usize,
+    start: [f32; ZONES],
+    total: f32,
+    last: Instant,
+}
+
+impl Gesture {
+    fn new(zone: usize, zones: &[f32; ZONES]) -> Self {
+        Self { zone, start: *zones, total: 0.0, last: Instant::now() }
+    }
+
+    /// Move by `d` EV (the zone stays within ±2 EV) and give the zones (neighbours follow by half, as in the graph).
+    fn moved(&mut self, d: f32) -> [f32; ZONES] {
+        let z = self.zone;
+        self.total = (self.total + d).clamp(-MAX_EV - self.start[z], MAX_EV - self.start[z]);
+        self.last = Instant::now();
+        with_neighbours(&self.start, z, self.total, true)
+    }
+}
+
+/// The photo mode: photo, the pass in which the photo last saw it, the running wheel swing and drag.
+#[derive(Debug)]
+struct Adjust {
+    index: usize,
+    pass: u64,
+    swing: Option<Gesture>,
+    drag: Option<Gesture>,
+}
+
+static ADJUST: Mutex<Option<Adjust>> = Mutex::new(None);
+
+fn adjust() -> std::sync::MutexGuard<'static, Option<Adjust>> {
+    ADJUST.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Is the photo mode on?
+pub fn adjust_on() -> bool {
+    adjust().is_some()
+}
+
+/// Switch the photo mode for photo `index` on or off (button, shortcut).
+pub fn toggle_adjust(ctx: &egui::Context, index: usize) {
+    let mut a = adjust();
+    *a = match a.take() {
+        Some(_) => None,
+        None => Some(Adjust { index, pass: ctx.cumulative_pass_nr(), swing: None, drag: None }),
+    };
+    crate::log(&format!("tone equalizer photo mode {}", if a.is_some() { "on" } else { "off" }));
+    ctx.request_repaint();
+}
+
+/// End the photo mode (Esc). Returns whether it was on.
+pub fn end_adjust() -> bool {
+    let was = adjust().take().is_some();
+    if was {
+        crate::log("tone equalizer photo mode off (Esc)");
+    }
+    was
+}
+
+/// Is a change of the mode still running (a drag, or a wheel swing that may go on)? The history waits for its end,
+/// so one swing is one step.
+pub fn gesture_running() -> bool {
+    adjust().as_ref().is_some_and(|a| a.drag.is_some() || a.swing.is_some_and(|g| g.last.elapsed() < SWING_END))
+}
+
+/// Notches of a real mouse wheel in this frame (`MouseWheelUnit::Line` or `Page`; winit reports a wheel without
+/// precise deltas so on macOS, while trackpads and the Magic Mouse report points) and whether ⇧ was held. ⌘ + wheel
+/// is left to the zoom.
+fn wheel_notches(i: &egui::InputState) -> (f32, bool) {
+    let mut n = 0.0;
+    let mut fine = false;
+    for e in &i.raw.events {
+        if let egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page, delta, modifiers, .. } = e {
+            if !modifiers.command {
+                // with ⇧ macOS turns the wheel into a horizontal one
+                n += delta.y + delta.x;
+                fine |= modifiers.shift;
+            }
+        }
+    }
+    (n, fine)
+}
+
+/// The photo mode on the photo shown (called every frame the photo is drawn, after [`photo_pointer`]). `alive`: the
+/// photo shows the plain developed image in Develop (no crop tool, comparison, before view …), else the mode ends,
+/// as it does for another photo. `pointer`: the pointer over the photo, `at`: its position in the whole image.
+/// Changes the zones by wheel notches and vertical drags, draws the pointer ring and, when the graph in the panel is
+/// not fully visible, the mini equalizer.
+#[allow(clippy::too_many_arguments)]
+pub fn photo_mode(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter, area: egui::Rect, index: usize, pointer: Option<egui::Pos2>, at: Option<[f32; 2]>, alive: bool, s: &mut Settings) {
+    test_adjust(ui.ctx(), index);
+    let ctx = ui.ctx();
+    let mut guard = adjust();
+    let Some(a) = guard.as_mut() else { return };
+    if !alive || a.index != index || ctx.cumulative_pass_nr().saturating_sub(a.pass) > 2 {
+        *guard = None;
+        crate::log("tone equalizer photo mode off (view or photo changed)");
+        return;
+    }
+    a.pass = ctx.cumulative_pass_nr();
+    let at = test_pointer().or(at);
+    let ev = at.and_then(|[u, v]| state().map.as_ref().filter(|(i, _)| *i == index).and_then(|(_, m)| m.at(u, v)));
+    let zone = ev.map(|e| zone_at(e.clamp(ZONE_EV[0], 0.0)));
+    // click and drag vertically: the zone is fixed when the button goes down
+    if resp.drag_started_by(egui::PointerButton::Primary) {
+        a.drag = zone.filter(|_| pointer.is_some()).map(|z| Gesture::new(z, &s.tone_eq.zones));
+    }
+    if let Some(g) = a.drag.as_mut() {
+        if resp.dragged_by(egui::PointerButton::Primary) {
+            let fine = ui.input(|i| i.modifiers.shift || i.modifiers.alt);
+            let d = -resp.drag_delta().y / DRAG_PER_EV * if fine { FINE_FACTOR } else { 1.0 };
+            if d != 0.0 {
+                s.tone_eq.zones = g.moved(d);
+            }
+        }
+    }
+    if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+        a.drag = None;
+    }
+    // notched wheel over the photo: one swing acts on the zone it started on
+    if a.swing.is_some_and(|g| g.last.elapsed() >= SWING_END) {
+        a.swing = None;
+    }
+    let (notches, fine) = if pointer.is_some() { ui.input(wheel_notches) } else { (0.0, false) };
+    if notches != 0.0 && a.drag.is_none() {
+        if a.swing.is_none() {
+            a.swing = zone.map(|z| Gesture::new(z, &s.tone_eq.zones));
+        }
+        if let Some(g) = a.swing.as_mut() {
+            s.tone_eq.zones = g.moved(notches * if fine { WHEEL_FINE } else { WHEEL_STEP });
+            // the history records the swing once it ends
+            ctx.request_repaint_after(SWING_END + Duration::from_millis(50));
+        }
+    }
+    let active = a.drag.or(a.swing).map(|g| g.zone);
+    drop(guard);
+    // pointer: crosshair with a ring (never the panning hand)
+    if let Some(p) = pointer {
+        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+        painter.circle_stroke(p, RING + 1.0, Stroke::new(1.0, Color32::from_black_alpha(140)));
+        painter.circle_stroke(p, RING, Stroke::new(1.5, Color32::from_white_alpha(220)));
+    }
+    let full = graph_seen(ctx, &state(), true);
+    if !full {
+        mini(painter, area, &s.tone_eq.zones, active.or(zone), ev);
+    }
+}
+
+/// Mini equalizer in the lower left of the photo: the nine zones as bars from the middle line (±2 EV), the zone under
+/// the pointer (or the one being changed) lit, above them "−4 EV · +0,30" (zone and its value). Grounds and colours
+/// are those of the image info box ([`lr::info_box_fill`], [`lr::teq_bars`]), checked in `lr::contrast_tests`.
+fn mini(painter: &egui::Painter, area: egui::Rect, zones: &[f32; ZONES], zone: Option<usize>, ev: Option<f32>) {
+    let rect = egui::Rect::from_min_size(egui::pos2(area.left() + MINI_MARGIN, area.bottom() - MINI_MARGIN - MINI.y), MINI);
+    if rect.width() > area.width() || rect.height() > area.height() {
+        return;
+    }
+    painter.rect_filled(rect, 0.0, lr::info_box_fill());
+    let (text, _, _) = lr::info_box_text();
+    let (bar, hot) = lr::teq_bars();
+    let font = egui::FontId::proportional(lr::UI_SIZE - 1.0);
+    let head = match zone {
+        Some(z) => format!("{} · {}", ZONE_LABELS[z], signed(zones[z])),
+        None => "–".to_string(),
+    };
+    painter.text(egui::pos2(rect.left() + 8.0, rect.top() + 11.0), egui::Align2::LEFT_CENTER, head, font.clone(), text);
+    if let Some(e) = ev {
+        painter.text(egui::pos2(rect.right() - 8.0, rect.top() + 11.0), egui::Align2::RIGHT_CENTER, ev_text(e), font, bar);
+    }
+    let plot = egui::Rect::from_min_max(egui::pos2(rect.left() + 8.0, rect.top() + 24.0), egui::pos2(rect.right() - 8.0, rect.bottom() - 6.0));
+    let mid = plot.center().y;
+    let cell = plot.width() / ZONES as f32;
+    for (i, &v) in zones.iter().enumerate() {
+        let x0 = plot.left() + cell * i as f32;
+        let lit = zone == Some(i);
+        if lit {
+            painter.rect_filled(egui::Rect::from_min_max(egui::pos2(x0, plot.top()), egui::pos2(x0 + cell, plot.bottom())), 0.0, crate::lr::overlay(26));
+        }
+        let h = (v / MAX_EV).clamp(-1.0, 1.0) * plot.height() / 2.0;
+        let col = if lit { hot } else { bar };
+        let b = egui::Rect::from_min_max(egui::pos2(x0 + 3.0, mid - h.max(0.0)), egui::pos2(x0 + cell - 3.0, mid - h.min(0.0)));
+        painter.rect_filled(if b.height() < 1.5 { egui::Rect::from_center_size(egui::pos2(b.center().x, mid), egui::vec2(b.width(), 1.5)) } else { b }, 0.0, col);
+    }
+    painter.hline(plot.x_range(), mid, Stroke::new(1.0, bar.gamma_multiply(0.6)));
+}
+
+/// Test aid (own data folder only): `adjust=<s>` in `GRAINEO_TONE_EQ_TEST` switches the photo mode on once, s seconds
+/// after the photo was first drawn (as the button would).
+fn test_adjust(ctx: &egui::Context, index: usize) {
+    static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if DONE.load(Ordering::Relaxed) || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        return;
+    }
+    let Some(t) = crate::env::var("GRAINEO_TONE_EQ_TEST").ok().and_then(|v| v.split(';').find_map(|p| p.strip_prefix("adjust=").and_then(|t| t.trim().parse::<f32>().ok()))) else { return };
+    if FIRST.get_or_init(Instant::now).elapsed().as_secs_f32() < t {
+        ctx.request_repaint_after(Duration::from_millis(200));
+        return;
+    }
+    DONE.store(true, Ordering::Relaxed);
+    if !adjust_on() {
+        toggle_adjust(ctx, index);
+    }
+}
+
+/// Test aid (own data folder only): `pointer=<u>,<v>` in `GRAINEO_TONE_EQ_TEST` stands for the pointer over the photo
+/// at that position of the whole image (fractions of width and height), also when the real pointer is over the photo
+/// (a screenshot run must not depend on where the mouse happens to be), for screenshots of the marker.
+pub fn test_pointer() -> Option<[f32; 2]> {
+    crate::env::var_os("GRAINEO_DATA_DIR")?;
+    let v = crate::env::var("GRAINEO_TONE_EQ_TEST").ok()?;
+    let (u, w) = v.split(';').find_map(|p| p.strip_prefix("pointer="))?.split_once(',')?;
+    Some([u.trim().parse().ok()?, w.trim().parse().ok()?])
+}
+
 /// The mask view is for the screen only: jobs that write files or thumbnails never show it.
 pub fn without_mask(s: &mut Settings) {
     s.tone_eq_mask = false;
@@ -709,6 +1048,41 @@ mod tests {
         assert!(!signed(-0.15).contains('-'));
         assert!(signed(-0.15).starts_with('−'));
         assert_eq!(parse_value(&signed(-0.15)), Some(-0.15));
+    }
+
+    #[test]
+    fn marker_value_text() {
+        assert!(ev_text(-3.4199).starts_with('−') && ev_text(-3.4199).ends_with(" EV"));
+        assert!(!ev_text(-0.001).contains('−'), "rounds to zero without a sign");
+        assert!(ev_text(0.25).ends_with(" EV") && !ev_text(0.25).contains('−'));
+    }
+
+    #[test]
+    fn mode_gesture_keeps_its_zone_and_range() {
+        let mut g = Gesture::new(4, &[0.0; ZONES]);
+        let z = g.moved(0.3);
+        assert!((z[4] - 0.3).abs() < 1e-6 && (z[3] - 0.15).abs() < 1e-6 && (z[5] - 0.15).abs() < 1e-6);
+        // past the limit and back: the way back starts at once
+        g.moved(10.0);
+        let z = g.moved(-0.5);
+        assert!((z[4] - (MAX_EV - 0.5)).abs() < 1e-6, "{}", z[4]);
+    }
+
+    #[test]
+    fn wheel_counts_only_notches() {
+        let ctx = egui::Context::default();
+        let wheel = |unit, delta, shift| egui::Event::MouseWheel { unit, delta, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE } };
+        let mut got = Vec::new();
+        for events in [
+            vec![wheel(egui::MouseWheelUnit::Line, egui::vec2(0.0, 2.0), false)],
+            vec![wheel(egui::MouseWheelUnit::Point, egui::vec2(0.0, 30.0), false)],
+            vec![wheel(egui::MouseWheelUnit::Line, egui::vec2(-1.0, 0.0), true)],
+        ] {
+            let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                got.push(ui.input(wheel_notches));
+            });
+        }
+        assert_eq!(got, vec![(2.0, false), (0.0, false), (-1.0, true)]);
     }
 
     #[test]

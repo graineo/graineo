@@ -517,3 +517,37 @@ leaves the step out):
   with FPNSuppression other than 1 take the black level from a fixed top dark-shield rectangle (columns 64–4766 for
   MED, 64–2374 for LOW, rows 1608–1626) instead of CAMF `DarkShieldTop`, as the maker's software does. Used by the
   float front, the colour-mode sensor range and the Merrill render. HI files and other cameras are unchanged.
+
+## Parallel entropy decoding (November 2026)
+
+- 2026-11-27 (graineo): new crate `crates/x3f-entropy` (Apache-2.0, own code after published methods: Klein & Wiseman
+  2003 and Dougall Johnson 2022 for splitting a prefix-coded stream and resynchronising, Blelloch 1993 prefix sums
+  for joining the pieces). Decodes TRUE planes (Merrill, Quattro, Classic TRUE) and CAMF type 5 in pieces on a pool
+  sized by purpose (foreground = performance cores, preloading = half, background = 2, sequential under high
+  system load; `set_purpose_hook`, `with_purpose`, `with_threads`, `GRAINEO_X3F_DECODE_THREADS`;
+  `GRAINEO_X3F_SEQUENTIAL=1` switches it off). Anything
+  unusual (invalid code, value outside 16 bits, early end, no resynchronisation, cancellation) returns to the
+  unchanged sequential code, so results and errors are bit-identical.
+- `crates/x3f-sys/src/entropy.rs`: `true_decode` tries `true_decode_parallel` first; `huffman_decode` (format 6,
+  SD9/SD10/SD14) decodes its independent rows in parallel (`huffman_rows_parallel`), sequentially again on any
+  error; `camf_running_parallel` for CAMF type 5.
+- `crates/x3f-sys/src/load.rs`, `decode_camf`: type 5 tries `camf_running_parallel` first.
+- `crates/x3f-core/src/lib.rs`: `Reader::decoded_fingerprint` (hash of the decoded planes and CAMF, for checks).
+
+## Run-time instruction set choice for the tone curve (November 2026)
+
+- 2026-11-28 (graineo): `merrill.rs`: the two float32 De Casteljau loops of the tone curve call the new
+  `de_casteljau`, marked `#[multiversion(targets("x86_64+avx2+fma"))]` (crate `multiversion`, MIT OR Apache-2.0):
+  on x86_64 an AVX2+FMA version is chosen at run time. Same FMA evaluation order; `mul_add` rounds once in both
+  versions, so the bits are unchanged (the baseline x86_64 build had to call the library `fmaf` for every step).
+  aarch64 builds are unchanged. Test `simd_dispatch_tests` (x86_64 only).
+- 2026-11-28 (graineo): the `multiversion` macro replaced by a hand-written dispatch (new `simd.rs`, AVX2+FMA wrapper
+  via `#[target_feature]`, chosen once per process); test switch `GRAINEO_SIMD=base` forces the baseline. The
+  dependency `multiversion` is removed.
+
+## Graphics card chosen by the application (November 2026)
+
+- 2026-11-28 (graineo): new `crates/x3f-sys/src/adapter_pick.rs` with `set_adapter_pick` (a
+  `fn(&[(name, vendor, device)]) -> Option<usize>` set once, re-exported by `x3f-core`). The GPU contexts of
+  `denoise/gpu.rs` and `spp_denoise/gpu.rs` take the adapter it picks among `enumerate_adapters`, otherwise
+  `request_adapter` (high performance) as before. Results unchanged.

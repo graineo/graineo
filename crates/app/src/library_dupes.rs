@@ -600,7 +600,7 @@ impl LibraryView {
                 if lr::menu_item(ui, crate::tr("Nur dieses behalten"), "", true) {
                     toggles.push((gi, m.image, true));
                 }
-                if lr::menu_item(ui, crate::tr("Im Finder zeigen"), "", m.status == 0) {
+                if lr::menu_item(ui, crate::system::show_label(), "", m.status == 0) {
                     crate::system::show(&m.path);
                 }
             });

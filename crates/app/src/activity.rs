@@ -293,7 +293,7 @@ impl App {
                         if f.retry.is_some() && ui.button(crate::tr("Erneut versuchen")).clicked() {
                             action = Some(Click::Retry(n));
                         }
-                        if f.reveal.is_some() && ui.button(crate::tr("Im Finder zeigen")).clicked() {
+                        if f.reveal.is_some() && ui.button(crate::system::show_label()).clicked() {
                             action = Some(Click::Reveal(n));
                         }
                         if ui.button(crate::tr("Schließen")).clicked() {

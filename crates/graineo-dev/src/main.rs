@@ -41,9 +41,11 @@ use tiff::encoder::{colortype, TiffEncoder};
 use x3f::{CamfEntry, MatrixData, X3fFile};
 
 mod classic_output;
+mod decode_bench;
 mod skin_chart;
 mod skin_image;
 mod hlclip_cmd;
+mod hdr_app;
 mod auto_look_cmd;
 mod scene_cmd;
 mod export_scene_cmd;
@@ -93,6 +95,7 @@ mod ai_denoise_cmd;
 mod hdr_cmd;
 mod black_bias;
 mod hdr_foveon;
+mod hdr_clip;
 mod x3i_cmd;
 mod sfd_cmd;
 mod apple_raw_cmd;
@@ -106,8 +109,33 @@ mod update_cmd;
 #[cfg(target_os = "macos")]
 mod camera;
 
+/// `graineo-dev cpu-info`: CPU features and the instruction set the hot loops use (`GRAINEO_SIMD=base` forces the
+/// baseline).
+fn cpu_info() -> Result<()> {
+    println!("arch\t{}", std::env::consts::ARCH);
+    #[cfg(target_arch = "x86_64")]
+    for f in ["sse4.2", "popcnt", "avx", "avx2", "fma", "avx512f"] {
+        let on = match f {
+            "sse4.2" => std::is_x86_feature_detected!("sse4.2"),
+            "popcnt" => std::is_x86_feature_detected!("popcnt"),
+            "avx" => std::is_x86_feature_detected!("avx"),
+            "avx2" => std::is_x86_feature_detected!("avx2"),
+            "fma" => std::is_x86_feature_detected!("fma"),
+            _ => std::is_x86_feature_detected!("avx512f"),
+        };
+        println!("{f}\t{}", if on { "yes" } else { "no" });
+    }
+    println!("threads\t{}", std::thread::available_parallelism().map_or(0, |n| n.get()));
+    println!("GRAINEO_SIMD\t{}", std::env::var("GRAINEO_SIMD").unwrap_or_else(|_| "(auto)".into()));
+    println!("hot_loops\t{}", if develop::simd::avx2_fma() { "avx2+fma" } else { "baseline" });
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("cpu-info") {
+        return cpu_info();
+    }
     // neural denoising for Sigma bases (only acts when a setting asks for it)
     rawdev::ai_denoise::install_sigma();
     if matches!(args.first().map(String::as_str), Some("apple-photos")) {
@@ -188,6 +216,7 @@ fn main() -> Result<()> {
         _ => bail!("usage: graineo-dev <command> <file> …\ncommands: info camf raw preview develop x3fuse compare spphash sppa sppgpu sppsharp bench stages ca defringe psnr film qa sensor rawapp auto-look lens masks lr-masks retouch color-chart grain style camera-color learn-look samples-look look-pair look-image sharpen-study color-export wide-stat auto-data lr-compare lr-calibrate lr-samples camera-samples apple-photos update-key update-sign update-verify update-manifest"),
     };
     if cmd == "perf" { return perf::run(&args[1..]); }
+    if cmd == "decode-bench" { return decode_bench::run(&args[1..]); }
     if cmd == "scene-depth" { return scene_cmd::depth(&args[1..]); }
     if cmd == "scene-depth-compare" { return scene_cmd::depth_compare(&args[1..]); }
     if cmd == "scene-sky" { return scene_cmd::sky(&args[1..]); }
@@ -296,6 +325,14 @@ fn main() -> Result<()> {
     // HDR merge of a Foveon bracket in the linear layer domain (hdr_foveon.rs)
     if cmd == "hdr-foveon" {
         return hdr_foveon::run(&args[1..]);
+    }
+    // HDR merge through the app's own path (rawdev::merged), for measurements (hdr_app.rs)
+    if cmd == "hdr-app" {
+        return hdr_app::run(&args[1..]);
+    }
+    // clip levels the HDR merge derives from the data (hdr_clip.rs)
+    if cmd == "hdr-clip" {
+        return hdr_clip::run(&args[1..]);
     }
     if cmd == "x3i-merge" {
         return x3i_cmd::merge(&args[1..]);

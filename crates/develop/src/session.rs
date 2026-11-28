@@ -99,6 +99,24 @@ pub fn spp_key_hash(k: &crate::SppKey) -> u64 {
     h.max(1)
 }
 
+/// Tell the X3F entropy decoder (x3f-entropy) what a decode is for, from the pool and intent of the calling thread:
+/// a worker of the background pool or work with intent `Idle` → background (2 threads), intent `Soon` (preloading,
+/// slide show) → half of the performance cores, everything else (the photo on screen) → all performance cores.
+pub(crate) fn install_decode_purpose() {
+    fn purpose() -> x3f_entropy::Purpose {
+        use x3f_entropy::Purpose;
+        if pools::current() == pools::Thread::Worker(pools::Pool::Background) {
+            return Purpose::Background;
+        }
+        match pools::intent() {
+            pools::Intent::Visible => Purpose::Foreground,
+            pools::Intent::Soon => Purpose::Prefetch,
+            pools::Intent::Idle => Purpose::Background,
+        }
+    }
+    x3f_entropy::set_purpose_hook(purpose);
+}
+
 impl Session {
     pub fn open(path: impl AsRef<Path>) -> x3f::Result<Self> {
         Self::open_binned(path, crate::Binning::Auto)
@@ -117,6 +135,7 @@ impl Session {
     }
 
     fn open_binned(path: impl AsRef<Path>, binning: crate::Binning) -> x3f::Result<Self> {
+        install_decode_purpose();
         if crate::quattro::is_prepared(path.as_ref()) {
             // Quattro: decoding, preprocessing and upsampling via x3fuse-core. The own pipeline (first picture,
             // previews, sensor views) does not wait for Sigma's first noise reduction stage of the colour grid: it

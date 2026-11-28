@@ -43,6 +43,9 @@ pub fn set_gpu_allowed(on: bool) {
 /// thread with a panic. Jobs compare [`gpu_errors`] before and after and fall back to the processor.
 pub fn gpu_error(source: &str, message: &str) {
     let n = ERRORS.fetch_add(1, Ordering::Relaxed) + 1;
+    if is_out_of_memory(message) {
+        note_out_of_memory();
+    }
     if n <= 20 || n % 1000 == 0 {
         eprintln!("GPU error #{n} ({source}), the processor computes: {message}");
     }
@@ -122,15 +125,150 @@ fn read_physical_memory() -> Option<u64> {
 /// May a GPU job on an image of `pixels` pixels run, memory-wise? Its estimated need ([`GPU_BYTES_PER_PIXEL`])
 /// must stay below [`GPU_MEMORY_SHARE`] of the physical memory; otherwise the processor computes. Unknown memory: yes.
 pub fn gpu_fits_memory(pixels: usize) -> bool {
-    fits(pixels, physical_memory())
+    test_lost_device();
+    LAST_JOB_PIXELS.store(pixels as u64, Ordering::Relaxed);
+    fits(pixels, physical_memory()) && below_ceiling(pixels as u64, CEILING.load(Ordering::Relaxed))
+}
+
+/// Largest job (pixels) the graphics card may still take this session; lowered when a job ran out of GPU memory
+/// (small graphics cards, e.g. 2 GB on a GTX 1050: wgpu reports no memory size, so the budget is learned). Jobs of
+/// at least this size compute on the processor.
+static CEILING: AtomicU64 = AtomicU64::new(u64::MAX);
+/// Size of the last job asked for in [`gpu_fits_memory`] (the one that most likely ran out of memory).
+static LAST_JOB_PIXELS: AtomicU64 = AtomicU64::new(0);
+
+fn below_ceiling(pixels: u64, ceiling: u64) -> bool {
+    pixels < ceiling
+}
+
+/// Does a wgpu error message say that the GPU ran out of memory?
+fn is_out_of_memory(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    m.contains("out of memory") || m.contains("outofmemory")
+}
+
+/// A GPU job ran out of memory: from now on jobs of its size and larger compute on the processor (at least 1 MP
+/// stays allowed, the previews).
+fn note_out_of_memory() {
+    let last = LAST_JOB_PIXELS.load(Ordering::Relaxed);
+    let ceiling = last.max(1 << 20);
+    if CEILING.fetch_min(ceiling, Ordering::Relaxed) > ceiling {
+        eprintln!("GPU out of memory: jobs of {ceiling} pixels and more compute on the processor from now on");
+    }
+}
+
+/// A buffer filled with `contents`, like `DeviceExt::create_buffer_init`, but without its panic when the buffer
+/// cannot be mapped (out of GPU memory, lost device: "Buffer with '' label is invalid"). The failure is counted
+/// as a GPU error ([`gpu_error`]); the job sees it in [`gpu_errors`] and computes on the processor.
+pub fn buffer_init(device: &wgpu::Device, label: Option<&str>, contents: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    let align = wgpu::COPY_BUFFER_ALIGNMENT;
+    let size = ((contents.len() as u64).div_ceil(align) * align).max(align);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor { label, size, usage, mapped_at_creation: true });
+    if test_alloc_failure() {
+        gpu_error("test (GRAINEO_GPU_FAIL=alloc)", "buffer could not be mapped (simulated out of memory)");
+        return buffer;
+    }
+    match buffer.slice(..).get_mapped_range_mut() {
+        Ok(mut m) => m.slice(..contents.len()).copy_from_slice(contents),
+        Err(e) => {
+            gpu_error("buffer", &format!("buffer of {size} bytes could not be filled: {e:?}"));
+            return buffer;
+        }
+    }
+    buffer.unmap();
+    buffer
+}
+
+/// Test hook `GRAINEO_GPU_FAIL` (only with `GRAINEO_DATA_DIR`): `alloc` – every filled GPU buffer fails as if the
+/// card ran out of memory; `lost@<s>` – the computing devices count as lost s seconds after the first GPU job.
+fn test_hook() -> Option<String> {
+    std::env::var_os("GRAINEO_DATA_DIR")?;
+    std::env::var("GRAINEO_GPU_FAIL").ok()
+}
+
+fn test_alloc_failure() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| test_hook().is_some_and(|v| v.split(',').any(|p| p.trim() == "alloc")))
+}
+
+fn test_lost_device() {
+    static AT: std::sync::OnceLock<Option<std::time::Instant>> = std::sync::OnceLock::new();
+    let at = AT.get_or_init(|| {
+        let s: f64 = test_hook()?.split(',').find_map(|p| p.trim().strip_prefix("lost@")?.parse().ok())?;
+        Some(std::time::Instant::now() + std::time::Duration::from_secs_f64(s))
+    });
+    if at.is_some_and(|t| std::time::Instant::now() >= t) {
+        gpu_lost("test (GRAINEO_GPU_FAIL=lost)", "simulated lost device");
+    }
 }
 
 fn fits(pixels: usize, memory: Option<u64>) -> bool {
     memory.is_none_or(|m| (pixels as u64).saturating_mul(GPU_BYTES_PER_PIXEL) as f64 <= m as f64 * GPU_MEMORY_SHARE)
 }
 
+/// A graphics card chosen in the settings ("Grafikkarte", key `gpuAdapter`): name plus PCI vendor and device id, so
+/// the card is found again after a driver update renames it (or by name when the system reports no ids).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct AdapterChoice {
+    pub name: String,
+    pub vendor: u32,
+    pub device: u32,
+}
+
+/// The card chosen for this session (set once at the start; unset = automatic, wgpu's high-performance choice).
+static ADAPTER_CHOICE: std::sync::OnceLock<AdapterChoice> = std::sync::OnceLock::new();
+
+/// Set the chosen card for this session (at the start, before any GPU device is created).
+pub fn set_adapter_choice(choice: AdapterChoice) {
+    let _ = ADAPTER_CHOICE.set(choice);
+}
+
+/// The card chosen for this session, if any.
+pub fn adapter_choice() -> Option<&'static AdapterChoice> {
+    ADAPTER_CHOICE.get()
+}
+
+/// Index of `choice` among `adapters` (name, vendor, device): ids and name, then ids alone (renamed by a driver),
+/// then name alone (systems without ids). `None`: the card is not there, the automatic choice applies. Pure.
+pub fn pick_adapter(choice: &AdapterChoice, adapters: &[(String, u32, u32)]) -> Option<usize> {
+    let ids = |v: u32, d: u32| (choice.vendor != 0 || choice.device != 0) && v == choice.vendor && d == choice.device;
+    let name = |n: &str| !choice.name.trim().is_empty() && n.trim().eq_ignore_ascii_case(choice.name.trim());
+    adapters
+        .iter()
+        .position(|(n, v, d)| ids(*v, *d) && name(n))
+        .or_else(|| adapters.iter().position(|(_, v, d)| ids(*v, *d)))
+        .or_else(|| adapters.iter().position(|(n, _, _)| name(n)))
+}
+
+/// The chosen card among `adapters` (plain data, so crates with another wgpu version can use it as a hook).
+pub fn pick_chosen_adapter(adapters: &[(String, u32, u32)]) -> Option<usize> {
+    pick_adapter(adapter_choice()?, adapters)
+}
+
+/// Every GPU device of graineo gets its card here: the chosen one when it is there, otherwise wgpu's
+/// high-performance choice (as before). `backends` = those of `instance`.
+pub async fn request_adapter(instance: &wgpu::Instance, backends: wgpu::Backends) -> Result<wgpu::Adapter, wgpu::RequestAdapterError> {
+    if adapter_choice().is_some() {
+        let mut list = instance.enumerate_adapters(backends).await;
+        let keys: Vec<(String, u32, u32)> = list.iter().map(|a| a.get_info()).map(|i| (i.name, i.vendor, i.device)).collect();
+        if let Some(i) = pick_chosen_adapter(&keys) {
+            return Ok(list.swap_remove(i));
+        }
+    }
+    instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        })
+        .await
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{pick_adapter, AdapterChoice};
+
     #[test]
     fn switch_follows_the_setting() {
         super::set_gpu_allowed(false);
@@ -149,6 +287,17 @@ mod tests {
         assert!(!super::LOST.load(std::sync::atomic::Ordering::Relaxed));
     }
 
+    /// A job that ran out of GPU memory lowers the ceiling to its size: it and larger ones go to the processor.
+    #[test]
+    fn out_of_memory_lowers_the_ceiling() {
+        assert!(super::is_out_of_memory("Out of Memory"));
+        assert!(super::is_out_of_memory("Device::create_buffer: OutOfMemory"));
+        assert!(!super::is_out_of_memory("Validation Error"));
+        assert!(super::below_ceiling(4_000_000, u64::MAX));
+        assert!(!super::below_ceiling(24_000_000, 24_000_000));
+        assert!(super::below_ceiling(12_000_000, 24_000_000));
+    }
+
     /// A 102-MP image (GFX 100) needs ≈ 4,5 GB on the GPU: on a 16-GB Mac the processor computes, on 32 GB the GPU;
     /// photos up to 45 MP stay on the GPU even with 8 GB.
     #[test]
@@ -159,5 +308,32 @@ mod tests {
         assert!(super::fits(8_256 * 5_504, Some(8 * GB)));
         assert!(super::fits(usize::MAX, None));
         assert!(super::physical_memory().is_some_and(|m| m > GB));
+    }
+
+    fn cards() -> Vec<(String, u32, u32)> {
+        vec![("Intel(R) UHD Graphics 630".into(), 0x8086, 0x3e9b), ("NVIDIA GeForce GTX 1050".into(), 0x10de, 0x1c8d), ("Apple M1".into(), 0, 0)]
+    }
+
+    #[test]
+    fn chosen_adapter_found_again() {
+        let nv = AdapterChoice { name: "NVIDIA GeForce GTX 1050".into(), vendor: 0x10de, device: 0x1c8d };
+        assert_eq!(pick_adapter(&nv, &cards()), Some(1));
+        // renamed by a driver update: the ids find it
+        let renamed = AdapterChoice { name: "NVIDIA GeForce GTX 1050 (new driver)".into(), ..nv.clone() };
+        assert_eq!(pick_adapter(&renamed, &cards()), Some(1));
+        // no ids (e.g. Metal): by name, ignoring case and outer spaces
+        let m1 = AdapterChoice { name: " apple m1".into(), vendor: 0, device: 0 };
+        assert_eq!(pick_adapter(&m1, &cards()), Some(2));
+        // two entries with the same ids: the one with the same name wins
+        let two = vec![("Card A".into(), 1, 2), ("Card B".into(), 1, 2)];
+        assert_eq!(pick_adapter(&AdapterChoice { name: "Card B".into(), vendor: 1, device: 2 }, &two), Some(1));
+    }
+
+    #[test]
+    fn missing_adapter_means_automatic() {
+        let gone = AdapterChoice { name: "AMD Radeon RX 580".into(), vendor: 0x1002, device: 0x67df };
+        assert_eq!(pick_adapter(&gone, &cards()), None);
+        assert_eq!(pick_adapter(&gone, &[]), None);
+        assert_eq!(pick_adapter(&AdapterChoice::default(), &cards()), None, "an empty choice matches nothing");
     }
 }

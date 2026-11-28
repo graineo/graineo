@@ -272,12 +272,16 @@ impl Context {
             backends: wgpu::Backends::METAL | wgpu::Backends::VULKAN | wgpu::Backends::DX12,
             ..Default::default()
         });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        // graineo: the card chosen by the host program, if it is there
+        let adapter = match crate::adapter_pick::picked(&instance) {
+            Some(a) => a,
+            None => pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             compatible_surface: None,
         }))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?,
+        };
         let info = adapter.get_info();
         if info.device_type == wgpu::DeviceType::Cpu {
             return Err("adapter is a software renderer".into());

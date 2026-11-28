@@ -12,6 +12,10 @@ cd "$(dirname "$0")/.."
 # Source paths of this machine (panic places of all libraries, debug info) contain the user name: map the home
 # folder to "~" and the project to "graineo", so that no package shows them (once per target folder a full build).
 case " ${RUSTFLAGS:-} " in *" --remap-path-prefix=$HOME=~ "*) ;; *) export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=graineo ${RUSTFLAGS:-}" ;; esac
+# Instruction set: x86-64-v2 (SSE4.2, POPCNT; every x86-64 CPU since about 2009, required by Windows 11 24H2).
+# Without it the build targets plain SSE2 and the compute kernels run slower than they could. No FMA/AVX here, so
+# results stay the same as before on every machine.
+case " ${RUSTFLAGS:-} " in *" -Ctarget-cpu="*) ;; *) export RUSTFLAGS="${RUSTFLAGS:-} -Ctarget-cpu=x86-64-v2" ;; esac
 source scripts/app-identity.sh
 export PATH=~/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH
 TARGET=x86_64-pc-windows-gnu

@@ -453,6 +453,15 @@ impl X3fFile {
         RawImage::decode_merrill(&self.section(e)[ImageHeader::SIZE..], h)
     }
 
+    /// Like [`Self::decode_raw`] without the interleaved lanes decoder (reference for tests and benchmarks).
+    pub fn decode_raw_reference(&self) -> Result<RawImage> {
+        let (e, h) = self.raw_entry()?;
+        if !h.is_merrill_raw() && !(h.is_classic_raw() && h.format == 30) {
+            return Err(Error::Unsupported("kein TRUE-RAW".into()));
+        }
+        RawImage::decode_merrill_reference(&self.section(e)[ImageHeader::SIZE..], h)
+    }
+
     /// Decodes the RAW data of the SD9/SD10 (type 3, format 6: Huffman with difference table, see
     /// [`crate::huffman06`]); values are signed 16-bit sums, stored as their bit pattern.
     pub fn decode_raw_format6(&self) -> Result<RawImage> {

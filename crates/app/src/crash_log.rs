@@ -62,8 +62,72 @@ pub fn keep_previous(dir: &Path, name: &str) {
     }
 }
 
+/// Windows: a crash outside Rust (access violation in the graphics driver, e.g. inside Vulkan) ends the process
+/// without a panic. This filter still leaves a line in the start log and an entry in the crash log (with the
+/// notice for the next start), then lets Windows end the process as before.
+#[cfg(windows)]
+fn install_native_crash_filter() {
+    use windows_sys::Win32::System::Diagnostics::Debug::{SetUnhandledExceptionFilter, EXCEPTION_POINTERS};
+    unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
+        // SAFETY: Windows hands a valid record for the duration of the call
+        let (code, address) = unsafe { info.as_ref().and_then(|i| i.ExceptionRecord.as_ref()).map_or((0, std::ptr::null_mut()), |r| (r.ExceptionCode as u32, r.ExceptionAddress)) };
+        let module = module_of(address);
+        let message = format!("native crash: exception 0x{code:08x} at {address:p} in {module}");
+        start_note(&message);
+        if let Some((dir, _)) = folder() {
+            let text = entry(&std::thread::current().name().unwrap_or("unbenannt").to_string(), &module, &message, "");
+            append(&dir.join("crash.log"), &text);
+            let _ = std::fs::write(dir.join(NOTICE), &text);
+        }
+        0 // EXCEPTION_CONTINUE_SEARCH: Windows ends the process (and writes its own error report)
+    }
+    // SAFETY: installs a process-wide filter function with the expected signature
+    unsafe { SetUnhandledExceptionFilter(Some(filter)) };
+}
+
+/// A code address as module name plus hex offset (e.g. `graineo.exe` + `0x1a2b3c`): the offset stays the same at
+/// every start, so it can be looked up in the matching build.
+#[cfg(windows)]
+pub fn address_text(address: u64) -> String {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT};
+    let mut module = std::ptr::null_mut();
+    // SAFETY: only looks the address up, without changing the reference count of the module
+    let ok = unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, address as usize as *const u16, &mut module) };
+    if ok == 0 {
+        return format!("0x{address:x}");
+    }
+    format!("{}+0x{:x}", module_of(address as usize as *mut core::ffi::c_void), address.wrapping_sub(module as usize as u64))
+}
+
+/// The UI thread does not answer (`ui_watchdog`): an entry in the crash log, without the notice at the next start (the
+/// app did not end by itself).
+pub fn note_hang(head: &str, body: &str) {
+    if let Some((dir, _)) = folder() {
+        append(&dir.join("crash.log"), &entry("main (UI thread, does not answer)", "UI watchdog", head, body));
+    }
+}
+
+/// File name of the module (exe or DLL) that contains `address`, e.g. `nvoglv64.dll` (the graphics driver).
+#[cfg(windows)]
+fn module_of(address: *mut core::ffi::c_void) -> String {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT};
+    let mut module = std::ptr::null_mut();
+    // SAFETY: only looks the address up, without changing the reference count of the module
+    let ok = unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, address as *const u16, &mut module) };
+    if ok == 0 {
+        return "unknown module".into();
+    }
+    let mut buf = [0u16; 260];
+    // SAFETY: the buffer and its length belong together
+    let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let path = String::from_utf16_lossy(&buf[..n]);
+    path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string()
+}
+
 /// Install the panic hook: crash log, trace log, then the default output (console).
 pub fn install() {
+    #[cfg(windows)]
+    install_native_crash_filter();
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
@@ -98,6 +162,7 @@ pub fn install() {
 /// The OS frees the instance lock with the process.
 pub fn hard_exit(code: i32) -> ! {
     crate::log(&format!("exit: process ends now (code {code})"));
+    start_note(&format!("ended at once (code {code})"));
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
@@ -125,16 +190,25 @@ pub fn note_device_lost(reason: String) {
     }
 }
 
-/// Each frame: after a lost device the window cannot draw anymore (eframe cannot rebuild its painter). Instead
-/// of a frozen or invisible window: crash-log entry and notice for the next start, a short message, then end.
+/// Each frame: after a lost device the window cannot draw anymore (eframe cannot rebuild its painter: the device,
+/// the surface and every texture of egui belong to it). Instead of a frozen or invisible window: crash-log and
+/// start-log entry, the next start falls back (graphics interface on Windows, see `graphics_api`; a second loss within
+/// a day switches "Grafikkarte verwenden" off, see `gpu_guard`), and graineo starts again by itself – at most once
+/// in two minutes, otherwise a message says what happened.
 pub fn check_device_lost() {
     let Some(reason) = DEVICE_LOST.lock().ok().and_then(|d| d.clone()) else { return };
+    start_note(&format!("window: GPU device lost: {reason}"));
     if let Some((dir, _)) = folder() {
         let text = entry("main", "GPU", &format!("GPU device lost: {reason}"), "");
         append(&dir.join("crash.log"), &text);
         let _ = std::fs::write(dir.join(NOTICE), &text);
     }
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    crate::graphics_api::window_device_lost();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let earlier = crate::gpu_guard::note_device_lost(now);
+    if relaunch_allowed(&earlier, now) && relaunch() {
+        start_note("window: started again after the lost device");
+    } else if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
         let _ = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title("graineo")
@@ -144,6 +218,18 @@ pub fn check_device_lost() {
             .show();
     }
     hard_exit(1);
+}
+
+/// Start again by itself after a lost device only when the last loss is more than two minutes ago (no loop when the
+/// driver fails at every start). Pure for the test.
+fn relaunch_allowed(earlier: &[u64], now: u64) -> bool {
+    !earlier.iter().any(|&t| t < now && now - t < 120)
+}
+
+/// Start a new graineo that waits until this process has ended (instance lock).
+fn relaunch() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    std::process::Command::new(exe).env("GRAINEO_WAIT_PID", std::process::id().to_string()).spawn().is_ok()
 }
 
 /// Test hook `GRAINEO_STAGING_FAIL_TEST=<from>-<to>` (only with `GRAINEO_DATA_DIR`): between these seconds the egui
@@ -162,7 +248,9 @@ pub fn test_gpu_failures(ctx: &eframe::egui::Context) {
         eframe::egui_wgpu::TEST_STAGING_FAILURE.store(on, std::sync::atomic::Ordering::Relaxed);
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
-    if let Some(t) = crate::env::var("GRAINEO_DEVICE_LOST_TEST").ok().and_then(|v| v.parse::<f64>().ok()) {
+    // GRAINEO_GPU_FAIL=window-lost@<s>: the window's device is lost after s seconds (as GRAINEO_DEVICE_LOST_TEST)
+    let window_lost = crate::env::var("GRAINEO_GPU_FAIL").ok().and_then(|v| v.split(',').find_map(|p| p.trim().strip_prefix("window-lost@")?.parse::<f64>().ok()));
+    if let Some(t) = crate::env::var("GRAINEO_DEVICE_LOST_TEST").ok().and_then(|v| v.parse::<f64>().ok()).or(window_lost) {
         if now >= t {
             note_device_lost("test (GRAINEO_DEVICE_LOST_TEST)".into());
         }
@@ -226,6 +314,13 @@ fn append(path: &Path, text: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn relaunch_at_most_once_in_two_minutes() {
+        assert!(super::relaunch_allowed(&[], 10_000));
+        assert!(super::relaunch_allowed(&[9_000], 10_000));
+        assert!(!super::relaunch_allowed(&[9_950], 10_000));
+    }
+
     use super::*;
 
     #[test]

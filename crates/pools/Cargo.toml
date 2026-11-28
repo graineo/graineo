@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 rayon = "1"
+# GPU buffers filled without a panic (gpu::buffer_init); same wgpu as develop, rawdev and masks
+wgpu = { version = "30", features = ["wgsl"] }
 
 # physical memory (GPU only when a job fits a share of it, see gpu::gpu_fits_memory)
 [target.'cfg(unix)'.dependencies]

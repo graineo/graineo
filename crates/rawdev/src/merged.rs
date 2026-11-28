@@ -42,6 +42,9 @@ pub struct MergedSource {
     /// why the stored recipe cannot be used (settings not readable, fewer than two sources): nothing is computed and
     /// nothing may be stored over it
     pub unreadable: Option<String>,
+    /// algorithm version of the recipe (`hdr::ALGO_VERSION` when it was created): a merge recomputed later is computed
+    /// as its version did (per-layer exposure factors only from `hdr::LAYER_FACTORS_FROM`)
+    pub algo: u32,
 }
 
 impl MergedSource {
@@ -53,7 +56,7 @@ impl MergedSource {
 
     /// A source built by hand (a merge just created: the settings are the ones just stored).
     pub fn new(file: i64, sources: Vec<PathBuf>, settings: hdr::Settings, key: String, base_key: String) -> Self {
-        MergedSource { file, sources, settings, key, base_key, unreadable: None }
+        MergedSource { file, sources, settings, key, base_key, unreadable: None, algo: hdr::ALGO_VERSION }
     }
 
     /// Sources that cannot be read now.
@@ -110,7 +113,7 @@ pub fn lookup(path: &Path) -> Option<MergedSource> {
     let (r, sources, key) = library::merge::recipe_for_path(path)?;
     let (settings, unreadable) = usable(&sources, parse_settings(&r.settings));
     let base_key = library::merge::keys_for(r.file, &[&json(&settings.base())])?.pop()?;
-    Some(MergedSource { file: r.file, sources, settings, key, base_key, unreadable })
+    Some(MergedSource { file: r.file, sources, settings, key, base_key, unreadable, algo: r.algo })
 }
 
 /// The merged file `file` with other settings than stored (a change being tried, an area hidden for a comparison):
@@ -122,7 +125,7 @@ pub fn source_for(file: i64, settings: &hdr::Settings) -> Option<MergedSource> {
     let mut keys = library::merge::keys_for(file, &[&shown, &json(&settings.base())])?;
     let base_key = keys.pop()?;
     let key = keys.pop()?;
-    Some(MergedSource { file, sources, settings: settings.clone(), key, base_key, unreadable })
+    Some(MergedSource { file, sources, settings: settings.clone(), key, base_key, unreadable, algo: r.algo })
 }
 
 /// Folder of the computed merges in the app cache.
@@ -448,6 +451,16 @@ fn plane(m: &hdr::Merged) -> Vec<f32> {
     m.px.iter().map(|p| p[1]).collect()
 }
 
+/// A merge recomputed for a recipe of an older algorithm version is computed as that version did: before
+/// `hdr::LAYER_FACTORS_FROM` with one exposure factor per frame, so an existing merge does not change its colours when its
+/// cache is rebuilt.
+fn keep_version(plan: &mut hdr::Plan, src: &MergedSource) {
+    if src.algo < hdr::LAYER_FACTORS_FROM && plan.layer.is_some() {
+        eprintln!("hdr layer factors not used: the merge was made with algorithm version {}", src.algo);
+        plan.drop_layer_factors();
+    }
+}
+
 /// The base of a merge: from memory, the cache or computed (analysis, preview, the frames, the motion). Returns the plan
 /// when it was computed here (the full resolution then merges without analysing again).
 fn base_parts(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(Phase, f32) + Sync)) -> Result<(BaseMeta, Arc<hdr::Merged>, Vec<Arc<hdr::Merged>>, Option<hdr::Plan>), String> {
@@ -480,7 +493,8 @@ fn base_parts(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(Phase,
     // the alignment of the last base of the same frames, reference and alignment (only motion changed)
     let align_key = format!("{:?}|{:?}|{}", src.sources, base.reference, base.align);
     let known = live.then(|| WARPS.lock().unwrap_or_else(|e| e.into_inner()).clone()).flatten().filter(|(k, _, _)| *k == align_key).map(|(_, w, r)| (w, r));
-    let plan = hdr::profile("plan", || hdr::plan_with_alignment(fs, &base, &ctl, known.as_ref().map(|(w, r)| (w.as_slice(), r.as_slice())))).map_err(|e| e.to_string())?;
+    let mut plan = hdr::profile("plan", || hdr::plan_with_alignment(fs, &base, &ctl, known.as_ref().map(|(w, r)| (w.as_slice(), r.as_slice())))).map_err(|e| e.to_string())?;
+    keep_version(&mut plan, src);
     if live {
         *WARPS.lock().unwrap_or_else(|e| e.into_inner()) = Some((align_key, plan.warps.clone(), plan.rejected.clone()));
     }
@@ -502,7 +516,7 @@ fn base_parts(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(Phase,
         let maps = hdr::ghost::detect(&plan);
         (maps.area > 0.0 || maps.holes > 0.0).then(|| hdr::ghost::overlay(&plan, &maps, pv.w, pv.h))
     }).flatten();
-    let meta = BaseMeta { summary: plan.summary(), headroom: plan.headroom(), algo: hdr::ALGO_VERSION, pattern: plan.frames[plan.reference].pattern, geometry: plan.geometry(), motion: motion.is_some(), preview: [pv.w, pv.h] };
+    let meta = BaseMeta { summary: plan.summary(), headroom: plan.headroom(), algo: src.algo.min(hdr::ALGO_VERSION), pattern: plan.frames[plan.reference].pattern, geometry: plan.geometry(), motion: motion.is_some(), preview: [pv.w, pv.h] };
     let pv = Arc::new(pv);
     let motion = motion.map(Arc::new);
     if live {
@@ -542,7 +556,9 @@ fn base_full(src: &MergedSource, plan: Option<hdr::Plan>, cancel: &AtomicBool, p
                     let pa = |f: f32| progress(Phase::Analyze, f);
                     let ctl = hdr::Control { cancel, progress: &pa };
                     let fs = load_frames(&src.sources, is_live(src.file), &ctl).map_err(|e| e.to_string())?;
-                    hdr::plan_from_frames(fs, &src.settings.base(), &ctl).map_err(|e| e.to_string())?
+                    let mut p = hdr::plan_from_frames(fs, &src.settings.base(), &ctl).map_err(|e| e.to_string())?;
+                    keep_version(&mut p, src);
+                    p
                 }
             };
             let pf = |f: f32| progress(Phase::Full, f);
@@ -1384,7 +1400,7 @@ mod tests {
         let paths = vec![PathBuf::from("/nowhere/a.CR2"), PathBuf::from("/nowhere/b.CR2")];
         let (settings, why) = usable(&paths, parse_settings("{"));
         assert!(why.is_some());
-        let src = MergedSource { file: 1, sources: paths, settings, key: "f1-0000000000000000".into(), base_key: "f1-0000000000000001".into(), unreadable: why };
+        let src = MergedSource { file: 1, sources: paths, settings, key: "f1-0000000000000000".into(), base_key: "f1-0000000000000001".into(), unreadable: why, algo: hdr::ALGO_VERSION };
         let cancel = AtomicBool::new(false);
         let e = compute(&src, &cancel, &|_, _| {}, &mut |_, _| {}).unwrap_err();
         assert!(e.starts_with(UNREADABLE), "{e}");
@@ -1397,7 +1413,7 @@ mod tests {
         let noise = raw::noise::NoiseModel { a: [1e-4; 3], b: [1e-7; 3] };
         let base = hdr::Merged { px: vec![[0.2; 3]; w * h], w, h, noise };
         let frames = vec![Arc::new(hdr::Merged { px: vec![[0.2; 3]; w * h], w, h, noise }), Arc::new(hdr::Merged { px: vec![[0.5; 3]; w * h], w, h, noise })];
-        let geo = hdr::regions::Geometry { reference: 0, warps: vec![Default::default(); 2], k: vec![1.0, 1.0], wb: [1.0; 3], crop: [0, 0, w, h], w, h };
+        let geo = hdr::regions::Geometry { reference: 0, warps: vec![Default::default(); 2], k: vec![1.0, 1.0], layer: None, wb: [1.0; 3], crop: [0, 0, w, h], w, h };
         let meta = BaseMeta { summary: hdr::Summary { reference: 0, ev: vec![0.0, 0.0], shift: vec![0.0, 0.0], warnings: Vec::new() }, headroom: 1.0, algo: 2, pattern: [[1; 6]; 6], geometry: geo, motion: false, preview: [w, h] };
         let area = hdr::regions::Area { frame: 1, strokes: vec![hdr::regions::AreaStroke { erase: false, radius: 0.1, points: vec![[0.5, 0.5]] }] };
         let s = hdr::Settings { regions: vec![area], ..Default::default() };

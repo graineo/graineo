@@ -263,7 +263,7 @@ impl LibraryView {
             self.add_not_in_catalog(&ui.ctx().clone(), vec![e.clone()]);
         }
         ui.separator();
-        if crate::lr::menu_item(ui, crate::tr("Im Finder zeigen"), "", true) {
+        if crate::lr::menu_item(ui, crate::system::show_label(), "", true) {
             crate::system::show(e.path());
         }
         ui.separator();
@@ -584,7 +584,7 @@ impl LibraryView {
                                 add_entry = Some(e.clone());
                             }
                             ui.separator();
-                            if crate::lr::menu_item(ui, crate::tr("Im Finder zeigen"), "", true) {
+                            if crate::lr::menu_item(ui, crate::system::show_label(), "", true) {
                                 crate::system::show(e.path());
                             }
                             ui.separator();

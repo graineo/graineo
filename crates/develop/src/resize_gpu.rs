@@ -4,7 +4,6 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use wgpu::util::DeviceExt;
 
 use crate::Rgb16;
 
@@ -27,14 +26,11 @@ const WG: u32 = 256;
 impl Gpu {
     fn new() -> Option<Gpu> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::PRIMARY;
+        desc.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+        let backends = desc.backends;
         let instance = wgpu::Instance::new(desc);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
+        let adapter = // the card chosen in the settings ("Grafikkarte"), else the high-performance one
+        pollster::block_on(pools::request_adapter(&instance, backends))
         .ok()?;
         // software renderers (e.g. WARP in a virtual machine): slower than the processor and unreliable
         if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
@@ -129,7 +125,7 @@ pub fn resize(img: &Rgb16, nw: usize, nh: usize, filter: crate::resize::ResizeFi
         v
     };
     let storage = wgpu::BufferUsages::STORAGE;
-    let init = |data: &[u8]| g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: data, usage: storage });
+    let init = |data: &[u8]| pools::buffer_init(&g.device, None, data, storage);
     let (vx, vy) = groups(w * nh);
     let (hx, hy) = groups(dst_words);
     let cfg: [u32; 8] = [w as u32, h as u32, nw as u32, nh as u32, vt.n as u32, ht.n as u32, vx * WG, hx * WG];

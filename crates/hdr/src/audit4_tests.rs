@@ -312,7 +312,7 @@ fn patch_difference(name: &str, pattern: [[u8; 6]; 6], rects: &[[usize; 4]]) -> 
     let smax = 2.0f32;
     let m: Vec<f32> = (0..w * h).map(|i| f.mosaic[i] * wb[pattern[(i / w) % 6][(i % w) % 6] as usize] / smax).collect();
     let whole: Vec<[f32; 3]> = raw::development::demosaic_mosaic(&m, w, h, pattern, dm, sensor).into_iter().map(|p| p.map(|v| v * smax)).collect();
-    let geo = regions::Geometry { reference: 0, warps: vec![align::Warp::default()], k: vec![1.0], wb, crop: [0, 0, w, h], w, h };
+    let geo = regions::Geometry { reference: 0, warps: vec![align::Warp::default()], k: vec![1.0], layer: None, wb, crop: [0, 0, w, h], w, h };
     let mut worst = 0f32;
     for rect in rects {
         let p = regions::full_patch(&f, &geo, 0, *rect);

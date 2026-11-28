@@ -75,6 +75,7 @@ pub mod settings;
 pub mod sfd;
 pub mod sharpness;
 pub mod sigma_out;
+pub mod simd;
 pub mod spp;
 pub mod sppa;
 pub mod tiffw;
@@ -382,8 +383,10 @@ fn render_impl(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&
     let hist = tone_eq::collector().filter(|_| s.view == View::Developed);
     let teq_mask = tone_eq::wanted(s).then(|| tone_eq::mask_for(lin.toneq.as_ref(), &lin.data, lin.width, lin.height, 1.0, &s.tone_eq));
     let teq = teq_mask.as_ref().map(|m| tone_eq::Apply::new(&s.tone_eq, m, (s.exposure + quattro_exposure_offset(cal, s)) as f32, s.tone_eq_mask));
+    let zone_map = hist.as_deref().and_then(|h| h.map(lin.width, lin.height));
     out_rows(&mut data, &mut scene_data, lin.width * 3, mode_out, cal).zip(lin.data.par_chunks(lin.width * 3)).enumerate().for_each(|(y, (mut out, src))| {
         let mut zone_hist = hist.as_ref().map(|_| [0u32; tone_eq::HIST_BINS]);
+        let zone_row = zone_map.filter(|m| m.row(y));
         for x in 0..lin.width {
             let px = y * lin.width + x;
             let mut p = [src[x * 3], src[x * 3 + 1], src[x * 3 + 2]];
@@ -393,7 +396,11 @@ fn render_impl(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&
                 bp = bp.map(|b| dz.pixel(px, b));
             }
             if let (Some(h), Some(t)) = (zone_hist.as_mut(), &teq) {
-                h[tone_eq::hist_bin(t.zone_ev(x, y, p))] += 1;
+                let z = t.zone_ev(x, y, p);
+                h[tone_eq::hist_bin(z)] += 1;
+                if let Some(m) = zone_row {
+                    m.put(x, y, z);
+                }
             }
             let te = match &teq {
                 Some(t) if t.show => {
@@ -628,8 +635,10 @@ fn render_counts_impl(
     let hist = tone_eq::collector().filter(|_| s.view == View::Developed);
     let teq_mask = tone_eq::wanted(s).then(|| tone_eq::mask_for(toneq.or(counts.toneq.as_ref()), src_data, counts.width, counts.height, cal.max_count(), &s.tone_eq));
     let teq = teq_mask.as_ref().map(|m| tone_eq::Apply::new(&s.tone_eq, m, (s.exposure + quattro_exposure_offset(cal, s)) as f32, s.tone_eq_mask));
+    let zone_map = hist.as_deref().and_then(|h| h.map(counts.width, counts.height));
     out_rows(&mut data, &mut scene_data, counts.width * 3, mode_out, cal).zip(src_data.par_chunks(counts.width * 3)).enumerate().for_each(|(y, (mut out, src))| {
         let mut zone_hist = hist.as_ref().map(|_| [0u32; tone_eq::HIST_BINS]);
+        let zone_row = zone_map.filter(|m| m.row(y));
         for x in 0..counts.width {
             let mut p = [src[x * 3], src[x * 3 + 1], src[x * 3 + 2]];
             if let Some(g) = &grey {
@@ -649,7 +658,11 @@ fn render_counts_impl(
                 bp = bp.map(|b| dz.pixel(px, b));
             }
             if let (Some(h), Some(t)) = (zone_hist.as_mut(), &teq) {
-                h[tone_eq::hist_bin(t.zone_ev(x, y, p))] += 1;
+                let z = t.zone_ev(x, y, p);
+                h[tone_eq::hist_bin(z)] += 1;
+                if let Some(m) = zone_row {
+                    m.put(x, y, z);
+                }
             }
             let te = match &teq {
                 Some(t) if t.show => {
@@ -1418,4 +1431,11 @@ mod dither_tests {
         let mean = |v: &[u8]| v.iter().map(|x| *x as f64).sum::<f64>() / v.len() as f64;
         assert!((mean(&plain) - mean(&dith)).abs() < 0.05);
     }
+}
+
+/// Hand the graphics card chosen in the settings (`pools::set_adapter_choice`) to the GPU paths of the vendored
+/// crates (film simulation, Sigma noise reduction), which use their own wgpu. Once at the start.
+pub fn install_gpu_adapter_hooks() {
+    spektrafilm_gpu::wgpu_backend::set_adapter_pick(pools::pick_chosen_adapter);
+    x3f_core::set_adapter_pick(pools::pick_chosen_adapter);
 }

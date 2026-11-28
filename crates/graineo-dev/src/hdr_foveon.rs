@@ -1,4 +1,4 @@
-//! `graineo-dev hdr-foveon FRAME.X3F... [--reference N] [--fusion] [--threads N] [--merged OUT.tif] [--render OUT.tif]`:
+//! `graineo-dev hdr-foveon FRAME.X3F... [--reference N] [--fusion] [--threads N] [--legacy-clip] [--merged OUT.tif] [--render OUT.tif]`:
 //! merge a Foveon exposure bracket (e.g. the seven X3F of an SFD X3I, cut out with `x3i-split`) in the linear layer
 //! domain: every frame goes through the Foveon development up to the linearisation (`develop::linearize`, nothing of
 //! the single-photo result changes), the three layers are the colour, and the merge core of the `hdr` crate does the
@@ -50,7 +50,7 @@ fn info_of(path: &std::path::Path, w: usize, h: usize, wb: [f32; 3]) -> raw::Inf
 /// Value of a fully saturated pixel of every layer after the linearisation (spatial gain and colour shading make it
 /// different from pixel to pixel, so a plain per-layer clip level does not exist): the linearisation of a raw image
 /// that holds the saturation count everywhere. Interleaved, `width × height × 3`.
-fn clip_map(s: &develop::Session) -> Vec<f32> {
+pub fn clip_map(s: &develop::Session) -> Vec<f32> {
     let raw = s.raw();
     let planes: [Vec<u16>; 3] = std::array::from_fn(|c| vec![(s.cal.black[c] + s.cal.saturation).round().clamp(0.0, 65535.0) as u16; raw.columns * raw.rows]);
     let full = x3f::RawImage { columns: raw.columns, rows: raw.rows, planes };
@@ -63,6 +63,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let (mut merged_out, mut render_out): (Option<PathBuf>, Option<PathBuf>) = (None, None);
     let mut threads = 4usize;
     let mut single: Option<usize> = None;
+    let mut legacy_clip = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -73,6 +74,8 @@ pub fn run(args: &[String]) -> Result<()> {
             "--render" => render_out = it.next().map(PathBuf::from),
             // develop only this frame (0-based, in the order given) with the same rendering: the single-frame comparison
             "--single" => single = it.next().and_then(|v| v.parse().ok()),
+            // the former clip rule (before 1.6.1), for before/after comparisons
+            "--legacy-clip" => legacy_clip = true,
             _ => frames.push(PathBuf::from(a)),
         }
     }
@@ -85,7 +88,26 @@ pub fn run(args: &[String]) -> Result<()> {
         if let Some(k) = single {
             let p = frames.get(k).context("--single: no such frame")?;
             let s = develop::Session::open(p).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
-            let lin = develop::linearize(s.raw(), &s.cal);
+            let mut lin = develop::linearize(s.raw(), &s.cal);
+            // experiment helpers: `GRAINEO_DUMP_LIN=prefix` writes the linear layers and the clip map (float TIFF);
+            // `GRAINEO_RENDER_LIN=in.tif` renders these linear layers instead of the frame's own (same calibration)
+            if let Ok(pre) = std::env::var("GRAINEO_DUMP_LIN") {
+                let cm = clip_map(&s);
+                for (name, d) in [("lin", &lin.data), ("clip", &cm)] {
+                    let f = std::io::BufWriter::new(std::fs::File::create(format!("{pre}.{name}.tif"))?);
+                    tiff::encoder::TiffEncoder::new(f)?.write_image::<tiff::encoder::colortype::RGB32Float>(lin.width as u32, lin.height as u32, d)?;
+                }
+            }
+            if let Ok(inp) = std::env::var("GRAINEO_RENDER_LIN") {
+                let mut dec = tiff::decoder::Decoder::new(std::io::BufReader::new(std::fs::File::open(&inp)?))?.with_limits(tiff::decoder::Limits::unlimited());
+                match dec.read_image()? {
+                    tiff::decoder::DecodingResult::F32(v) => {
+                        anyhow::ensure!(v.len() == lin.data.len(), "size differs");
+                        lin.data = v;
+                    }
+                    _ => bail!("float TIFF expected"),
+                }
+            }
             let img = develop::render(&lin, &s.cal, &develop::Settings::default(), None);
             let out = render_out.as_ref().context("--render needed with --single")?;
             let f = std::io::BufWriter::new(std::fs::File::create(out)?);
@@ -111,7 +133,8 @@ pub fn run(args: &[String]) -> Result<()> {
         let g = cals[0].wb_gain;
         let wb: [f32; 3] = [(g[0] / g[1]) as f32, 1.0, (g[2] / g[1]) as f32];
         eprintln!("white balance {wb:?}");
-        let clip = hdr::frames::planar_clip(&layers.iter().map(|l| l.3.as_slice()).collect::<Vec<_>>());
+        let planes: Vec<&[[f32; 3]]> = layers.iter().map(|l| l.3.as_slice()).collect();
+        let clip = if legacy_clip { crate::hdr_clip::legacy_planar_clip(&planes) } else { hdr::frames::planar_clip(&planes) };
         eprintln!("layer clip {clip:?}");
         let loaded: Vec<hdr::frames::Frame> = layers.into_iter().map(|(p, w, h, px)| hdr::frames::from_planar(p.clone(), info_of(&p, w, h, wb), px, w, h, clip)).collect();
         let t_load = t0.elapsed().as_secs_f64();

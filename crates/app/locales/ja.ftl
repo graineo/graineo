@@ -120,6 +120,7 @@ native-minimize = しまう
 native-fullscreen = フルスクリーン
 native-file-windows = ファイル
 menu-show-in-explorer = エクスプローラーで表示
+menu-show-in-file-manager = ファイルマネージャで表示
 native-minimize-windows = 最小化
 native-zoom-windows = 最大化
 native-zoom = ズーム

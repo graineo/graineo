@@ -412,6 +412,7 @@ pub fn prepared_quick(path: &Path) -> Result<Arc<Prepared>, String> {
 }
 
 fn prepared_full(path: &Path, quick: bool) -> Result<Arc<Prepared>, String> {
+    crate::session::install_decode_purpose();
     let file = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     // where the first stage does not apply (capture ISO, Classic), the quick and the full preparation are the same:
     // one cache entry for both (the quick opening and the Sigma base then share it)

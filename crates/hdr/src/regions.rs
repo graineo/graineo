@@ -232,6 +232,9 @@ pub struct Geometry {
     pub warps: Vec<Warp>,
     /// exposure factor of each frame relative to the reference
     pub k: Vec<f64>,
+    /// Foveon: factor per layer relative to `k` ([`crate::Plan::layer`]); absent in merges made without
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<Vec<[f64; 3]>>,
     /// white balance of the reference (applied to all frames)
     pub wb: [f32; 3],
     /// crop of the reference: x, y, w, h (sensor pixels)
@@ -244,7 +247,7 @@ pub struct Geometry {
 impl crate::Plan {
     pub fn geometry(&self) -> Geometry {
         let f = &self.frames[self.reference];
-        Geometry { reference: self.reference, warps: self.warps.clone(), k: self.k.clone(), wb: self.wb, crop: [self.crop.x, self.crop.y, self.crop.w, self.crop.h], w: f.w, h: f.h }
+        Geometry { reference: self.reference, warps: self.warps.clone(), k: self.k.clone(), layer: self.layer.clone(), wb: self.wb, crop: [self.crop.x, self.crop.y, self.crop.w, self.crop.h], w: f.w, h: f.h }
     }
 }
 
@@ -342,7 +345,7 @@ pub fn full_patch(frame: &Frame, geo: &Geometry, i: usize, rect: [usize; 4]) -> 
             rgb
         }
     };
-    let k = geo.k.get(i).copied().unwrap_or(1.0) as f32;
+    let kc = crate::factor_of(&geo.k, geo.layer.as_deref(), i);
     let lz = Lanczos::new();
     let mut out = vec![[f32::NAN; 3]; rw * rh];
     out.par_chunks_mut(rw).enumerate().for_each(|(y, row)| {
@@ -385,7 +388,7 @@ pub fn full_patch(frame: &Frame, geo: &Geometry, i: usize, rect: [usize; 4]) -> 
                     v[c] = (p00[c] * (1.0 - fx) + p10[c] * fx) * (1.0 - fy) + (p01[c] * (1.0 - fx) + p11[c] * fx) * fy;
                 }
             }
-            *o = v.map(|c| c / k);
+            *o = [v[0] / kc[0], v[1] / kc[1], v[2] / kc[2]];
         }
     });
     out
@@ -474,7 +477,7 @@ mod tests {
         info.crop = None;
         // flat grey mosaic: every channel 0.2 before white balance
         let f = crate::frames::from_mosaic("x".into(), info, vec![0.2; w * h], crate::tests::RGGB);
-        let geo = Geometry { reference: 0, warps: vec![Warp::default()], k: vec![1.0], wb: [2.0, 1.0, 1.5], crop: [0, 0, w, h], w, h };
+        let geo = Geometry { reference: 0, warps: vec![Warp::default()], k: vec![1.0], layer: None, wb: [2.0, 1.0, 1.5], crop: [0, 0, w, h], w, h };
         let p = full_patch(&f, &geo, 0, [30, 24, 12, 12]);
         assert_eq!(p.len(), 144);
         for v in &p {

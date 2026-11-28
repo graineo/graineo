@@ -145,6 +145,12 @@ impl eframe::App for Start {
         }
     }
 
+    /// Every pass of the event loop, also while the window is hidden (then eframe runs no frame): tells the UI watchdog
+    /// that the loop is alive.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::ui_watchdog::beat(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Stage::Ready(app) = &mut self.stage {

@@ -415,8 +415,9 @@ pub struct Settings {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HdrOutput {
-    /// switched on/off by hand; `None` = automatic: on for merged HDR photos and photos that came with an HDR gain
-    /// map, off otherwise and while a film look is active
+    /// switched on/off by hand; `None` = automatic: on for merged HDR photos, photos that came with an HDR gain map
+    /// and – with the setting [`HdrOutput::default_on`] – every photo with light above SDR white (RAW, X3F,
+    /// floating-point images); off otherwise and while a film look is active
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on: Option<bool>,
     /// "Glow": headroom in stops above SDR white, 0 … 3
@@ -429,9 +430,21 @@ impl Default for HdrOutput {
     }
 }
 
+/// Setting "HDR on automatically" (see [`HdrOutput::default_on`]); set by the app at start and on change.
+static DEFAULT_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl HdrOutput {
     pub const DEFAULT_HEADROOM: f32 = 2.0;
     pub const MAX_HEADROOM: f32 = 3.0;
+    /// Do photos with light above SDR white (every RAW including X3F, floating-point images; the caller decides, see
+    /// `rawdev::export::hdr_source`) start with HDR on? Only for photos whose switch was never set by hand
+    /// (`on == None`): they count as automatic like merged HDR photos. Off by default.
+    pub fn default_on() -> bool {
+        DEFAULT_ON.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn set_default_on(on: bool) {
+        DEFAULT_ON.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }

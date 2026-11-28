@@ -280,10 +280,13 @@ impl App {
         let items: Vec<usize> = items.into_iter().filter(|&i| self.entries[i].state != 2).collect();
         let x3f_only = !items.is_empty() && items.iter().all(|&i| image_kind::of(&self.entries[i].path) == image_kind::ImageKind::Foveon);
         let has_x3f = items.iter().any(|&i| image_kind::of(&self.entries[i].path) == image_kind::ImageKind::Foveon);
-        // HDR on for one of the photos (automatic: merged HDR photos and finished images that may bring a gain map)
+        // HDR on for one of the photos (automatic: merged HDR photos, finished images that may bring a gain map and,
+        // with the setting "HDR-Leuchtkraft automatisch an", every RAW and X3F: `rawdev::export::hdr_source`)
+        let hdr_default = develop::HdrOutput::default_on();
         let has_hdr = items.iter().any(|&i| {
             let e = &self.entries[i];
-            let auto = library::merge::is_virtual_path(&e.path) || image_kind::of(&e.path) == image_kind::ImageKind::Done;
+            let kind = image_kind::of(&e.path);
+            let auto = library::merge::is_virtual_path(&e.path) || kind == image_kind::ImageKind::Done || (hdr_default && matches!(kind, image_kind::ImageKind::Raw | image_kind::ImageKind::Foveon));
             e.settings.hdr.is_on(auto, e.settings.film.is_active())
         });
         // the HDR option starts as the photos are: on when one has HDR on (again for every other selection)
@@ -795,7 +798,7 @@ impl App {
             self.set_export_dir(d);
         }
         row(ui, "", |ui| {
-            if ui.checkbox(&mut self.reveal_after_export, crate::tr("Danach im Finder zeigen")).changed() {
+            if ui.checkbox(&mut self.reveal_after_export, crate::system::show_after_label()).changed() {
                 // remembered like the default in the preferences (the same value, "export" → "reveal")
                 let mut e = library::settings::value("export");
                 if !e.is_object() {

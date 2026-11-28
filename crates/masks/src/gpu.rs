@@ -1,7 +1,6 @@
 //! wgpu CPU/GPU reference backend: mask rasterization on CPU, dense filters and corrections on GPU.
 use super::*;
 use std::sync::{Mutex, OnceLock};
-use wgpu::util::DeviceExt;
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -13,13 +12,13 @@ struct Gpu {
 static GPU: OnceLock<Option<Gpu>> = OnceLock::new();
 impl Gpu {
     fn new() -> Option<Self> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        // the graphics interface the window uses (setting "Grafikschnittstelle", WGPU_BACKEND)
+        desc.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+        let backends = desc.backends;
+        let instance = wgpu::Instance::new(desc);
+        let adapter = // the card chosen in the settings ("Grafikkarte"), else the high-performance one
+        pollster::block_on(pools::request_adapter(&instance, backends))
         .ok()?;
         // Software renderers (e.g. WARP on Windows in a virtual machine): slower than the CPU and unreliable
         if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
@@ -95,12 +94,7 @@ impl Gpu {
         })
     }
     fn buffer(&self, data: &[f32]) -> wgpu::Buffer {
-        self.device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents: bytemuck::cast_slice(data),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            })
+        pools::buffer_init(&self.device, None, bytemuck::cast_slice(data), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC)
     }
     fn empty(&self, bytes: u64) -> wgpu::Buffer {
         self.device.create_buffer(&wgpu::BufferDescriptor {

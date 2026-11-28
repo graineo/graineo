@@ -12,7 +12,33 @@
 //! formats); they are only sorted and filtered here. Empty values ("–") are left out.
 
 /// Labels of the file details that METADATEN already shows (merged there), never repeated in the details.
-const IN_METADATA: [&str; 8] = ["Kamera", "Aufnahme", "Datei", "Dateiname", "Maße", "Belichtung", "Brennweite", "Objektiv"];
+const IN_METADATA: [&str; 9] = ["Kamera", "Aufnahme", "Datei", "Dateiname", "Maße", "Ausschnitt", "Belichtung", "Brennweite", "Objektiv"];
+
+/// Label of the size in pixels (upright: as the photo is shown).
+pub const SIZE: &str = "Maße";
+/// Label of the size after the crop.
+pub const CROPPED: &str = "Ausschnitt";
+
+/// Size as the library stores it (as the file stores the pixels) turned upright: the EXIF orientations 5–8 turn the
+/// photo by a quarter, width and height swap.
+pub fn upright(w: i64, h: i64, orientation: Option<i64>) -> (i64, i64) {
+    if matches!(orientation, Some(5..=8)) { (h, w) } else { (w, h) }
+}
+
+/// "6000 × 4000"
+pub fn size_text(w: usize, h: usize) -> String {
+    format!("{w} × {h}")
+}
+
+/// The size rows of an opened photo for METADATEN: its output size upright (camera orientation and the user's
+/// quarter turns applied), and the size after the crop when the crop leaves out a part of it.
+pub fn size_details(upright: (usize, usize), cropped: (usize, usize)) -> Vec<(String, String)> {
+    let mut v = vec![(SIZE.to_string(), size_text(upright.0, upright.1))];
+    if cropped != upright && cropped.0 > 0 && cropped.1 > 0 {
+        v.push((CROPPED.to_string(), size_text(cropped.0, cropped.1)));
+    }
+    v
+}
 
 /// Order of the details: first group (technique), second group "Sensor", third group (camera).
 const TECHNIQUE: [&str; 8] = ["Programm", "Korrektur", "Fokus · Blitz", "Weißabgleich", "Farbmodus Kamera", "Bildstil", "Blendenbereich", "Binning"];
@@ -100,6 +126,20 @@ mod tests {
         assert_eq!(a.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), vec!["Programm", "Weißabgleich", "Neu"]);
         assert_eq!(b.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), vec!["Defektpixel", "Mosaik"]);
         assert_eq!(c.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), vec!["Seriennummer"]);
+    }
+
+    /// Portrait photos show height over width as they are seen; the crop only when it cuts something off.
+    #[test]
+    fn size_upright_and_after_the_crop() {
+        assert_eq!(upright(6000, 4000, Some(1)), (6000, 4000));
+        assert_eq!(upright(6000, 4000, None), (6000, 4000));
+        assert_eq!(upright(6000, 4000, Some(6)), (4000, 6000));
+        assert_eq!(upright(6000, 4000, Some(8)), (4000, 6000));
+        assert_eq!(upright(6000, 4000, Some(3)), (6000, 4000));
+        assert_eq!(size_details((4000, 6000), (4000, 6000)), d(&[("Maße", "4000 × 6000")]));
+        assert_eq!(size_details((4000, 6000), (3000, 3000)), d(&[("Maße", "4000 × 6000"), ("Ausschnitt", "3000 × 3000")]));
+        // the size rows never repeat among the details
+        assert!(groups(&size_details((10, 20), (5, 5))).iter().all(|g| g.is_empty()));
     }
 
     #[test]

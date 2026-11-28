@@ -20,6 +20,7 @@ masks = { path = "../masks" }
 # JPEG/HEIC/TIFF/PNG via macOS ImageIO (library::imageio)
 library = { path = "../library" }
 rayon = "1"
+# run-time choice of AVX2+FMA on x86_64 for hot loops (MIT OR Apache-2.0)
 # HDR gain map JPEG (own writer, ISO 21496-1 + Adobe XMP)
 gainmap = { path = "../gainmap" }
 sysdirs = { path = "../sysdirs" }

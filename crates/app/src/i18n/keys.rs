@@ -279,8 +279,11 @@ impl Text {
         Self::NativeBringAllToFront,
     ];
     /// Catalog key on this system: Windows has its own words for a few menu entries ("Datei", "Im Explorer zeigen",
-    /// "Minimieren", "Maximieren").
+    /// "Minimieren", "Maximieren"); Linux names the file manager instead of the Finder.
     pub fn platform_id(self) -> &'static str {
+        if cfg!(target_os = "linux") && matches!(self, Self::MenuShowInFinder) {
+            return "menu-show-in-file-manager";
+        }
         self.id_on(cfg!(windows))
     }
 

@@ -44,6 +44,7 @@ pub fn init(cc: &eframe::CreationContext) {
         let a = rs.adapter.get_info();
         crate::log(&format!("display: surface {:?}, adapter {} ({:?}, {:?}, vendor 0x{:04x}, driver {} {})", rs.target_format, a.name, a.backend, a.device_type, a.vendor, a.driver, a.driver_info));
         crate::gpu_guard::note_window_adapter(&a);
+        crate::gpu_adapter::note_window(&rs.available_adapters, &a);
         // wgpu ends the program on an uncaught GPU error (panic in the main thread, the window simply disappears):
         // in the window it costs one picture instead – logged (the first 20, then every 1000th)
         static GPU_ERRORS: AtomicUsize = AtomicUsize::new(0);

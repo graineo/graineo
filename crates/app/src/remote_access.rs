@@ -484,7 +484,7 @@ pub fn settings_page(ui: &mut egui::Ui) {
         separator(ui);
         row(ui, "Zugriffsprotokoll", Some("Anmeldungen, Kopplungen, Änderungen und abgewiesene Anfragen mit Zeit, Adresse und Gerät, ohne Inhalte."), |ui| {
             if let Some(p) = s.log_path() {
-                if ui.button(crate::tr("Im Finder zeigen")).clicked() {
+                if ui.button(crate::system::show_label()).clicked() {
                     crate::system::show(&p);
                 }
             }

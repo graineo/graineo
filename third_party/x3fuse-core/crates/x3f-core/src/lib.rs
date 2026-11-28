@@ -40,6 +40,8 @@ pub use x3f_sys::MergeFrame;
 pub use x3f_sys::merrill_new;
 // graineo addition: highlight reconstruction registered by the application
 pub use x3f_sys::{set_highlight_hook, HighlightHook, HighlightInput};
+// graineo addition: graphics card chosen by the application
+pub use x3f_sys::{set_adapter_pick, AdapterPick};
 /// graineo addition: diagnostics of the SPP GPU noise reduction.
 pub use x3f_sys::{
     gpu_device_lost, spp_gpu_adapter, spp_gpu_release, spp_last_used_gpu, SppCaCorrection, SppNoiseSliders, SppPrepared, SppWorking,
@@ -654,6 +656,67 @@ impl Reader {
             )
         }
         .map_err(Into::into)
+    }
+
+    /// FNV-1a fingerprint of the decoded RAW planes (TRUE/Quattro; after [`Self::load_raw`]) and of the
+    /// decoded CAMF block (after [`Self::load_camf`]); `None` for parts that are not loaded. Used to check
+    /// that decoder changes stay bit-identical.
+    pub fn decoded_fingerprint(&self) -> (Option<u64>, Option<u64>) {
+        fn fnv(h: &mut u64, bytes: &[u8]) {
+            for &b in bytes {
+                *h = (*h ^ b as u64).wrapping_mul(0x100000001b3);
+            }
+        }
+        unsafe fn area(h: &mut u64, a: &sys::x3f_area16_t) {
+            if a.data.is_null() {
+                return;
+            }
+            for r in 0..a.rows as usize {
+                let row = unsafe {
+                    std::slice::from_raw_parts(
+                        a.data.add(r * a.row_stride as usize),
+                        (a.columns * a.channels) as usize,
+                    )
+                };
+                for v in row {
+                    fnv(h, &v.to_le_bytes());
+                }
+            }
+        }
+        // SAFETY: the reader owns the loaded sections; pointers are checked for null.
+        unsafe {
+            let x3f = self.x3f.as_ptr();
+            let mut raw = None;
+            let de = sys::x3f_get_raw(x3f);
+            if !de.is_null() {
+                let id = &(*de).header.data_subsection.image_data;
+                let mut h = 0xcbf29ce484222325u64;
+                if !id.tru.is_null() {
+                    area(&mut h, &(*id.tru).x3rgb16);
+                    if !id.quattro.is_null() {
+                        area(&mut h, &(*id.quattro).top16);
+                    }
+                    raw = Some(h);
+                } else if !id.huffman.is_null() {
+                    area(&mut h, &(*id.huffman).x3rgb16);
+                    raw = Some(h);
+                }
+            }
+            let mut camf = None;
+            let de = sys::x3f_get_camf(x3f);
+            if !de.is_null() {
+                let c = &(*de).header.data_subsection.camf;
+                if !c.decoded_data.is_null() {
+                    let mut h = 0xcbf29ce484222325u64;
+                    fnv(
+                        &mut h,
+                        std::slice::from_raw_parts(c.decoded_data.cast::<u8>(), c.decoded_data_size as usize),
+                    );
+                    camf = Some(h);
+                }
+            }
+            (raw, camf)
+        }
     }
 
     /// Dump the metadata to a file (textual format matching the legacy CLI).

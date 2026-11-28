@@ -120,6 +120,7 @@ native-minimize = Placer dans le Dock
 native-fullscreen = Plein écran
 native-file-windows = Fichier
 menu-show-in-explorer = Afficher dans l’Explorateur
+menu-show-in-file-manager = Afficher dans le gestionnaire de fichiers
 native-minimize-windows = Réduire
 native-zoom-windows = Agrandir
 native-zoom = Zoom

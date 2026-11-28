@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use wgpu::util::DeviceExt;
 
 use super::Px;
 
@@ -56,14 +55,11 @@ impl Card {
     fn open() -> Option<Card> {
         const NAME: &str = "Quattro high-ISO chain";
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::PRIMARY;
+        desc.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+        let backends = desc.backends;
         let instance = wgpu::Instance::new(desc);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
+        let adapter = // the card chosen in the settings ("Grafikkarte"), else the high-performance one
+        pollster::block_on(pools::request_adapter(&instance, backends))
         .ok()?;
         // a software renderer is slower than the processor path
         if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
@@ -169,12 +165,8 @@ impl Card {
         let _one = self.busy.lock().unwrap_or_else(|e| e.into_inner());
         let errors_before = pools::gpu_errors();
         let storage = wgpu::BufferUsages::STORAGE;
-        let filled = |data: &[u8]| self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: data, usage: storage });
-        let job = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: None,
-            contents: bytemuck::cast_slice(&[w as u32, h as u32, radius as u32, 0u32]),
-            usage: storage | wgpu::BufferUsages::COPY_DST,
-        });
+        let filled = |data: &[u8]| pools::buffer_init(&self.device, None, data, storage);
+        let job = pools::buffer_init(&self.device, None, bytemuck::cast_slice(&[w as u32, h as u32, radius as u32, 0u32]), storage | wgpu::BufferUsages::COPY_DST);
         let (image_buffer, factor_buffer, curve_buffer) = (filled(bytemuck::cast_slice(image)), filled(bytemuck::cast_slice(factors)), filled(bytemuck::cast_slice(curve)));
         let result = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: bytes, usage: storage | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: bytes, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -281,7 +273,7 @@ pub(super) fn upscale(denoised: &[Px], plain: &[Px], colour: &[Px], gw: usize, g
     let _one = c.busy.lock().unwrap_or_else(|e| e.into_inner());
     let errors_before = pools::gpu_errors();
     let storage = wgpu::BufferUsages::STORAGE;
-    let filled = |data: &[u8], usage: wgpu::BufferUsages| c.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: data, usage });
+    let filled = |data: &[u8], usage: wgpu::BufferUsages| pools::buffer_init(&c.device, None, data, usage);
     let empty = |size: u64, usage: wgpu::BufferUsages| c.device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
     let buffers = [
         filled(bytemuck::cast_slice(&numbers.0), storage | wgpu::BufferUsages::COPY_DST),

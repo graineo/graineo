@@ -281,7 +281,8 @@ pub const ALL: &[Shortcut] = &[
     t("curve_auto_rgb", E, SA, Key::A, "Gradationskurve: Auto (RGB)"),
     t("rotate_left", U, C, Key::R, "90° nach links drehen"),
     t("rotate_right", U, CS, Key::R, "90° nach rechts drehen"),
-    t("toolbar", E, N, Key::T, "Werkzeugleiste unter dem Bild ein/aus"),
+    t("toolbar", E, S, Key::T, "Werkzeugleiste unter dem Bild ein/aus"),
+    t("tone_eq_adjust", E, N, Key::T, "Tonwerte am Bild einstellen ein/aus (Tonwert-Equalizer: Mausrad oder Ziehen ändert die Zone unter dem Zeiger)"),
     t("compare", E, N, Key::Y, "Standardentwicklung | Aktuell nebeneinander"),
     t("snapshot", E, S, Key::Y, "Vergleich: jetzigen Stand als linke Seite festhalten"),
     t("swap_sides", E, A, Key::Y, "Vergleich: linke und rechte Seite tauschen"),
@@ -473,7 +474,7 @@ pub fn window(ctx: &egui::Context, open: &mut bool) {
                 egui::Grid::new(("keys", kx.title())).num_columns(2).min_col_width(210.0).spacing([24.0, 3.0]).show(ui, |ui| {
                     for k in ALL.iter().filter(|k| k.context == kx) {
                         ui.label(egui::RichText::new(display_of(&k.trigger)).monospace());
-                        ui.label(crate::tr(k.effect));
+                        ui.label(if k.id == "show_in_finder" { crate::system::show_label() } else { crate::tr(k.effect) });
                         ui.end_row();
                     }
                 });

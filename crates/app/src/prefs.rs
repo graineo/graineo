@@ -902,6 +902,14 @@ pub fn apply_gpu_setting() {
     pools::set_gpu_allowed(gpu_setting());
 }
 
+/// Setting "HDR-Leuchtkraft automatisch an" (`hdrBrightnessDefault`, default off).
+const HDR_DEFAULT: &str = "hdrBrightnessDefault";
+
+/// At start: hand the setting "HDR-Leuchtkraft automatisch an" to the development (`develop::HdrOutput::default_on`).
+pub fn apply_hdr_default() {
+    develop::HdrOutput::set_default_on(setting_bool(HDR_DEFAULT, false));
+}
+
 fn setting_bool(k: &str, standard: bool) -> bool {
     library::settings::value(k).as_bool().unwrap_or(standard)
 }
@@ -1454,7 +1462,7 @@ fn previews_group(ui: &mut egui::Ui, z: &Option<State>) {
         separator(ui);
         let usage = cache.as_ref().map(|c| (c.usage(), c.paused()));
         row(ui, crate::tr("Belegt"), None, |ui| {
-            if ui.button(crate::tr("Im Finder zeigen")).clicked() {
+            if ui.button(crate::system::show_label()).clicked() {
                 crate::system::show(library::cache_folder());
             }
             match (usage, z) {
@@ -1537,6 +1545,19 @@ fn develop_section(ui: &mut egui::Ui) {
             }
         });
     });
+    // photos whose HDR switch was never set start with HDR on when they carry light above SDR white
+    // (develop::HdrOutput::default_on, rawdev::export::hdr_source)
+    group(ui, "HDR", |ui| {
+        row(ui, crate::tr("HDR-Leuchtkraft automatisch an"), None, |ui| {
+            crate::help::info(ui, "prefs-hdr-default", crate::tr("HDR automatisch"), &crate::help::HDR_DEFAULT);
+            ui.add_space(6.0);
+            let mut on = develop::HdrOutput::default_on();
+            if toggle(ui, &mut on) {
+                develop::HdrOutput::set_default_on(on);
+                library::settings::set(HDR_DEFAULT, json!(on));
+            }
+        });
+    });
     group(ui, crate::tr("Anzeige"), |ui| {
         row(ui, crate::tr("Breiter Farbraum in der Anzeige"), Some(crate::tr("Entwickeln zeigt die Farben ohne Beschneiden auf sRGB, wenn der Bildschirm mehr kann (MacBook Pro, EIZO): eingepasst, vergrößert, Lupe und Vergleich. Gilt für Foveon und alle anderen Formate, nicht für Film, Schwarzweiß und ältere Foveon-Kameras (DP1, DP2, SD15 …)")), |ui| {
             let mut an = crate::photo_display::wide_on();
@@ -1589,12 +1610,59 @@ fn develop_section(ui: &mut egui::Ui) {
             value(ui, st.tier.name(), if st.tier == crate::perf_mode::Tier::Exact { Signal::Green } else { Signal::Yellow });
         });
         separator(ui);
-        row(ui, crate::tr("Grafikkarte verwenden"), Some(crate::tr("Aus: alles rechnet auf dem Prozessor (Rauschminderung, Film, Masken, andere RAW-Formate). Langsamer, der Lüfter läuft eher an; wirkt ab dem nächsten Rechnen")), |ui| {
+        row(ui, crate::tr("Grafikkarte verwenden"), None, |ui| {
+            crate::help::info(ui, "prefs-gpu", crate::tr("Grafikkarte"), &crate::help::GPU);
+            ui.add_space(6.0);
             let mut an = gpu_setting();
             if toggle(ui, &mut an) {
                 // saves, applies and notes it in the start marker (a crash of the computer then counts, see gpu_guard)
                 crate::gpu_guard::set_gpu(an);
             }
+        });
+        separator(ui);
+        if cfg!(windows) {
+            let auto = crate::graphics_api::current_backend().map_or(String::new(), |b| format!(" ({})", crate::trf!("jetzt {api}", api = crate::graphics_api::label(b))));
+            row(ui, crate::tr("Grafikschnittstelle"), None, |ui| {
+                let now = crate::graphics_api::setting();
+                let shown = format!("{}{}", crate::tr(crate::graphics_api::label(&now)), if now == "auto" { auto.as_str() } else { "" });
+                egui::ComboBox::from_id_salt("prefs-graphics-api").selected_text(shown).width(190.0).show_ui(ui, |ui| {
+                    for (key, name) in crate::graphics_api::CHOICES {
+                        if ui.selectable_label(now == key, crate::tr(name)).clicked() && now != key {
+                            crate::graphics_api::set(key);
+                        }
+                    }
+                });
+            });
+            separator(ui);
+        }
+        row(ui, crate::tr("Grafikkarte"), None, |ui| {
+            let saved = crate::gpu_adapter::saved();
+            let cards = crate::gpu_adapter::cards();
+            let keys: Vec<(String, u32, u32)> = cards.iter().map(|c| (c.choice.name.clone(), c.choice.vendor, c.choice.device)).collect();
+            // the saved card among the cards of this computer (None: automatic, or the saved card is not there)
+            let found = saved.as_ref().and_then(|c| pools::pick_adapter(c, &keys));
+            let missing = saved.as_ref().filter(|_| found.is_none() && !cards.is_empty());
+            let auto = crate::gpu_adapter::window_card().filter(|_| found.is_none()).map_or(String::new(), |c| format!(" ({})", crate::trf!("jetzt {api}", api = c.name)));
+            let shown = match found {
+                Some(i) => cards[i].choice.name.clone(),
+                None if saved.is_some() && cards.is_empty() => saved.as_ref().map_or(String::new(), |c| c.name.clone()),
+                None => format!("{}{}", crate::tr("Automatisch"), auto),
+            };
+            egui::ComboBox::from_id_salt("prefs-gpu-adapter").selected_text(shown).width(190.0).show_ui(ui, |ui| {
+                if ui.selectable_label(saved.is_none(), crate::tr("Automatisch")).clicked() && saved.is_some() {
+                    crate::gpu_adapter::set(None);
+                }
+                for (i, card) in cards.iter().enumerate() {
+                    let label = if card.integrated { format!("{} ({})", card.choice.name, crate::tr("integriert")) } else { card.choice.name.clone() };
+                    let on = found == Some(i);
+                    if ui.selectable_label(on, label).clicked() && !on {
+                        crate::gpu_adapter::set(Some(&card.choice));
+                    }
+                }
+                if let Some(c) = missing {
+                    ui.add_enabled_ui(false, |ui| ui.selectable_label(true, crate::trf!("{name} – nicht gefunden", name = c.name)));
+                }
+            });
         });
         separator(ui);
         row(ui, crate::tr("Zeitprotokoll"), Some(crate::tr("Schreibt je geöffnetem Foto eine Zeile mit Zeiten (ohne Datei- und Ordnernamen) in timings.log im Protokollordner. Bleibt auf diesem Rechner; der Leistungsbericht hängt die letzten 100 Zeilen an")), |ui| {
@@ -1714,7 +1782,7 @@ fn export(ui: &mut egui::Ui) {
             }
         });
         separator(ui);
-        row(ui, crate::tr("Danach im Finder zeigen"), None, |ui| {
+        row(ui, crate::system::show_after_label(), None, |ui| {
             let mut r = e["reveal"].as_bool().unwrap_or(true);
             if toggle(ui, &mut r) {
                 e["reveal"] = json!(r);
@@ -1733,7 +1801,7 @@ fn lenses_section(ui: &mut egui::Ui) {
     group(ui, crate::tr("Quellen (in dieser Reihenfolge)"), |ui| {
         row(ui, crate::tr("Eigene Profile"), None, |ui| match &z {
             Some(z) => {
-                if ui.button(crate::tr("Im Finder zeigen")).clicked() {
+                if ui.button(crate::system::show_label()).clicked() {
                     let p = library::data_dir().join("lens-profiles/own");
                     let _ = std::fs::create_dir_all(&p);
                     crate::system::open(&p);

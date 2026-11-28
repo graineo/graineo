@@ -239,37 +239,62 @@ pub(super) fn weight_curve(floor: f32) -> Vec<f32> {
 /// Range filter: every cell becomes the weighted mean of the `(2r+1)²` cells around it (edge cells repeated).
 pub(super) fn range_filter(img: &[Px], factors: &[Px], w: usize, h: usize, r: usize, curve: &[f32]) -> Vec<Px> {
     let mut out = vec![[0f32; 3]; w * h];
+    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| range_filter_row(img, factors, w, h, r, curve, y, row));
+    out
+}
+
+/// One output row of [`range_filter`]. On x86_64 also compiled for AVX2+FMA and chosen at run time (same arithmetic,
+/// no contraction: the bits do not change).
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn range_filter_row_impl(img: &[Px], factors: &[Px], w: usize, h: usize, r: usize, curve: &[f32], y: usize, row: &mut [Px]) {
     let r = r as isize;
-    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        let lines: Vec<usize> = (-r..=r).map(|dy| (y as isize + dy).clamp(0, h as isize - 1) as usize * w).collect();
-        for (x, o) in row.iter_mut().enumerate() {
-            let (centre, f) = (img[y * w + x], factors[y * w + x]);
-            let (mut total, mut acc) = (0f32, [0f32; 3]);
-            let inside = x as isize >= r && x as isize + r < w as isize;
-            for &line in &lines {
-                let mut take = |n: &Px| {
-                    let (d0, d1, d2) = (n[0] - centre[0], n[1] - centre[1], n[2] - centre[2]);
-                    let step = ((d2 * d2 * f[2] + d1 * d1 * f[1]) + d0 * d0 * f[0]) + 0.5;
-                    if step < WEIGHT_STEPS as f32 {
-                        let wt = curve[step as usize];
-                        total += wt;
-                        acc[0] += wt * n[0];
-                        acc[1] += wt * n[1];
-                        acc[2] += wt * n[2];
-                    }
-                };
-                if inside {
-                    img[line + x - r as usize..=line + x + r as usize].iter().for_each(&mut take);
-                } else {
-                    for dx in -r..=r {
-                        take(&img[line + (x as isize + dx).clamp(0, w as isize - 1) as usize]);
-                    }
+    let lines: Vec<usize> = (-r..=r).map(|dy| (y as isize + dy).clamp(0, h as isize - 1) as usize * w).collect();
+    for (x, o) in row.iter_mut().enumerate() {
+        let (centre, f) = (img[y * w + x], factors[y * w + x]);
+        let (mut total, mut acc) = (0f32, [0f32; 3]);
+        let inside = x as isize >= r && x as isize + r < w as isize;
+        for &line in &lines {
+            let mut take = |n: &Px| {
+                let (d0, d1, d2) = (n[0] - centre[0], n[1] - centre[1], n[2] - centre[2]);
+                let step = ((d2 * d2 * f[2] + d1 * d1 * f[1]) + d0 * d0 * f[0]) + 0.5;
+                if step < WEIGHT_STEPS as f32 {
+                    let wt = curve[step as usize];
+                    total += wt;
+                    acc[0] += wt * n[0];
+                    acc[1] += wt * n[1];
+                    acc[2] += wt * n[2];
+                }
+            };
+            if inside {
+                img[line + x - r as usize..=line + x + r as usize].iter().for_each(&mut take);
+            } else {
+                for dx in -r..=r {
+                    take(&img[line + (x as isize + dx).clamp(0, w as isize - 1) as usize]);
                 }
             }
-            *o = if total > 0.0 { acc.map(|v| v / total) } else { centre };
         }
-    });
-    out
+        *o = if total > 0.0 { acc.map(|v| v / total) } else { centre };
+    }
+}
+
+/// Runs the AVX2+FMA build of [`range_filter_row_impl`] when the CPU has both (x86_64, chosen once per process;
+/// `GRAINEO_SIMD=base` forces the baseline), otherwise the baseline.
+#[allow(clippy::too_many_arguments)]
+fn range_filter_row(img: &[Px], factors: &[Px], w: usize, h: usize, r: usize, curve: &[f32], y: usize, row: &mut [Px]) {
+    #[cfg(target_arch = "x86_64")]
+    if crate::simd::avx2_fma() {
+        // SAFETY: AVX2 and FMA were detected at run time.
+        return unsafe { range_filter_row_avx2(img, factors, w, h, r, curve, y, row) };
+    }
+    range_filter_row_impl(img, factors, w, h, r, curve, y, row)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn range_filter_row_avx2(img: &[Px], factors: &[Px], w: usize, h: usize, r: usize, curve: &[f32], y: usize, row: &mut [Px]) {
+    range_filter_row_impl(img, factors, w, h, r, curve, y, row)
 }
 
 /// Per cell the squared distance per layer beyond which a neighbour counts as lying across an edge: three noise
@@ -290,19 +315,44 @@ fn edge_map(img: &[Px], limits: &[Px], w: usize, h: usize) -> Vec<f32> {
         if y < r || y + r > h {
             return;
         }
-        for x in r..w - r - 1 {
-            let (centre, limit) = (&img[y * w + x], &limits[y * w + x]);
-            let mut beyond = 0u32;
-            for yy in y - r..=(y + r).min(h - 1) {
-                for n in &img[yy * w + x - r..=yy * w + x + r] {
-                    let d = [n[0] - centre[0], n[1] - centre[1], n[2] - centre[2]];
-                    beyond += u32::from(d[0] * d[0] > limit[0]) | u32::from(d[1] * d[1] > limit[1]) | u32::from(d[2] * d[2] > limit[2]);
-                }
-            }
-            row[x] = (1.0 - beyond as f32 / 120.0).clamp(0.0, 1.0);
-        }
+        edge_map_row(img, limits, w, h, r, y, row);
     });
     map
+}
+
+/// One row of [`edge_map`] (inner rows only); AVX2+FMA version on x86_64 chosen at run time, same bits.
+#[inline(always)]
+fn edge_map_row_impl(img: &[Px], limits: &[Px], w: usize, h: usize, r: usize, y: usize, row: &mut [f32]) {
+    for x in r..w - r - 1 {
+        let (centre, limit) = (&img[y * w + x], &limits[y * w + x]);
+        let mut beyond = 0u32;
+        for yy in y - r..=(y + r).min(h - 1) {
+            for n in &img[yy * w + x - r..=yy * w + x + r] {
+                let d = [n[0] - centre[0], n[1] - centre[1], n[2] - centre[2]];
+                beyond += u32::from(d[0] * d[0] > limit[0]) | u32::from(d[1] * d[1] > limit[1]) | u32::from(d[2] * d[2] > limit[2]);
+            }
+        }
+        row[x] = (1.0 - beyond as f32 / 120.0).clamp(0.0, 1.0);
+    }
+}
+
+/// Runs the AVX2+FMA build of [`edge_map_row_impl`] when the CPU has both (x86_64, chosen once per process;
+/// `GRAINEO_SIMD=base` forces the baseline), otherwise the baseline.
+#[allow(clippy::too_many_arguments)]
+fn edge_map_row(img: &[Px], limits: &[Px], w: usize, h: usize, r: usize, y: usize, row: &mut [f32]) {
+    #[cfg(target_arch = "x86_64")]
+    if crate::simd::avx2_fma() {
+        // SAFETY: AVX2 and FMA were detected at run time.
+        return unsafe { edge_map_row_avx2(img, limits, w, h, r, y, row) };
+    }
+    edge_map_row_impl(img, limits, w, h, r, y, row)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn edge_map_row_avx2(img: &[Px], limits: &[Px], w: usize, h: usize, r: usize, y: usize, row: &mut [f32]) {
+    edge_map_row_impl(img, limits, w, h, r, y, row)
 }
 
 /// Forward and backward running mean along one line; `reach(j)` (0 … 1) is how much of the sum so far cell `j`
@@ -513,5 +563,82 @@ mod tests {
         let p = GridDenoise { night: Some(n), ..settings() };
         assert_eq!(p.strength(0), 0.05);
         assert!(p.strength(1) > 0.0);
+    }
+}
+
+/// AVX2+FMA versions of the row kernels (chosen at run time) against plain baseline copies: Rust does not contract
+/// `a * b + c`, so the bits are the same (x86_64 only; skipped without AVX2/FMA).
+#[cfg(all(test, target_arch = "x86_64"))]
+mod simd_dispatch_tests {
+    use super::*;
+
+    fn test_image(w: usize, h: usize) -> Vec<Px> {
+        (0..w * h)
+            .map(|i| {
+                let v = (i as u32).wrapping_mul(2_654_435_761) >> 20;
+                [v as f32, (v % 777) as f32 * 1.3, (v % 1301) as f32 * 0.7]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn range_filter_row_avx2_matches_baseline() {
+        if !(std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma")) {
+            return;
+        }
+        let (w, h, r) = (97, 23, 5);
+        let img = test_image(w, h);
+        let factors: Vec<Px> = (0..w * h).map(|i| [1e-3 * (1 + i % 5) as f32, 2e-3, 1.5e-3]).collect();
+        let curve: Vec<f32> = (0..WEIGHT_STEPS).map(|i| (-(i as f32) / 300.0).exp()).collect();
+        let ri = r as isize;
+        for y in [0, 7, h - 1] {
+            let mut got = vec![[0f32; 3]; w];
+            range_filter_row(&img, &factors, w, h, r, &curve, y, &mut got);
+            for (x, g) in got.iter().enumerate() {
+                let (centre, f) = (img[y * w + x], factors[y * w + x]);
+                let (mut total, mut acc) = (0f32, [0f32; 3]);
+                for dy in -ri..=ri {
+                    let line = (y as isize + dy).clamp(0, h as isize - 1) as usize * w;
+                    for dx in -ri..=ri {
+                        let n = img[line + (x as isize + dx).clamp(0, w as isize - 1) as usize];
+                        let (d0, d1, d2) = (n[0] - centre[0], n[1] - centre[1], n[2] - centre[2]);
+                        let step = ((d2 * d2 * f[2] + d1 * d1 * f[1]) + d0 * d0 * f[0]) + 0.5;
+                        if step < WEIGHT_STEPS as f32 {
+                            let wt = curve[step as usize];
+                            total += wt;
+                            acc[0] += wt * n[0];
+                            acc[1] += wt * n[1];
+                            acc[2] += wt * n[2];
+                        }
+                    }
+                }
+                let want = if total > 0.0 { acc.map(|v| v / total) } else { centre };
+                assert_eq!(g.map(f32::to_bits), want.map(f32::to_bits), "({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn edge_map_row_avx2_matches_baseline() {
+        if !(std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma")) {
+            return;
+        }
+        let (w, h, r) = (64, 30, EDGE_RADIUS);
+        let img = test_image(w, h);
+        let limits: Vec<Px> = (0..w * h).map(|i| [1e4 * (1 + i % 3) as f32, 5e4, 2e5]).collect();
+        let y = h / 2;
+        let mut got = vec![0f32; w];
+        edge_map_row(&img, &limits, w, h, r, y, &mut got);
+        for x in r..w - r - 1 {
+            let (centre, limit) = (&img[y * w + x], &limits[y * w + x]);
+            let mut beyond = 0u32;
+            for yy in y - r..=(y + r).min(h - 1) {
+                for n in &img[yy * w + x - r..=yy * w + x + r] {
+                    let d = [n[0] - centre[0], n[1] - centre[1], n[2] - centre[2]];
+                    beyond += u32::from(d[0] * d[0] > limit[0]) | u32::from(d[1] * d[1] > limit[1]) | u32::from(d[2] * d[2] > limit[2]);
+                }
+            }
+            assert_eq!(got[x].to_bits(), (1.0 - beyond as f32 / 120.0).clamp(0.0, 1.0).to_bits(), "x {x}");
+        }
     }
 }

@@ -76,6 +76,56 @@ mod tests {
         assert_eq!(pad(m, 1750.0, false), (0.0, Some(1750.0)));
     }
 
+    /// Smallest and final scroll offset of a tall panel at its top while a trackpad swipe and its momentum push past
+    /// the start (natural scrolling: positive y moves the content down, i.e. towards the top).
+    fn swipe_past_top(rubber_band: bool) -> (f32, f32) {
+        use eframe::egui::{self, Event, MouseWheelSource, MouseWheelUnit, RawInput, TouchPhase};
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|s| {
+            if rubber_band {
+                s.spacing.scroll.kinetic.rubber_band = true;
+            } else {
+                crate::lr::hard_edges(&mut s.spacing.scroll);
+            }
+        });
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0));
+        let wheel = |phase, source| Event::MouseWheel { unit: MouseWheelUnit::Point, delta: egui::vec2(0.0, 40.0), phase, source, modifiers: egui::Modifiers::NONE };
+        let (mut min, mut last) = (f32::MAX, 0.0);
+        for frame in 0..60 {
+            let mut events = vec![Event::PointerMoved(egui::pos2(150.0, 200.0))];
+            match frame {
+                1 => events.push(wheel(TouchPhase::Start, MouseWheelSource::Trackpad)),
+                2..=5 => events.push(wheel(TouchPhase::Move, MouseWheelSource::Trackpad)),
+                6 => events.push(wheel(TouchPhase::End, MouseWheelSource::Trackpad)),
+                7..=12 => events.push(wheel(TouchPhase::Move, MouseWheelSource::Momentum)),
+                _ => {}
+            }
+            let input = RawInput { time: Some(frame as f64 / 60.0), predicted_dt: 1.0 / 60.0, screen_rect: Some(screen), events, ..Default::default() };
+            let mut offset = None;
+            let _ = ctx.run_ui(input, |ui| {
+                let out = egui::ScrollArea::vertical().id_salt("panel").auto_shrink([false; 2]).show(ui, |ui| {
+                    ui.allocate_space(egui::vec2(200.0, 2000.0));
+                });
+                offset.get_or_insert(out.state.unclamped_offset().y);
+            });
+            if let Some(y) = offset {
+                min = min.min(y);
+                last = y;
+            }
+        }
+        (min, last)
+    }
+
+    /// The cause of the bouncing panel (report on 1.6.0): egui's rubber band lets a trackpad swipe push a panel that is
+    /// already at its top past it, and springs it back. With the app's scroll style it stands still at 0.
+    #[test]
+    fn panel_stops_hard_at_top() {
+        let (min, last) = swipe_past_top(true);
+        assert!(min < -10.0, "egui's default should overscroll here, got {min}");
+        assert_eq!(last, 0.0);
+        assert_eq!(swipe_past_top(false), (0.0, 0.0));
+    }
+
     #[test]
     fn real_shrink_is_not_padded() {
         // collapsing a section is a real change: no padding

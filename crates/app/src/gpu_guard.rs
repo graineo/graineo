@@ -37,6 +37,36 @@ const SLACK: u64 = 2;
 
 /// The notice is due (set at the start, cleared by the dialog).
 static NOTICE: AtomicBool = AtomicBool::new(false);
+/// Why: the computer started again (false) or the window lost its graphics device twice within a day (true).
+static NOTICE_LOST: AtomicBool = AtomicBool::new(false);
+
+/// Times of lost window devices (seconds since 1970), kept for a day.
+const LOST_FILE: &str = "gpu-lost.json";
+const DAY: u64 = 24 * 3600;
+
+/// Times of lost devices within the day before `now`, `now` added. Pure for the test.
+fn lost_times(mut times: Vec<u64>, now: u64) -> Vec<u64> {
+    times.retain(|&t| t <= now && now - t < DAY);
+    times.push(now);
+    times
+}
+
+/// The window's device was lost (from `crash_log::check_device_lost`): remember the time; a second loss within a day
+/// switches "Grafikkarte verwenden" off and the next start says so. Returns the earlier losses of that day.
+pub fn note_device_lost(now: u64) -> Vec<u64> {
+    let path = crate::app_file(LOST_FILE);
+    let before: Vec<u64> = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let times = lost_times(before, now);
+    if let (Some(p), Ok(json)) = (path, serde_json::to_vec(&times)) {
+        let _ = std::fs::write(p, json);
+    }
+    if times.len() >= 2 && gpu_on() {
+        library::settings::set("useGpu", serde_json::json!(false));
+        library::settings::set("gpuOffAfterLostDevice", serde_json::json!(true));
+        crate::crash_log::start_note("gpu guard: second lost device within a day, graphics card computing switched off");
+    }
+    times[..times.len() - 1].to_vec()
+}
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Marker {
@@ -95,6 +125,11 @@ pub fn at_start() {
         library::settings::set("useGpu", serde_json::json!(false));
         NOTICE.store(true, Ordering::Relaxed);
     }
+    if library::settings::value("gpuOffAfterLostDevice").as_bool() == Some(true) {
+        library::settings::set("gpuOffAfterLostDevice", serde_json::json!(false));
+        NOTICE.store(true, Ordering::Relaxed);
+        NOTICE_LOST.store(true, Ordering::Relaxed);
+    }
     write_marker(Marker { started: now(), gpu: gpu_on() });
 }
 
@@ -127,7 +162,11 @@ pub fn show_notice(ctx: &egui::Context) {
         crate::tr("graineo rechnet ohne Grafikkarte"),
         crate::dialog::WIDTH,
         |ui| {
-            crate::dialog::text(ui, crate::tr("Der Rechner wurde neu gestartet, während graineo lief (z. B. nach einem Bluescreen). Zur Sicherheit rechnet graineo jetzt nur auf dem Prozessor."));
+            if NOTICE_LOST.load(Ordering::Relaxed) {
+                crate::dialog::text(ui, crate::tr("Die Grafikkarte wurde zweimal an einem Tag zurückgesetzt, während graineo lief. Zur Sicherheit rechnet graineo jetzt nur auf dem Prozessor; das Fenster nutzt die Grafikkarte weiter."));
+            } else {
+                crate::dialog::text(ui, crate::tr("Der Rechner wurde neu gestartet, während graineo lief (z. B. nach einem Bluescreen). Zur Sicherheit rechnet graineo jetzt nur auf dem Prozessor."));
+            }
             crate::dialog::hint(ui, crate::tr("Einstellungen → Entwickeln → Leistung → Grafikkarte verwenden"));
         },
         crate::dialog::Buttons::close(),
@@ -142,7 +181,8 @@ pub fn show_notice(ctx: &egui::Context) {
     }
 }
 
-/// Name and kind of the window's graphics adapter (from `photo_display::init`).
+/// Name and kind of the window's graphics adapter (from `photo_display::init`). The window and the computing devices
+/// use the same card (the one chosen in the settings, see `gpu_adapter`), so this decides for the warm-ups too.
 static WINDOW_ADAPTER: std::sync::OnceLock<(u32, bool)> = std::sync::OnceLock::new();
 
 /// Remember the window's adapter: vendor id and whether it is an integrated GPU.
@@ -207,6 +247,13 @@ mod tests {
         assert!(!system_crashed_with_gpu(m(1_000, true), Some(1_300), Some(1_200)));
         // the last orderly shutdown was before the session: crash
         assert!(system_crashed_with_gpu(m(1_000, true), Some(1_300), Some(900)));
+    }
+
+    /// Losses older than a day are forgotten; the new one is added.
+    #[test]
+    fn lost_devices_counted_within_a_day() {
+        assert_eq!(lost_times(vec![], 100_000), vec![100_000]);
+        assert_eq!(lost_times(vec![100_000 - DAY - 1, 99_000], 100_000), vec![99_000, 100_000]);
     }
 
     #[test]

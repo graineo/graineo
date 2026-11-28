@@ -1,5 +1,5 @@
 //! SigLIP 2 (Google, Apache-2.0) for the semantic search, reimplemented in Rust like the CLIP
-//! encoders in `semantic.rs` (matrix products via Apple Accelerate, model files read directly).
+//! encoders in `semantic.rs` (matrix products in `linalg`: Accelerate on macOS, pure Rust elsewhere; model files read directly).
 //!
 //! - **Image tower:** ViT with 16×16 patches at 256×256 (256 tokens, learned positions, no class token),
 //!   pre-LN layers (GELU, tanh form), final LayerNorm, then attention pooling: one learned query
@@ -25,64 +25,12 @@ use std::sync::Mutex;
 
 use crate::sentencepiece::SentencePiece;
 
-#[cfg(target_os = "macos")]
-#[link(name = "Accelerate", kind = "framework")]
-extern "C" {
-    fn cblas_sgemm(order: i32, ta: i32, tb: i32, m: i32, n: i32, k: i32, alpha: f32, a: *const f32, lda: i32, b: *const f32, ldb: i32, beta: f32, c: *mut f32, ldc: i32);
-    // vForce: tanh and exp over whole arrays (vectorized; the scalar functions cost as much as the matrix products)
-    fn vvtanhf(y: *mut f32, x: *const f32, n: *const i32);
-    fn vvexpf(y: *mut f32, x: *const f32, n: *const i32);
-}
+use crate::linalg::{exp_all, tanh_all};
 
-/// In place: v = tanh(v) / exp(v) over the whole slice.
-fn tanh_all(v: &mut [f32]) {
-    #[cfg(target_os = "macos")]
-    for c in v.chunks_mut(i32::MAX as usize) {
-        let n = c.len() as i32;
-        unsafe { vvtanhf(c.as_mut_ptr(), c.as_ptr(), &n) };
-    }
-    #[cfg(not(target_os = "macos"))]
-    v.iter_mut().for_each(|x| *x = x.tanh());
-}
-
-fn exp_all(v: &mut [f32]) {
-    #[cfg(target_os = "macos")]
-    for c in v.chunks_mut(i32::MAX as usize) {
-        let n = c.len() as i32;
-        unsafe { vvexpf(c.as_mut_ptr(), c.as_ptr(), &n) };
-    }
-    #[cfg(not(target_os = "macos"))]
-    v.iter_mut().for_each(|x| *x = x.exp());
-}
-
-/// C[m×n] = op(A)·op(B) with leading dimensions (row-major), like BLAS `sgemm`. The slices are checked
-/// against the shapes first: BLAS does not know their lengths.
+/// C[m×n] = op(A)·op(B) with leading dimensions (row-major), like BLAS `sgemm` (see `linalg`).
 #[allow(clippy::too_many_arguments)]
 fn gemm(ta: bool, tb: bool, m: usize, n: usize, k: usize, a: &[f32], lda: usize, b: &[f32], ldb: usize, c: &mut [f32], ldc: usize) {
-    assert!(m > 0 && n > 0 && k > 0);
-    assert!([m, n, k, lda, ldb, ldc].iter().all(|&x| x <= i32::MAX as usize));
-    // last element that will be touched + 1
-    let need = |rows: usize, cols: usize, ld: usize| (rows - 1) * ld + cols;
-    let (ar, ac) = if ta { (k, m) } else { (m, k) };
-    let (br, bc) = if tb { (n, k) } else { (k, n) };
-    assert!(ac <= lda && bc <= ldb && n <= ldc);
-    assert!(a.len() >= need(ar, ac, lda) && b.len() >= need(br, bc, ldb) && c.len() >= need(m, n, ldc), "matrix does not match its shape");
-    #[cfg(target_os = "macos")]
-    unsafe {
-        cblas_sgemm(101, if ta { 112 } else { 111 }, if tb { 112 } else { 111 }, m as i32, n as i32, k as i32, 1.0, a.as_ptr(), lda as i32, b.as_ptr(), ldb as i32, 0.0, c.as_mut_ptr(), ldc as i32);
-    }
-    #[cfg(not(target_os = "macos"))]
-    for i in 0..m {
-        for j in 0..n {
-            let mut s = 0.0;
-            for t in 0..k {
-                let x = if ta { a[t * lda + i] } else { a[i * lda + t] };
-                let y = if tb { b[j * ldb + t] } else { b[t * ldb + j] };
-                s += x * y;
-            }
-            c[i * ldc + j] = s;
-        }
-    }
+    crate::linalg::sgemm(ta, tb, m, n, k, a, lda, b, ldb, c, ldc)
 }
 
 pub struct Tensor {

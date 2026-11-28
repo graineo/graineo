@@ -129,6 +129,7 @@ native-minimize = Minimize
 native-fullscreen = Full Screen
 native-file-windows = File
 menu-show-in-explorer = Show in Explorer
+menu-show-in-file-manager = Show in File Manager
 native-minimize-windows = Minimize
 native-zoom-windows = Maximize
 native-zoom = Zoom

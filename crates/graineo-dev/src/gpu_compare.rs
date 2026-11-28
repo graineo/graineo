@@ -218,6 +218,12 @@ fn median(v: &mut [f64]) -> f64 {
     v[v.len() / 2]
 }
 
+#[cfg(not(unix))]
+fn load() -> String {
+    "?".into()
+}
+
+#[cfg(unix)]
 fn load() -> String {
     let mut a = [0f64; 3];
     let n = unsafe { libc::getloadavg(a.as_mut_ptr(), 3) };

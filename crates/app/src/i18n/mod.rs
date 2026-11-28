@@ -319,6 +319,11 @@ mod tests {
         }
         assert_eq!(c.format(Language::De, Text::NativeFile.id_on(true), None), "Datei");
         assert_eq!(c.format(Language::De, Text::MenuShowInFinder.id_on(true), None), "Im Explorer zeigen");
+        // Linux names the file manager
+        for language in Language::ALL {
+            assert!(c.resolve(language, "menu-show-in-file-manager", None).is_some(), "{language:?}");
+        }
+        assert_eq!(c.format(Language::De, "menu-show-in-file-manager", None), "Im Dateimanager zeigen");
     }
 
     #[test]

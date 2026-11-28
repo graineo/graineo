@@ -31,6 +31,7 @@ pub mod merrill_new;
 #[doc(hidden)] // Shared implementation detail for x3f-core's metadata writer.
 pub mod jpeg_exif;
 pub mod sysabi;
+pub mod simd;
 pub use control::{Control, Error, Result};
 mod parse;
 
@@ -51,6 +52,10 @@ mod _wasm_c_shim_anchors {
     #[used]
     static A1: unsafe extern "C" fn(c_int, *const c_char, c_int) = super::wasm_c_shims::x3f_printf;
 }
+
+// graineo addition: graphics card chosen by the host program
+mod adapter_pick;
+pub use adapter_pick::{set_adapter_pick, AdapterPick};
 
 // Rust NLM and BM3D denoising, called directly by the pipeline on every target.
 mod denoise;

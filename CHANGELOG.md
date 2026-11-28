@@ -607,3 +607,25 @@ SIGMA Photo Pro, Sigma, and Foveon are trademarks of Sigma Corporation. Film nam
 - The "neutral highlights" default did not apply to photos with imported edit history.
 - Overwriting on export never replaces an original photo anymore, only an earlier export of the same photo.
 - Several robustness fixes for unusual or damaged files.
+
+## 1.6.1 · Faster Sigma Decoding, Tones on the Photo, Sturdier Windows
+
+### New
+- **Adjust tones on the photo:** press T (or the target button in the tone equalizer) and change the zone under the pointer with the mouse wheel or by dragging up and down; two-finger scrolling still moves the view. When the equalizer graph is out of sight, a small equalizer appears in the corner of the photo. Esc or T ends the mode.
+- **The tone equalizer shows where the pixel under the pointer lies:** its zone lights up in the graph, with the exact value in EV.
+- **"HDR headroom on automatically"** (Settings → Develop → HDR): every photo with light above white (all raw files, Sigma X3F, floating-point TIFF) starts with HDR headroom on. Photos you switched by hand stay as they are.
+- **Choose the graphics card** (Settings → Develop → Performance), and on Windows the graphics API (Vulkan, Direct3D 12, OpenGL).
+
+### Faster
+- **Sigma files open faster:** the sensor data are decoded in parallel – Quattro raw data about 3.7× faster, Merrill and DP1s/SD15 about 2–3×, SD9/SD10/SD14 about 7×. Results are bit-identical. Thanks to H Dot and his app Foveonic for the idea of interleaved Huffman decoding.
+- **Windows and Linux:** indexing for search ("Best matches") about 70× faster; the package targets newer processors (x86-64-v2) and picks AVX2/FMA versions of the hot loops on processors that have them.
+
+### Improved
+- **HDR merges of Sigma brackets:** the exposure step between frames is now measured per sensor layer, which keeps colors steadier in the highlight transition. Existing merges keep their look.
+- Info shows the pixel size as the photo stands; "Show in Explorer" / "Show in File Manager" on Windows and Linux.
+- Side panels and lists stop hard at the top and bottom instead of bouncing.
+- **Changed shortcut:** the toolbar below the photo is now ⇧T (was T).
+
+### Fixed
+- **Windows:** no more crashes when the graphics card runs out of memory or is lost; graineo restarts itself after a lost display device; open menus close when the window loses focus; opening a folder from Explorer no longer loads the library on the interface thread.
+- Sigma SD9/SD10 photos in MED resolution no longer show a briefly squeezed preview from older versions.

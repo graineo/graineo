@@ -1327,7 +1327,8 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 send(JobResult::Rendered { index, settings, before, width: img.width, height: img.height, rgb: rgb8_for(doc, &img) });
                 // zone histogram of the tone equalizer graph: computed apart from the render (which may run on the GPU)
                 if let Some(s) = hist_settings {
-                    crate::tone_eq_ui::store_hist(index, doc.zone_histogram(&s));
+                    let (hist, map) = doc.zone_histogram(&s).unzip();
+                    crate::tone_eq_ui::store_hist(index, hist, map.flatten());
                 }
                 return;
             }
@@ -1340,8 +1341,8 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
             }
             if !before && crate::tone_eq_ui::graph_wanted() {
                 // zone histogram of the tone equalizer graph, collected while rendering (same mask and exposure)
-                let (img, hist) = develop::tone_eq::collect(|| sigma_preview(&previews, &settings).render(&cal, &settings));
-                crate::tone_eq_ui::store_hist(index, hist);
+                let (img, hist, map) = develop::tone_eq::collect_map(|| sigma_preview(&previews, &settings).render(&cal, &settings));
+                crate::tone_eq_ui::store_hist(index, hist, map);
                 send(JobResult::Rendered { index, settings, before, width: img.width, height: img.height, rgb: img.to_rgb8() });
                 return;
             }
@@ -2043,7 +2044,7 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                     Session::open_for(&path, &s).map_err(|e| e.to_string()).and_then(|mut sess| {
                         let spp = develop::export::color::export(&mut sess, &s, format, engine, &out, color_space, &options).map_err(|e| e.to_string())?;
                         // Foveon: the scene-linear stage of the same development; the Sigma image itself is untouched
-                        let headroom = s.hdr.effective(false, s.film.is_active());
+                        let headroom = s.hdr.effective(develop::HdrOutput::default_on(), s.film.is_active());
                         hdr_on = headroom.is_some();
                         if let (Some(h), true) = (headroom, hdr_possible) {
                             match sess.render_full_scene(&s, engine == Engine::Spp) {

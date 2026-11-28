@@ -99,10 +99,15 @@ fn film_duration(out: &Path, files: &[&str]) -> Result<()> {
 
 /// 1-minute load of the machine (like `uptime`).
 pub fn load() -> f64 {
-    let mut l = [0f64; 3];
-    // SAFETY: getloadavg fills at most 3 values into the array
-    let n = unsafe { libc::getloadavg(l.as_mut_ptr(), 3) };
-    if n >= 1 { l[0] } else { f64::NAN }
+    #[cfg(unix)]
+    {
+        let mut l = [0f64; 3];
+        // SAFETY: getloadavg fills at most 3 values into the array
+        let n = unsafe { libc::getloadavg(l.as_mut_ptr(), 3) };
+        if n >= 1 { l[0] } else { f64::NAN }
+    }
+    #[cfg(not(unix))]
+    f64::NAN
 }
 
 pub fn median(mut v: Vec<f64>) -> f64 {
@@ -682,6 +687,12 @@ fn parse_duration_ms(t: &str) -> Option<f64> {
 
 /// Runs `f` and additionally returns everything `f` wrote to stderr (the process stream is briefly
 /// redirected to a file for this; measurement runs only).
+#[cfg(not(unix))]
+fn with_stderr<T>(_tmp: &Path, f: impl FnOnce() -> T) -> (T, String) {
+    (f(), String::new())
+}
+
+#[cfg(unix)]
 fn with_stderr<T>(tmp: &Path, f: impl FnOnce() -> T) -> (T, String) {
     use std::os::unix::io::AsRawFd;
     let file = std::fs::File::create(tmp).expect("tmp");

@@ -461,11 +461,82 @@ pub(crate) unsafe fn true_decode(id: *mut ImageData, control: Control<'_>) -> Re
             self.0
         }
     }
+    // graineo: split every plane at resynchronisation points and decode the pieces in parallel (x3f-entropy);
+    // anything unusual (damage, values outside 16 bits, cancellation) goes the sequential way below, which
+    // gives exactly the old results and errors.
+    if unsafe { true_decode_parallel(id, control) } {
+        return Ok(());
+    }
     let shared = SyncId(id);
     use rayon::prelude::*;
     (0..3usize)
         .into_par_iter()
         .try_for_each(|color| unsafe { true_decode_one_color(shared.get(), color, control) })
+}
+
+/// CAMF type 5 (single running byte predictor) in parallel pieces (graineo addition, see `x3f-entropy`);
+/// `false` when the sequential loop has to run (it then overwrites `out` completely).
+pub(crate) unsafe fn camf_running_parallel(tree: *const HuffTree, data: &[u8], seed: i32, out: &mut [u8], control: Control<'_>) -> bool {
+    let Some(fast) = (unsafe { FastTrue::build(tree) }) else { return false };
+    let Some(table) = x3f_entropy::Table::new(fast.table, fast.max_len) else { return false };
+    x3f_entropy::decode_running_u8(&table, data, seed, out, &|| control.check().is_err()).is_ok()
+}
+
+/// Parallel decoding of all three TRUE planes (graineo addition, see `x3f-entropy`). Same geometry checks as
+/// [`true_decode_one_color`]; returns `false` (nothing decided) whenever the sequential path has to run.
+unsafe fn true_decode_parallel(id_ptr: *mut ImageData, control: Control<'_>) -> bool {
+    let id = unsafe { &*id_ptr };
+    if id.tru.is_null() || id.data.is_null() {
+        return false;
+    }
+    let tru = unsafe { &*id.tru };
+    if tru.plane_size.size != 3 || tru.plane_size.element.is_null() {
+        return false;
+    }
+    let Some(fast) = (unsafe { FastTrue::build(&tru.tree) }) else { return false };
+    let Some(table) = x3f_entropy::Table::new(fast.table, fast.max_len) else { return false };
+    let mut planes = Vec::with_capacity(3);
+    for color in 0..3usize {
+        let mut rows = id.rows;
+        let mut cols = id.columns;
+        let mut output = &tru.x3rgb16;
+        let mut channel = color;
+        if is_quattro_format(id.type_format) {
+            if id.quattro.is_null() {
+                return false;
+            }
+            let q = unsafe { &*id.quattro };
+            rows = q.plane[color].rows as u32;
+            cols = q.plane[color].columns as u32;
+            if q.quattro_layout != 0 && color == 2 {
+                output = &q.top16;
+                channel = 0;
+            }
+        }
+        let Some(min_stride) = output.columns.checked_mul(output.channels) else { return false };
+        if output.data.is_null() || rows != output.rows || cols < output.columns || channel >= output.channels as usize || output.row_stride < min_stride {
+            return false;
+        }
+        let Some(start) = (tru.plane_address[color] as usize).checked_sub(id.data as usize) else { return false };
+        let length = unsafe { *tru.plane_size.element.add(color) } as usize;
+        if start.checked_add(length).map_or(true, |end| end > id.data_size as usize) {
+            return false;
+        }
+        planes.push(x3f_entropy::Plane {
+            data: unsafe { std::slice::from_raw_parts(tru.plane_address[color], length) },
+            seed: tru.seed[color] as i32,
+            rows: rows as usize,
+            cols: cols as usize,
+            out: x3f_entropy::Output {
+                ptr: unsafe { output.data.add(channel) },
+                row_stride: output.row_stride as usize,
+                col_stride: output.channels as usize,
+                out_cols: output.columns as usize,
+            },
+        });
+    }
+    // the three outputs are different channels of one area or different areas: they never overlap
+    unsafe { x3f_entropy::decode_true_planes(&table, &planes, &|| control.check().is_err()) }.is_ok()
 }
 
 #[no_mangle]
@@ -540,6 +611,33 @@ unsafe fn huffman_decode_row(
     Ok(())
 }
 
+/// All rows of a Huffman image in parallel; the smallest value seen (starting from 0, as the sequential loop), or
+/// `None` on any error or when parallel decoding is switched off.
+unsafe fn huffman_rows_parallel(id: &ImageData, huf: &Huffman, offset: i32, control: Control<'_>) -> Option<i32> {
+    use rayon::prelude::*;
+    if x3f_entropy::disabled() || id.rows < 64 {
+        return None;
+    }
+    #[derive(Clone, Copy)]
+    struct Shared<'a>(&'a ImageData, &'a Huffman);
+    // SAFETY: the rows write disjoint parts of the output; everything else is only read
+    unsafe impl Send for Shared<'_> {}
+    unsafe impl Sync for Shared<'_> {}
+    let s = Shared(id, huf);
+    x3f_entropy::run_limited(move || {
+        (0..s.0.rows)
+            .into_par_iter()
+            .map(|row| {
+                let s = s;
+                let mut m = 0i32;
+                unsafe { huffman_decode_row(s.0, s.1, row, offset, &mut m, control) }.map(|()| m)
+            })
+            .try_reduce(|| 0, |a, b| Ok(a.min(b)))
+            .ok()
+    })
+    .flatten()
+}
+
 pub(crate) unsafe fn huffman_decode(
     id: *mut ImageData,
     _bits: i32,
@@ -556,6 +654,22 @@ pub(crate) unsafe fn huffman_decode(
     let huf = unsafe { &*id.huffman };
     if huf.row_offsets.size != id.rows || huf.row_offsets.element.is_null() {
         return Err(Error::InvalidData("missing Huffman row offsets"));
+    }
+    let mut minimum = 0i32;
+    let mut offset = unsafe { crate::legacy_offset };
+    // graineo: every row has its own byte range and starts from the offset, so the rows decode in parallel
+    // (limited pool of x3f-entropy). Any error: the sequential loop below repeats the work and reports the error
+    // of the first bad row as before.
+    if let Some(m) = unsafe { huffman_rows_parallel(id, huf, offset, control) } {
+        minimum = m;
+        if unsafe { crate::auto_legacy_offset } != 0 && minimum < 0 {
+            offset = -minimum;
+            if unsafe { huffman_rows_parallel(id, huf, offset, control) }.is_some() {
+                return Ok(());
+            }
+        } else {
+            return Ok(());
+        }
     }
     let mut minimum = 0i32;
     let mut offset = unsafe { crate::legacy_offset };

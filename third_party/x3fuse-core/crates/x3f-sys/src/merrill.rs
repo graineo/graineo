@@ -329,14 +329,7 @@ fn generate_merrill_tone_curve(
     for (i, sample) in curve.iter_mut().enumerate() {
         control.check()?;
         work.copy_from_slice(&controls);
-        let t = i as f32 * reciprocal;
-        let omt = 1.0 - t;
-        for level in 1..work.len() {
-            for j in (level..work.len()).rev() {
-                work[j] = omt.mul_add(work[j - 1], t * work[j]);
-            }
-        }
-        *sample = work[work.len() - 1];
+        *sample = de_casteljau(&mut work, i as f32 * reciprocal);
     }
 
     let lo = curve[0] as f64;
@@ -487,14 +480,7 @@ fn generate_quattro_tone_curve(
     for (i, sample) in quarter.iter_mut().enumerate() {
         control.check()?;
         work.copy_from_slice(&controls);
-        let t = i as f32 * reciprocal;
-        let omt = 1.0 - t;
-        for level in 1..work.len() {
-            for j in (level..work.len()).rev() {
-                work[j] = omt.mul_add(work[j - 1], t * work[j]);
-            }
-        }
-        *sample = work[work.len() - 1];
+        *sample = de_casteljau(&mut work, i as f32 * reciprocal);
     }
     curve[0] = quarter[0];
     for (i, pair) in quarter.windows(2).enumerate() {
@@ -1046,5 +1032,69 @@ mod tests {
             ToneParams::from_color_mode_rows(&[[8.0; 7]], 0).steepness2,
             1.85
         );
+    }
+}
+
+/// One float32 De Casteljau evaluation at `t` over the control points in `work` (overwritten), in the native FMA
+/// evaluation order. On x86_64 also compiled for AVX2+FMA and chosen at run time: `mul_add` is always one rounding,
+/// so both versions give the same bits (the baseline only falls back to the slower library `fmaf`).
+#[inline(always)]
+fn de_casteljau_impl(work: &mut [f32], t: f32) -> f32 {
+    let omt = 1.0 - t;
+    for level in 1..work.len() {
+        for j in (level..work.len()).rev() {
+            work[j] = omt.mul_add(work[j - 1], t * work[j]);
+        }
+    }
+    work[work.len() - 1]
+}
+
+/// Runs the AVX2+FMA build of [`de_casteljau_impl`] when the CPU has both (x86_64, chosen once per process;
+/// `GRAINEO_SIMD=base` forces the baseline), otherwise the baseline.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn de_casteljau(work: &mut [f32], t: f32) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    if crate::simd::avx2_fma() {
+        // SAFETY: AVX2 and FMA were detected at run time.
+        return unsafe { de_casteljau_avx2(work, t) };
+    }
+    de_casteljau_impl(work, t)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn de_casteljau_avx2(work: &mut [f32], t: f32) -> f32 {
+    de_casteljau_impl(work, t)
+}
+
+/// The AVX2+FMA version chosen at run time against a plain copy compiled for the baseline (x86_64 only; skipped on
+/// processors without AVX2/FMA). `mul_add` rounds once in both, so they agree; one unit in the last place is
+/// allowed because the baseline goes through the C library's `fmaf`, which some runtimes emulate inexactly.
+#[cfg(all(test, target_arch = "x86_64"))]
+mod simd_dispatch_tests {
+    #[inline(never)]
+    fn baseline(work: &mut [f32], t: f32) -> f32 {
+        let omt = 1.0 - t;
+        for level in 1..work.len() {
+            for j in (level..work.len()).rev() {
+                work[j] = omt.mul_add(work[j - 1], t * work[j]);
+            }
+        }
+        work[work.len() - 1]
+    }
+
+    #[test]
+    fn de_casteljau_avx2_matches_baseline() {
+        if !(std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma")) {
+            return;
+        }
+        let controls: Vec<f32> = (0..331).map(|i| (i as f32 * 0.37).sin() * 0.5 + 0.5).collect();
+        for i in 0..=400 {
+            let t = i as f32 / 400.0;
+            let got = super::de_casteljau(&mut controls.clone(), t);
+            let want = baseline(&mut controls.clone(), t);
+            assert!((got.to_bits() as i64 - want.to_bits() as i64).abs() <= 1, "t {t}: {got} vs {want}");
+        }
     }
 }

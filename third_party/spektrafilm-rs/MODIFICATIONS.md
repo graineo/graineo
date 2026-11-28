@@ -103,4 +103,20 @@ graineo (GPL-3.0-only) on 2026-10-27; used by `crates/develop/src/film.rs`.
    ended in an uncaught wgpu validation error ("dispatch group size … must be less or equal to 65535"); graineo now
    computes them on the CPU (`crates/develop/src/film.rs`). Test `graineo_limit_tests`.
 
+10. **Graphics interface of the host** (2026-11-28): `wgpu_backend.rs` takes the backends from `WGPU_BACKEND` (set by
+    graineo from its setting "graphics interface") and falls back to `Backends::PRIMARY`, so the film device uses the
+    same interface as the window.
+
+11. **FIR blur rows vectorized, run-time instruction set** (2026-11-28): `spektrafilm-math/src/gaussian.rs`,
+    `fir_blur_1d`: the per-row work moved into `fir_row_horizontal` / `fir_row_vertical`, which run the kernel taps as
+    the outer loop and the pixels as the inner loop (the borders of the horizontal pass keep the per-pixel loop). Each
+    output still sums its taps in ascending order from zero, so the result is bit-identical. Both are marked
+    `#[multiversion(targets("x86_64+avx2+fma"))]` (crate `multiversion`, MIT OR Apache-2.0): AVX2 on x86_64 chosen at
+    run time. Test `fir_row_tests`. Later the same day the macro was replaced by a hand-written dispatch (new
+    `simd.rs`: `#[target_feature(enable = "avx2,fma")]` wrapper chosen once per process) so that the test switch
+    `GRAINEO_SIMD=base` can force the baseline; the dependency `multiversion` is gone.
+12. **Graphics card chosen by the host program** (2026-11-28): `spektrafilm-gpu/src/wgpu_backend.rs`: new
+    `set_adapter_pick` (a `fn(&[(name, vendor, device)]) -> Option<usize>` set once); `WgpuBackend::new` takes the
+    adapter it picks among `enumerate_adapters`, otherwise `request_adapter` (high performance) as before.
+
 Not changed: spectral computation, curves and measurement data of the profiles, calibration, parameter defaults.

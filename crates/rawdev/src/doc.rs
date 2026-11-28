@@ -283,6 +283,8 @@ pub struct RawDoc {
     pub finished: bool,
     /// HDR gain map (iPhone etc.): brightening per preview pixel relative to the SDR image
     pub hdr: Option<Arc<HdrMap>>,
+    /// finished image whose own pixels go above SDR white (floating-point TIFF): HDR has something to show
+    pub above_white: bool,
     file: Mutex<Option<raw::RawFile>>,
     full: Mutex<Option<Arc<Stage>>>,
     full_detail: Mutex<Option<(DetailKey, Arc<Stage>)>>,
@@ -677,6 +679,7 @@ impl RawDoc {
             summary,
             finished: false,
             hdr: None,
+            above_white: false,
             file: Mutex::new(Some(f)),
             full: Mutex::new(None),
             full_detail: Mutex::new(None),
@@ -704,6 +707,8 @@ impl RawDoc {
         let cam_xyz_shot = color::determine([1.0; 3], &info.calibration, &color::diag([1.0; 3])).map(|c| c.camera_to_xyz_d50).unwrap_or(color::diag([1.0; 3]));
         let (info_rows, summary) = info_texts(&info, None, crate::wb::image_white());
         let hdr = HdrMap::read(path, &small, pw, ph).map(Arc::new);
+        // floating-point originals (TIFF) may carry light above SDR white; 8/16-bit images end at 1.0
+        let above_white = small.iter().any(|p| p[0].max(p[1]).max(p[2]) > 1.001);
         let full = Arc::new(Stage::new(px, w, h, noise_model.map(|m| image_profile(m, 1.0))));
         Ok(RawDoc {
             path: path.to_path_buf(),
@@ -727,6 +732,7 @@ impl RawDoc {
             summary,
             finished: true,
             hdr,
+            above_white,
             file: Mutex::new(None),
             full: Mutex::new(Some(full)),
             full_detail: Mutex::new(None),
@@ -995,6 +1001,7 @@ impl RawDoc {
             summary: c.summary,
             finished: false,
             hdr: None,
+            above_white: false,
             file: Mutex::new(None),
             full: Mutex::new(None),
             full_detail: Mutex::new(None),
@@ -1047,6 +1054,7 @@ impl RawDoc {
             summary: merged_summary(&self.summary, source.sources.len()),
             finished: self.finished,
             hdr: None,
+            above_white: self.above_white,
             file: Mutex::new(None),
             full: Mutex::new(full),
             full_detail: Mutex::new(None),
@@ -1578,8 +1586,9 @@ impl RawDoc {
     /// Histogram of the tone equalizer's zone brightness over the preview (bins of `develop::tone_eq::hist_bin`), for
     /// the graph in Edit. Computed separately from the render (which may run on the GPU) with the same steps that
     /// lead to the equalizer in [`Self::render_stage`]: dehaze and noise brake, then the mask of the preview stage and
-    /// the same exposure offset. `None` for another view than the developed image.
-    pub fn zone_histogram(&self, s: &Settings) -> Option<Vec<u32>> {
+    /// the same exposure offset. `None` for another view than the developed image. With it the zone map of the preview
+    /// (zone brightness on a coarse grid, for the marker of the pixel under the pointer).
+    pub fn zone_histogram(&self, s: &Settings) -> Option<(Vec<u32>, Option<develop::tone_eq::ZoneMap>)> {
         if s.view != develop::View::Developed {
             return None;
         }
@@ -1601,7 +1610,7 @@ impl RawDoc {
         let t = develop::tone_eq::Apply::new(&s.tone_eq, &m, self.base_ev_for(s) + s.exposure as f32, false);
         let sink = develop::tone_eq::HistSink::new();
         sink.add_image(&t, st.w, st.h, |x, y| px[y * st.w + x]);
-        sink.take()
+        Some((sink.take()?, sink.take_map()))
     }
 
     /// Downscaled detail stage (thumbnails in the profile browser).

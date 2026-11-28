@@ -29,3 +29,72 @@ pub fn show(p: impl AsRef<OsStr>) {
         let _ = std::process::Command::new("open").arg("-R").arg(p.as_ref()).spawn();
     }
 }
+
+/// The file manager of this system, as the UI names it: Finder (macOS), Explorer (Windows), file manager (Linux).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FileManager {
+    Finder,
+    Explorer,
+    Other,
+}
+
+impl FileManager {
+    pub const fn current() -> Self {
+        if cfg!(windows) {
+            Self::Explorer
+        } else if cfg!(target_os = "macos") {
+            Self::Finder
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// "Im Finder zeigen" in the words of this system (menu entries and buttons that call [`show`]).
+pub fn show_label() -> &'static str {
+    show_label_on(FileManager::current())
+}
+
+pub fn show_label_on(m: FileManager) -> &'static str {
+    match m {
+        FileManager::Finder => crate::tr("Im Finder zeigen"),
+        FileManager::Explorer => crate::tr("Im Explorer zeigen"),
+        FileManager::Other => crate::tr("Im Dateimanager zeigen"),
+    }
+}
+
+/// "Danach im Finder zeigen" (export) in the words of this system.
+pub fn show_after_label() -> &'static str {
+    match FileManager::current() {
+        FileManager::Finder => crate::tr("Danach im Finder zeigen"),
+        FileManager::Explorer => crate::tr("Danach im Explorer zeigen"),
+        FileManager::Other => crate::tr("Danach im Dateimanager zeigen"),
+    }
+}
+
+/// "Bericht im Finder zeigen" in the words of this system.
+pub fn show_report_label() -> &'static str {
+    match FileManager::current() {
+        FileManager::Finder => crate::tr("Bericht im Finder zeigen"),
+        FileManager::Explorer => crate::tr("Bericht im Explorer zeigen"),
+        FileManager::Other => crate::tr("Bericht im Dateimanager zeigen"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Windows says Explorer, Linux file manager: "Finder" only on the Mac.
+    #[test]
+    fn file_manager_named_per_system() {
+        assert_eq!(show_label_on(FileManager::Finder), "Im Finder zeigen");
+        assert_eq!(show_label_on(FileManager::Explorer), "Im Explorer zeigen");
+        assert_eq!(show_label_on(FileManager::Other), "Im Dateimanager zeigen");
+        if !cfg!(target_os = "macos") {
+            for t in [show_label(), show_after_label(), show_report_label()] {
+                assert!(!t.contains("Finder"), "{t}");
+            }
+        }
+    }
+}

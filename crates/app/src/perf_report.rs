@@ -266,7 +266,7 @@ pub fn frame(ctx: &egui::Context) {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let show = if cfg!(windows) { crate::tr("Im Explorer zeigen") } else { crate::tr("Im Finder zeigen") };
+                        let show = crate::system::show_label();
                         if ui.add(egui::Button::new(show).min_size(egui::vec2(120.0, 24.0)).corner_radius(0.0)).clicked() {
                             crate::system::show(text);
                         }

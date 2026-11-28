@@ -44,9 +44,17 @@ pub fn append_gain_map(f: &Frame, original: &Path, dest: &Path, quality: u8) -> 
     library::imageio::append_gain_map(dest, original, map_px.as_ref(), quality as f32 / 100.0)
 }
 
-/// Is HDR on for this photo when the settings leave it automatic: merged HDR photos and photos with an HDR gain map.
+/// Is HDR on for this photo when the settings leave it automatic: merged HDR photos and photos with an HDR gain map;
+/// with the setting [`develop::HdrOutput::default_on`] every photo with light above SDR white ([`hdr_source`]).
 pub fn hdr_auto(doc: &RawDoc) -> bool {
-    doc.merged.is_some() || doc.hdr.is_some()
+    doc.merged.is_some() || doc.hdr.is_some() || (develop::HdrOutput::default_on() && hdr_source(doc))
+}
+
+/// Does the photo carry light above SDR white, so that the switch "HDR-Leuchtkraft" has an effect of its own: every
+/// RAW (the sensor data reach past white), merged HDR photos, photos with an HDR gain map and finished images with
+/// floating-point values above white. Plain 8/16-bit JPEG/HEIC/TIFF/PNG end at white.
+pub fn hdr_source(doc: &RawDoc) -> bool {
+    !doc.finished || doc.merged.is_some() || doc.hdr.is_some() || doc.above_white
 }
 
 /// Scene luminance of the exported image for the HDR gain map: the development up to the scene-linear stage (exposure,

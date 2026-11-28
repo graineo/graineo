@@ -137,19 +137,39 @@ struct CachedPipeline {
 }
 
 #[cfg(feature = "wgpu-backend")]
+/// graineo: chooses the graphics card among the adapters (name, PCI vendor, PCI device); `None` = wgpu's
+/// high-performance choice. Set once by the host program before the first backend is created.
+pub type AdapterPick = fn(&[(String, u32, u32)]) -> Option<usize>;
+static ADAPTER_PICK: std::sync::OnceLock<AdapterPick> = std::sync::OnceLock::new();
+
+/// graineo: install the card choice (see [`AdapterPick`]).
+pub fn set_adapter_pick(pick: AdapterPick) {
+    let _ = ADAPTER_PICK.set(pick);
+}
+
 impl WgpuBackend {
     pub fn new() -> Option<Self> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::PRIMARY;
+        desc.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+        let backends = desc.backends;
         let instance = wgpu::Instance::new(desc);
 
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        // graineo: the card chosen by the host program, if it is there
+        let picked = ADAPTER_PICK.get().and_then(|pick| {
+            let mut list = pollster::block_on(instance.enumerate_adapters(backends));
+            let keys: Vec<(String, u32, u32)> = list.iter().map(|a| a.get_info()).map(|i| (i.name, i.vendor, i.device)).collect();
+            pick(&keys).map(|i| list.swap_remove(i))
+        });
+        let adapter = match picked {
+            Some(a) => a,
+            None => pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
             force_fallback_adapter: false,
             apply_limit_buckets: false,
         }))
-        .ok()?;
+        .ok()?,
+        };
 
         // The default `Limits` cap storage buffer bindings at 128 MB,
         // which a 6-channel ≥ 14 MP image exceeds (image_bytes =

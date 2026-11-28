@@ -177,6 +177,12 @@ fn factors_alignment_and_merge_against_truth() {
 
 /// Three-layer frame (Foveon): every layer carries the scene with its own tint, own noise, clipped per layer at 1.
 fn planar_frame(w: usize, h: usize, k: f64, dx: f64, dy: f64, seed: u64) -> frames::Frame {
+    planar_frame_layers(w, h, [k; 3], dx, dy, seed)
+}
+
+/// [`planar_frame`] with an exposure factor of its own per layer.
+fn planar_frame_layers(w: usize, h: usize, kl: [f64; 3], dx: f64, dy: f64, seed: u64) -> frames::Frame {
+    let k = kl[1];
     let mut rng = Rng(seed);
     let (a, b) = (2e-5, 1e-7);
     let mut px = vec![[0f32; 3]; w * h];
@@ -184,7 +190,7 @@ fn planar_frame(w: usize, h: usize, k: f64, dx: f64, dy: f64, seed: u64) -> fram
         for x in 0..w {
             let t = scene(x as f64 + dx, y as f64 + dy, w);
             for c in 0..3 {
-                let v = t[c] * k;
+                let v = t[c] * kl[c];
                 px[y * w + x][c] = (v + (a * v + b).sqrt() * rng.g()).clamp(0.0, 1.0) as f32;
             }
         }
@@ -194,6 +200,70 @@ fn planar_frame(w: usize, h: usize, k: f64, dx: f64, dy: f64, seed: u64) -> fram
     i.wb = Some([1.0; 3]);
     let clip = frames::planar_clip(&[&px]);
     frames::from_planar(format!("p{k}.x3f").into(), i, px, w, h, clip)
+}
+
+/// `n` layer values per sample from `f` (all three layers the same distribution, scaled by `scale`).
+fn planar_samples(n: usize, seed: u64, scale: [f64; 3], mut f: impl FnMut(&mut Rng) -> f64) -> Vec<[f32; 3]> {
+    let mut rng = Rng(seed);
+    (0..n).map(|_| std::array::from_fn(|c| (f(&mut rng) * scale[c]) as f32)).collect()
+}
+
+/// A layer that does not clip keeps the nominal level, whatever the shape of its distribution: the smooth tail of a
+/// bright sky (the case of the Merrill bracket DP2M5550–5552, where the former rule found 0.34 / 0.83) and a noisy flat
+/// area well below saturation that covers a third of the frame.
+#[test]
+fn planar_clip_keeps_the_nominal_level_without_clipping() {
+    // density falling linearly to zero at the brightest value (99.99 % value 0.35 / 0.84 / 0.99)
+    let tail = planar_samples(400_000, 31, [0.35, 0.85, 1.0], |r| 1.0 - r.u().sqrt());
+    let p = frames::planar_clip_probe(&[&tail]);
+    assert!(p.iter().all(|p| p.level == 0.97), "{p:?}");
+    // the former rule took this for clip: 0.35 % of the samples within 5 % below the 99.99 % value
+    assert!(p[0].top > 0.3 && p[1].top > 0.8, "{p:?}");
+    // a flat area at 0.6 with 1 % noise (a third of the samples) over a dark rest
+    let flat = planar_samples(400_000, 32, [1.0; 3], |r| if r.u() < 0.33 { 0.6 * (1.0 + 0.01 * r.g()) } else { 0.3 * r.u() });
+    let p = frames::planar_clip_probe(&[&flat]);
+    assert!(p.iter().all(|p| p.level == 0.97 && p.jump < 1.0), "{p:?}");
+    // a dark frame of the same scene next to it changes nothing
+    let dark: Vec<[f32; 3]> = tail.iter().map(|p| p.map(|v| v * 0.25)).collect();
+    assert_eq!(frames::planar_clip(&[&dark, &tail]), [0.97; 3]);
+}
+
+/// A hard ceiling below the nominal count (every layer at its own level): the pile-up gives the level.
+#[test]
+fn planar_clip_finds_a_hard_ceiling() {
+    let ceiling = [0.48f64, 0.6, 0.8];
+    let mut rng = Rng(33);
+    let px: Vec<[f32; 3]> = (0..400_000)
+        .map(|_| {
+            let v = 1.1 * rng.u();
+            std::array::from_fn(|c| (v * ceiling[c] / 0.95).min(ceiling[c]) as f32)
+        })
+        .collect();
+    let p = frames::planar_clip_probe(&[&px]);
+    for c in 0..3 {
+        assert!((p[c].level - 0.97 * ceiling[c] as f32).abs() < 1e-3, "layer {c}: {:?}", p[c]);
+        assert!(p[c].jump > 10.0, "{:?}", p[c]);
+    }
+    // only the brightest frame of the bracket clips: its level holds for the bracket
+    let dark: Vec<[f32; 3]> = px.iter().map(|p| p.map(|v| v * 0.3)).collect();
+    let both = frames::planar_clip(&[&dark, &px]);
+    assert!((0..3).all(|c| (both[c] - 0.97 * ceiling[c] as f32).abs() < 1e-3), "{both:?}");
+}
+
+/// A soft pile-up just below the nominal count (as in the lower Merrill layers: about 0.99 with a little spread),
+/// a few per cent of the samples, over a smooth rest that reaches up to it.
+#[test]
+fn planar_clip_finds_a_soft_pile_up_below_nominal() {
+    for share in [0.003f64, 0.03] {
+        let px = planar_samples(400_000, 34, [1.0; 3], |r| if r.u() < share { 0.99 + 0.002 * r.g() } else { (0.9 * r.u().sqrt()).min(0.985) });
+        let p = frames::planar_clip_probe(&[&px]);
+        for c in 0..3 {
+            assert!((p[c].level / 0.97 - p[c].top).abs() < 1e-6 && (p[c].top - 0.99).abs() < 0.01, "share {share}, layer {c}: {:?}", p[c]);
+        }
+    }
+    // the same pile-up in 0.01 % of the samples only is no clip worth a level
+    let px = planar_samples(400_000, 35, [1.0; 3], |r| if r.u() < 0.0001 { 0.99 } else { 0.9 * r.u().sqrt() });
+    assert_eq!(frames::planar_clip(&[&px]), [0.97; 3]);
 }
 
 /// Foveon path: the layers are merged without a demosaic; exposure factors, alignment, highlight recovery and the
@@ -228,6 +298,93 @@ fn planar_frames_merge_against_truth() {
     let rms_ev = (err / n).sqrt();
     assert!(rms_ev < 0.08, "log error {rms_ev:.4} EV");
     assert!(peak > 2.5, "peak {peak}");
+}
+
+/// Foveon, one factor per layer: the darkest frame's top layer gets 3 % more light than its other layers (as at
+/// 1/1600 s on the DP2 Merrill). The per-layer factors find it, the brighter frames keep equal layers, and where only
+/// the darkest frame is left the merge has the scene's colour again (with one factor per frame its top layer is off).
+#[test]
+fn layer_factors_are_found() {
+    let (w, h) = (960, 480);
+    let dark = [0.25, 0.25, 0.25 * 1.03];
+    let fs = vec![planar_frame_layers(w, h, dark, 0.0, 0.0, 41), planar_frame(w, h, 1.0, 0.0, 0.0, 42), planar_frame(w, h, 4.0, 0.0, 0.0, 43)];
+    let settings = Settings { align: false, ..Settings::default() };
+    let mut plan = ctl_run(|c| plan_from_frames(fs.clone(), &settings, c)).unwrap();
+    assert!(plan.layer.is_some(), "{:?}", plan.layer_steps);
+    assert!(plan.layer_steps.iter().all(|s| s.fallback.is_none()), "{:?}", plan.layer_steps);
+    for (i, truth) in [dark, [1.0; 3], [4.0; 3]].iter().enumerate() {
+        let f = plan.factor(i);
+        for c in 0..3 {
+            assert!((f[c] as f64 / truth[c] - 1.0).abs() < 0.003, "frame {i} layer {c}: {} (truth {})", f[c], truth[c]);
+        }
+    }
+    assert_eq!(plan.factor(1), [1.0; 3], "the reference keeps factor 1");
+    // the merge where the two brighter frames clip (right end of the gradient): top / middle against the scene
+    let mut common = ctl_run(|c| plan_from_frames(fs, &settings, c)).unwrap();
+    common.drop_layer_factors();
+    let tint = |p: &Plan| {
+        let m = ctl_run(|c| merge::full(&mut plan_copy(p), c)).unwrap();
+        let (mut s, mut n) = (0.0, 0.0);
+        for y in 40..m.h - 40 {
+            for x in m.w - 120..m.w - 40 {
+                let t = scene((x + 8) as f64, (y + 8) as f64, w);
+                let p = m.px[y * m.w + x];
+                s += (p[2] as f64 / p[1] as f64) / (t[2] / t[1]);
+                n += 1.0;
+            }
+        }
+        s / n - 1.0
+    };
+    let (with, without) = (tint(&plan), tint(&common));
+    assert!(with.abs() < 0.004, "per layer: top/middle off by {:.2} %", with * 100.0);
+    assert!(without > 0.02, "one factor per frame: top/middle off by {:.2} %", without * 100.0);
+    plan.drop_layer_factors();
+    assert_eq!(plan.factor(0), [plan.k[0] as f32; 3]);
+}
+
+/// A plan with the frames copied (the merge consumes them).
+fn plan_copy(p: &Plan) -> Plan {
+    Plan {
+        frames: p.frames.clone(),
+        order: p.order.clone(),
+        reference: p.reference,
+        warps: p.warps.clone(),
+        rejected: p.rejected.clone(),
+        k: p.k.clone(),
+        steps: p.steps.clone(),
+        layer: p.layer.clone(),
+        layer_steps: p.layer_steps.clone(),
+        noise: p.noise.clone(),
+        wb: p.wb,
+        crop: p.crop,
+        warnings: p.warnings.clone(),
+        settings: p.settings.clone(),
+    }
+}
+
+/// Too few usable pixels per layer (a small frame), a layer step far from the common one, or mosaic frames: one factor
+/// per frame, as before.
+#[test]
+fn layer_factors_fall_back_to_the_common_factor() {
+    let settings = Settings { align: false, ..Settings::default() };
+    // 160 × 120 px: fewer samples on the grid than needed
+    let (w, h) = (160, 120);
+    let fs = vec![planar_frame_layers(w, h, [0.25, 0.25, 0.26], 0.0, 0.0, 51), planar_frame(w, h, 1.0, 0.0, 0.0, 52)];
+    let plan = ctl_run(|c| plan_from_frames(fs, &settings, c)).unwrap();
+    assert!(plan.layer.is_none());
+    assert_eq!(plan.layer_steps.len(), 1);
+    assert!(plan.layer_steps[0].fallback.as_deref().is_some_and(|w| w.contains("fewer than")), "{:?}", plan.layer_steps);
+    assert_eq!(plan.factor(0), [plan.k[0] as f32; 3]);
+    // a layer 14 % off the common factor is no shutter effect: kept common
+    let (w, h) = (960, 480);
+    let fs = vec![planar_frame_layers(w, h, [0.25, 0.25, 0.25 * 1.2], 0.0, 0.0, 53), planar_frame(w, h, 1.0, 0.0, 0.0, 54)];
+    let plan = ctl_run(|c| plan_from_frames(fs, &settings, c)).unwrap();
+    assert!(plan.layer.is_none(), "{:?}", plan.layer_steps);
+    assert!(plan.layer_steps[0].fallback.as_deref().is_some_and(|w| w.contains("from the common factor")), "{:?}", plan.layer_steps);
+    // mosaic frames: nothing measured per layer
+    let fs = vec![frame(w, h, 0.25, 0.0, 0.0, 55), frame(w, h, 1.0, 0.0, 0.0, 56)];
+    let plan = ctl_run(|c| plan_from_frames(fs, &settings, c)).unwrap();
+    assert!(plan.layer.is_none() && plan.layer_steps.is_empty());
 }
 
 #[test]

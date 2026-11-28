@@ -154,30 +154,73 @@ pub fn from_mosaic(path: PathBuf, info: raw::Info, norm: Vec<f32>, pattern: [[u8
     Frame { path, info, mosaic: norm, pattern, w, h, exif, pf, g: Img { w: pw, h: ph, p: g }, mx: Img { w: pw, h: ph, p: mx }, clip, planar: None }
 }
 
-/// Clip level per layer of a Foveon bracket, shared by all its frames: the layers saturate at a physical level of their
-/// own (in developed units about 0.48 / 0.47 / 0.60 for the sd Quattro H, far below the nominal count; different
-/// from layer to layer and over the sensor), the same in every frame. The level is the 99.99 % value of the
-/// brightest frames (any frame that clips shows it), counted as clip when at least 0.05 % of a frame's samples lie
-/// within 5 % below it (a pile-up); otherwise the nominal 0.97. The clip is 0.97 of that top.
+/// Lower edge of the top band of [`planar_clip`] (up to the top itself), relative to the top: the pile-up of a clipped
+/// layer lies within it (Merrill: about 0.3 % wide).
+pub const PILE_BAND: f32 = 0.995;
+/// Lower edge of the reference band below the top band, relative to the top.
+pub const PILE_BELOW: f32 = 0.975;
+/// Smallest ratio of the sample density (per unit of value) of the top band to the one of the reference band that
+/// counts as a pile-up. A distribution that does not clip thins out towards its 99.99 % value or at most stays flat
+/// (a brightness ramp): measured 0.02 to 1.3 on the smooth tails of the Merrill brackets DP2M5547–5558, the Quattro,
+/// Merrill and DP1s test files; the clipped layers of the same files measure 4 to several thousand.
+pub const PILE_JUMP: f32 = 2.0;
+/// Smallest share of a frame's samples in the top band that counts as a pile-up (0.02 %, twice the share above the
+/// candidate itself).
+pub const PILE_SHARE: f32 = 1.0 / 5000.0;
+
+/// What [`planar_clip`] measured for one layer: the 99.99 % value of the brightest frame (`top`) and, of the frame
+/// with the clearest pile-up, the share of its samples in the top band and the density ratio top band / reference
+/// band (`jump`). `level` is the clip level that follows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipProbe {
+    pub top: f32,
+    pub share: f32,
+    pub jump: f32,
+    pub level: f32,
+}
+
+/// Clip level per layer of a Foveon bracket, shared by all its frames: [`planar_clip_probe`] without the details.
 pub fn planar_clip(planes: &[&[[f32; 3]]]) -> [f32; 3] {
-    let mut clip = [0.97f32; 3];
-    for (c, cl) in clip.iter_mut().enumerate() {
-        let tops: Vec<(f32, Vec<f32>)> = planes
+    planar_clip_probe(planes).map(|p| p.level)
+}
+
+/// Clip level per layer of a Foveon bracket, shared by all its frames: a layer can saturate below the nominal count
+/// (a ceiling of the raw data, e.g. a soft pile-up near 0.99 in the lower Merrill layers), the same in every frame.
+/// The candidate is the 99.99 % value of the brightest frames (any frame that clips shows it). It counts as clip only
+/// when a frame piles up there: at least [`PILE_SHARE`] of its samples lie in the top band (from [`PILE_BAND`] of the
+/// candidate up to the candidate) and their density per unit of value is at least [`PILE_JUMP`] times the one in the band below it
+/// (from [`PILE_BELOW`] up) – a step in the histogram, not the smooth thinning-out of every distribution that does not
+/// clip. Then the clip is 0.97 of the candidate; otherwise the nominal 0.97.
+pub fn planar_clip_probe(planes: &[&[[f32; 3]]]) -> [ClipProbe; 3] {
+    std::array::from_fn(|c| {
+        let sorted: Vec<Vec<f32>> = planes
             .iter()
             .filter(|pl| !pl.is_empty())
             .map(|pl| {
                 let mut v: Vec<f32> = pl.iter().step_by(7).map(|p| p[c]).collect();
                 v.sort_by(|a, b| a.total_cmp(b));
-                (v[((v.len() - 1) as f64 * 0.9999) as usize], v)
+                v
             })
             .collect();
-        let top = tops.iter().map(|t| t.0).fold(0f32, f32::max);
-        let piled = tops.iter().any(|(_, v)| top > 0.3 && v.iter().rev().take_while(|x| **x >= 0.95 * top).count() * 2000 >= v.len());
-        if piled {
-            *cl = 0.97 * top;
+        let top = sorted.iter().map(|v| v[((v.len() - 1) as f64 * 0.9999) as usize]).fold(0f32, f32::max);
+        let mut probe = ClipProbe { top, share: 0.0, jump: 0.0, level: 0.97 };
+        if !(top > 0.0 && top.is_finite()) {
+            return probe;
         }
-    }
-    clip
+        for v in &sorted {
+            let n = v.len() as f32;
+            let (lo, mid, hi) = (v.partition_point(|x| *x < PILE_BELOW * top), v.partition_point(|x| *x < PILE_BAND * top), v.partition_point(|x| *x <= top));
+            let (upper, below) = ((hi - mid) as f32 / n, (mid - lo) as f32 / n);
+            let jump = (upper / (1.0 - PILE_BAND)) / (below / (PILE_BAND - PILE_BELOW)).max(1e-9);
+            if upper >= PILE_SHARE && jump > probe.jump || probe.share < PILE_SHARE && upper > probe.share {
+                (probe.share, probe.jump) = (upper, jump);
+            }
+        }
+        if top > 0.3 && probe.share >= PILE_SHARE && probe.jump >= PILE_JUMP {
+            probe.level = 0.97 * top;
+        }
+        probe
+    })
 }
 
 /// Build a frame from three full-resolution layers (Foveon): `rgb` is `w × h` pixels of linear layer values (black

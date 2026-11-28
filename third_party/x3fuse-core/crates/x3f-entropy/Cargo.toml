@@ -1,0 +1,12 @@
+[package]
+name = "x3f-entropy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Parallel decoding of the TRUE entropy coding of Foveon X3F files (RAW planes and CAMF), bit-identical to sequential decoding. graineo addition."
+
+[dependencies]
+rayon = "1.10"
+libc = "0.2"

@@ -401,17 +401,39 @@ pub fn output(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], s
     }
     let _t = crate::timings::Stage::new(if w * h > 4_000_000 { "CPU Ausgabe (Ton/Farbe)" } else { "CPU Ausgabe (Vorschau)" });
     let mut data = vec![0u16; w * h * 3];
-    data.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
-        let src = &px[y * w..(y + 1) * w];
-        let mk = &mask[y * w..(y + 1) * w];
-        for (x, o) in row.chunks_exact_mut(3).enumerate() {
-            let e = p.pixel(src[x], mk[x]);
-            for c in 0..3 {
-                o[c] = (e[c].clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
-            }
-        }
-    });
+    data.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| output_row(&p, &px[y * w..(y + 1) * w], &mask[y * w..(y + 1) * w], row));
     Rgb16 { width: w, height: h, data }
+}
+
+/// One row of the output stage (tone, colour, encoding to 16 bit). On x86_64 also compiled for AVX2+FMA and chosen at
+/// run time; Rust never contracts `a * b + c`, so both versions compute the same bits.
+#[inline(always)]
+fn output_row_impl(p: &Params, src: &[[f32; 3]], mk: &[f32], row: &mut [u16]) {
+    for (x, o) in row.chunks_exact_mut(3).enumerate() {
+        let e = p.pixel(src[x], mk[x]);
+        for c in 0..3 {
+            o[c] = (e[c].clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
+        }
+    }
+}
+
+/// Runs the AVX2+FMA build of [`output_row_impl`] when the CPU has both (x86_64, chosen once per process;
+/// `GRAINEO_SIMD=base` forces the baseline), otherwise the baseline.
+#[allow(clippy::too_many_arguments)]
+fn output_row(p: &Params, src: &[[f32; 3]], mk: &[f32], row: &mut [u16]) {
+    #[cfg(target_arch = "x86_64")]
+    if develop::simd::avx2_fma() {
+        // SAFETY: AVX2 and FMA were detected at run time.
+        return unsafe { output_row_avx2(p, src, mk, row) };
+    }
+    output_row_impl(p, src, mk, row)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn output_row_avx2(p: &Params, src: &[[f32; 3]], mk: &[f32], row: &mut [u16]) {
+    output_row_impl(p, src, mk, row)
 }
 
 /// Scene-linear sRGB (middle gray 0.184) for the film simulation.

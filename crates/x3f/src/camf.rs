@@ -192,8 +192,15 @@ impl Camf {
         }
         let huff = TrueHuffman::new(&pairs)?;
         let len = (u32_at(data, 28)? as usize).min(data.len() - 32);
-        let mut br = crate::bits::BitReader::new(&data[32..32 + len]);
         let mut out = vec![0u8; decoded_size];
+        // fast way: pieces in parallel, joined by prefix sums (x3f-entropy); bit-identical, anything unusual
+        // (invalid codes, early end) takes the sequential loop
+        if let Some(t) = x3f_entropy::Table::from_true_pairs(&pairs) {
+            if x3f_entropy::decode_running_u8(&t, &data[32..32 + len], seed, &mut out, &|| false).is_ok() {
+                return Self::parse_entries(&out);
+            }
+        }
+        let mut br = crate::bits::BitReader::new(&data[32..32 + len]);
         let mut acc = seed;
         for b in out.iter_mut() {
             acc = acc.wrapping_add(huff.decode_diff(&mut br));

@@ -23,6 +23,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 x3f = { path = "../x3f" }
 faces = { path = "../faces" }
 rayon = "1"
+# matrix products of the search encoders on Windows/Linux (pure Rust SIMD, MIT/Apache-2.0)
+matrixmultiply = { version = "0.3", default-features = false, features = ["std"] }
 pools = { path = "../pools" }
 unicode-normalization = "0.1"
 # M-CLIP text model: weights stored as F16 (MIT/Apache-2.0); grapheme clusters for the

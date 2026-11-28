@@ -122,15 +122,18 @@ pub fn end() {
     }
 }
 
-/// Times a part of the frame code until it is dropped (listed with a slow frame).
-pub struct Section(Option<(&'static str, Instant)>);
+/// Times a part of the frame code until it is dropped (listed with a slow frame); also names the place for the
+/// report of the UI watchdog (`ui_watchdog`), the place before is set back at the drop.
+pub struct Section(Option<(&'static str, Instant)>, &'static str);
 
 pub fn section(name: &'static str) -> Section {
-    Section(on().then(|| (name, Instant::now())))
+    let before = crate::ui_watchdog::set_place(name);
+    Section(on().then(|| (name, Instant::now())), before)
 }
 
 impl Drop for Section {
     fn drop(&mut self) {
+        crate::ui_watchdog::set_place(self.1);
         if let Some((name, t)) = self.0.take() {
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             if ms >= SECTION_MS {

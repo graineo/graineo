@@ -326,6 +326,18 @@ pub fn info_box_text() -> (Color32, Color32, Color32) {
     }
 }
 
+/// Bars of the mini tone equalizer on the photo (tone_eq_ui.rs), on [`info_box_fill`]: (zones, the zone under the
+/// pointer). Both ≥ 3:1 over a black and a white photo through the box, and apart from each other (contrast_tests).
+pub fn teq_bars() -> (Color32, Color32) {
+    match theme() {
+        Theme::Dark => (gray(0x90), gray(0xf0)),
+        _ => {
+            let (strong, text, _) = info_box_text();
+            (text.lerp_to_gamma(PANEL(), if theme() == Theme::Light { 0.12 } else { 0.25 }), strong)
+        }
+    }
+}
+
 /// Clipping triangle of the histogram: lit (clipped) and unlit.
 pub fn clip_triangle(lit: bool) -> Color32 {
     if lit { scope_gray(0xee) } else { scope_gray(0x55) }
@@ -743,6 +755,7 @@ pub fn apply_theme(ctx: &egui::Context) {
         scroll.dormant_handle_opacity = 0.25;
         scroll.active_handle_opacity = 0.4;
         scroll.interact_handle_opacity = 0.55;
+        hard_edges(&mut scroll);
         s.spacing.scroll = scroll;
         // No hints on mere hover – explanations come via a click on "?"
         s.interaction.tooltip_delay = 1.0e9;
@@ -3486,6 +3499,15 @@ pub fn icon_segment(ui: &mut egui::Ui, icons: &[Icon], selected: usize) -> Optio
     picked
 }
 
+/// Every scroll area of the app stops hard at its start and end. egui 0.37 rubber-bands by default
+/// (`KineticScrollStyle::rubber_band`): a trackpad swipe, and above all the momentum the system sends after the
+/// fingers lift, pushes the content past the edge and a spring pulls it back, so a panel scrolled to its top bounced
+/// instead of standing still (report on 1.6.0). Off here, the offset is clamped at the edge; coasting after a touch
+/// drag stays.
+pub fn hard_edges(scroll: &mut egui::style::ScrollStyle) {
+    scroll.kinetic.rubber_band = false;
+}
+
 /// Hover delay of the tooltips in seconds (common on macOS and Windows: about half a second).
 pub const TIP_DELAY: f64 = 0.5;
 /// After a tooltip was shown, the next one appears without delay for this long (moving along a toolbar).
@@ -4695,6 +4717,20 @@ mod contrast_tests {
                     for (n, c) in [("INFO_TEXT", main), ("INFO_NAME", name), ("INFO_NOTICE", notice)] {
                         checks.push((format!("{n} / INFO_BOX+photo"), ratio(c, over(0.0)).min(ratio(c, over(255.0))), 4.5));
                     }
+                }
+                {
+                    // mini tone equalizer on the photo: its bars through the info box over a black and a white photo
+                    let fill = info_box_fill();
+                    let a = fill.a() as f64 / 255.0;
+                    let over = |photo: f64| {
+                        let m = |c: u8| (c as f64 * a + photo * (1.0 - a)).round() as u8;
+                        Color32::from_rgb(m(fill.r()), m(fill.g()), m(fill.b()))
+                    };
+                    let (bar, hot) = teq_bars();
+                    for (n, c) in [("TEQ_BAR", bar), ("TEQ_BAR_HOT", hot)] {
+                        checks.push((format!("{n} / INFO_BOX+photo"), ratio(c, over(0.0)).min(ratio(c, over(255.0))), 3.0));
+                    }
+                    checks.push(("TEQ_BAR_HOT / TEQ_BAR".into(), ratio(hot, bar), 1.3));
                 }
                 // measuring displays: curves, clipping marks and labels against their ground
                 for (k, c) in HIST_CHANNELS().into_iter().enumerate() {

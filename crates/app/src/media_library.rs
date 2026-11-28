@@ -121,6 +121,7 @@ impl App {
             && !ctx.any_popup_open()
             && !egui::Popup::is_any_open(ctx)
             && !crate::help::card_open(ctx)
+            && !crate::tone_eq_ui::adjust_on()
     }
     /// Module bar top right, in the same place in every state: Library · Develop · Darkroom
     /// (in workflow order). The active area is highlighted.

@@ -132,6 +132,34 @@ pub fn lanczos3_cpu(img: &Rgb16, nw: usize, nh: usize) -> Rgb16 {
     resize_cpu(img, nw, nh, ResizeFilter::Sharp)
 }
 
+/// `row += src · wt` (one tap of the vertical pass). On x86_64 also compiled for AVX2+FMA and chosen at run time:
+/// eight lanes instead of four, same arithmetic (no contraction), same bits.
+#[inline(always)]
+fn accumulate_row_impl(row: &mut [f32], src: &[u16], wt: f32) {
+    for (t, &s) in row.iter_mut().zip(src) {
+        *t += s as f32 * wt;
+    }
+}
+
+/// Runs the AVX2+FMA build of [`accumulate_row_impl`] when the CPU has both (x86_64, chosen once per process;
+/// `GRAINEO_SIMD=base` forces the baseline), otherwise the baseline.
+#[allow(clippy::too_many_arguments)]
+fn accumulate_row(row: &mut [f32], src: &[u16], wt: f32) {
+    #[cfg(target_arch = "x86_64")]
+    if crate::simd::avx2_fma() {
+        // SAFETY: AVX2 and FMA were detected at run time.
+        return unsafe { accumulate_row_avx2(row, src, wt) };
+    }
+    accumulate_row_impl(row, src, wt)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn accumulate_row_avx2(row: &mut [f32], src: &[u16], wt: f32) {
+    accumulate_row_impl(row, src, wt)
+}
+
 /// `filter` to `nw`×`nh` on the processor (parallel over rows); with `Sharp` bit-identical to the image crate's Lanczos3.
 pub fn resize_cpu(img: &Rgb16, nw: usize, nh: usize, filter: ResizeFilter) -> Rgb16 {
     let (w, h) = (img.width, img.height);
@@ -146,10 +174,7 @@ pub fn resize_cpu(img: &Rgb16, nw: usize, nh: usize, filter: ResizeFilter) -> Rg
         let left = vt.left[oy] as usize;
         for i in 0..len(&vt, oy, h) {
             let wt = vt.w[oy * vt.n + i];
-            let src = &img.data[(left + i) * w * 3..(left + i + 1) * w * 3];
-            for (t, &s) in row.iter_mut().zip(src) {
-                *t += s as f32 * wt;
-            }
+            accumulate_row(row, &img.data[(left + i) * w * 3..(left + i + 1) * w * 3], wt);
         }
     });
     // horizontal: clamped to 0 … 65535, rounded half away from zero
@@ -293,5 +318,27 @@ mod tests {
             assert_eq!(serde_json::from_value::<ResizeFilter>(serde_json::to_value(f).unwrap()).unwrap(), f);
         }
         assert_eq!(ResizeFilter::default(), ResizeFilter::Sharp);
+    }
+}
+
+/// AVX2 version of the vertical tap (chosen at run time) against the baseline loop: no contraction, so the bits are
+/// the same (x86_64 only; skipped without AVX2/FMA).
+#[cfg(all(test, target_arch = "x86_64"))]
+mod simd_dispatch_tests {
+    #[test]
+    fn accumulate_row_avx2_matches_baseline() {
+        if !(std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma")) {
+            return;
+        }
+        let src: Vec<u16> = (0..3001u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 16) as u16).collect();
+        let mut got: Vec<f32> = (0..3001).map(|i| i as f32 * 0.125).collect();
+        let mut want = got.clone();
+        for wt in [0.3f32, -0.071, 1.0 / 3.0] {
+            super::accumulate_row(&mut got, &src, wt);
+            for (t, &s) in want.iter_mut().zip(&src) {
+                *t += s as f32 * wt;
+            }
+        }
+        assert!(got.iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()));
     }
 }

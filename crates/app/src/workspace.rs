@@ -251,7 +251,19 @@ impl App {
         match active {
             ToolTab::Info => {
                 // details from the opened file go into the Info panel (formerly a second "Metadata" in Edit)
-                self.lib.file_details = self.current.as_ref().and_then(|c| self.entries.get(c.index).map(|e| (e.image, c.loaded.info.clone())));
+                // with the size in pixels as shown: output size upright (camera orientation, quarter turns) and after the crop
+                self.lib.file_details = self.current.as_ref().and_then(|c| {
+                    let e = self.entries.get(c.index)?;
+                    let mut details = c.loaded.info.clone();
+                    let [fw, fh] = c.loaded.full_size;
+                    if fw > 0 && fh > 0 {
+                        let f = develop::geometry::Frame::from_settings(&e.settings, fw, fh, c.loaded.cal.orientation);
+                        let (ow, oh) = f.oriented();
+                        let px = |v: f32| v.round().max(1.0) as usize;
+                        details.extend(crate::info_rows::size_details((px(ow), px(oh)), (px(f.w), px(f.h))));
+                    }
+                    Some((e.image, details))
+                });
                 // the library's own scroll bar
                 let grid = self.in_grid();
                 // viewing a backup: take over the edit of the shown photo

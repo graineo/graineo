@@ -26,6 +26,7 @@ pub mod prop;
 pub mod raw;
 pub mod rescue;
 pub mod sppa;
+pub mod true_lanes;
 pub mod x3i;
 
 pub use camf::{Camf, CamfEntry, CamfMatrix, MatrixData};

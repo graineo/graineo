@@ -28,7 +28,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub use merge::Merged;
 
 /// Version of the algorithm; stored with every result (a new version does not recompute by itself).
-pub const ALGO_VERSION: u32 = 4;
+/// 5: Foveon brackets are divided by one exposure factor per layer ([`exposure::layer_factors`]); merges stored with
+/// an older version keep one factor per frame ([`LAYER_FACTORS_FROM`]).
+pub const ALGO_VERSION: u32 = 5;
+/// First algorithm version whose merges use per-layer exposure factors.
+pub const LAYER_FACTORS_FROM: u32 = 5;
 /// Smallest and largest number of frames.
 pub const MIN_FRAMES: usize = 2;
 pub const MAX_FRAMES: usize = 9;
@@ -247,6 +251,11 @@ pub struct Plan {
     /// exposure factor per frame relative to the reference
     pub k: Vec<f64>,
     pub steps: Vec<exposure::Step>,
+    /// Foveon: factor per layer relative to `k` (`k · layer[i][c]` divides layer c of frame i); `None`: `k` for all
+    /// three colours (mosaic sensors, or no layer step measured solidly, see [`exposure::layer_factors`])
+    pub layer: Option<Vec<[f64; 3]>>,
+    /// the per-layer measurement of every step (empty for mosaic sensors)
+    pub layer_steps: Vec<exposure::LayerStep>,
     /// noise model of each frame (green, white-balanced units): (a, b)
     pub noise: Vec<(f32, f32)>,
     /// white balance of the reference (applied to all frames)
@@ -259,6 +268,16 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Division factor of frame `i` per colour: its exposure factor, per layer where measured ([`Plan::layer`]).
+    pub fn factor(&self, i: usize) -> [f32; 3] {
+        factor_of(&self.k, self.layer.as_deref(), i)
+    }
+
+    /// Back to one factor per frame (merges made before the per-layer factors keep their look).
+    pub fn drop_layer_factors(&mut self) {
+        self.layer = None;
+    }
+
     /// Highlight headroom of the result over the reference white: 1 / smallest exposure factor for the linear
     /// result, 1 for the fusion (its range is compressed to 0 … 1).
     pub fn headroom(&self) -> f32 {
@@ -267,6 +286,16 @@ impl Plan {
         }
         let kmin = self.k.iter().copied().fold(f64::MAX, f64::min);
         (1.0 / kmin.max(1e-6)) as f32
+    }
+}
+
+/// Division factor of frame `i` per colour from the common factors `k` and the per-layer factors `layer`
+/// ([`Plan::layer`]). Without `layer` exactly `k[i]` for all three.
+pub fn factor_of(k: &[f64], layer: Option<&[[f64; 3]]>, i: usize) -> [f32; 3] {
+    let ki = k.get(i).copied().unwrap_or(1.0);
+    match layer.and_then(|l| l.get(i)) {
+        Some(l) => std::array::from_fn(|c| (ki * l[c]) as f32),
+        None => [ki as f32; 3],
     }
 }
 
@@ -444,6 +473,8 @@ pub fn plan_with_alignment(fs: Vec<frames::Frame>, settings: &Settings, ctl: &Co
     ctl.report(0.85);
     let t_exposure = std::time::Instant::now();
     let (k, steps) = exposure::factors(&fs, &warps, &order, reference);
+    let (layer, layer_steps) = exposure::layer_factors(&fs, &warps, &order, reference, &steps);
+    log_layer_factors(&fs, &order, &k, &steps, layer.as_deref(), &layer_steps);
     for (j, s) in steps.iter().enumerate() {
         let (dark, bright) = (order[j], order[j + 1]);
         match (s.measured, s.exif) {
@@ -486,7 +517,35 @@ pub fn plan_with_alignment(fs: Vec<frames::Frame>, settings: &Settings, ctl: &Co
     let i = &fr.info;
     let c = i.crop.or(i.active).unwrap_or(raw::Region { x: 0, y: 0, w, h });
     let crop = raw::Region { x: c.x.min(w), y: c.y.min(h), w: c.w.min(w - c.x.min(w)), h: c.h.min(h - c.y.min(h)) };
-    Ok(Plan { frames: fs, order, reference, warps, rejected, k, steps, noise, wb, crop, warnings, settings: settings.clone() })
+    Ok(Plan { frames: fs, order, reference, warps, rejected, k, steps, layer, layer_steps, noise, wb, crop, warnings, settings: settings.clone() })
+}
+
+/// The per-layer exposure measurement of a Foveon bracket on stderr (one line per step and the factors used).
+fn log_layer_factors(fs: &[frames::Frame], order: &[usize], k: &[f64], steps: &[exposure::Step], layer: Option<&[[f64; 3]]>, layer_steps: &[exposure::LayerStep]) {
+    if layer_steps.is_empty() {
+        return;
+    }
+    let name = |i: usize| fs[i].path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    for (j, (s, l)) in steps.iter().zip(layer_steps).enumerate() {
+        let m: Vec<String> = l
+            .measured
+            .iter()
+            .map(|m| match m {
+                Some(m) => format!("{:.4} (n {}, ±{:.2} %, halves {:.2} %, from {})", m.ratio, m.n, m.ci * 100.0, m.split * 100.0, m.lo),
+                None => "-".into(),
+            })
+            .collect();
+        let used = match &l.fallback {
+            None => format!("used, layers {:+.2} / {:+.2} / {:+.2} % from the common step", (l.used[0] - 1.0) * 100.0, (l.used[1] - 1.0) * 100.0, (l.used[2] - 1.0) * 100.0),
+            Some(why) => format!("common step kept: {why}"),
+        };
+        eprintln!("hdr layer step {} -> {}: common {:.4}, per layer [{}]; {used}", name(order[j + 1]), name(order[j]), s.used, m.join(", "));
+    }
+    let f: Vec<String> = (0..fs.len()).map(|i| {
+        let f = factor_of(k, layer, i);
+        format!("{} {:.4}/{:.4}/{:.4}", name(i), f[0], f[1], f[2])
+    }).collect();
+    eprintln!("hdr layer factors (bottom/middle/top): {}", f.join(", "));
 }
 
 impl Plan {

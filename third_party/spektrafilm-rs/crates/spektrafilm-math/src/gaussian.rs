@@ -138,31 +138,95 @@ fn fir_blur_1d(
     if horizontal {
         dst.par_chunks_exact_mut(w)
             .enumerate()
-            .for_each(|(y, row_dst)| {
-                let row_src = &src[y * w..(y + 1) * w];
-                for x in 0..w {
-                    let mut sum = ZERO;
-                    for (ki, &kv) in kernel.iter().enumerate() {
-                        let sx = reflect_index(x as isize + ki as isize - radius as isize, w);
-                        sum += row_src[sx] * kv;
-                    }
-                    row_dst[x] = sum;
-                }
-            });
+            .for_each(|(y, row_dst)| fir_row_horizontal(&src[y * w..(y + 1) * w], row_dst, &kernel, radius));
     } else {
         dst.par_chunks_exact_mut(w)
             .enumerate()
-            .for_each(|(y, row_dst)| {
-                for x in 0..w {
-                    let mut sum = ZERO;
-                    for (ki, &kv) in kernel.iter().enumerate() {
-                        let sy = reflect_index(y as isize + ki as isize - radius as isize, h);
-                        sum += src[sy * w + x] * kv;
-                    }
-                    row_dst[x] = sum;
-                }
-            });
+            .for_each(|(y, row_dst)| fir_row_vertical(src, row_dst, &kernel, radius, y, w, h));
     }
+}
+
+/// One row of the horizontal FIR pass. Every output sums its taps in ascending kernel order starting from zero, as
+/// the plain per-pixel loop did (same bits); the interior runs the taps as the outer loop so the pixels vectorize.
+/// On x86_64 also compiled for AVX2+FMA and chosen at run time (graineo, see MODIFICATIONS.md).
+#[inline(always)]
+fn fir_row_horizontal_impl(row_src: &[Scalar], row_dst: &mut [Scalar], kernel: &[Scalar], radius: usize) {
+    let w = row_src.len();
+    let border = |x: usize| {
+        let mut sum = ZERO;
+        for (ki, &kv) in kernel.iter().enumerate() {
+            let sx = reflect_index(x as isize + ki as isize - radius as isize, w);
+            sum += row_src[sx] * kv;
+        }
+        sum
+    };
+    if w <= 2 * radius {
+        for (x, d) in row_dst.iter_mut().enumerate() {
+            *d = border(x);
+        }
+        return;
+    }
+    for x in (0..radius).chain(w - radius..w) {
+        row_dst[x] = border(x);
+    }
+    let inner = &mut row_dst[radius..w - radius];
+    inner.fill(ZERO);
+    for (ki, &kv) in kernel.iter().enumerate() {
+        for (d, &v) in inner.iter_mut().zip(&row_src[ki..ki + w - 2 * radius]) {
+            *d += v * kv;
+        }
+    }
+}
+
+/// Runs the AVX2+FMA build of [`fir_row_horizontal_impl`] when the CPU has both (x86_64, chosen once per process;
+/// `GRAINEO_SIMD=base` forces the baseline), otherwise the baseline.
+#[allow(clippy::too_many_arguments)]
+fn fir_row_horizontal(row_src: &[Scalar], row_dst: &mut [Scalar], kernel: &[Scalar], radius: usize) {
+    #[cfg(target_arch = "x86_64")]
+    if crate::simd::avx2_fma() {
+        // SAFETY: AVX2 and FMA were detected at run time.
+        return unsafe { fir_row_horizontal_avx2(row_src, row_dst, kernel, radius) };
+    }
+    fir_row_horizontal_impl(row_src, row_dst, kernel, radius)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn fir_row_horizontal_avx2(row_src: &[Scalar], row_dst: &mut [Scalar], kernel: &[Scalar], radius: usize) {
+    fir_row_horizontal_impl(row_src, row_dst, kernel, radius)
+}
+
+/// One row of the vertical FIR pass: taps outer, pixels inner (vectorizes), each output summed in ascending kernel
+/// order from zero as before (same bits). AVX2+FMA version on x86_64 chosen at run time.
+#[inline(always)]
+fn fir_row_vertical_impl(src: &[Scalar], row_dst: &mut [Scalar], kernel: &[Scalar], radius: usize, y: usize, w: usize, h: usize) {
+    row_dst.fill(ZERO);
+    for (ki, &kv) in kernel.iter().enumerate() {
+        let sy = reflect_index(y as isize + ki as isize - radius as isize, h);
+        for (d, &v) in row_dst.iter_mut().zip(&src[sy * w..sy * w + w]) {
+            *d += v * kv;
+        }
+    }
+}
+
+/// Runs the AVX2+FMA build of [`fir_row_vertical_impl`] when the CPU has both (x86_64, chosen once per process;
+/// `GRAINEO_SIMD=base` forces the baseline), otherwise the baseline.
+#[allow(clippy::too_many_arguments)]
+fn fir_row_vertical(src: &[Scalar], row_dst: &mut [Scalar], kernel: &[Scalar], radius: usize, y: usize, w: usize, h: usize) {
+    #[cfg(target_arch = "x86_64")]
+    if crate::simd::avx2_fma() {
+        // SAFETY: AVX2 and FMA were detected at run time.
+        return unsafe { fir_row_vertical_avx2(src, row_dst, kernel, radius, y, w, h) };
+    }
+    fir_row_vertical_impl(src, row_dst, kernel, radius, y, w, h)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn fir_row_vertical_avx2(src: &[Scalar], row_dst: &mut [Scalar], kernel: &[Scalar], radius: usize, y: usize, w: usize, h: usize) {
+    fir_row_vertical_impl(src, row_dst, kernel, radius, y, w, h)
 }
 
 /// Young-van Vliet recursive IIR Gaussian blur. Good for large sigma.
@@ -324,6 +388,55 @@ mod tests {
         let out = gaussian_blur(&img, 2.0);
         for (a, b) in img.data.iter().zip(out.data.iter()) {
             assert!((a - b).abs() < from_f64(1e-4), "expected {a}, got {b}");
+        }
+    }
+}
+
+/// The FIR row kernels (taps outer, pixels inner; on x86_64 the AVX2+FMA version chosen at run time) against the
+/// plain per-pixel loop: same order of additions per output, so the bits are the same on every machine (graineo).
+#[cfg(test)]
+mod fir_row_tests {
+    use super::*;
+
+    fn reference(src: &[Scalar], w: usize, h: usize, kernel: &[Scalar], radius: usize, horizontal: bool) -> Vec<Scalar> {
+        let mut out = vec![ZERO; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = ZERO;
+                for (ki, &kv) in kernel.iter().enumerate() {
+                    let v = if horizontal {
+                        src[y * w + reflect_index(x as isize + ki as isize - radius as isize, w)]
+                    } else {
+                        src[reflect_index(y as isize + ki as isize - radius as isize, h) * w + x]
+                    };
+                    sum += v * kv;
+                }
+                out[y * w + x] = sum;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn fir_rows_match_the_per_pixel_loop() {
+        for (w, h, sigma) in [(53usize, 17usize, 1.7f64), (5, 9, 2.4), (40, 3, 0.6)] {
+            let src: Vec<Scalar> = (0..w * h).map(|i| from_f64(((i * 7919) % 1000) as f64 / 997.0 - 0.3)).collect();
+            let sigma = from_f64(sigma);
+            let radius = (from_f64(3.0) * sigma + from_f64(0.5)) as usize;
+            let kernel = make_gaussian_kernel(sigma, radius);
+            for horizontal in [true, false] {
+                let mut got = vec![ZERO; w * h];
+                for y in 0..h {
+                    let row = &mut got[y * w..(y + 1) * w];
+                    if horizontal {
+                        fir_row_horizontal(&src[y * w..(y + 1) * w], row, &kernel, radius);
+                    } else {
+                        fir_row_vertical(&src, row, &kernel, radius, y, w, h);
+                    }
+                }
+                let want = reference(&src, w, h, &kernel, radius, horizontal);
+                assert!(got.iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()), "{w}x{h} sigma {sigma:?} horizontal {horizontal}");
+            }
         }
     }
 }

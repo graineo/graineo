@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/x3f-entropy",
     "crates/x3f-sys",
     "crates/x3f-core",
     "crates/x3f-cli",

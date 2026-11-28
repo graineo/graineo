@@ -14,6 +14,7 @@ print = { path = "../print" }
 retouch = { path = "../retouch" }
 x3f = { path = "../x3f" }
 rayon = "1"
+# run-time choice of AVX2+FMA on x86_64 for hot loops (MIT OR Apache-2.0)
 pools = { path = "../pools" }
 serde = { version = "1", features = ["derive"] }
 # Downscaling on export (size limit), without image formats
@@ -27,6 +28,8 @@ crc32fast = "1"
 libc = "0.2"
 # SPP-accurate Merrill pipeline and DNG with Sigma profiles (Apache-2.0, see third_party/x3fuse-core/NOTICE)
 x3f-core = { path = "../../third_party/x3fuse-core/crates/x3f-core", default-features = false }
+# thread count of the X3F entropy decoding by purpose (foreground, preloading, background)
+x3f-entropy = { path = "../../third_party/x3fuse-core/crates/x3f-entropy" }
 # Physical film simulation (GPL-3.0, see third_party/spektrafilm-rs/MODIFICATIONS.md)
 spektrafilm-core = { path = "../../third_party/spektrafilm-rs/crates/spektrafilm-core" }
 spektrafilm-gpu = { path = "../../third_party/spektrafilm-rs/crates/spektrafilm-gpu" }

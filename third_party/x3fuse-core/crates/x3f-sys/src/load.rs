@@ -526,6 +526,20 @@ unsafe fn decode_camf(camf: &mut x3f_camf_t, control: Control<'_>) -> Result<()>
     camf.decoded_data_size = size as u32;
     let mut bits = crate::entropy::BitReader::new(bytes_at(data, 32, camf.decoding_size as usize)?);
     let seed = unsafe { camf.__bindgen_anon_1.tN.val1 } as i32;
+    // graineo: type 5 in parallel pieces (x3f-entropy), bit-identical; otherwise the loop below
+    if camf.type_ == 5
+        && unsafe {
+            crate::entropy::camf_running_parallel(
+                &camf.tree as *const _ as *const crate::entropy::HuffTree,
+                bytes_at(data, 32, camf.decoding_size as usize)?,
+                seed,
+                std::slice::from_raw_parts_mut(camf.decoded_data.cast::<u8>(), size),
+                control,
+            )
+        }
+    {
+        return Ok(());
+    }
     if camf.type_ == 5 {
         let mut acc = seed;
         for i in 0..size {
