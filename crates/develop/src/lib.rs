@@ -43,6 +43,7 @@ pub mod film;
 pub mod grain_detail;
 pub mod highlight_post;
 pub mod highlight_rebuild;
+mod highlight_solver;
 pub mod merrill_highlights;
 pub mod geometry;
 pub mod inspect;
@@ -160,11 +161,22 @@ impl Linear {
     }
 }
 
+/// Raw value from which a sample of layer `c` counts as clipped in the own pipeline (Merrill; `None` for the prepared
+/// cameras, whose highlights are handled while being prepared): [`highlight_rebuild::CLIP_SHARE`] of the saturation
+/// above black. Such a sample is linearised to at least 1 (saturation), whatever the spatial gain and colour shading
+/// of its place: a blown sky lies where those gains are below 1 (towards the middle of the frame), its clipped top
+/// layer came out at about 0.95 there, the clip glide ([`glide_clipped`]) only reached about 70 % and the sky turned
+/// yellow in the fast first picture while the exact pipeline showed it white.
+fn raw_clip(cal: &Calibration) -> Option<[f32; 3]> {
+    (!cal.is_prepared()).then(|| cal.black.map(|b| (b + highlight_rebuild::CLIP_SHARE as f64 * cal.saturation) as f32))
+}
+
 pub fn linearize(raw: &RawImage, cal: &Calibration) -> Linear {
     let [x0, y0, x1, y1] = cal.active;
     let (width, height) = (x1 - x0 + 1, y1 - y0 + 1);
     let black: [f32; 3] = cal.black.map(|b| b as f32);
     let inv_sat = 1.0 / cal.saturation as f32;
+    let clip = raw_clip(cal).unwrap_or([f32::INFINITY; 3]);
     let mut data = vec![0f32; width * height * 3];
     data.par_chunks_mut(width * 3).enumerate().for_each(|(y, line)| {
         let sy = y0 + y;
@@ -180,7 +192,8 @@ pub fn linearize(raw: &RawImage, cal: &Calibration) -> Linear {
                     (Some(t), Some(r)) => t[c].at_row(&r[c], sx, raw.columns),
                     _ => 1.0,
                 };
-                line[x * 3 + c] = (p[c] as f32 - black[c]) * g * shade[c] * inv_sat;
+                let v = (p[c] as f32 - black[c]) * g * shade[c] * inv_sat;
+                line[x * 3 + c] = if p[c] as f32 >= clip[c] { v.max(1.0) } else { v };
             }
         }
     });
@@ -198,6 +211,9 @@ pub fn linearize_scaled(raw: &RawImage, cal: &Calibration, factor: usize) -> Lin
     let (width, height) = ((x1 - x0 + 1) / factor, (y1 - y0 + 1) / factor);
     let black: [f32; 3] = cal.black.map(|b| b as f32);
     let norm = 1.0 / (cal.saturation as f32 * (factor * factor) as f32);
+    let sat = cal.saturation as f32;
+    // clipped samples per block: their count and raw sum (see [`raw_clip`])
+    let clip = raw_clip(cal);
     let mut data = vec![0f32; width * height * 3];
     data.par_chunks_mut(width * 3).enumerate().for_each(|(y, line)| {
         let sy0 = y0 + y * factor;
@@ -205,12 +221,22 @@ pub fn linearize_scaled(raw: &RawImage, cal: &Calibration, factor: usize) -> Lin
         let rows: Option<[Vec<f32>; 3]> =
             cal.spatial.as_ref().map(|t| std::array::from_fn(|c| t[c].row(cy, raw.rows)));
         let mut acc = vec![[0u32; 3]; width];
+        let mut clipped = vec![[(0u32, 0u32); 3]; if clip.is_some() { width } else { 0 }];
         for sy in sy0..sy0 + factor {
             let base = sy * raw.columns + x0;
             for c in 0..3 {
                 let plane = &raw.planes[c][base..base + width * factor];
                 for (x, block) in plane.chunks_exact(factor).enumerate() {
                     acc[x][c] += block.iter().map(|&v| v as u32).sum::<u32>();
+                }
+                if let Some(cl) = clip {
+                    let t = cl[c].ceil() as u16;
+                    for (x, block) in plane.chunks_exact(factor).enumerate() {
+                        for &v in block.iter().filter(|&&v| v >= t) {
+                            clipped[x][c].0 += 1;
+                            clipped[x][c].1 += v as u32;
+                        }
+                    }
                 }
             }
         }
@@ -224,7 +250,16 @@ pub fn linearize_scaled(raw: &RawImage, cal: &Calibration, factor: usize) -> Lin
                     (Some(t), Some(r)) => t[c].at_row(&r[c], cx, raw.columns),
                     _ => 1.0,
                 };
-                line[x * 3 + c] = (acc[x][c] as f32 - black[c] * n) * g * shade[c] * norm;
+                let gs = g * shade[c];
+                line[x * 3 + c] = match clipped.get(x).map(|k| k[c]) {
+                    // a clipped sample counts at least as saturation (see [`linearize`])
+                    Some((k, sum)) if k > 0 => {
+                        let kf = k as f32;
+                        let clipped_part = ((sum as f32 - black[c] * kf) * gs).max(kf * sat);
+                        ((acc[x][c] as f32 - sum as f32 - black[c] * (n - kf)) * gs + clipped_part) * norm
+                    }
+                    _ => (acc[x][c] as f32 - black[c] * n) * gs * norm,
+                };
             }
         }
     });

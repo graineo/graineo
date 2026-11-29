@@ -208,6 +208,7 @@ pub fn check_device_lost() {
     let earlier = crate::gpu_guard::note_device_lost(now);
     if relaunch_allowed(&earlier, now) && relaunch() {
         start_note("window: started again after the lost device");
+        test_slow_exit();
     } else if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
         let _ = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
@@ -218,6 +219,19 @@ pub fn check_device_lost() {
             .show();
     }
     hard_exit(1);
+}
+
+/// Test hook `GRAINEO_TEST_EXIT_DELAY_MS=<ms>` (only with `GRAINEO_DATA_DIR`): after starting the new process, this one
+/// ends only that much later, still holding its graphics device and the library – as a process that hangs while
+/// ending. The new process must not open its window before this one has ended (`backup_view::wait_for_parent`).
+fn test_slow_exit() {
+    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        return;
+    }
+    if let Some(ms) = crate::env::var("GRAINEO_TEST_EXIT_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+        crate::log(&format!("test: ending only in {ms} ms"));
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
 }
 
 /// Start again by itself after a lost device only when the last loss is more than two minutes ago (no loop when the

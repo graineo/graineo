@@ -28,7 +28,7 @@
 //!
 //! Further commands: `apple-photos`, `lens`, `masks`, `lr-masks`, `retouch`, `color-chart`, `grain`,
 //! `style`, `camera-color`, `apple-raw`, `learn-look`, `look-pair`, `look-image`, `rawapp`, `psnr`, `sppgpu`, `sppsharp`, `bench`, `stages`, `ca`,
-//! `defringe`, `sharpen-study`, `color-export`, `wide-stat`, `auto-data`, `lr-compare`, `lr-calibrate`,
+//! `defringe`, `sharpen-study`, `color-export`, `wide-stat`, `gamut-study`, `auto-data`, `lr-compare`, `lr-calibrate`,
 //! `lr-samples`, `camera-samples`. The German command names of earlier versions (`lens`, `masks`,
 //! `farbtafel`, `grain`, `stil`, `sensorblick`, …) are still accepted as hidden aliases.
 
@@ -40,7 +40,10 @@ use anyhow::{bail, Context, Result};
 use tiff::encoder::{colortype, TiffEncoder};
 use x3f::{CamfEntry, MatrixData, X3fFile};
 
+mod preview_probe;
+mod hl_speed;
 mod classic_output;
+mod gamut_study;
 mod decode_bench;
 mod skin_chart;
 mod skin_image;
@@ -213,7 +216,7 @@ fn main() -> Result<()> {
     }
     let (cmd, file) = match (args.first(), args.get(1)) {
         (Some(c), Some(f)) => (c.as_str(), f),
-        _ => bail!("usage: graineo-dev <command> <file> …\ncommands: info camf raw preview develop x3fuse compare spphash sppa sppgpu sppsharp bench stages ca defringe psnr film qa sensor rawapp auto-look lens masks lr-masks retouch color-chart grain style camera-color learn-look samples-look look-pair look-image sharpen-study color-export wide-stat auto-data lr-compare lr-calibrate lr-samples camera-samples apple-photos update-key update-sign update-verify update-manifest"),
+        _ => bail!("usage: graineo-dev <command> <file> …\ncommands: info camf raw preview develop x3fuse compare spphash sppa sppgpu sppsharp bench stages ca defringe psnr film qa sensor rawapp auto-look lens masks lr-masks retouch color-chart grain style camera-color learn-look samples-look look-pair look-image sharpen-study color-export wide-stat gamut-study auto-data lr-compare lr-calibrate lr-samples camera-samples apple-photos update-key update-sign update-verify update-manifest"),
     };
     if cmd == "perf" { return perf::run(&args[1..]); }
     if cmd == "decode-bench" { return decode_bench::run(&args[1..]); }
@@ -225,6 +228,8 @@ fn main() -> Result<()> {
     if cmd == "mask-ref" { return scene_cmd::mask_ref(&args[1..]); }
     if cmd == "gpub" { return gpu_b::run(&args[1..]); }
     if cmd == "perf-reference" { return baseline_compare::reference(&args[1..]); }
+    if cmd == "hl-speed" { return hl_speed::run(&args[1..]); }
+    if cmd == "preview-probe" { return preview_probe::run(args.get(1).context("file missing")?, args.get(2).context("output prefix missing")?, &args[3..]); }
     if matches!(cmd, "lens") { return lens_measure::run(&args[1..]); }
     if matches!(cmd, "masks") { return { #[path = "masks.rs"] mod masks_cmd; masks_cmd::run(file, &args[2..]) }; }
     if matches!(cmd, "lr-masks") { return { #[path = "lr_masks.rs"] mod lr_masks_cmd; lr_masks_cmd::run(file, &args[2..]) }; }
@@ -296,6 +301,7 @@ fn main() -> Result<()> {
     if cmd == "sharpen-study" {return color_quality::study(file);}
     if cmd == "color-export" {return color_quality::export(file,&args[2..]);}
     if cmd == "wide-stat" {return wide_stat(&args[1..]);}
+    if cmd == "gamut-study" {return gamut_study::run(&args[1..]);}
     if matches!(cmd, "auto-data") {return auto_data(&args[1..]);}
     if matches!(cmd, "lr-compare") {return lr_compare(&args[1..]);}
     if matches!(cmd, "lr-calibrate") {return lr_calibrate(&args[1..]);}

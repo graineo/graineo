@@ -129,34 +129,88 @@ pub fn restart_env(backup: Option<&Path>) -> Vec<(String, Option<String>)> {
     v
 }
 
-/// At startup of a restarted process: wait (at most 15 s) until the previous process has ended, so both never work at
-/// the same time.
-pub fn wait_for_parent() {
-    let Some(pid) = std::env::var("GRAINEO_WAIT_PID").ok().and_then(|p| p.parse::<i32>().ok()) else { return };
-    #[cfg(windows)]
-    {
-        crate::update::wait_for_process(pid as u32, std::time::Duration::from_secs(15));
-        return;
+/// Outcome of [`wait_for_parent`] (for the start log).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParentWait {
+    /// Not a restarted process (no `GRAINEO_WAIT_PID`).
+    NoParent,
+    /// The previous process has ended (after `ms` milliseconds of waiting).
+    Ended { pid: i32, ms: u64 },
+    /// The previous process still runs after the time limit (hangs while ending, e.g. in a graphics driver).
+    StillRunning { pid: i32 },
+}
+
+impl ParentWait {
+    /// Line for the start log, `None` for a normal start.
+    pub fn note(&self) -> Option<String> {
+        match self {
+            Self::NoParent => None,
+            Self::Ended { pid, ms } => Some(format!("previous process {pid} ended after {ms} ms of waiting")),
+            Self::StillRunning { pid } => Some(format!("previous process {pid} still running after {WAIT_S} s of waiting")),
+        }
     }
-    #[allow(unreachable_code)]
+}
+
+/// Time limit of [`wait_for_parent`].
+pub const WAIT_S: u64 = 15;
+
+/// At startup of a restarted process: wait (at most [`WAIT_S`]) until the previous process has ended, so both never
+/// work at the same time – in particular never on the graphics card at the same time (a restart after a lost graphics
+/// device must not take the card before the old process has let go of it). Called before any GPU device exists.
+pub fn wait_for_parent() -> ParentWait {
+    let Some(pid) = std::env::var(ENV_WAIT).ok().and_then(|p| p.parse::<i32>().ok()) else { return ParentWait::NoParent };
+    wait_for_pid(pid, std::time::Duration::from_secs(WAIT_S))
+}
+
+/// Wait until process `pid` has ended, at most `limit`.
+pub fn wait_for_pid(pid: i32, limit: std::time::Duration) -> ParentWait {
     let t = std::time::Instant::now();
-    while t.elapsed().as_secs() < 15 {
-        #[cfg(unix)]
-        {
-            // signal 0: only checks whether the process still exists
-            if unsafe { libc::kill(pid, 0) } != 0 {
-                return;
-            }
+    #[cfg(windows)]
+    let ended = crate::update::wait_for_process(pid as u32, limit);
+    #[cfg(not(windows))]
+    let ended = {
+        while t.elapsed() < limit && process_running(pid) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = pid;
-            if t.elapsed().as_millis() > 1500 {
-                return;
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        !process_running(pid)
+    };
+    if ended { ParentWait::Ended { pid, ms: t.elapsed().as_millis() as u64 } } else { ParentWait::StillRunning { pid } }
+}
+
+/// Does process `pid` still run? A process that has ended but whose parent has not collected it yet (zombie) counts
+/// as ended: its memory, files and graphics resources are already freed. Without a way to ask: ended after a moment.
+#[cfg(unix)]
+fn process_running(pid: i32) -> bool {
+    // signal 0: only checks whether the process exists
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return false;
     }
+    !is_zombie(pid)
+}
+
+#[cfg(target_os = "macos")]
+fn is_zombie(pid: i32) -> bool {
+    const SZOMB: u32 = 5;
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: the buffer is a zeroed proc_bsdinfo of the given size
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size) };
+    if n == size {
+        return info.pbi_status == SZOMB;
+    }
+    // the kernel gives no task information for a zombie (ESRCH although kill(pid, 0) still finds the process)
+    n <= 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn is_zombie(pid: i32) -> bool {
+    // /proc/<pid>/stat: "pid (name) S …", the state follows the last ')'
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| s.rsplit_once(')').map(|(_, r)| r.trim_start().starts_with('Z'))).unwrap_or(false)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn process_running(_pid: i32) -> bool {
+    false
 }
 
 // ─────────────────────────────────────────────── take over the edit of one photo
@@ -521,5 +575,31 @@ mod tests {
         assert_eq!(missing_in_library(&copy, &lib).unwrap().into_iter().collect::<Vec<_>>(), vec![b]);
         drop(c);
         std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod parent_wait_tests {
+    use super::*;
+
+    /// A process that has ended but was not collected by its parent (zombie) no longer counts as running, so a restart
+    /// does not wait the whole time limit for it; a running process does.
+    #[test]
+    fn ended_process_not_collected_counts_as_ended() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id() as i32;
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "the zombie still exists for kill(pid, 0)");
+        assert!(!process_running(pid));
+        assert!(matches!(wait_for_pid(pid, std::time::Duration::from_secs(5)), ParentWait::Ended { ms, .. } if ms < 1000));
+        assert!(process_running(std::process::id() as i32));
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn running_process_is_waited_for_until_the_limit() {
+        let me = std::process::id() as i32;
+        assert_eq!(wait_for_pid(me, std::time::Duration::from_millis(200)), ParentWait::StillRunning { pid: me });
+        assert!(ParentWait::NoParent.note().is_none());
     }
 }

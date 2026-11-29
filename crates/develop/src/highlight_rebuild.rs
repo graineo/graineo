@@ -13,8 +13,9 @@
 //! 3. Inside `M` the target layer takes the gradients of `G` (weighted by how reliable the guide still is) and the
 //!    measured values on the border of `M` (Dirichlet): the Poisson equation `Δu = div(ρ∇G)` in `M`, solved by
 //!    conjugate gradients per connected area of `M` (only that area is held in memory), for large areas preconditioned
-//!    by one V-cycle of an aggregation multigrid (2 × 2 blocks, Galerkin coarse graphs, damped Jacobi). [`Variant::Log`]
-//!    solves the same equation for `ln u` with `ln G`. The measured value is a lower bound, and with the white balance
+//!    by one V-cycle of an aggregation multigrid (2 × 2 blocks, Galerkin coarse levels, red-black Gauss–Seidel, single
+//!    precision; module `highlight_solver`; the first solver stays as the reference, [`set_reference_solver`]).
+//!    [`Variant::Log`] solves the same equation for `ln u` with `ln G`. The measured value is a lower bound, and with the white balance
 //!    given ([`rebuild_layer_with`]) so is grey at the level of guide layers that near their own clip.
 //! 4. The rebuilt values reach above the clip level. A soft knee compresses the brightness of the rebuilt areas and
 //!    a seam of [`SEAM`] pixels around them into the range up to the clip level, by one factor for all three layers
@@ -74,6 +75,25 @@ impl Drop for Running {
 /// How long a rebuild has been running (`None` when none runs).
 pub fn running_for() -> Option<std::time::Duration> {
     RUNNING.lock().unwrap_or_else(|e| e.into_inner()).1.map(|t| t.elapsed())
+}
+
+/// Comparison switch for measurements (`graineo-dev hl-speed`): solve with the reference solver of 1.6.1 (preconditioned
+/// conjugate gradients on every pixel of an area, f64) instead of the current one.
+static REFERENCE_SOLVER: AtomicBool = AtomicBool::new(false);
+
+/// [`REFERENCE_SOLVER`]; `GRAINEO_HL_SOLVER=reference` sets it as well.
+pub fn set_reference_solver(on: bool) {
+    REFERENCE_SOLVER.store(on, Ordering::Relaxed);
+}
+
+fn reference_solver() -> bool {
+    REFERENCE_SOLVER.load(Ordering::Relaxed) || std::env::var("GRAINEO_HL_SOLVER").is_ok_and(|v| v == "reference")
+}
+
+/// Timing of the steps on stderr (`X3F_HL_DEBUG`).
+pub(crate) fn debug() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("X3F_HL_DEBUG").is_some())
 }
 
 /// Setting "Merrill: Lichter rekonstruieren" (preferences).
@@ -209,6 +229,7 @@ pub fn rebuild_layer_with(layers: &mut [Vec<f32>; 3], w: usize, h: usize, sat: [
         return None;
     }
     let _running = Running::start();
+    let t0 = std::time::Instant::now();
     let all_clipped = (0..n).into_par_iter().filter(|&i| layers.iter().zip(clip).all(|(l, c)| l[i] >= c)).count();
     // 2. one global fit target ≈ a·g0 + b·g1 (normal equations, 2 × 2)
     let [g0, g1] = guides;
@@ -248,25 +269,29 @@ pub fn rebuild_layer_with(layers: &mut [Vec<f32>; 3], w: usize, h: usize, sat: [
     }
     let single = [if s00 > 0.0 { s0t / s00 } else { 0.0 }, if s11 > 0.0 { s1t / s11 } else { 0.0 }];
     // 3. connected areas of the mask (4-neighbourhood), solved one by one
-    let areas = components(&mask, w, h);
+    let t_fit = t0.elapsed();
+    let mut areas = components(&mask, w, h);
+    // the largest areas first: they start at once and use the threads the small ones leave
+    areas.sort_by_key(|a| std::cmp::Reverse(a.pixels.len()));
+    let t_comp = t0.elapsed();
     let src: &[Vec<f32>; 3] = layers;
     let results: Vec<(Vec<(usize, f32)>, usize, bool)> = areas
         .par_iter()
-        .map(|a| solve_area(src, w, h, &mask, a, target, guides, clip, (wa, wb), single, variant))
+        .map(|a| solve_area(src, w, h, &mask, a, target, guides, clip, (wa, wb), single, variant, neutral))
         .collect();
     let mut stats = Stats { rebuilt, all_clipped, areas: areas.len(), ..Default::default() };
     for (vals, it, conv) in &results {
         stats.iterations = stats.iterations.max(*it);
         stats.unconverged += usize::from(!conv);
         for &(i, v) in vals {
-            // the measured value is a lower bound, and grey at the level of guide layers near their own clip
-            let floor = neutral.map_or(0.0, |n| neutral_floor(layers, i, target, guides, clip, n));
-            layers[target][i] = v.max(layers[target][i]).max(floor);
+            layers[target][i] = v;
         }
     }
     drop(results);
+    let t_solve = t0.elapsed();
     // 4. weight over the areas and their seam, and the knee of the brightness there
     let weight = seam_weight(&mask, w, h);
+    let t_seam = t0.elapsed();
     let peak = weight.iter().filter(|(_, wt)| *wt >= 1.0).map(|&(i, _)| layers[target][i as usize]).fold(clip[target], f32::max);
     let k0 = KNEE * clip[target];
     if knee && peak > clip[target] {
@@ -292,6 +317,16 @@ pub fn rebuild_layer_with(layers: &mut [Vec<f32>; 3], w: usize, h: usize, sat: [
     weights[g0] = wa as f32;
     weights[g1] = wb as f32;
     stats.weights = weights;
+    if debug() {
+        eprintln!(
+            "highlight rebuild layer {target}: {rebuilt} px in {} areas, mask+fit {t_fit:.2?}, areas {:.2?}, solve {:.2?}, seam {:.2?}, knee {:.2?}",
+            stats.areas,
+            t_comp - t_fit,
+            t_solve - t_comp,
+            t_seam - t_solve,
+            t0.elapsed() - t_seam
+        );
+    }
     Some(Outcome { stats, weight })
 }
 
@@ -323,16 +358,96 @@ struct Area {
     y1: usize,
 }
 
-/// Connected areas (4-neighbourhood) of `mask`, by flood fill.
+/// Connected areas (4-neighbourhood) of `mask`: flood fill in horizontal stripes in parallel, then the parts that
+/// touch across a stripe border joined (union–find over the parts). The pixels of each area are in image order (the
+/// solver sets up its grid fastest from them).
 fn components(mask: &[bool], w: usize, h: usize) -> Vec<Area> {
-    let mut seen = vec![false; mask.len()];
+    let stripes = (rayon::current_num_threads() * 2).clamp(1, h.div_ceil(64).max(1));
+    let rows = h.div_ceil(stripes);
+    let mut label = vec![u32::MAX; mask.len()];
+    // parts per stripe, labelled locally
+    let parts: Vec<Vec<Area>> = label
+        .par_chunks_mut(rows * w)
+        .enumerate()
+        .map(|(s, lab)| {
+            let y0 = s * rows;
+            let sh = lab.len() / w;
+            let m = &mask[y0 * w..(y0 + sh) * w];
+            let mut out = components_flood(m, w, sh, lab);
+            for a in &mut out {
+                a.pixels.sort_unstable();
+                for p in &mut a.pixels {
+                    *p += y0 * w;
+                }
+                a.y0 += y0;
+                a.y1 += y0;
+            }
+            out
+        })
+        .collect();
+    // global number of each part
+    let mut base = Vec::with_capacity(parts.len());
+    let mut total = 0u32;
+    for p in &parts {
+        base.push(total);
+        total += p.len() as u32;
+    }
+    let mut root: Vec<u32> = (0..total).collect();
+    fn find(root: &mut [u32], mut a: u32) -> u32 {
+        while root[a as usize] != a {
+            root[a as usize] = root[root[a as usize] as usize];
+            a = root[a as usize];
+        }
+        a
+    }
+    for s in 1..parts.len() {
+        let y = s * rows;
+        for x in 0..w {
+            let (i, j) = (y * w + x, (y - 1) * w + x);
+            if mask[i] && mask[j] {
+                let (a, b) = (find(&mut root, base[s] + label[i]), find(&mut root, base[s - 1] + label[j]));
+                if a != b {
+                    root[a.max(b) as usize] = a.min(b);
+                }
+            }
+        }
+    }
+    drop(label);
+    let mut out: Vec<Area> = Vec::new();
+    // per area the stripe it last received a part from: a second part from the same stripe breaks the image order
+    let mut last: Vec<(usize, bool)> = Vec::new();
+    let mut slot = vec![u32::MAX; total as usize];
+    for (s, p) in parts.into_iter().enumerate() {
+        for (k, a) in p.into_iter().enumerate() {
+            let r = find(&mut root, base[s] + k as u32) as usize;
+            if slot[r] == u32::MAX {
+                slot[r] = out.len() as u32;
+                out.push(a);
+                last.push((s, false));
+            } else {
+                let o = &mut out[slot[r] as usize];
+                o.pixels.extend_from_slice(&a.pixels);
+                (o.x0, o.y0, o.x1, o.y1) = (o.x0.min(a.x0), o.y0.min(a.y0), o.x1.max(a.x1), o.y1.max(a.y1));
+                let l = &mut last[slot[r] as usize];
+                l.1 |= l.0 == s;
+                l.0 = s;
+            }
+        }
+    }
+    out.par_iter_mut().zip(&last).filter(|(_, l)| l.1).for_each(|(a, _)| a.pixels.par_sort_unstable());
+    out
+}
+
+/// Connected areas of `mask` (`w × h`) by flood fill; `label` receives the number of each pixel's area.
+fn components_flood(mask: &[bool], w: usize, h: usize, label: &mut [u32]) -> Vec<Area> {
     let mut out = Vec::new();
     let mut stack = Vec::new();
     for s in 0..mask.len() {
-        if !mask[s] || seen[s] {
+        if !mask[s] || label[s] != u32::MAX {
             continue;
         }
-        seen[s] = true;
+        let id = out.len() as u32;
+        label[s] = id;
         stack.push(s);
         let mut a = Area { pixels: Vec::new(), x0: usize::MAX, y0: usize::MAX, x1: 0, y1: 0 };
         while let Some(i) = stack.pop() {
@@ -343,8 +458,8 @@ fn components(mask: &[bool], w: usize, h: usize) -> Vec<Area> {
             a.y0 = a.y0.min(y);
             a.y1 = a.y1.max(y);
             for j in [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)].into_iter().flatten() {
-                if mask[j] && !seen[j] {
-                    seen[j] = true;
+                if mask[j] && label[j] == u32::MAX {
+                    label[j] = id;
                     stack.push(j);
                 }
             }
@@ -354,8 +469,9 @@ fn components(mask: &[bool], w: usize, h: usize) -> Vec<Area> {
     out
 }
 
-/// Solves one area (step 3). Returns the new target values of its pixels, the iterations and whether the solver
-/// converged.
+/// Solves one area (step 3). Returns the new target values of its pixels (with their lower bounds: the measured
+/// value, and grey at the level of guide layers near their own clip when `neutral` is given), the iterations and
+/// whether the solver converged.
 #[allow(clippy::too_many_arguments)]
 fn solve_area(
     l: &[Vec<f32>; 3],
@@ -369,7 +485,9 @@ fn solve_area(
     fit: (f64, f64),
     single: [f64; 2],
     variant: Variant,
+    neutral: Option<[f32; 3]>,
 ) -> (Vec<(usize, f32)>, usize, bool) {
+    let t_area = std::time::Instant::now();
     let [g0, g1] = guides;
     let valid = |c: usize, i: usize| l[c][i] < clip[c];
     let lift = |v: f64| match variant {
@@ -396,75 +514,186 @@ fn solve_area(
             })
             .fold(0.0, f64::max)
     };
-    // index of each pixel of the area in a local box with a margin of one pixel
-    let (bx0, by0) = (a.x0.saturating_sub(1), a.y0.saturating_sub(1));
-    let (bx1, by1) = ((a.x1 + 1).min(w - 1), (a.y1 + 1).min(h - 1));
-    let bw = bx1 - bx0 + 1;
-    let local = |i: usize| (i / w - by0) * bw + (i % w - bx0);
-    let mut index = vec![u32::MAX; bw * (by1 - by0 + 1)];
-    for (k, &i) in a.pixels.iter().enumerate() {
-        index[local(i)] = k as u32;
-    }
     let neighbours = |i: usize| -> [Option<usize>; 4] {
         let (x, y) = (i % w, i / w);
         [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)]
     };
     let cells = &a.pixels;
-    let guide: Vec<f64> = cells.iter().map(|&i| guide_at(i)).collect();
-    let rel: Vec<f64> = cells.iter().map(|&i| reliability(i)).collect();
-    // Σ_{n ∈ N(i)} (u_i − u_n) = Σ ρ (G_i − G_n); neighbours outside the image are left out (Neumann), neighbours
-    // outside M are known (Dirichlet, measured values)
-    let mut rhs = vec![0f64; cells.len()];
-    let (mut off, mut cnt) = (0f64, 0usize);
-    for (k, &i) in cells.iter().enumerate() {
-        for j in neighbours(i).into_iter().flatten() {
-            let kj = index[local(j)];
-            let (gj, rj) = if kj != u32::MAX { (guide[kj as usize], rel[kj as usize]) } else { (guide_at(j), reliability(j)) };
-            rhs[k] += rel[k].min(rj) * (guide[k] - gj);
-            if kj == u32::MAX {
-                debug_assert!(!mask[j]);
-                let t = lift(l[target][j] as f64);
-                rhs[k] += t;
-                off += t - gj;
-                cnt += 1;
-            }
-        }
-    }
-    let off = if cnt > 0 { off / cnt as f64 } else { lift(clip[target] as f64) - guide[0] };
-    // the operator as a graph: one row per pixel of the area, its neighbours inside the image on the diagonal, the
-    // neighbours inside the area off the diagonal
-    let graph = Graph::of_area(cells, w, h, |j| index[local(j)]);
-    // start: the guide shifted to the mean offset on the border
-    let mut u: Vec<f64> = guide.iter().map(|g| g + off).collect();
-    // conjugate gradients converge on a Laplacian in a number of steps of the order of the area's width; a coarse
-    // correction first (aggregated 2 × 2 blocks, recursively) removes the smooth part of the error those steps spend
-    // their time on
     let span = (a.x1 - a.x0).max(a.y1 - a.y0) + 1;
-    let coords: Vec<(u32, u32)> = cells.iter().map(|&i| ((i % w) as u32, (i / w) as u32)).collect();
-    let (iterations, converged) = if cells.len() >= COARSE_FROM && std::env::var_os("GRAINEO_HL_COARSE").map_or(true, |v| v != "0") {
-        let mg = Multigrid::build(graph, &coords);
-        preconditioned_cg(&mg, &rhs, &mut u, 4 * span + 100, CG_TOL)
+    // Σ_{n ∈ N(i)} (u_i − u_n) = Σ ρ (G_i − G_n); neighbours outside the image are left out (Neumann), neighbours
+    // outside M are known (Dirichlet, measured values). The start: the guide shifted to the mean offset on the
+    // border.
+    let (u, iterations, converged, t_setup) = if reference_solver() {
+        let guide: Vec<f64> = cells.par_iter().with_min_len(4096).map(|&i| guide_at(i)).collect();
+        // a neighbour in the mask belongs to this area (the areas are the connected parts of the mask)
+        let rows: Vec<(f64, f64, u32)> = cells
+            .par_iter()
+            .with_min_len(4096)
+            .enumerate()
+            .map(|(k, &i)| {
+                let (mut rhs, mut off, mut cnt) = (0f64, 0f64, 0u32);
+                let rk = reliability(i);
+                for j in neighbours(i).into_iter().flatten() {
+                    let (gj, rj) = (guide_at(j), reliability(j));
+                    rhs += rk.min(rj) * (guide[k] - gj);
+                    if !mask[j] {
+                        let t = lift(l[target][j] as f64);
+                        rhs += t;
+                        off += t - gj;
+                        cnt += 1;
+                    }
+                }
+                (rhs, off, cnt)
+            })
+            .collect();
+        let rhs: Vec<f64> = rows.iter().map(|r| r.0).collect();
+        let (off, cnt) = rows.iter().fold((0f64, 0usize), |a, r| (a.0 + r.1, a.1 + r.2 as usize));
+        drop(rows);
+        let off = if cnt > 0 { off / cnt as f64 } else { lift(clip[target] as f64) - guide[0] };
+        let mut u: Vec<f64> = guide.iter().map(|g| g + off).collect();
+        drop(guide);
+        let t_setup = std::time::Instant::now();
+        // index of each pixel of the area in a local box with a margin of one pixel
+        let (bx0, by0) = (a.x0.saturating_sub(1), a.y0.saturating_sub(1));
+        let (bx1, by1) = ((a.x1 + 1).min(w - 1), (a.y1 + 1).min(h - 1));
+        let bw = bx1 - bx0 + 1;
+        let local = |i: usize| (i / w - by0) * bw + (i % w - bx0);
+        let mut index = vec![u32::MAX; bw * (by1 - by0 + 1)];
+        for (k, &i) in a.pixels.iter().enumerate() {
+            index[local(i)] = k as u32;
+        }
+        let (it, conv) = solve_reference(cells, w, h, &|j| index[local(j)], &rhs, &mut u, span);
+        (cells.iter().copied().zip(u).collect::<Vec<(usize, f64)>>(), it, conv, t_setup)
     } else {
-        conjugate_gradients(&graph, &rhs, &mut u, 4 * span + 100, CG_TOL)
+        // the same equation on the grid of the fast solver: guide and reliability once per node, read by the
+        // neighbours inside the area
+        let grid = crate::highlight_solver::Grid::new(cells, w, h);
+        let n = grid.len();
+        let (guide, rel): (Vec<f64>, Vec<f64>) = (0..n)
+            .into_par_iter()
+            .with_min_len(4096)
+            .map(|k| {
+                let i = grid.cell(k);
+                (guide_at(i), reliability(i))
+            })
+            .unzip();
+        let rows: Vec<(f32, f64, u32)> = (0..n)
+            .into_par_iter()
+            .with_min_len(4096)
+            .map(|k| {
+                let (mut rhs, mut off, mut cnt) = (0f64, 0f64, 0u32);
+                let nb = grid.neighbours(k);
+                for (s, j) in neighbours(grid.cell(k)).into_iter().enumerate() {
+                    let Some(j) = j else { continue };
+                    let inside = nb[s] != u32::MAX;
+                    let (gj, rj) = if inside { (guide[nb[s] as usize], rel[nb[s] as usize]) } else { (guide_at(j), reliability(j)) };
+                    rhs += rel[k].min(rj) * (guide[k] - gj);
+                    if !inside {
+                        debug_assert!(!mask[j]);
+                        let t = lift(l[target][j] as f64);
+                        rhs += t;
+                        off += t - gj;
+                        cnt += 1;
+                    }
+                }
+                (rhs as f32, off, cnt)
+            })
+            .collect();
+        let b: Vec<f32> = rows.par_iter().with_min_len(4096).map(|r| r.0).collect();
+        let (off, cnt) = rows.par_iter().with_min_len(4096).map(|r| (r.1, r.2 as usize)).reduce(|| (0.0, 0), |a, r| (a.0 + r.0, a.1 + r.1));
+        drop(rows);
+        drop(rel);
+        let off = if cnt > 0 { off / cnt as f64 } else { lift(clip[target] as f64) - guide[0] };
+        let mut u: Vec<f32> = guide.par_iter().with_min_len(4096).map(|g| (g + off) as f32).collect();
+        drop(guide);
+        let t_setup = std::time::Instant::now();
+        let (place, it, conv) = grid.solve(&b, &mut u, 4 * span + 100, CG_TOL);
+        (place.into_par_iter().with_min_len(4096).map(|i| i as usize).zip(u.into_par_iter().map(f64::from)).collect::<Vec<(usize, f64)>>(), it, conv, t_setup)
     };
-    let out = cells
-        .iter()
-        .zip(&u)
+    if debug() && cells.len() >= PARALLEL_FROM {
+        eprintln!("  area {} px: equation {:.2?}, {iterations} steps (converged {converged}) in {:.2?}", cells.len(), t_setup - t_area, t_setup.elapsed());
+    }
+    let out = u
+        .into_par_iter()
+        .with_min_len(4096)
         .filter(|(_, v)| v.is_finite())
-        .map(|(&i, &v)| {
+        .map(|(i, v)| {
             let v = match variant {
                 Variant::Linear => v,
                 Variant::Log => v.exp(),
             };
-            (i, v as f32)
+            // the measured value is a lower bound, and grey at the level of guide layers near their own clip
+            let floor = neutral.map_or(0.0, |n| neutral_floor(l, i, target, guides, clip, n));
+            (i, (v as f32).max(l[target][i]).max(floor))
         })
         .collect();
     (out, iterations, converged)
 }
 
+/// The reference solver of 1.6.1 ([`set_reference_solver`]): the operator as a graph in double precision, conjugate
+/// gradients preconditioned by an aggregation multigrid with damped Jacobi smoothing.
+fn solve_reference(cells: &[usize], w: usize, h: usize, slot: &(dyn Fn(usize) -> u32 + Sync), rhs: &[f64], u: &mut [f64], span: usize) -> (usize, bool) {
+    // the operator as a graph: one row per pixel of the area, its neighbours inside the image on the diagonal, the
+    // neighbours inside the area off the diagonal
+    let graph = Graph::of_area(cells, w, h, slot);
+    // conjugate gradients converge on a Laplacian in a number of steps of the order of the area's width; a coarse
+    // correction first (aggregated 2 × 2 blocks, recursively) removes the smooth part of the error those steps spend
+    // their time on
+    let coords: Vec<(u32, u32)> = cells.iter().map(|&i| ((i % w) as u32, (i / w) as u32)).collect();
+    if cells.len() >= COARSE_FROM {
+        let mg = Multigrid::build(graph, &coords);
+        preconditioned_cg(&mg, rhs, u, 4 * span + 100, CG_TOL)
+    } else {
+        conjugate_gradients(&graph, rhs, u, 4 * span + 100, CG_TOL)
+    }
+}
+
 /// Weight of the mask and its seam: 1 in the mask, smoothstep down to 0 at [`SEAM`] + 1 pixels (chessboard
-/// distance), sorted by index.
+/// distance), sorted by index. The chessboard distance is separable (`max(|dx|, |dy|)`): the horizontal distance
+/// per row, then the smallest `max(|dy|, row distance)` over the rows of the window, both in parallel.
 fn seam_weight(mask: &[bool], w: usize, h: usize) -> Vec<(u32, f32)> {
+    let cap = (SEAM + 1) as u8;
+    // horizontal distance to the mask per row (capped)
+    let mut hd = vec![cap; w * h];
+    hd.par_chunks_mut(w).zip(mask.par_chunks(w)).for_each(|(row, m)| {
+        let mut d = cap;
+        for x in 0..w {
+            d = if m[x] { 0 } else { d.saturating_add(1).min(cap) };
+            row[x] = d;
+        }
+        let mut d = cap;
+        for x in (0..w).rev() {
+            d = if m[x] { 0 } else { d.saturating_add(1).min(cap) };
+            row[x] = row[x].min(d);
+        }
+    });
+    let reach = SEAM + 1;
+    let rows: Vec<Vec<(u32, f32)>> = (0..h)
+        .into_par_iter()
+        .map(|y| {
+            let mut d = vec![cap; w];
+            for yy in y.saturating_sub(reach)..(y + reach + 1).min(h) {
+                let dy = y.abs_diff(yy) as u8;
+                for (dv, &hv) in d.iter_mut().zip(&hd[yy * w..(yy + 1) * w]) {
+                    *dv = (*dv).min(hv.max(dy));
+                }
+            }
+            d.iter()
+                .enumerate()
+                .filter(|(_, v)| **v < cap)
+                .map(|(x, &v)| {
+                    let t = 1.0 - v as f32 / cap as f32;
+                    ((y * w + x) as u32, t * t * (3.0 - 2.0 * t))
+                })
+                .collect()
+        })
+        .collect();
+    rows.concat()
+}
+
+/// [`seam_weight`] by the two passes of a chamfer transform (the form of 1.6.1, for the test of the separable one).
+#[cfg(test)]
+fn seam_weight_chamfer(mask: &[bool], w: usize, h: usize) -> Vec<(u32, f32)> {
     // distance to the mask by the two passes of a chamfer transform (capped)
     let cap = (SEAM + 1) as u16;
     let mut d: Vec<u16> = mask.iter().map(|m| if *m { 0 } else { cap }).collect();
@@ -989,6 +1218,81 @@ mod tests {
         let before = l.clone();
         assert!(rebuild_layer(&mut l, w, h, [1.0 / CLIP_SHARE; 3], 2, Variant::Linear).is_none());
         assert_eq!(l, before);
+    }
+
+    #[test]
+    fn separable_seam_weight_matches_the_chamfer_transform() {
+        let (w, h) = (61, 47);
+        let mut state = 12345u32;
+        let mut mask = vec![false; w * h];
+        for _ in 0..40 {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            let (cx, cy, r) = ((state >> 8) as usize % w, (state >> 16) as usize % h, (state >> 4) as usize % 5);
+            for y in cy.saturating_sub(r)..(cy + r + 1).min(h) {
+                for x in cx.saturating_sub(r)..(cx + r + 1).min(w) {
+                    mask[y * w + x] = true;
+                }
+            }
+        }
+        assert_eq!(seam_weight(&mask, w, h), seam_weight_chamfer(&mask, w, h));
+        assert!(seam_weight(&vec![false; w * h], w, h).is_empty());
+    }
+
+    /// The fast solver reaches the reference solution of the same equation (an area of 200 × 150 with a hole, the
+    /// border measured, a textured guide).
+    #[test]
+    fn fast_solver_matches_reference() {
+        let (w, h) = (220, 170);
+        let mut l = [vec![0.2f32; w * h], vec![0.4f32; w * h], vec![0.3f32; w * h]];
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                let tex = ((x as f32 * 0.37).sin() * (y as f32 * 0.21).cos()) * 0.05;
+                let inside = (10..210).contains(&x) && (10..160).contains(&y) && !((90..120).contains(&x) && (60..90).contains(&y));
+                l[0][i] = 0.3 + tex + 0.001 * x as f32;
+                l[1][i] = 0.5 + 2.0 * tex;
+                l[2][i] = if inside { 1.0 } else { 0.6 + 0.5 * tex };
+            }
+        }
+        let run = |reference: bool| {
+            let mut c = l.clone();
+            set_reference_solver(reference);
+            let o = rebuild_layer_with(&mut c, w, h, [2.0, 2.0, 1.0 / CLIP_SHARE], 2, Variant::Log, false, None).expect("rebuild");
+            set_reference_solver(false);
+            assert_eq!(o.stats.unconverged, 0);
+            c
+        };
+        let (a, b) = (run(true), run(false));
+        let worst = a[2].iter().zip(&b[2]).map(|(x, y)| (x / y - 1.0).abs()).fold(0.0, f32::max);
+        assert!(worst < 2e-3, "largest relative difference {worst}");
+    }
+
+    #[test]
+    fn striped_components_match_one_flood_fill() {
+        let (w, h) = (97, 1000);
+        let mut state = 7u32;
+        let mask: Vec<bool> = (0..w * h)
+            .map(|i| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                // long vertical bands crossing the stripes plus noise
+                (i % w) % 13 < 4 || (state >> 16) % 3 == 0
+            })
+            .collect();
+        let mut label = vec![u32::MAX; w * h];
+        let one = components_flood(&mask, w, h, &mut label);
+        let striped = components(&mask, w, h);
+        let canon = |v: Vec<Area>| {
+            let mut v: Vec<(Vec<usize>, [usize; 4])> = v
+                .into_iter()
+                .map(|mut a| {
+                    a.pixels.sort_unstable();
+                    (a.pixels, [a.x0, a.y0, a.x1, a.y1])
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(canon(one), canon(striped));
     }
 
     #[test]

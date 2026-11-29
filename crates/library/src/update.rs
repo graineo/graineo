@@ -1139,7 +1139,7 @@ pub fn windows_repair(dir: &Path, running: &str) -> Vec<String> {
     done
 }
 
-/// Wait up to `limit` until process `pid` has ended (Windows; other systems use `kill(pid, 0)` in `backup_view`).
+/// Wait up to `limit` until process `pid` has ended (Windows; other systems ask in `backup_view::wait_for_pid`).
 /// `true`: it ended (or never existed).
 #[cfg(windows)]
 pub fn wait_for_process(pid: u32, limit: std::time::Duration) -> bool {

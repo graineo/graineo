@@ -629,3 +629,13 @@ SIGMA Photo Pro, Sigma, and Foveon are trademarks of Sigma Corporation. Film nam
 ### Fixed
 - **Windows:** no more crashes when the graphics card runs out of memory or is lost; graineo restarts itself after a lost display device; open menus close when the window loses focus; opening a folder from Explorer no longer loads the library on the interface thread.
 - Sigma SD9/SD10 photos in MED resolution no longer show a briefly squeezed preview from older versions.
+
+## 1.6.2 · Merrill Skies Without Magenta, Faster Highlight Reconstruction
+
+### Fixed
+- **Sigma Merrill:** blown-out skies no longer show bright magenta patches. Affected were photos where the brightest areas were clipped in two sensor layers but not marked as clipped in the third; they now turn neutral like the rest of the highlight. Other photos stay unchanged.
+- **Sigma Merrill:** the quick first preview no longer shows a yellow spot in blown-out skies while the full-quality version is still being computed.
+- **Restart after a lost graphics device:** the new run now reliably waits until the previous one has ended before it takes the graphics card, and the start log notes how long it waited.
+
+### Faster
+- **Sigma Merrill highlight reconstruction** is about three to four times faster on large blown-out areas (e.g., a bright sky: 2.5 s → 0.8 s), with the same result.

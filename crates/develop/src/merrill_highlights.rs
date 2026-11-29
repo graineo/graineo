@@ -9,8 +9,8 @@
 //!    the top layer from the lower ones is a floor of the rebuilt top layer (see the comment there).
 //! 3. Neutral where the scene is bright in every layer: weight = smoothstep of the smallest (white-balanced) layer
 //!    over [`NEUTRAL_WIDTH`] counts above the frontend's threshold, so a white surface turns white while a bright
-//!    coloured one (a red petal: its smallest layer stays low) keeps its colour; and where the bottom layer is
-//!    clipped as well (nothing measurable), by the share of such pixels in a 9 × 9 window. The pixel glides towards
+//!    coloured one (a red petal: its smallest layer stays low) keeps its colour; and where nothing is measurable (the
+//!    bottom layer clipped as well, or every layer at its clip level), by the share of such pixels in a 9 × 9 window. The pixel glides towards
 //!    its bottom layer (neutral at its level).
 //!
 //! Without the rebuild the frontend's own steps run unchanged (the hook returns `false`).
@@ -67,21 +67,22 @@ fn hook(input: &mut x3f_core::HighlightInput<'_>) -> bool {
         return false;
     }
     let (stride, width) = (input.row_stride, input.width);
-    let at = |x: usize, y: usize| (y + top) * stride + 3 * (x + left);
     let bits = |x: usize, y: usize| input.clipped[(y + top) * width + x + left];
     // 1. planar layers of the valid rectangle and the clip level per layer
-    let mut layers: [Vec<f32>; 3] = std::array::from_fn(|_| vec![0f32; w * h]);
-    for y in 0..h {
-        for x in 0..w {
-            let p = at(x, y);
-            for c in 0..3 {
-                layers[c][y * w + x] = input.data[p + c];
+    let data: &[f32] = input.data;
+    let mut layers: [Vec<f32>; 3] = std::array::from_fn(|c| {
+        let mut l = vec![0f32; w * h];
+        l.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            let src = &data[(y + top) * stride + 3 * left..];
+            for (x, v) in row.iter_mut().enumerate() {
+                *v = src[3 * x + c];
             }
-        }
-    }
+        });
+        l
+    });
     let mut level = [0f32; 3];
     for c in 0..3 {
-        let mut v: Vec<f32> = (0..w * h).filter(|&i| bits(i % w, i / w) & (1 << c) != 0).map(|i| layers[c][i]).collect();
+        let mut v: Vec<f32> = (0..w * h).into_par_iter().filter(|&i| bits(i % w, i / w) & (1 << c) != 0).map(|i| layers[c][i]).collect();
         level[c] = if v.len() < 16 {
             // never clipped: above every value
             layers[c].par_iter().copied().reduce(|| 0.0, f32::max) * 2.0 + 1.0
@@ -92,6 +93,11 @@ fn hook(input: &mut x3f_core::HighlightInput<'_>) -> bool {
         };
     }
     let sat = level.map(|l| l / crate::highlight_rebuild::CLIP_SHARE);
+    // nothing measurable in a pixel: its bottom layer is marked clipped, or every layer stands at its clip level (the
+    // rebuild of step 2 needs a guide layer below its level and leaves such a pixel alone); taken before step 2
+    let clip = sat.map(|s| s * crate::highlight_rebuild::CLIP_SHARE);
+    let unmeasured: Vec<f32> = (0..w * h).into_par_iter().map(|i| f32::from(u8::from(unmeasured(bits(i % w, i / w), [layers[0][i], layers[1][i], layers[2][i]], clip)))).collect();
+    let t_prep = t0.elapsed();
     // 2. top, then middle layer
     let variant = crate::highlight_rebuild::variant();
     // no grey floor here: the image-wide fit below is the floor of the top layer, and a grey floor whitened bright
@@ -110,22 +116,23 @@ fn hook(input: &mut x3f_core::HighlightInput<'_>) -> bool {
         }
     }
     let mid_out = crate::highlight_rebuild::rebuild_layer_with(&mut layers, w, h, sat, 1, variant, false, neutral);
-    // 3. neutral where the bottom layer is clipped
-    let bottom_clipped: Vec<f32> = (0..w * h).map(|i| f32::from(u8::from(bits(i % w, i / w) & 1 != 0))).collect();
-    let share = box_share(&bottom_clipped, w, h, NEUTRAL_RADIUS);
-    for y in 0..h {
+    let t_rebuild = t0.elapsed();
+    // 3. neutral where nothing is measurable
+    let share = box_share(&unmeasured, w, h, NEUTRAL_RADIUS);
+    let threshold = input.threshold;
+    input.data.par_chunks_mut(stride).skip(top).take(h).enumerate().for_each(|(y, row)| {
         for x in 0..w {
             let i = y * w + x;
-            let p = at(x, y);
+            let p = 3 * (x + left);
             let lo = layers[0][i].min(layers[1][i]).min(layers[2][i]) as f64;
-            let r = ((lo - input.threshold) / NEUTRAL_WIDTH).clamp(0.0, 1.0);
+            let r = ((lo - threshold) / NEUTRAL_WIDTH).clamp(0.0, 1.0);
             let t = share[i].max((r * r * (3.0 - 2.0 * r)) as f32);
             for c in 0..3 {
                 let v = layers[c][i];
-                input.data[p + c] = v + t * (layers[0][i] - v);
+                row[p + c] = v + t * (layers[0][i] - v);
             }
         }
-    }
+    });
     // weight of the rebuilt areas for the sliders ([`crate::highlight_post`])
     let mut weight: Option<Vec<f32>> = None;
     for o in [top_out.as_ref(), mid_out.as_ref()].into_iter().flatten() {
@@ -137,38 +144,73 @@ fn hook(input: &mut x3f_core::HighlightInput<'_>) -> bool {
     CAPTURE.with(|c| *c.borrow_mut() = Some(weight.map(|v| (w, h, v))));
     if std::env::var_os("X3F_HL_DEBUG").is_some() {
         eprintln!(
-            "Merrill highlight rebuild: levels {level:?}, top {:?}, middle {:?}, {:.2?}",
+            "Merrill highlight rebuild: levels {level:?}, top {:?}, middle {:?}, {:.2?} (prepare {t_prep:.2?}, rebuild {:.2?}, neutral {:.2?})",
             top_out.as_ref().map(|o| &o.stats),
             mid_out.as_ref().map(|o| &o.stats),
-            t0.elapsed()
+            t0.elapsed(),
+            t_rebuild - t_prep,
+            t0.elapsed() - t_rebuild
         );
     }
     true
 }
 
-/// Mean of `v` over a `(2r + 1)²` window (edges clamped), by summed-area table.
+/// Step 3: does pixel `px` (layers bottom, middle, top; clip bits `bits`) carry nothing measurable? Its bottom layer is
+/// marked clipped, or every layer stands at or above its clip level `clip` (the level is a low percentile of the
+/// marked values, so a layer above it is clipped even where the camera did not mark it). Step 2 rebuilds a layer only
+/// from a guide below its level; without this second case a blown sky whose bottom layer lay just above its level
+/// but unmarked kept its clipped middle and top layers at their clip values: strongly magenta after the colour matrix.
+fn unmeasured(bits: u8, px: [f32; 3], clip: [f32; 3]) -> bool {
+    bits & 1 != 0 || px.iter().zip(clip).all(|(v, c)| *v >= c)
+}
+
+/// Mean of `v` (0 or 1 per pixel: the sums stay exact) over a `(2r + 1)²` window (edges clamped): sums over the
+/// row window, then over the rows of the window, both in parallel by rows.
 fn box_share(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
-    let mut sum = vec![0f64; (w + 1) * (h + 1)];
-    for y in 0..h {
-        let mut row = 0f64;
+    let mut hs = vec![0f32; w * h];
+    hs.par_chunks_mut(w).zip(v.par_chunks(w)).for_each(|(out, row)| {
+        let mut s = row[..r.min(w)].iter().sum::<f32>();
         for x in 0..w {
-            row += v[y * w + x] as f64;
-            sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + row;
+            if x + r < w {
+                s += row[x + r];
+            }
+            out[x] = s;
+            if x >= r {
+                s -= row[x - r];
+            }
         }
-    }
-    (0..w * h)
-        .into_par_iter()
-        .map(|i| {
-            let (x, y) = (i % w, i / w);
-            let (x0, y0, x1, y1) = (x.saturating_sub(r), y.saturating_sub(r), (x + r + 1).min(w), (y + r + 1).min(h));
-            let s = sum[y1 * (w + 1) + x1] - sum[y0 * (w + 1) + x1] - sum[y1 * (w + 1) + x0] + sum[y0 * (w + 1) + x0];
-            (s / ((x1 - x0) * (y1 - y0)) as f64) as f32
-        })
-        .collect()
+    });
+    let mut out = vec![0f32; w * h];
+    out.par_chunks_mut(w).enumerate().for_each(|(y, o)| {
+        let (y0, y1) = (y.saturating_sub(r), (y + r + 1).min(h));
+        let mut s = vec![0f64; w];
+        for yy in y0..y1 {
+            for (a, b) in s.iter_mut().zip(&hs[yy * w..(yy + 1) * w]) {
+                *a += *b as f64;
+            }
+        }
+        for (x, (o, s)) in o.iter_mut().zip(s).enumerate() {
+            let (x0, x1) = (x.saturating_sub(r), (x + r + 1).min(w));
+            *o = (s / ((x1 - x0) * (y1 - y0)) as f64) as f32;
+        }
+    });
+    out
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unmeasured_where_every_layer_is_at_its_level() {
+        let clip = [19872.0, 8152.0, 4480.0];
+        // DP2M5548 (blown sky): bottom above its level but not marked, middle and top marked
+        assert!(super::unmeasured(0b110, [20436.9, 9219.0, 6867.0], clip));
+        // bottom marked: always
+        assert!(super::unmeasured(0b001, [100.0, 100.0, 100.0], clip));
+        // a guide below its level: left to the rebuild
+        assert!(!super::unmeasured(0b110, [17456.4, 9231.5, 5289.9], clip));
+        assert!(!super::unmeasured(0b100, [21000.0, 8000.0, 5000.0], clip));
+    }
+
     #[test]
     fn box_share_of_constant_is_constant() {
         let v = vec![1.0f32; 30];

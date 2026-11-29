@@ -275,9 +275,18 @@ fn main() -> eframe::Result {
     threads::init();
     // neural denoising for Sigma bases (only acts when a photo's settings ask for it, see ai_denoise_ui.rs)
     rawdev::ai_denoise::install_sigma();
-    // started again by "Sicherung ansehen" or "Zurück zur Bibliothek" or after an update: the previous process ends first
-    library::backup_view::wait_for_parent();
+    // started again by "Sicherung ansehen" or "Zurück zur Bibliothek", after an update or after a lost graphics device: the
+    // previous process ends first (before any GPU device exists here)
+    let parent = library::backup_view::wait_for_parent();
+    if let Some(note) = parent.note() {
+        crash_log::start_note(&note);
+    }
     single_instance_or_exit();
+    // the previous process hung while ending but has let go of the library: still no GPU device before it is gone
+    if let library::backup_view::ParentWait::StillRunning { pid } = parent {
+        let again = library::backup_view::wait_for_pid(pid, std::time::Duration::from_secs(library::backup_view::WAIT_S));
+        crash_log::start_note(&format!("after the library lock: {}", again.note().unwrap_or_default()));
+    }
     crash_log::start_note("library lock held, opening the window");
     // Windows: graphics interface (setting, automatic fallback after a start that died in the driver), before any
     // GPU instance is created
