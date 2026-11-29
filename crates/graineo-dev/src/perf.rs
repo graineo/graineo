@@ -34,6 +34,9 @@ pub fn run(args: &[String]) -> Result<()> {
     if sub == "baseline-compare" {
         return basis_compare(rest);
     }
+    if sub == "de00" {
+        return crate::perf_bench::de00(&rest.iter().map(String::as_str).collect::<Vec<_>>());
+    }
     anyhow::ensure!(rest.len() >= 2, "usage: graineo-dev perf {sub} <output_folder> <files …>");
     let out = Path::new(&rest[0]);
     std::fs::create_dir_all(out)?;
@@ -45,6 +48,8 @@ pub fn run(args: &[String]) -> Result<()> {
         "fractions" => fractions(out, &files),
         "grain" => grain(out, &files),
         "film-time" => film_duration(out, &files),
+        "film-bench" => crate::perf_bench::film_bench(out, &files),
+        "raw-bench" => crate::perf_bench::raw_bench(out, &files),
         _ => bail!("unknown subcommand {sub}"),
     }
 }

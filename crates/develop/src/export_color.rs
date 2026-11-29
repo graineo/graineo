@@ -11,13 +11,8 @@ pub fn write_jpeg(img: &Rgb16, path: &Path, quality: u8, space: Space) -> std::i
     let (Some(width), Some(height)) = (dimension(img.width), dimension(img.height)) else {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "JPEG unterstützt Bildmaße von 1 bis 65.535 Pixeln; für größere Bilder TIFF wählen"));
     };
-    let to_io = |e: jpeg_encoder::EncodingError| std::io::Error::other(e.to_string());
     let icc = space.icc().map_err(std::io::Error::other)?;
-    let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let mut enc = jpeg_encoder::Encoder::new(&mut file, quality);
-    enc.add_icc_profile(&icc).map_err(to_io)?;
-    enc.encode(&img.to_rgb8(), width, height, jpeg_encoder::ColorType::Rgb).map_err(to_io)?;
-    super::finish_file(file)
+    super::write_jpeg_bytes(img, path, quality, width, height, Some(&icc))
 }
 
 /// 16-bit TIFF (sRGB, with embedded ICC profile if available).

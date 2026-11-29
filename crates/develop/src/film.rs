@@ -1236,6 +1236,9 @@ fn timing() -> bool {
     *T.get_or_init(|| std::env::var_os("GRAINEO_FILM_TIMING").is_some())
 }
 
+/// Images up to this many pixels compute the film on the CPU (see [`develop_with`]).
+const TINY_ON_CPU: usize = 32 * 32;
+
 fn develop_with(scene: &Linear, fs: &FilmSettings, geo: Geo, corr: Correction) -> Result<Rgb16, String> {
     let (film, paper, scan) = resolve(fs)?;
     let (w, h) = (scene.width, scene.height);
@@ -1250,7 +1253,9 @@ fn develop_with(scene: &Linear, fs: &FilmSettings, geo: Geo, corr: Correction) -
         // The GPU computes images up to its size limit in one piece (≈ 67 MP) and while the job fits a quarter
         // of the memory (`pools::gpu_fits_memory`); larger ones (e.g. 100-MP exports) on the CPU. A GPU failure (device lost, out of memory, driver error) costs this one
         // computation on the CPU instead of the export, and the film stays on the CPU from then on.
-        if use_gpu() && w * h <= gpu().map_or(0, |g| g.max_pixels()) && pools::gpu_fits_memory(w * h) {
+        // Tiny images (the 16×16 probes of the neutral balance) on the CPU: the GPU chain has a fixed latency of
+        // ≈ 7–10 ms (some sixty passes), the CPU computes 16×16 in ≈ 3 ms (measured on an M1 Pro).
+        if use_gpu() && w * h > TINY_ON_CPU && w * h <= gpu().map_or(0, |g| g.max_pixels()) && pools::gpu_fits_memory(w * h) {
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pipe.process(image(), gpu().unwrap()))) {
                 Ok(out) => return out,
                 Err(_) => {
@@ -1357,6 +1362,24 @@ mod tests {
         let from_worker = rayon::scope(|_| pools::with_intent(pools::Intent::Idle, || with_film_gate(inside)));
         assert_eq!(from_worker, (pools::Thread::Worker(pools::Pool::Film), true, pools::Intent::Idle));
         assert!(!pools::gate::FILM.snapshot().held, "gate released");
+    }
+
+    /// A full-resolution crop (σ of halation and DIR diffusion well above 8 px, computed on the reduced grid of the GPU
+    /// chain) runs on the GPU without an error that would send every later film computation to the CPU.
+    #[test]
+    fn gpu_film_with_large_blurs_stays_on_the_gpu() {
+        if !use_gpu() {
+            return;
+        }
+        let (w, h) = (1200, 800);
+        let scene = light_points(w, h);
+        let geo = Geo { full_w: 6000, full_h: 4000, off_x: 2400, off_y: 1600, scale: 1.0, camera: 0 };
+        for stock in ["kodak_portra_400", "kodak_vision3_500t", "kodak_trix_400"] {
+            let fs = FilmSettings { active: true, stock: stock.into(), ..Default::default() };
+            let img = develop(&scene, &fs, geo).unwrap();
+            assert_eq!(img.data.len(), w * h * 3);
+            assert!(!GPU_FAILED.load(std::sync::atomic::Ordering::Relaxed), "{stock}: the GPU film chain failed");
+        }
     }
 
     #[test]

@@ -313,7 +313,12 @@ pub fn chroma_prefilter(img: &[Px], w: usize, h: usize, model: &Model, g: [f32; 
     (out, fraction)
 }
 
-/// Range filter of one scale (`level` 0 = grid, 1 = half size) on the pre-averaged, white-balanced image.
+/// Pixels filtered together by [`region_filter`] (one vector of f32 on the target processors).
+const LANES: usize = 4;
+
+/// Range filter of one scale (`level` 0 = grid, 1 = half size) on the pre-averaged, white-balanced image: the mean of
+/// the `(2r+1)²` window weighted by `exp(−k·D)` of the noise-normalised distance `D` to the centre (weights below the
+/// smallest one dropped), the exponential in f32 without a library call ([`crate::fastmath::exp_neg`]).
 #[allow(clippy::too_many_arguments)]
 pub fn region_filter(pre: &[Px], fraction: &[f32], w: usize, h: usize, model: &Model, g: [f32; 3], par: &Parameter, white: f32, level: usize) -> Vec<Px> {
     let r = par.radius[level];
@@ -322,10 +327,12 @@ pub fn region_filter(pre: &[Px], fraction: &[f32], w: usize, h: usize, model: &M
     let d_max = -par.min_weight[level].max(1e-6).ln() / k.max(1e-9);
     let tv = averaged_variance();
     let pw = w + 2 * r;
+    // edges repeated; LANES − 1 more values at the end, read (not used) by the lanes past the last pixel
     let pad = |c: usize| -> Vec<f32> {
-        (0..(h + 2 * r) * pw)
+        (0..(h + 2 * r) * pw + LANES - 1)
             .into_par_iter()
             .map(|i| {
+                let i = i.min((h + 2 * r) * pw - 1);
                 let sx = ((i % pw) as isize - r as isize).clamp(0, w as isize - 1) as usize;
                 let sy = ((i / pw) as isize - r as isize).clamp(0, h as isize - 1) as usize;
                 pre[sy * w + sx][c]
@@ -333,9 +340,12 @@ pub fn region_filter(pre: &[Px], fraction: &[f32], w: usize, h: usize, model: &M
             .collect()
     };
     let q = [pad(0), pad(1), pad(2)];
+    let neg_k = -k;
     let mut out = vec![[0f32; 3]; w * h];
     out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        for (x, o) in row.iter_mut().enumerate() {
+        let (neg_k, d_max) = (neg_k, d_max);
+        // per pixel: the centre and the inverse noise variances (the variance with the averaged chroma's share)
+        let centre = |x: usize| -> (Px, [f32; 3]) {
             let c = pre[y * w + x];
             let mut var = variance_wb(model, g, c, par, white);
             let s = fraction[y * w + x];
@@ -343,27 +353,136 @@ pub fn region_filter(pre: &[Px], fraction: &[f32], w: usize, h: usize, model: &M
                 let v = var;
                 var = std::array::from_fn(|i| (1.0 - s) * v[i] + s * (tv[i][0] * v[0] + tv[i][1] * v[1] + tv[i][2] * v[2]));
             }
-            let inv: [f32; 3] = var.map(|v| 1.0 / v.max(1e-6));
-            let (mut acc, mut sw) = ([0f32; 3], 0f32);
-            for dy in 0..=2 * r {
-                let base = (y + dy) * pw + x;
-                let (l0, l1, l2) = (&q[0][base..base + 2 * r + 1], &q[1][base..base + 2 * r + 1], &q[2][base..base + 2 * r + 1]);
-                for i in 0..=2 * r {
-                    let (d0, d1, d2) = (l0[i] - c[0], l1[i] - c[1], l2[i] - c[2]);
-                    let d = d0 * d0 * inv[0] + d1 * d1 * inv[1] + d2 * d2 * inv[2];
-                    if d <= d_max {
-                        let wt = (-k * d).exp();
-                        sw += wt;
-                        acc[0] += wt * l0[i];
-                        acc[1] += wt * l1[i];
-                        acc[2] += wt * l2[i];
-                    }
+            (c, var.map(|v| 1.0 / v.max(1e-6)))
+        };
+        // LANES neighbouring pixels at once: their windows are the same rows shifted by one sample, so every tap is
+        // one contiguous load per layer; each lane sums in the same order as a single pixel would (the result of a
+        // pixel does not depend on its lane). Weights beyond `d_max` are zeroed by a select.
+        let mut x = 0;
+        while x < w {
+            let n = LANES.min(w - x);
+            let mut c = [[0f32; LANES]; 3];
+            let mut inv = [[0f32; LANES]; 3];
+            for l in 0..n {
+                let (cl, il) = centre(x + l);
+                for k in 0..3 {
+                    c[k][l] = cl[k];
+                    inv[k][l] = il[k];
                 }
             }
-            *o = if sw > 0.0 { acc.map(|a| a / sw) } else { c };
+            // lanes past the row end repeat the last pixel (their sums are not used)
+            for l in n..LANES {
+                for k in 0..3 {
+                    c[k][l] = c[k][n - 1];
+                    inv[k][l] = inv[k][n - 1];
+                }
+            }
+            let taps = 2 * r + 1;
+            let mut sums = Sums::default();
+            for dy in 0..taps {
+                let base = (y + dy) * pw + x;
+                // the window row of all lanes: taps + LANES − 1 samples per layer
+                let rows = [&q[0][base..base + taps + LANES - 1], &q[1][base..base + taps + LANES - 1], &q[2][base..base + taps + LANES - 1]];
+                window_row(&rows, taps, &c, &inv, neg_k, d_max, &mut sums);
+            }
+            let Sums { acc, sw } = sums;
+            for l in 0..n {
+                row[x + l] = if sw[l] > 0.0 { [acc[0][l] / sw[l], acc[1][l] / sw[l], acc[2][l] / sw[l]] } else { c.map(|ck| ck[l]) };
+            }
+            x += LANES;
         }
     });
     out
+}
+
+/// Running sums of [`region_filter`] for [`LANES`] pixels: weighted layers and weights.
+#[derive(Default)]
+struct Sums {
+    acc: [[f32; LANES]; 3],
+    sw: [f32; LANES],
+}
+
+/// One window row of [`region_filter`] for [`LANES`] neighbouring pixels: `rows[k][i + l]` is tap `i` of lane `l` in
+/// layer `k` (`taps + LANES − 1` samples), `c`/`inv` the centres and inverse variances per lane.
+#[inline(always)]
+fn window_row(rows: &[&[f32]; 3], taps: usize, c: &[[f32; LANES]; 3], inv: &[[f32; LANES]; 3], neg_k: f32, d_max: f32, sums: &mut Sums) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: every row holds taps + LANES − 1 samples (asserted), NEON is part of the aarch64 baseline
+        assert!(rows.iter().all(|r| r.len() >= taps + LANES - 1));
+        unsafe { window_row_neon(rows, taps, c, inv, neg_k, d_max, sums) }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for i in 0..taps {
+        for l in 0..LANES {
+            let (v0, v1, v2) = (rows[0][i + l], rows[1][i + l], rows[2][i + l]);
+            let (d0, d1, d2) = (v0 - c[0][l], v1 - c[1][l], v2 - c[2][l]);
+            let d = d0 * d0 * inv[0][l] + d1 * d1 * inv[1][l] + d2 * d2 * inv[2][l];
+            let e = crate::fastmath::exp_neg(neg_k * d);
+            let wt = if d <= d_max { e } else { 0.0 };
+            sums.sw[l] += wt;
+            sums.acc[0][l] += wt * v0;
+            sums.acc[1][l] += wt * v1;
+            sums.acc[2][l] += wt * v2;
+        }
+    }
+}
+
+/// [`window_row`] with NEON: four lanes per vector, fused multiply-adds, and taps whose distance is beyond `d_max` in
+/// every lane skipped (the coarse level drops most of its 625 taps). The exponential is
+/// [`crate::fastmath::exp_neg`] written with the same polynomial.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn window_row_neon(rows: &[&[f32]; 3], taps: usize, c: &[[f32; LANES]; 3], inv: &[[f32; LANES]; 3], neg_k: f32, d_max: f32, sums: &mut Sums) {
+    use std::arch::aarch64::*;
+    const _: () = assert!(LANES == 4);
+    unsafe {
+        let ld = |a: &[f32; LANES]| vld1q_f32(a.as_ptr());
+        let (c0, c1, c2) = (ld(&c[0]), ld(&c[1]), ld(&c[2]));
+        let (i0, i1, i2) = (ld(&inv[0]), ld(&inv[1]), ld(&inv[2]));
+        let (mut a0, mut a1, mut a2, mut sw) = (ld(&sums.acc[0]), ld(&sums.acc[1]), ld(&sums.acc[2]), ld(&sums.sw));
+        let (vk, vmax) = (vdupq_n_f32(neg_k), vdupq_n_f32(d_max));
+        let (p0, p1, p2) = (rows[0].as_ptr(), rows[1].as_ptr(), rows[2].as_ptr());
+        for i in 0..taps {
+            let (v0, v1, v2) = (vld1q_f32(p0.add(i)), vld1q_f32(p1.add(i)), vld1q_f32(p2.add(i)));
+            let (d0, d1, d2) = (vsubq_f32(v0, c0), vsubq_f32(v1, c1), vsubq_f32(v2, c2));
+            let d = vfmaq_f32(vfmaq_f32(vmulq_f32(vmulq_f32(d0, d0), i0), vmulq_f32(d1, d1), i1), vmulq_f32(d2, d2), i2);
+            let inside = vcleq_f32(d, vmax);
+            if vmaxvq_u32(inside) == 0 {
+                continue;
+            }
+            let wt = vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(exp_neg_neon(vmulq_f32(vk, d))), inside));
+            sw = vaddq_f32(sw, wt);
+            a0 = vfmaq_f32(a0, wt, v0);
+            a1 = vfmaq_f32(a1, wt, v1);
+            a2 = vfmaq_f32(a2, wt, v2);
+        }
+        vst1q_f32(sums.acc[0].as_mut_ptr(), a0);
+        vst1q_f32(sums.acc[1].as_mut_ptr(), a1);
+        vst1q_f32(sums.acc[2].as_mut_ptr(), a2);
+        vst1q_f32(sums.sw.as_mut_ptr(), sw);
+    }
+}
+
+/// [`crate::fastmath::exp_neg`] on four lanes with fused multiply-adds.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn exp_neg_neon(x: std::arch::aarch64::float32x4_t) -> std::arch::aarch64::float32x4_t {
+    use std::arch::aarch64::*;
+    unsafe {
+        let x = vmaxq_f32(x, vdupq_n_f32(-87.0));
+        let n = vrndaq_f32(vmulq_f32(x, vdupq_n_f32(std::f32::consts::LOG2_E)));
+        let r = vfmsq_f32(vfmsq_f32(x, n, vdupq_n_f32(0.693_359_4)), n, vdupq_n_f32(-2.121_944_4e-4));
+        let mut p = vdupq_n_f32(1.987_569_1e-4);
+        p = vfmaq_f32(vdupq_n_f32(1.398_199_9e-3), p, r);
+        p = vfmaq_f32(vdupq_n_f32(8.333_452e-3), p, r);
+        p = vfmaq_f32(vdupq_n_f32(4.166_579_6e-2), p, r);
+        p = vfmaq_f32(vdupq_n_f32(1.666_666_5e-1), p, r);
+        p = vfmaq_f32(vdupq_n_f32(5.000_000_1e-1), p, r);
+        let e = vfmaq_f32(vaddq_f32(r, vdupq_n_f32(1.0)), p, vmulq_f32(r, r));
+        let scale = vreinterpretq_f32_s32(vshlq_n_s32::<23>(vaddq_s32(vcvtq_s32_f32(n), vdupq_n_s32(127))));
+        vmulq_f32(e, scale)
+    }
 }
 
 /// Edge map: 1 − share of the neighbours in a `(2r+1)²` window that differ by more than `edges_threshold` noise
@@ -570,6 +689,88 @@ mod tests {
         // the averaged chroma lowers the variance of every layer
         for row in t {
             assert!(row.iter().sum::<f32>() < 1.0, "{row:?}");
+        }
+    }
+
+    /// [`region_filter`] with the library exponential, one pixel at a time (the form before the vectorised one).
+    #[allow(clippy::too_many_arguments)]
+    fn region_filter_exact(pre: &[Px], fraction: &[f32], w: usize, h: usize, model: &Model, g: [f32; 3], par: &Parameter, white: f32, level: usize) -> Vec<Px> {
+        let (r, k) = (par.radius[level], par.region[level]);
+        let d_max = -par.min_weight[level].max(1e-6).ln() / k.max(1e-9);
+        let tv = averaged_variance();
+        let at = |x: isize, y: isize| pre[(y.clamp(0, h as isize - 1) as usize) * w + x.clamp(0, w as isize - 1) as usize];
+        (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as isize, (i / w) as isize);
+                let c = pre[i];
+                let mut var = variance_wb(model, g, c, par, white);
+                let s = fraction[i];
+                if s > 0.0 {
+                    let v = var;
+                    var = std::array::from_fn(|j| (1.0 - s) * v[j] + s * (tv[j][0] * v[0] + tv[j][1] * v[1] + tv[j][2] * v[2]));
+                }
+                let inv: [f32; 3] = var.map(|v| 1.0 / v.max(1e-6));
+                let (mut acc, mut sw) = ([0f32; 3], 0f32);
+                for dy in -(r as isize)..=r as isize {
+                    for dx in -(r as isize)..=r as isize {
+                        let n = at(x + dx, y + dy);
+                        let (d0, d1, d2) = (n[0] - c[0], n[1] - c[1], n[2] - c[2]);
+                        let d = d0 * d0 * inv[0] + d1 * d1 * inv[1] + d2 * d2 * inv[2];
+                        if d <= d_max {
+                            let wt = (-k * d).exp();
+                            sw += wt;
+                            acc[0] += wt * n[0];
+                            acc[1] += wt * n[1];
+                            acc[2] += wt * n[2];
+                        }
+                    }
+                }
+                if sw > 0.0 { acc.map(|a| a / sw) } else { c }
+            })
+            .collect()
+    }
+
+    fn noisy(w: usize, h: usize, seed: u32) -> Vec<Px> {
+        let mut s = seed;
+        let mut rnd = || {
+            s = s.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (s >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        };
+        (0..w * h).map(|i| {
+            let edge = if (i % w) * 3 > w { 900.0 } else { 0.0 };
+            [300.0 + edge + 40.0 * rnd(), 280.0 + edge + 30.0 * rnd(), 260.0 + 0.5 * edge + 10.0 * rnd()]
+        }).collect()
+    }
+
+    #[test]
+    fn region_filter_matches_the_exact_exponential() {
+        // widths not a multiple of the lanes, both levels, with and without averaged chroma
+        for (w, h, level) in [(37, 29, 0), (41, 33, 1)] {
+            let pre = noisy(w, h, 77 + level as u32);
+            let fraction: Vec<f32> = (0..w * h).map(|i| if i % 3 == 0 { 0.5 } else { 0.0 }).collect();
+            let g = [1.2, 1.0, 0.9];
+            let fast = region_filter(&pre, &fraction, w, h, &MODEL, g, &PARAMETER, 14336.0, level);
+            let exact = region_filter_exact(&pre, &fraction, w, h, &MODEL, g, &PARAMETER, 14336.0, level);
+            let worst = fast.iter().zip(&exact).flat_map(|(a, b)| (0..3).map(move |c| ((a[c] - b[c]) / b[c].abs().max(1.0)).abs())).fold(0f32, f32::max);
+            assert!(worst < 1e-5, "level {level}: {worst}");
+        }
+    }
+
+    /// Time of [`region_filter`] on a grid of the sd Quattro (2712 × 1808, both levels):
+    /// `cargo test --release -p develop region_filter_speed -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn region_filter_speed() {
+        for (w, h, level) in [(2712, 1808, 0), (1356, 904, 1)] {
+            let pre = noisy(w, h, 5);
+            let fraction = vec![0f32; w * h];
+            let t = std::time::Instant::now();
+            let out = region_filter(&pre, &fraction, w, h, &MODEL, [1.2, 1.0, 0.9], &PARAMETER, 14336.0, level);
+            let fast = t.elapsed();
+            let t = std::time::Instant::now();
+            let sample = region_filter_exact(&pre[..w * 64], &fraction[..w * 64], w, 64, &MODEL, [1.2, 1.0, 0.9], &PARAMETER, 14336.0, level);
+            let exact = t.elapsed().as_secs_f64() * h as f64 / 64.0;
+            eprintln!("level {level}: {:.0} ms (single-thread exact form, extrapolated: {:.0} ms) {}", fast.as_secs_f64() * 1e3, exact * 1e3, out.len() + sample.len());
         }
     }
 

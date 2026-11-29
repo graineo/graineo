@@ -7,6 +7,7 @@
 //! working space linear Rec. 2020 → exposure (camera base exposure + BaselineExposure +
 //! Fuji DR) → sigmoid per channel with hue preservation → sRGB (gamut: desaturate towards luminance) → 8 bit.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
@@ -438,10 +439,21 @@ pub enum Size {
     Preview(usize),
 }
 
+/// Mosaic stages shared by the bases of one file ([`RawFile::prepared`]).
+pub(crate) struct Prepared {
+    norm: Arc<Vec<f32>>,
+    pat: [[u8; 6]; 6],
+    noise: Option<noise::NoiseModel>,
+    noise_estimated: bool,
+    clipped_frac: usize,
+    highlights: bool,
+    wb: [f32; 3],
+}
+
 /// Base image: linear, white-balanced camera RGB (cropped), see [`RawFile::basis`].
 /// Mosaic after normalization, white balance and highlights, not yet demosaiced (for the GPU path).
 pub struct MosaicPart {
-    pub norm: Vec<f32>,
+    pub norm: Arc<Vec<f32>>,
     pub w: usize,
     pub h: usize,
     pub pat: [[u8; 6]; 6],
@@ -659,6 +671,57 @@ impl RawFile {
         self.base_inner(Demosaic::Auto, true, noise_model, Size::Full, None, true)
     }
 
+    /// The mosaic stages every base of a Bayer/X-Trans file shares: normalised, white-balanced (as shot), noise
+    /// estimate (before the highlights, as the profile needs it), highlights reconstructed. Computed once per file and
+    /// kept ([`RawFile::forget_prepared`] frees it); the same values as computing them again.
+    /// `GRAINEO_RAW_PREP_CACHE=0`: computed every time (measurements).
+    fn prepared(&self, highlights: bool, noise_model: bool, timings: &mut Vec<(&'static str, Duration)>) -> Result<Arc<Prepared>> {
+        let i = &self.info;
+        let wb = i.wb.unwrap_or([1.0; 3]);
+        let use_cache = std::env::var("GRAINEO_RAW_PREP_CACHE").as_deref() != Ok("0");
+        if use_cache {
+            if let Some(p) = self.prepared.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                if p.highlights == highlights && p.wb == wb && (p.noise_estimated || !noise_model) {
+                    return Ok(p.clone());
+                }
+            }
+        }
+        let (w, h) = (i.width, i.height);
+        let mut t = Instant::now();
+        let (mut norm, pat) = self.mosaic_normalized()?;
+        norm.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            let pr = &pat[y % 6];
+            for (x, v) in row.iter_mut().enumerate() {
+                *v *= wb[pr[x % 6] as usize];
+            }
+        });
+        timings.push(("normieren+WB", t.elapsed()));
+        t = Instant::now();
+        let color_at = move |x: usize, y: usize| pat[y % 6][x % 6] as usize;
+        let mut noise = None;
+        if noise_model {
+            let clip = [0.98 * wb[0], 0.98 * wb[1], 0.98 * wb[2]];
+            noise = noise::estimate(&norm, w, h, &color_at, clip, wb);
+            timings.push(("Rauschmodell", t.elapsed()));
+            t = Instant::now();
+        }
+        let mut clipped_frac = 0;
+        if highlights {
+            clipped_frac = crate::highlights::opposed(&mut norm, w, h, wb, &color_at);
+            timings.push(("Lichter", t.elapsed()));
+        }
+        let p = Arc::new(Prepared { norm: Arc::new(norm), pat, noise, noise_estimated: noise_model, clipped_frac, highlights, wb });
+        if use_cache {
+            *self.prepared.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.clone());
+        }
+        Ok(p)
+    }
+
+    /// Free the kept mosaic stages (e.g. once the full-resolution base exists and nothing will ask for another base).
+    pub fn forget_prepared(&self) {
+        *self.prepared.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     fn base_inner(&self, demosaic: Demosaic, highlights: bool, noise_model: bool, size: Size, hook: Option<DemosaicHook>, mosaic_only: bool) -> Result<Basis> {
         let i = &self.info;
         if i.fuji_rotated {
@@ -667,7 +730,6 @@ impl RawFile {
         let mut timings = Vec::new();
         let (w, h) = (i.width, i.height);
         let wb = i.wb.unwrap_or([1.0; 3]);
-        let mut t = Instant::now();
         let lap = |name: &'static str, t: &mut Instant, z: &mut Vec<(&'static str, Duration)>| {
             z.push((name, t.elapsed()));
             *t = Instant::now();
@@ -680,15 +742,10 @@ impl RawFile {
         let r = crate::Region { x: r.x.min(w), y: r.y.min(h), w: r.w.min(w - r.x.min(w)), h: r.h.min(h - r.y.min(h)) };
         match i.sensor {
             Sensor::Bayer | Sensor::XTrans => {
-                let (mut norm, pat) = self.mosaic_normalized()?;
+                let prep = self.prepared(highlights, noise_model, &mut timings)?;
+                let (norm, pat, clipped_frac) = (prep.norm.clone(), prep.pat, prep.clipped_frac);
+                let mut t = Instant::now();
                 let per = if i.sensor == Sensor::Bayer { 2 } else { 6 };
-                norm.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-                    let pr = &pat[y % 6];
-                    for (x, v) in row.iter_mut().enumerate() {
-                        *v *= wb[pr[x % 6] as usize];
-                    }
-                });
-                lap("normieren+WB", &mut t, &mut timings);
                 let color_at = move |x: usize, y: usize| pat[y % 6][x % 6] as usize;
                 let mut used_method = demosaic;
                 if used_method == Demosaic::Auto {
@@ -703,8 +760,7 @@ impl RawFile {
                 });
                 let mut profile = None;
                 if noise_model {
-                    let clip = [0.98 * wb[0], 0.98 * wb[1], 0.98 * wb[2]];
-                    if let Some(m) = noise::estimate(&norm, w, h, &color_at, clip, wb) {
+                    if let Some(m) = prep.noise {
                         profile = Some(match target {
                             None => {
                                 let dm = |m: &[f32], ww: usize, hh: usize| -> Vec<[f32; 3]> { demosaic_mosaic(m, ww, hh, pat, used_method, i.sensor) };
@@ -722,12 +778,7 @@ impl RawFile {
                             }
                         });
                     }
-                    lap("Rauschmodell", &mut t, &mut timings);
-                }
-                let mut clipped_frac = 0;
-                if highlights {
-                    clipped_frac = crate::highlights::opposed(&mut norm, w, h, wb, &color_at);
-                    lap("Lichter", &mut t, &mut timings);
+                    lap("Rauschprofil", &mut t, &mut timings);
                 }
                 if let Some((bw, bh, nw, nh)) = target {
                     let (px, _, _) = bin_pixels(&norm, w, r, bin, &color_at);

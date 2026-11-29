@@ -39,7 +39,7 @@ fn lanes_equal_reference_synthetic() {
         state
     };
     let huff = TrueHuffman::new(&pairs).unwrap();
-    let lut = x3f::true_lanes::Lut::new(&huff);
+    let lut = x3f::true_lanes::lut(&huff);
     let mut accepted = 0;
     for case in 0..60 {
         let (rows, cols) = (256 + (rnd() % 200) as usize, 600 + (rnd() % 900) as usize);

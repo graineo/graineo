@@ -39,6 +39,21 @@ impl<'a> Image<'a> {
             data,
         })
     }
+    /// Like [`Image::new`] without the scan for NaN/infinity: for a caller that checked the buffer once and computes
+    /// several patches on it (one scan of the whole image instead of one per patch).
+    pub fn new_prechecked(width: usize, height: usize, data: &'a [f32]) -> Result<Self> {
+        if width == 0
+            || height == 0
+            || width.checked_mul(height).and_then(|n| n.checked_mul(3)) != Some(data.len())
+        {
+            return Err(Error("Bildabmessungen passen nicht zum RGB-Puffer"));
+        }
+        Ok(Self {
+            width,
+            height,
+            data,
+        })
+    }
     pub fn width(&self) -> usize {
         self.width
     }
@@ -221,6 +236,20 @@ impl Patch {
     }
     pub fn rgb(&self) -> &[f32] {
         &self.rgb
+    }
+    /// Write the patch into `data` (the image it was computed on, `width × height`), without a copy of the image.
+    pub fn apply_in_place(&self, data: &mut [f32], width: usize, height: usize) -> Result<()> {
+        if self.image_size != [width, height] || data.len() != width * height * 3 {
+            return Err(Error("Patch passt nicht zum Bild"));
+        }
+        let [x, y, w, h] = self.bounds;
+        data[y * width * 3..(y + h) * width * 3]
+            .par_chunks_mut(width * 3)
+            .enumerate()
+            .for_each(|(row, dst)| {
+                dst[x * 3..(x + w) * 3].copy_from_slice(&self.rgb[row * w * 3..(row + 1) * w * 3]);
+            });
+        Ok(())
     }
     pub fn apply(&self, image: Image<'_>) -> Result<Vec<f32>> {
         if self.image_size != [image.width, image.height] {

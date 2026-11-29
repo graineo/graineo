@@ -14,7 +14,7 @@ pub fn set_adapter_pick(pick: AdapterPick) {
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub(crate) fn picked(instance: &wgpu::Instance) -> Option<wgpu::Adapter> {
     let pick = ADAPTER_PICK.get()?;
-    let mut list = instance.enumerate_adapters(wgpu::Backends::METAL | wgpu::Backends::VULKAN | wgpu::Backends::DX12);
+    let mut list = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::METAL | wgpu::Backends::VULKAN | wgpu::Backends::DX12));
     let keys: Vec<(String, u32, u32)> = list.iter().map(|a| a.get_info()).map(|i| (i.name, i.vendor, i.device)).collect();
     pick(&keys).map(|i| list.swap_remove(i))
 }

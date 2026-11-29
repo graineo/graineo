@@ -288,6 +288,9 @@ pub struct RawDoc {
     file: Mutex<Option<raw::RawFile>>,
     full: Mutex<Option<Arc<Stage>>>,
     full_detail: Mutex<Option<(DetailKey, Arc<Stage>)>>,
+    /// detail stage of the last fused full-resolution rendering, still on the GPU: a full rendering with the same detail
+    /// state (only output sliders moved) runs only the output kernels on it ([`RawDoc::render_full_gpu`])
+    full_gpu: Mutex<Option<(DetailKey, Arc<crate::gpu::Resident>)>>,
     /// held while the full resolution is being computed: a second request (zoom while it is prepared in the
     /// background) waits for the first instead of computing it again
     full_busy: Mutex<()>,
@@ -683,6 +686,7 @@ impl RawDoc {
             file: Mutex::new(Some(f)),
             full: Mutex::new(None),
             full_detail: Mutex::new(None),
+            full_gpu: Mutex::new(None),
             full_busy: Mutex::new(()),
             preview_detail: Mutex::new(Vec::new()),
             correction: Mutex::new(None),
@@ -736,6 +740,7 @@ impl RawDoc {
             file: Mutex::new(None),
             full: Mutex::new(Some(full)),
             full_detail: Mutex::new(None),
+            full_gpu: Mutex::new(None),
             full_busy: Mutex::new(()),
             preview_detail: Mutex::new(Vec::new()),
             correction: Mutex::new(None),
@@ -1005,6 +1010,7 @@ impl RawDoc {
             file: Mutex::new(None),
             full: Mutex::new(None),
             full_detail: Mutex::new(None),
+            full_gpu: Mutex::new(None),
             full_busy: Mutex::new(()),
             preview_detail: Mutex::new(Vec::new()),
             correction: Mutex::new(None),
@@ -1058,6 +1064,7 @@ impl RawDoc {
             file: Mutex::new(None),
             full: Mutex::new(full),
             full_detail: Mutex::new(None),
+            full_gpu: Mutex::new(None),
             full_busy: Mutex::new(()),
             preview_detail: Mutex::new(if preview.is_none() { self.preview_detail.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { Vec::new() }),
             correction: Mutex::new(None),
@@ -1096,6 +1103,7 @@ impl RawDoc {
         }
         *self.full.lock().unwrap() = None;
         *self.full_detail.lock().unwrap() = None;
+        *self.full_gpu.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.file.lock().unwrap() = None;
         self.ai.release();
     }
@@ -1489,6 +1497,10 @@ impl RawDoc {
             }
         };
         let b = f.base_with(Demosaic::Auto, true, true, Size::Full, Some(&hook)).map_err(|e| e.to_string())?;
+        // the mosaic stages kept since opening are needed again only by the X-Trans mosaic path (every full rendering)
+        if self.info.sensor != raw::Sensor::XTrans {
+            f.forget_prepared();
+        }
         drop(g);
         for (n, t) in &b.timings {
             crate::timings::lap(&format!("CPU {n}"), *t);
@@ -1768,6 +1780,10 @@ impl RawDoc {
             return Ok(None);
         }
         let key = self.detail_key(s);
+        // the detail stage of this state is still on the GPU (only output sliders moved since): output kernels only
+        if let Some(img) = self.render_full_resident(se, key) {
+            return Ok(Some(img));
+        }
         // X-Trans: mosaic directly to the GPU (demosaic, detail, output without a detour via the CPU)
         // (not for a merged photo: its pixels are not the file's mosaic)
         if self.info.sensor == raw::Sensor::XTrans && key.ai == 0 && self.merged.is_none() && std::env::var("GRAINEO_GPU_DEMOSAIC").as_deref() != Ok("0") {
@@ -1792,7 +1808,8 @@ impl RawDoc {
         out_data.haze = self.gpu_haze(se);
         out_data.scene = se.film.is_active();
         let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / w as f32, camera: self.orientation };
-        let Some(developed) = crate::gpu::full(&b.px, w, h, &job, &out_data) else { return Ok(None) };
+        let Some((developed, resident)) = crate::gpu::full(&b.px, w, h, &job, &out_data) else { return Ok(None) };
+        self.keep_full_resident(key, resident);
         let Some(mut img) = self.encoded_or_film(se, developed, w, h, geo) else { return Ok(None) };
         // X-Trans without the mosaic path (pattern not usable on the GPU, GRAINEO_GPU_DEMOSAIC=0): false colors as everywhere else
         if self.info.sensor == raw::Sensor::XTrans && se.raw.false_color > 0.0 {
@@ -1803,6 +1820,41 @@ impl RawDoc {
         }
         develop::look::apply(&mut img, se, geo);
         Ok(Some(img))
+    }
+
+    /// Keep the detail stage of a fused full rendering on the GPU for the next rendering of the same detail state.
+    /// Not for the Apple engine (its base changes with the white balance) or a merged photo. `GRAINEO_GPU_KEEP_DETAIL=0`:
+    /// every full rendering computes the detail stage again (measurements).
+    fn keep_full_resident(&self, key: DetailKey, r: crate::gpu::Resident) {
+        if self.apple.is_some() || self.merged.is_some() || std::env::var("GRAINEO_GPU_KEEP_DETAIL").as_deref() == Ok("0") {
+            return;
+        }
+        *self.full_gpu.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, Arc::new(r)));
+    }
+
+    /// Full rendering from the detail stage kept on the GPU ([`Self::keep_full_resident`]): the output kernels of the
+    /// fused path on the same stage, so the image is the same as a fused rendering of this state. `None`: no stage for
+    /// this detail state, or the output needs the CPU.
+    fn render_full_resident(&self, se: &Settings, key: DetailKey) -> Option<Rgb16> {
+        let r = self.full_gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(k, _)| *k == key).map(|(_, r)| r.clone())?;
+        let mut out_data = crate::render::Params::new(self, se).gpu_data(self.lum())?;
+        out_data.haze = self.gpu_haze(se);
+        out_data.scene = se.film.is_active();
+        let (w, h) = (r.w, r.h);
+        let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / w as f32, camera: self.orientation };
+        let t = std::time::Instant::now();
+        let developed = crate::gpu::output_resident(&r, &out_data)?;
+        crate::timings::lap("GPU Ausgabe auf gehaltener Detailstufe", t.elapsed());
+        let mut img = self.encoded_or_film(se, developed, w, h, geo)?;
+        // as both fused paths: false colors (X-Trans), texture, look stage
+        if self.info.sensor == raw::Sensor::XTrans && se.raw.false_color > 0.0 {
+            crate::false_color::suppress(&mut img, se.raw.false_color);
+        }
+        if se.raw.texture != 0.0 {
+            crate::render::structure(&mut img, se.raw.texture, geo.scale);
+        }
+        develop::look::apply(&mut img, se, geo);
+        Some(img)
     }
 
     /// Finished image of the fused GPU path: the encoded output, or with film the film simulation of the delivered scene
@@ -1841,7 +1893,8 @@ impl RawDoc {
         out_data.haze = self.gpu_haze(se);
         out_data.scene = se.film.is_active();
         let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / w as f32, camera: self.orientation };
-        let Some(developed) = crate::gpu::full_mosaic(m, &job, &out_data) else { return Ok(None) };
+        let Some((developed, resident)) = crate::gpu::full_mosaic(m, &job, &out_data) else { return Ok(None) };
+        self.keep_full_resident(key, resident);
         let Some(mut img) = self.encoded_or_film(se, developed, w, h, geo) else { return Ok(None) };
         if se.raw.false_color > 0.0 {
             crate::false_color::suppress(&mut img, se.raw.false_color);

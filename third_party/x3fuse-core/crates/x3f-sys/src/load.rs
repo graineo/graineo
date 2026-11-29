@@ -562,6 +562,19 @@ unsafe fn decode_camf(camf: &mut x3f_camf_t, control: Control<'_>) -> Result<()>
             return Err(Error::InvalidData("empty CAMF block grid"));
         }
         checked_size(rows as usize, cols as usize)?;
+        // graineo: table decoder first (same values); anything unusual takes the loop below
+        if unsafe {
+            crate::entropy::camf_grid_fast(
+                &camf.tree as *const _ as *const crate::entropy::HuffTree,
+                bytes_at(data, 32, camf.decoding_size as usize)?,
+                seed,
+                rows,
+                cols,
+                std::slice::from_raw_parts_mut(camf.decoded_data.cast::<u8>(), size),
+            )
+        } {
+            return Ok(());
+        }
         let mut starts = [[seed; 2]; 2];
         let mut at = 0usize;
         let mut odd = false;

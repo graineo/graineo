@@ -26,7 +26,7 @@ pub(super) struct Resources {
 impl Resources {
     pub(super) fn new(gpu: &Gpu) -> std::result::Result<Self, String> {
         let device = &gpu.device;
-        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("x3f BM3D"),
             source: wgpu::ShaderSource::Wgsl(include_str!("bm3d.wgsl").into()),
@@ -54,8 +54,8 @@ impl Resources {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("BM3D"),
-            bind_group_layouts: &[&layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
         });
         let pipeline = |name| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -109,7 +109,7 @@ impl Resources {
                 })
                 .collect::<Vec<_>>(),
         });
-        if let Some(error) = pollster::block_on(device.pop_error_scope()) {
+        if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(error.to_string());
         }
         let coefficients: Vec<f32> = bm3d::dct_basis()
@@ -169,7 +169,7 @@ impl Resources {
                 }
             }
             gpu.check()?;
-            Ok(bytemuck::cast_slice::<u8, f32>(&slice.get_mapped_range()).to_vec())
+            Ok(bytemuck::cast_slice::<u8, f32>(&slice.get_mapped_range().map_err(gpu_error)?).to_vec())
         })();
         self.readback.unmap();
         result

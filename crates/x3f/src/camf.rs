@@ -122,6 +122,20 @@ impl Camf {
 
         // Pack 12-bit values in pairs into three bytes.
         let mut out = vec![0u8; decoded_size];
+        // fast way: the grid decoded in interleaved lanes on the decoding pool (same TRUE predictor as the RAW
+        // planes), then packed straight into `out`; anything unusual takes the sequential stream below
+        let need = (decoded_size * 2).div_ceil(3);
+        if let Some(values) = Self::grid_lanes(&huff, stream, seed, block_count, block_size, need) {
+            if values.len() >= need {
+                for (pair, bytes) in values[..need].chunks(2).zip(out.chunks_mut(3)) {
+                    let a = u32::from(pair[0]);
+                    let b = pair.get(1).map_or(0, |&b| u32::from(b));
+                    let packed = [(a >> 4) as u8, (((a << 4) & 0xf0) | ((b >> 8) & 0x0f)) as u8, b as u8];
+                    bytes.copy_from_slice(&packed[..bytes.len()]);
+                }
+                return Self::parse_entries(&out);
+            }
+        }
         let mut pos = 0usize;
         let mut odd = false;
         decode_true_stream(&huff, stream, seed, block_count, block_size, |_, _, v| {
@@ -149,6 +163,25 @@ impl Camf {
         })?;
 
         Self::parse_entries(&out)
+    }
+
+    /// The value grid of CAMF type 4 with the lanes decoder of the RAW planes (`x3f_entropy::lanes`); `None` when the
+    /// sequential stream has to decode it (fewer than four decoding threads, short grid, damage, values beyond 16 bits).
+    fn grid_lanes(huff: &TrueHuffman, stream: &[u8], seed: i32, rows: usize, cols: usize, need: usize) -> Option<Vec<u16>> {
+        if crate::true_lanes::disabled() || x3f_entropy::disabled() || x3f_entropy::threads() < crate::true_lanes::MIN_THREADS {
+            return None;
+        }
+        let groups = x3f_entropy::threads().div_ceil(2);
+        let lut = crate::true_lanes::lut(huff);
+        // the header's grid is untrusted: every value needs at least one bit of the stream, and the grid may not be
+        // much larger than the values needed (otherwise the sequential stream, which stops there, is the right way)
+        let n = rows.checked_mul(cols)?;
+        if n > stream.len().saturating_mul(8) || n > need.saturating_add(cols) {
+            return None;
+        }
+        let mut values = vec![0u16; n];
+        x3f_entropy::run_limited(|| crate::true_lanes::decode_plane(&lut, stream, seed, rows, cols, &mut values, groups))??;
+        Some(values)
     }
 
     /// CAMF type 2 (older cameras, SD9 to DP2x): encrypted byte by byte with a pseudo-random stream

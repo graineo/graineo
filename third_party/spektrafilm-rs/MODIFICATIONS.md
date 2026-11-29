@@ -118,5 +118,25 @@ graineo (GPL-3.0-only) on 2026-10-27; used by `crates/develop/src/film.rs`.
 12. **Graphics card chosen by the host program** (2026-11-28): `spektrafilm-gpu/src/wgpu_backend.rs`: new
     `set_adapter_pick` (a `fn(&[(name, vendor, device)]) -> Option<usize>` set once); `WgpuBackend::new` takes the
     adapter it picks among `enumerate_adapters`, otherwise `request_adapter` (high performance) as before.
+13. **Film chain in one submit for small images** (2026-11-29): `spektrafilm-gpu/src/wgpu_backend.rs` (`SPLIT_SUBMIT_PIXELS`):
+    the per-step submits of the resident chain (protection against the driver watchdog on slow GPUs) only from 1 MP on; hover previews,
+    film tiles and the 16×16 neutral-balance probes go to the GPU in one command buffer (they spent most of their time in
+    46 submits). Same kernels, same result. `GRAINEO_FILM_SUBMIT_EACH=1` splits always.
+14. **Blur passes faster** (2026-11-29): `spektrafilm-shaders/wgsl/gaussian_blur_{h,v}.wgsl`: pixels whose kernel lies
+    inside the image skip the reflection (integer modulo per tap); same taps, same order, same result.
+    `wgpu_backend.rs`: new `blur_job` / `BlurJob::encode` used by halation, DIR couplers and unsharp mask: σ below 4 px
+    as before (direct FIR in full resolution); larger σ on a grid reduced by k = ⌊σ/2⌋ (area mean with the existing
+    `downsample_area` shader, FIR with σ_s = √(σ²/k² − 1/6), bilinear back with `upsample_bilinear`); the two small
+    images live at the start of the stage's free scratch buffer and of its output buffer (no extra memory). Not
+    bit-identical: on 12 full-resolution renderings (3 RAWs, 4 films incl. B&W, with grain fixed in place) ΔE00 mean
+    ≤ 0.0011, 99.9 % ≤ 0.017, maximum ≤ 0.24 against the direct convolution. The glare blur is skipped when the glare
+    field is constant (roughness 0, graineo's uniform veil): a normalised blur leaves a constant as it is.
+    `GRAINEO_FILM_BLUR_EXACT=1` restores the direct convolution for every σ and the glare blur, and
+    `GRAINEO_FILM_BLUR_REDUCE=<min σ>,<grid σ>` changes the limits (measurements).
+15. **Scratch buffers shared by the stages** (2026-11-29): `wgpu_backend.rs` (`scratch_buffer`, `ScratchScope`):
+    halation, camera/enlarger diffusion, lens blurs, DIR couplers, grain classes, glare and unsharp mask used to
+    allocate two or three image-sized buffers each on every call; they run one after the other and use them only within
+    their own passes, so they now share one set of three per chain (fewer allocations and first-touch page faults, lower
+    peak memory). Same result.
 
 Not changed: spectral computation, curves and measurement data of the profiles, calibration, parameter defaults.

@@ -256,14 +256,22 @@ fn filter5(src: &[f32], dst: &mut [f32], tmp: &mut [f32], w: usize, h: usize, st
     let s = step as isize;
     tmp.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         let r = &src[y * w..(y + 1) * w];
-        let inner = 2 * step..w.saturating_sub(2 * step);
-        for (x, o) in row.iter_mut().enumerate() {
-            *o = if inner.contains(&x) {
-                k[0] * r[x - 2 * step] + k[1] * r[x - step] + k[2] * r[x] + k[3] * r[x + step] + k[4] * r[x + 2 * step]
-            } else {
-                let xi = x as isize;
-                (0..5).map(|t| k[t] * r[mirror(xi + (t as isize - 2) * s, w)]).sum()
-            };
+        // inside: plain slices (vectorised); the borders mirror. Same expression per pixel as before.
+        let lo = (2 * step).min(w);
+        let hi = w.saturating_sub(2 * step).max(lo);
+        let border = |x: usize| -> f32 {
+            let xi = x as isize;
+            (0..5).map(|t| k[t] * r[mirror(xi + (t as isize - 2) * s, w)]).sum()
+        };
+        for x in (0..lo).chain(hi..w) {
+            row[x] = border(x);
+        }
+        if hi > lo {
+            let (a, b, c) = (&r[lo - 2 * step..hi - 2 * step], &r[lo - step..hi - step], &r[lo..hi]);
+            let (d, e) = (&r[lo + step..hi + step], &r[lo + 2 * step..hi + 2 * step]);
+            for (i, o) in row[lo..hi].iter_mut().enumerate() {
+                *o = k[0] * a[i] + k[1] * b[i] + k[2] * c[i] + k[3] * d[i] + k[4] * e[i];
+            }
         }
     });
     let tmp: &[f32] = tmp;
@@ -286,6 +294,7 @@ fn denoise_plane(p: &mut [f32], w: usize, h: usize, thresholds: &[f32]) {
     let mut cur = p.to_vec();
     let mut next = vec![0f32; n];
     let mut en = vec![0f32; n];
+    let mut sq = vec![0f32; n];
     let mut tmp = vec![0f32; n];
     p.iter_mut().for_each(|v| *v = 0.0);
     for (l, &t) in thresholds.iter().enumerate() {
@@ -294,9 +303,8 @@ fn denoise_plane(p: &mut [f32], w: usize, h: usize, thresholds: &[f32]) {
         // detail = cur − next (in cur)
         cur.par_iter_mut().zip(next.par_iter()).for_each(|(c, nx)| *c -= nx);
         if t > 0.0 {
-            en.par_iter_mut().zip(cur.par_iter()).for_each(|(e, d)| *e = d * d);
-            let en2 = en.clone();
-            filter5(&en2, &mut en, &mut tmp, w, h, step, &BOX);
+            sq.par_iter_mut().zip(cur.par_iter()).for_each(|(e, d)| *e = d * d);
+            filter5(&sq, &mut en, &mut tmp, w, h, step, &BOX);
             let t2 = t * t;
             cur.par_iter_mut().zip(en.par_iter()).for_each(|(d, &e)| {
                 let g = if e > t2 { (e - t2) / e } else { 0.0 };

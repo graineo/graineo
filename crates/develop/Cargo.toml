@@ -62,6 +62,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 # reference decoder for the JPEG XL tests (already in the tree through rawler)
 jxl-oxide = { version = "=0.12.6", features = ["moxcms"] }
 tiff = "0.9"
+# reference decoder for the parallel JPEG test (already in the tree through gainmap)
+jpeg-decoder = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

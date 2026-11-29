@@ -219,15 +219,16 @@ impl RadialShading {
         if row_stride < width * 3 || data.len() < row_stride * (height - 1) + width * 3 {
             return Err(Error::InvalidData("invalid Merrill radial image layout"));
         }
-        for y in 0..height {
-            let row = &mut data[y * row_stride..y * row_stride + width * 3];
+        // graineo: rows in parallel (every pixel on its own, same values)
+        use rayon::prelude::*;
+        data.par_chunks_mut(row_stride).take(height).enumerate().for_each(|(y, row)| {
             for x in 0..width {
                 let (bottom, top) = self.factors(x as i32, y as i32);
                 let pixel = &mut row[3 * x..3 * x + 3];
                 pixel[0] *= bottom;
                 pixel[2] *= top;
             }
-        }
+        });
         Ok(())
     }
 }
@@ -676,6 +677,48 @@ impl Despeckle {
         mask
     }
 
+    /// The marks of row `y` over the columns `x0 ..= x1`, in column order. The own detection goes through its
+    /// predicate; the native one is evaluated here on row slices without branches (graineo: same comparisons as
+    /// [`Self::predicate`], bit-identical, checked by `despeckle_rows_match_the_predicate`).
+    fn detect_row(&self, data: &[f32], row_stride: usize, y: usize, x0: usize, x1: usize, row: &mut Vec<BadPixelRecord>) {
+        let mark = |x: usize, mask: u32| BadPixelRecord { row: y as u16, column: x as u16, flags: (0x3ff | (mask << 12)) as u16 };
+        if self.own.is_some() {
+            for x in x0..=x1 {
+                let mask = self.predicate(data, row_stride, x, y);
+                if mask != 0 {
+                    row.push(mark(x, mask));
+                }
+            }
+            return;
+        }
+        let n = (x1 + 2) * 3;
+        let u = &data[(y - 1) * row_stride..][..n];
+        let m = &data[y * row_stride..][..n];
+        let d = &data[(y + 1) * row_stride..][..n];
+        for x in x0..=x1 {
+            let mut mask = 0u32;
+            for ch in 0..3 {
+                let i = x * 3 + ch;
+                let (c, l, r, t, b) = (m[i], m[i - 3], m[i + 3], u[i], d[i]);
+                let (ul, ur, dl, dr) = (u[i - 3], u[i + 3], d[i - 3], d[i + 3]);
+                // maximum branch: compared sample and LUT index clamped to 4095; minimum branch: original centre
+                let cu = c.min(4095.0);
+                let tu = self.lut[ch][cu.max(0.0) as usize];
+                let td = self.lut[ch][c.clamp(0.0, 4095.0) as usize];
+                let cmax = l.max(r).max(t).max(b);
+                let dmax = ul.max(ur).max(dl).max(dr);
+                let cmin = l.min(r).min(t).min(b);
+                let dmin = ul.min(ur).min(dl).min(dr);
+                let hit_up = (c > l) & (c > r) & (cu > cmax + tu) & (cu > dmax + tu);
+                let hit_dn = (c < l) & (c < r) & (c < cmin - td) & (c < dmin - td);
+                mask |= u32::from(hit_up | hit_dn) << (2 - ch);
+            }
+            if mask != 0 {
+                row.push(mark(x, mask));
+            }
+        }
+    }
+
     /// One worker's detection scan over its inclusive row range. The
     /// native bounds read only the rect's first two words:
     /// rows intersect the worker range through
@@ -720,15 +763,8 @@ impl Despeckle {
         let rows: Vec<Vec<BadPixelRecord>> = (row_begin..=row_end)
             .into_par_iter()
             .map(|y| {
-                let y = y as usize;
                 let mut row = Vec::new();
-                for x in col_begin..=col_end {
-                    let x = x as usize;
-                    let mask = self.predicate(data, row_stride, x, y);
-                    if mask != 0 {
-                        row.push(BadPixelRecord { row: y as u16, column: x as u16, flags: (0x3ff | (mask << 12)) as u16 });
-                    }
-                }
+                self.detect_row(data, row_stride, y as usize, col_begin as usize, col_end as usize, &mut row);
                 row
             })
             .collect();
@@ -1005,10 +1041,12 @@ impl FloatFront {
 /// sign-extends the 16-bit sample before the float conversion; the result
 /// is identical for valid 0..4095 sensor data (recorded in the stage 1 notes).
 pub fn raw_float(decoded: &[u16]) -> Result<Vec<f32>> {
+    use rayon::prelude::*;
     let mut data = Vec::new();
     data.try_reserve_exact(decoded.len())
         .map_err(|_| Error::Allocation)?;
-    data.extend(decoded.iter().map(|&v| f32::from(v)));
+    // graineo: converted in parallel (same values)
+    decoded.par_iter().map(|&v| f32::from(v)).collect_into_vec(&mut data);
     Ok(data)
 }
 
@@ -1039,7 +1077,9 @@ pub fn apply_gains(
         "buffer smaller than the image"
     );
     let spatial = tables.iter().all(Option::is_some);
-    for y in 0..height {
+    // graineo: rows in parallel (each row on its own, same values)
+    use rayon::prelude::*;
+    data.par_chunks_mut(row_stride).take(height).enumerate().for_each(|(y, pixels)| {
         // Per-channel interpolated gain row. The vertical coordinate is
         // float32, and each knot is blended with one float32 fma.
         let mut row = [Vec::new(), Vec::new(), Vec::new()];
@@ -1071,7 +1111,7 @@ pub fn apply_gains(
                 slope[c] = (row[c][1] - row[c][0]) as f64 / span[c];
             }
         }
-        let pixels = &mut data[y * row_stride..y * row_stride + width * 3];
+        let pixels = &mut pixels[..width * 3];
         for x in 0..width {
             for c in 0..3 {
                 if spatial && x as f64 >= edge[c] {
@@ -1088,7 +1128,7 @@ pub fn apply_gains(
                 }
             }
         }
-    }
+    });
 }
 
 #[cfg(test)]
@@ -1390,6 +1430,51 @@ mod tests {
         despeckle.replace_own(&mut data, 7, 7, 21, rec);
         assert!(data[i + 2] > 1400.0 && data[i + 2] < 3000.0, "{}", data[i + 2]);
         assert_eq!((data[i], data[i + 1]), (3000.0, 3000.0));
+    }
+
+    #[test]
+    fn despeckle_rows_match_the_predicate() {
+        // noisy image with peaks, dips, values beyond 4095 and below 0, NaN-free
+        let (w, h) = (40usize, 12usize);
+        let stride = w * 3 + 6;
+        let mut seed = 0x2545_f491u32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let data: Vec<f32> = (0..stride * h)
+            .map(|_| {
+                let r = next();
+                let base = 800.0 + (r % 200) as f32;
+                match r % 23 {
+                    0 => base + 3000.0,
+                    1 => base - 700.0,
+                    2 => 5000.0,
+                    3 => -12.0,
+                    4 => base + 0.5,
+                    _ => base,
+                }
+            })
+            .collect();
+        let mut marks = 0;
+        for gain in [[1.0; 3], [0.4, 1.0, 2.5]] {
+            let despeckle = Despeckle::new(gain, [0.3, 1.0, 1.7], [5, 5, 0, 0]).unwrap();
+            for y in 1..h - 1 {
+                let mut fast = Vec::new();
+                despeckle.detect_row(&data, stride, y, 1, w - 3, &mut fast);
+                let slow: Vec<BadPixelRecord> = (1..=w - 3)
+                    .filter_map(|x| {
+                        let mask = despeckle.predicate(&data, stride, x, y);
+                        (mask != 0).then(|| BadPixelRecord { row: y as u16, column: x as u16, flags: (0x3ff | (mask << 12)) as u16 })
+                    })
+                    .collect();
+                assert_eq!(fast, slow, "row {y}");
+                marks += fast.len();
+            }
+        }
+        assert!(marks > 20, "{marks}");
     }
 
     #[test]

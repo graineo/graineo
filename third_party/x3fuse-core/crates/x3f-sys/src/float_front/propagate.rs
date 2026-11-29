@@ -243,15 +243,19 @@ pub(super) fn highlight_brightness(layers: [f32; 3], clip_bits: u8) -> f64 {
 /// Step 1 of both reconstructions: a camera-marked clipped sample counts only if a neighbour in the
 /// same layer is marked too. Cleans `sat` in place and returns the clip bits per pixel (bit c = layer c).
 pub(super) fn clean_saturation(sat: &mut [u8], width: usize, height: usize, stats: &mut HighlightStats) -> Vec<u8> {
-    let clipped: Vec<u8> = (0..height)
-        .into_par_iter()
-        .flat_map_iter(|y| {
-            let sat = &*sat;
-            (0..width).map(move |x| {
+    // graineo: written by rows in parallel, the count as a reduction; without any mark one read pass only
+    if !sat.par_iter().any(|&s| s != 0) {
+        return vec![0u8; width * height];
+    }
+    let mut clipped = vec![0u8; width * height];
+    {
+        let sat = &*sat;
+        clipped.par_chunks_mut(width).enumerate().for_each(|(y, out)| {
+            if y == 0 || y + 1 >= height {
+                return;
+            }
+            for x in 1..width.saturating_sub(1) {
                 let mut bits = 0u8;
-                if y == 0 || x == 0 || y + 1 >= height || x + 1 >= width {
-                    return bits;
-                }
                 for c in 0..3 {
                     if sat[3 * (y * width + x) + c] == 0 {
                         continue;
@@ -269,17 +273,24 @@ pub(super) fn clean_saturation(sat: &mut [u8], width: usize, height: usize, stat
                         bits |= 1 << c;
                     }
                 }
-                bits
-            })
-        })
-        .collect();
-    for (i, s) in sat.iter_mut().enumerate() {
-        let keep = clipped[i / 3] & (1 << (i % 3)) != 0;
-        if *s != 0 && !keep {
-            stats.removed += 1;
-        }
-        *s = u8::from(keep);
+                out[x] = bits;
+            }
+        });
     }
+    let removed: u64 = sat
+        .par_chunks_mut(3 * width)
+        .zip(clipped.par_chunks(width))
+        .map(|(s, cl)| {
+            let mut n = 0u64;
+            for (i, v) in s.iter_mut().enumerate() {
+                let keep = cl[i / 3] & (1 << (i % 3)) != 0;
+                n += u64::from(*v != 0 && !keep);
+                *v = u8::from(keep);
+            }
+            n
+        })
+        .sum();
+    stats.removed = stats.removed.wrapping_add(removed as u32);
     clipped
 }
 
@@ -313,6 +324,61 @@ fn feathered_mask(clipped: &[u8], width: usize, height: usize) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::highlight_brightness;
+
+    /// The sequential form of `clean_saturation` (before the parallel one): clip bits and cleaned marks.
+    fn clean_saturation_sequential(sat: &mut [u8], width: usize, height: usize) -> (Vec<u8>, u32) {
+        let mut clipped = vec![0u8; width * height];
+        for y in 1..height.saturating_sub(1) {
+            for x in 1..width.saturating_sub(1) {
+                for c in 0..3 {
+                    if sat[3 * (y * width + x) + c] == 0 {
+                        continue;
+                    }
+                    let mut any = false;
+                    for dy in 0..3 {
+                        for dx in 0..3 {
+                            if dx != 1 || dy != 1 {
+                                any |= sat[3 * ((y + dy - 1) * width + x + dx - 1) + c] != 0;
+                            }
+                        }
+                    }
+                    if any {
+                        clipped[y * width + x] |= 1 << c;
+                    }
+                }
+            }
+        }
+        let mut removed = 0;
+        for (i, s) in sat.iter_mut().enumerate() {
+            let keep = clipped[i / 3] & (1 << (i % 3)) != 0;
+            removed += u32::from(*s != 0 && !keep);
+            *s = u8::from(keep);
+        }
+        (clipped, removed)
+    }
+
+    #[test]
+    fn clean_saturation_matches_the_sequential_form() {
+        let (w, h) = (37, 23);
+        let mut seed = 0x9e37_79b9u32;
+        for density in [0u32, 2, 20, 60, 100] {
+            let mut sat: Vec<u8> = (0..w * h * 3)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    u8::from(seed % 100 < density) * (1 + (seed % 3) as u8)
+                })
+                .collect();
+            let mut reference = sat.clone();
+            let (want, removed) = clean_saturation_sequential(&mut reference, w, h);
+            let mut stats = super::HighlightStats::default();
+            let got = super::clean_saturation(&mut sat, w, h, &mut stats);
+            assert_eq!(got, want, "density {density}");
+            assert_eq!(sat, reference, "density {density}");
+            assert_eq!(stats.removed, removed, "density {density}");
+        }
+    }
 
     #[test]
     fn brightness_without_clip_mixes_largest_and_smallest_layer() {

@@ -688,7 +688,7 @@ pub fn detail(px: &[[f32; 3]], w: usize, h: usize, a: &Job) -> Option<Vec<[f32; 
 
 /// Mosaic (X-Trans) → demosaic → crop → detail stage → output stage in one job, without the
 /// demosaiced image ever coming back to the CPU. `None`: no GPU, pattern/buffers do not fit – the CPU computes.
-pub fn full_mosaic(m: &raw::development::MosaicPart, a: &Job, out_data: &OutputData) -> Option<Developed> {
+pub fn full_mosaic(m: &raw::development::MosaicPart, a: &Job, out_data: &OutputData) -> Option<(Developed, Resident)> {
     let g = gpu()?;
     if m.sensor != raw::Sensor::XTrans || m.norm.len() != m.w * m.h {
         return None;
@@ -700,7 +700,7 @@ pub fn full_mosaic(m: &raw::development::MosaicPart, a: &Job, out_data: &OutputD
     }
     let log = std::env::var_os("GRAINEO_LOG").is_some();
     let t0 = std::time::Instant::now();
-    let mos = g.image_buffer(Some(&m.norm), m.w * m.h);
+    let mos = g.image_buffer(Some(m.norm.as_slice()), m.w * m.h);
     crate::timings::lap("GPU Hochladen", t0.elapsed());
     let mut l = Run::new(g, r.w, r.h);
     l.started = std::time::Instant::now();
@@ -722,7 +722,7 @@ pub fn full_mosaic(m: &raw::development::MosaicPart, a: &Job, out_data: &OutputD
     if log {
         eprintln!("gpu: done {:.0?}", t0.elapsed());
     }
-    Some(res)
+    Some((res, Resident { buf: result_buf, w: r.w, h: r.h, haze: Mutex::new(None) }))
 }
 
 /// Everything the output stage needs from the sliders (see `render::Params`).
@@ -811,7 +811,9 @@ pub struct GpuHaze {
 
 /// Detail stage and output stage in one job: the image goes up once, what comes back is the finished
 /// 16-bit sRGB (3·w·h values). None: no GPU, image too large – then the CPU computes.
-pub fn full(px: &[[f32; 3]], w: usize, h: usize, a: &Job, out_data: &OutputData) -> Option<Developed> {
+/// Also returns the detail stage, still on the GPU ([`Resident`]): with it the next rendering of the same detail state
+/// runs only the output kernels ([`output_resident`]), with the same result.
+pub fn full(px: &[[f32; 3]], w: usize, h: usize, a: &Job, out_data: &OutputData) -> Option<(Developed, Resident)> {
     let g = gpu()?;
     let n = w * h;
     if (n * 3 * 4) as u64 > g.max_buffer || w < 16 || h < 16 || !pools::gpu_fits_memory(n) {
@@ -836,7 +838,7 @@ pub fn full(px: &[[f32; 3]], w: usize, h: usize, a: &Job, out_data: &OutputData)
     if log {
         eprintln!("gpu: done {:.0?}", t0.elapsed());
     }
-    Some(r)
+    Some((r, Resident { buf: result_buf, w, h, haze: Mutex::new(None) }))
 }
 
 /// Output stage only, for a detail stage that is already computed (cached stage, zoomed view): the same kernels as

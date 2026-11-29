@@ -55,7 +55,11 @@
 # 26.11.2026 (claude/spp-merrill-classic): DP Merrill at MED/LOW with FPNSuppression other than 1 takes the black
 # level from the maker's fixed dark-shield rectangle. New files: archiv_DP3M_DP3M0089 (LOW, checksums after the
 # change) and archiv_DP2M_DP2M1149 (X3F 3.1, saved again by the maker's software; unchanged). Others unchanged.
-# compute-path-version: 26 digest: 6f8f0cf615bd5638
+# 29.11.2026 (claude/perf-studie): Quattro first noise reduction stage (range filter with a vectorised exponential) and
+# the local contrast below ISO 800 and on the high-ISO path in f32: sdQ_SDIM0260, sdQ_SDIM0461, dp0q _SDI0263 and
+# dp2q SDIM4388 change (spphash and color; ΔE00 against before: mean ≤ 0.00007, 99.9th percentile ≤ 0.026, max ≤ 1.01 on
+# single pixels); Merrill, Classic, sdQ ISO 800 and ISO 6400 unchanged.
+# compute-path-version: 27 digest: d1daff63b82137c3
 
 # Merrill
 spphash DP2M5418.X3F eec84657f928a2db
@@ -65,16 +69,16 @@ mono DP2M5418.X3F 5384d6fd357ae6a6
 color DP2M5412.X3F e40c4d81c364dbbb
 mono DP2M5412.X3F b5c5d7542e447f34
 # Quattro
-spphash archiv_sdQ_SDIM0260.X3F ba78baf5ec5bb5f7
-spphash archiv_sdQ_SDIM0461.X3F be431f39e0b38c49
+spphash archiv_sdQ_SDIM0260.X3F 9d67c640c3a8d5c6
+spphash archiv_sdQ_SDIM0461.X3F 37b47ef6505eeb17
 spphash archiv_sdQ_SDQ_0604.X3F 704e0b158947a4f3
-spphash dp0q_pixls__SDI0263.X3F 862f6e41e59d51af
-spphash dp2q_SDIM4388.X3F 5de24251736f7fe1
-color archiv_sdQ_SDIM0260.X3F 11f63ad6684fd749
-color archiv_sdQ_SDIM0461.X3F 9fa3e32bbf4b0ee6
+spphash dp0q_pixls__SDI0263.X3F 18820fe9a9773888
+spphash dp2q_SDIM4388.X3F ec40325a4c007dd6
+color archiv_sdQ_SDIM0260.X3F 62e38a7cee225ea0
+color archiv_sdQ_SDIM0461.X3F 42c6d51db8ff9c84
 color archiv_sdQ_SDQ_0604.X3F f854490813c5e6a5
-color dp0q_pixls__SDI0263.X3F 099270c1438fadfa
-color dp2q_SDIM4388.X3F 87538cef067043ff
+color dp0q_pixls__SDI0263.X3F f20103bc8c27d96f
+color dp2q_SDIM4388.X3F 5f0e6767141eec14
 # older Foveon cameras (Classic)
 color archiv_DP1s_SDIM2033.X3F 8b72e0a74da2e1d7
 color archiv_DP1s_SDIM2036.X3F 8a1f4f4540bcaea8

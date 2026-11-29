@@ -129,6 +129,12 @@ fn to_linear(v: u16) -> f32 {
     }
 }
 
+/// [`to_linear`] for every 16-bit value (one `powf` per value of the table instead of per sample).
+fn linear_lut() -> &'static [f32] {
+    static LUT: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| (0..=u16::MAX).map(to_linear).collect())
+}
+
 fn to_srgb16(v: f32) -> u16 {
     let v = v.max(0.0);
     let s = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
@@ -143,7 +149,8 @@ pub fn apply(img: &mut Rgb16, s: &Settings) {
     if w < 8 || h < 8 {
         return;
     }
-    let mut lin: Vec<f32> = img.data.par_iter().map(|&v| to_linear(v)).collect();
+    let lut = linear_lut();
+    let mut lin: Vec<f32> = img.data.par_iter().map(|&v| lut[v as usize]).collect();
     if apply_linear(&mut lin, w, h, s) {
         img.data.par_iter_mut().zip(lin.par_iter()).for_each(|(o, &v)| *o = to_srgb16(v));
     }
@@ -166,12 +173,17 @@ pub fn apply_encoded(data: &mut [f32], w: usize, h: usize, s: &Settings) {
 fn apply_linear(lin_ref: &mut Vec<f32>, w: usize, h: usize, s: &Settings) -> bool {
     let mut lin = std::mem::take(lin_ref);
     let mut changed = false;
+    // one scan for NaN/infinity for all spots (it was one per spot); a spot writes only its box into the image
+    let mut finite = !s.spots.is_empty() && lin.par_iter().all(|v| v.is_finite());
     for sp in &s.spots {
+        if !finite {
+            continue;
+        }
         let (cx, cy) = (sp.center[0] * w as f32, sp.center[1] * h as f32);
         let r = (sp.radius * w as f32).max(2.0);
         let (dx, dy) = ((sp.source[0] * w as f32 - cx).round() as i32, (sp.source[1] * h as f32 - cy).round() as i32);
         let Ok(mask) = retouch::Mask::circle([cx, cy], r, 0.6) else { continue };
-        let Ok(image) = retouch::Image::new(w, h, &lin) else { continue };
+        let Ok(image) = retouch::Image::new_prechecked(w, h, &lin) else { continue };
         let options = retouch::Options { method: if sp.clone { retouch::Method::Clone } else { retouch::Method::Heal }, ..Default::default() };
         // Opacity < 1: scale the mask by the value
         let mask = if sp.opacity < 0.999 {
@@ -184,13 +196,13 @@ fn apply_linear(lin_ref: &mut Vec<f32>, w: usize, h: usize, s: &Settings) -> boo
         } else {
             mask
         };
-        match retouch::compute(image, &mask, retouch::Source { dx, dy }, options).and_then(|p| p.apply(image)) {
-            Ok(out) => {
-                lin = out;
+        // Source or spot too close to the image border or outside: skip this spot
+        if let Ok(p) = retouch::compute(image, &mask, retouch::Source { dx, dy }, options) {
+            if p.apply_in_place(&mut lin, w, h).is_ok() {
                 changed = true;
+                // as before: an image with NaN/infinity takes no further spots
+                finite = p.rgb().iter().all(|v| v.is_finite());
             }
-            // Source or spot too close to the image border or outside: skip this spot
-            Err(_) => {}
         }
     }
     for r in &s.removals {

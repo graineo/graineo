@@ -100,10 +100,18 @@ fn net() -> Result<Arc<raw::ai_denoise::Net>, String> {
 }
 
 /// Threads of the computation: the matrix products are bound by the matrix units, more threads only add heat
-/// (measured on an M1 Pro: 4 threads as fast as 10).
+/// (measured on an M1 Pro: 4 threads as fast as 10). Priority "utility": a long computation the user started, below
+/// the UI and the visible rendering (it ran at the default priority before).
 fn pool() -> &'static rayon::ThreadPool {
     static P: OnceLock<rayon::ThreadPool> = OnceLock::new();
-    P.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(4).thread_name(|i| format!("ai-denoise-{i}")).build().expect("thread pool"))
+    P.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .thread_name(|i| format!("ai-denoise-{i}"))
+            .start_handler(|_| library::platform::set_priority(library::platform::Priority::Utility))
+            .build()
+            .expect("thread pool")
+    })
 }
 
 /// Progress of the computation running now (one at a time).

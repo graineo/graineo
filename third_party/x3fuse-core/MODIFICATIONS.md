@@ -551,3 +551,32 @@ leaves the step out):
   `fn(&[(name, vendor, device)]) -> Option<usize>` set once, re-exported by `x3f-core`). The GPU contexts of
   `denoise/gpu.rs` and `spp_denoise/gpu.rs` take the adapter it picks among `enumerate_adapters`, otherwise
   `request_adapter` (high performance) as before. Results unchanged.
+
+## Merrill base: faster preparation and decoding (November 2026)
+
+- 2026-11-29 (graineo): new module `crates/x3f-entropy/src/lanes.rs` (moved from graineo's own X3F reader): TRUE planes
+  decoded in groups of four interleaved pieces per thread after a speculative scan and resynchronisation (Huff0/FSE
+  interleaved streams, Collet 2013–2015; Klein & Wiseman 2003). `crates/x3f-sys/src/entropy.rs`,
+  `true_decode_parallel`: planes of the same size (Merrill) try it first (prefix codes of at most 8 bits, at least
+  four decoding threads), then the split decoder, then the sequential one as before. Bit-identical (anything unusual
+  falls back); the RAW decode of the base ≈ 220 → 80–120 ms.
+- 2026-11-29 (graineo): `crates/x3f-sys/src/float_front/propagate.rs`, `clean_saturation`: written by rows in
+  parallel with the count as a reduction, one read pass only when no sample is marked (before: a collected
+  temporary and a serial pass over all samples). Bit-identical, test `clean_saturation_matches_the_sequential_form`.
+- 2026-11-29 (graineo): `crates/x3f-sys/src/float_front.rs`, `Despeckle::detect_row`: the native detection evaluated
+  on row slices without branches (same comparisons as `predicate`, which the own detection keeps using).
+  Bit-identical, test `despeckle_rows_match_the_predicate`.
+- 2026-11-29 (graineo): `raw_float`, `apply_gains`, `RadialShading::apply` (`float_front.rs`) and the copy of the
+  active area at the end of `process/spp.rs::working` run by rows in parallel (every row on its own, same values).
+- 2026-11-29 (graineo): `crates/x3f-sys/src/spp_denoise/gpu.rs`, `parallel_copy`: upload and readback copies above
+  8 MB split over up to four scoped threads (not rayon, see the comment there); timing of the readback split into
+  waiting/mapping and copying (`X3F_SPP_TIMING`).
+- 2026-11-29 (graineo): `crates/x3f-sys/src/entropy.rs`, `camf_grid_fast`: CAMF type 4 (Merrill) decoded with the
+  `FastTrue` table instead of the bit-by-bit tree descent, same values and packing; anything unusual takes the
+  unchanged loop in `load.rs`, which reports the error. Merrill CAMF ≈ 22 → 10 ms, decoded bytes identical
+  (`graineo-dev decode-bench` fingerprint).
+- 2026-11-29 (graineo): `crates/x3f-sys/Cargo.toml`: wgpu 27 → 30 (the version of the rest of graineo; one wgpu in
+  the program instead of two). API changes in `denoise/gpu.rs`, `denoise/bm3d_gpu.rs`, `spp_denoise/gpu.rs`,
+  `adapter_pick.rs` (instance descriptor, adapter options, error scopes, fallible mapped ranges, write-only upload
+  views); the NLM pipelines now share an explicit bind group layout (wgpu 30 keeps a derived layout exclusive to its
+  pipeline). `cargo test -p x3f-sys --features spp-gpu --lib -- --include-ignored`: 280 passed on the GPU.

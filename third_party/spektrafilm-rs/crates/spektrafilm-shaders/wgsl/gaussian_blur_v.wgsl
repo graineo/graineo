@@ -34,6 +34,24 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var sum = vec3<f32>(0.0, 0.0, 0.0);
     let kernel_size = 2u * params.radius + 1u;
     let h_i32 = i32(params.height);
+    // graineo: inside the image no tap needs the reflection (integer modulo per tap); same taps in the same
+    // order, so the sum is the same as in the general loop below.
+    if y >= params.radius && y + params.radius < params.height {
+        let stride = params.width * 3u;
+        let base = ((y - params.radius) * params.width + x) * 3u;
+        for (var k = 0u; k < kernel_size; k++) {
+            let idx = base + k * stride;
+            let w = kernel_buf[k];
+            sum.x += w * input[idx];
+            sum.y += w * input[idx + 1u];
+            sum.z += w * input[idx + 2u];
+        }
+        let o = (y * params.width + x) * 3u;
+        output[o] = sum.x;
+        output[o + 1u] = sum.y;
+        output[o + 2u] = sum.z;
+        return;
+    }
     for (var k = 0u; k < kernel_size; k++) {
         let dy = i32(k) - i32(params.radius);
         let sy_signed = i32(y) + dy;

@@ -38,9 +38,10 @@ fn gpu_error(error: impl std::fmt::Display) -> Error {
 
 impl Gpu {
     fn new(allow_subgroups: bool) -> std::result::Result<Self, String> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL | wgpu::Backends::VULKAN | wgpu::Backends::DX12,
-            ..Default::default()
+        let instance = wgpu::Instance::new({
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            desc.backends = wgpu::Backends::METAL | wgpu::Backends::VULKAN | wgpu::Backends::DX12;
+            desc
         });
         // graineo: the card chosen by the host program, if it is there
         let adapter = match crate::adapter_pick::picked(&instance) {
@@ -49,6 +50,7 @@ impl Gpu {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             compatible_surface: None,
+            apply_limit_buckets: false,
         }))
         .map_err(|e| e.to_string())?,
         };
@@ -111,9 +113,31 @@ impl Gpu {
         if let Some(error) = failure.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             return Err(error.clone());
         }
+        // graineo: one explicit layout for both pipelines (wgpu 30 keeps a derived layout exclusive to its pipeline):
+        // source, destination, weights (storage), dimensions (uniform)
+        let entry = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
+        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("NLM buffers"),
+            entries: &[
+                entry(0, wgpu::BufferBindingType::Storage { read_only: true }),
+                entry(1, wgpu::BufferBindingType::Storage { read_only: false }),
+                entry(2, wgpu::BufferBindingType::Storage { read_only: true }),
+                entry(3, wgpu::BufferBindingType::Uniform),
+            ],
+        });
+        let shared_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("NLM shared layout"),
+            bind_group_layouts: &[Some(&bind_layout)],
+            immediate_size: 0,
+        });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("x3f NLM"),
-            layout: None,
+            layout: Some(&shared_layout),
             module: &shader,
             entry_point: Some("nlm"),
             compilation_options: Default::default(),
@@ -134,14 +158,9 @@ impl Gpu {
             label: Some("x3f configurable NLM"),
             source: wgpu::ShaderSource::Wgsl(include_str!("nlm_general.wgsl").into()),
         });
-        let general_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("NLM shared layout"),
-            bind_group_layouts: &[&pipeline.get_bind_group_layout(0)],
-            push_constant_ranges: &[],
-        });
         let general_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("x3f configurable NLM"),
-            layout: Some(&general_layout),
+            layout: Some(&shared_layout),
             module: &general_shader,
             entry_point: Some("nlm"),
             compilation_options: Default::default(),
@@ -174,7 +193,7 @@ impl Gpu {
         );
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("NLM buffers"),
-            layout: &pipeline.get_bind_group_layout(0),
+            layout: &bind_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -304,7 +323,7 @@ impl Gpu {
                 }
             }
             self.check()?;
-            let mapped = slice.get_mapped_range();
+            let mapped = slice.get_mapped_range().map_err(gpu_error)?;
             let pixels: &[[u32; 2]] = bytemuck::cast_slice(&mapped);
             for row in 0..height {
                 let dest = &mut output.data[((y + row) * output.cols + x) * 3..][..width * 3];

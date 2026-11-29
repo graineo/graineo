@@ -115,11 +115,12 @@ pub fn run(files: &[String]) -> Result<()> {
             stages(file, &name, runs)?;
             continue;
         }
-        // own decoder (Merrill and Classic TRUE)
+        // own decoder (Merrill and Classic TRUE, format 6 of SD9/SD10/SD14)
         let f = x3f::X3fFile::open(file)?;
-        let (t_raw, raw_hash) = if f.decode_raw().is_ok() {
+        let decode = |f: &x3f::X3fFile| f.decode_raw().or_else(|_| f.decode_raw_format6());
+        let (t_raw, raw_hash) = if decode(&f).is_ok() {
             let (t, h) = best(runs, || {
-                timed(|| Ok(f.decode_raw()?)).map(|(t, r)| {
+                timed(|| Ok(decode(&f)?)).map(|(t, r)| {
                     let mut h = 0xcbf29ce484222325u64;
                     for p in &r.planes {
                         for v in p {

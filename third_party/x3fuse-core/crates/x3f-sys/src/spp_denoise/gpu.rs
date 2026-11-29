@@ -268,9 +268,10 @@ static GPU: Shared = Mutex::new(None);
 
 impl Context {
     fn new() -> std::result::Result<Self, String> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL | wgpu::Backends::VULKAN | wgpu::Backends::DX12,
-            ..Default::default()
+        let instance = wgpu::Instance::new({
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            desc.backends = wgpu::Backends::METAL | wgpu::Backends::VULKAN | wgpu::Backends::DX12;
+            desc
         });
         // graineo: the card chosen by the host program, if it is there
         let adapter = match crate::adapter_pick::picked(&instance) {
@@ -279,6 +280,7 @@ impl Context {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             compatible_surface: None,
+            apply_limit_buckets: false,
         }))
         .map_err(|e| e.to_string())?,
         };
@@ -341,8 +343,8 @@ impl Context {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("SPP"),
-            bind_group_layouts: &[&layout0, &layout1],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&layout0), Some(&layout1)],
+            immediate_size: 0,
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("SPP gpu.wgsl"),
@@ -585,8 +587,49 @@ fn scaled_dimension(dimension: usize, scale: f32) -> usize {
 /// Large `memcpy` (upload/readback). Runs on the calling thread on purpose: it is called while the global GPU lock is
 /// held, and a rayon parallel loop there lets the waiting thread steal another job that wants the same lock – the
 /// thread then waits for itself (deadlock seen with two offline copies and a foreground image at once).
+/// graineo: large copies split over a few scoped threads of their own (no rayon, see above; one memcpy stream
+/// reaches only part of the memory bandwidth of unified-memory machines).
+const COPY_PART: usize = 8 << 20;
+
+fn copy_threads(len: usize) -> usize {
+    (len / COPY_PART).clamp(1, 4)
+}
+
 fn parallel_copy(destination: &mut [u8], source: &[u8]) {
-    destination.copy_from_slice(source);
+    let part = source.len().div_ceil(copy_threads(source.len())).max(1);
+    if part >= source.len() {
+        destination.copy_from_slice(source);
+        return;
+    }
+    std::thread::scope(|scope| {
+        for (d, s) in destination.chunks_mut(part).zip(source.chunks(part)) {
+            scope.spawn(move || d.copy_from_slice(s));
+        }
+    });
+}
+
+/// [`parallel_copy`] into a write-only mapped view (upload).
+fn parallel_upload(mut destination: wgpu::WriteOnly<'_, [u8]>, source: &[u8]) {
+    let part = source.len().div_ceil(copy_threads(source.len())).max(1);
+    if part >= source.len() {
+        destination.copy_from_slice(source);
+        return;
+    }
+    // a disjoint part of the mapped bytes, sent like a `&mut [u8]` (wgpu requires a sized `T` for `Send`)
+    struct Part<'a>(wgpu::WriteOnly<'a, [u8]>);
+    // SAFETY: exclusive access to bytes no other part covers, as `&mut [u8]`, which is `Send`
+    unsafe impl Send for Part<'_> {}
+    fn fill(mut d: Part<'_>, s: &[u8]) {
+        d.0.copy_from_slice(s);
+    }
+    std::thread::scope(|scope| {
+        for s in source.chunks(part) {
+            let (d, rest) = destination.split_at(s.len());
+            destination = rest;
+            let d = Part(d);
+            scope.spawn(move || fill(d, s));
+        }
+    });
 }
 
 /// Is the GPU path implemented for these parameters?
@@ -884,15 +927,15 @@ pub(crate) fn denoise_image(
     if ctx.mappable {
         map(&b.image, image_bytes, wgpu::MapMode::Write)?;
         {
-            let mut view = b.image.slice(..image_bytes).get_mapped_range_mut();
-            parallel_copy(&mut view, bytemuck::cast_slice(&data[..stride * size[1]]));
+            let mut view = b.image.slice(..image_bytes).get_mapped_range_mut().map_err(gpu_error)?;
+            parallel_upload(view.slice(..), bytemuck::cast_slice(&data[..stride * size[1]]));
         }
         b.image.unmap();
     } else {
         let mut view = queue
             .write_buffer_with(&b.image, 0, wgpu::BufferSize::new(image_bytes).unwrap())
             .ok_or_else(|| gpu_error("staging buffer not available"))?;
-        parallel_copy(&mut view, bytemuck::cast_slice(&data[..stride * size[1]]));
+        parallel_upload(view.slice(..), bytemuck::cast_slice(&data[..stride * size[1]]));
     }
     // Parameter blocks of all batches (separate offset per batch → a single submit).
     let n = batch;
@@ -1330,7 +1373,7 @@ pub(crate) fn denoise_image(
             slice.map_async(wgpu::MapMode::Read, |_| {});
             wait("timestamps")?;
             {
-                let mapped = slice.get_mapped_range();
+                let mapped = slice.get_mapped_range().map_err(gpu_error)?;
                 let ticks: &[u64] = bytemuck::cast_slice(&mapped);
                 let period = f64::from(queue.get_timestamp_period()) * 1e-9;
                 for (i, (step, stage)) in steps.iter().enumerate() {
@@ -1432,11 +1475,19 @@ pub(crate) fn denoise_image(
     let result: Result<()> = (|| {
         map(source, image_bytes, wgpu::MapMode::Read)?;
         ctx.check()?;
-        let mapped = source.slice(..image_bytes).get_mapped_range();
+        let t_mapped = Instant::now();
+        let mapped = source.slice(..image_bytes).get_mapped_range().map_err(gpu_error)?;
         parallel_copy(
             bytemuck::cast_slice_mut(&mut data[..stride * size[1]]),
             &mapped,
         );
+        if timing {
+            eprintln!(
+                "SPP GPU   readback: wait + map {:.1} ms, copy {:.1} ms",
+                (t_mapped - t_read).as_secs_f64() * 1e3,
+                t_mapped.elapsed().as_secs_f64() * 1e3
+            );
+        }
         Ok(())
     })();
     source.unmap();
@@ -1464,7 +1515,7 @@ pub(crate) fn denoise_image(
     let result = (|| {
         map(target, sharp_bytes, wgpu::MapMode::Read)?;
         ctx.check()?;
-        let mapped = target.slice(..sharp_bytes).get_mapped_range();
+        let mapped = target.slice(..sharp_bytes).get_mapped_range().map_err(gpu_error)?;
         let words: &[i32] = bytemuck::cast_slice(&mapped);
         // no rayon while the GPU lock is held (see `parallel_copy`)
         Ok(words.iter().map(|&v| v as i16).collect::<Vec<i16>>())
@@ -1537,9 +1588,9 @@ pub(crate) fn offset_fits(
     let queue = &ctx.queue;
     // Errors of this pass are caught here (error scope) and lead to the CPU path; they must not
     // reach the device-wide error handler, which would block the noise reduction afterwards.
-    device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let result = offset_fits_scoped(ctx, data, stride, x_limit, scales, control);
-    let scope = pollster::block_on(ctx.device.pop_error_scope());
+    let scope = pollster::block_on(scope.pop());
     match (result, scope) {
         (Err(e), _) => Err(e),
         (Ok(_), Some(error)) => Err(gpu_error(error)),
@@ -1560,8 +1611,8 @@ fn offset_fits_scoped(
     let pipeline = {
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("SPP offset"),
-            bind_group_layouts: &[&ctx.layout0, &ctx.layout1],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&ctx.layout0), Some(&ctx.layout1)],
+            immediate_size: 0,
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("SPP gpu_offset.wgsl"),
@@ -1683,7 +1734,7 @@ fn offset_fits_scoped(
         recv.recv_timeout(Duration::from_secs(10))
             .map_err(|_| gpu_error("mapping failed"))?
             .map_err(gpu_error)?;
-        let values: Vec<f32> = bytemuck::cast_slice(&read.slice(..).get_mapped_range()).to_vec();
+        let values: Vec<f32> = bytemuck::cast_slice(&read.slice(..).get_mapped_range().map_err(gpu_error)?).to_vec();
         read.unmap();
         results.push(values);
     }

@@ -43,10 +43,13 @@ const L_SCALE: f64 = 81.915;
 const A_SCALE: f64 = 500.0 * 27.305;
 const B_SCALE: f64 = 200.0 * 54.61;
 
-fn f(t: f64) -> f64 {
-    if t < 0.008856452 { t * 7.787037 + 0.137931 } else { t.max(0.0).cbrt() }
+/// L*a*b* companding in f32 (relative error of the cube root about 1 ulp, far below a visible step).
+#[inline(always)]
+fn f(t: f32) -> f32 {
+    if t < 0.008856452 { t * 7.787037 + 0.137931 } else { crate::fastmath::cbrt_pos(t) }
 }
-fn finv(v: f64) -> f64 {
+#[inline(always)]
+fn finv(v: f32) -> f32 {
     if v < 0.20689655 { (v - 0.137931) / 7.787037 } else { v * v * v }
 }
 
@@ -215,26 +218,31 @@ pub fn apply_step(rgb: &mut [f32], w: usize, h: usize, portrait: bool, scale: f3
         return;
     }
     let wn: [f64; 3] = std::array::from_fn(|r| RGB2XYZ[r * 3] + RGB2XYZ[r * 3 + 1] + RGB2XYZ[r * 3 + 2]);
-    let lab: Vec<[f32; 3]> = rgb
+    // counts → XYZ / white point in one matrix, and back (f32: against f64 ΔE00 of the result below 0.01)
+    let k = scale as f64 / 16383.0;
+    let fwd: [f32; 9] = std::array::from_fn(|i| (RGB2XYZ[i] * k / wn[i / 3]) as f32);
+    let inv = crate::matrix::Mat3(RGB2XYZ).inverse().expect("sRGB matrix invertible").0;
+    let back: [f32; 9] = std::array::from_fn(|i| (inv[i] * wn[i % 3] / k) as f32);
+    let (ls, a_s, bs) = (L_SCALE as f32, A_SCALE as f32, B_SCALE as f32);
+    let mut l = vec![0f32; w * h];
+    let ab: Vec<[f32; 2]> = rgb
         .par_chunks(3)
-        .map(|p| {
-            let k = scale as f64 / 16383.0;
-            let c = [p[0] as f64 * k, p[1] as f64 * k, p[2] as f64 * k];
-            let xyz: [f64; 3] = std::array::from_fn(|r| (RGB2XYZ[r * 3] * c[0] + RGB2XYZ[r * 3 + 1] * c[1] + RGB2XYZ[r * 3 + 2] * c[2]) / wn[r]);
+        .zip(l.par_iter_mut())
+        .map(|(p, l)| {
+            let xyz: [f32; 3] = std::array::from_fn(|r| fwd[r * 3] * p[0] + fwd[r * 3 + 1] * p[1] + fwd[r * 3 + 2] * p[2]);
             let (fx, fy, fz) = (f(xyz[0]), f(xyz[1]), f(xyz[2]));
-            [((116.0 * fy - 16.0) * L_SCALE) as f32, ((fx - fy) * A_SCALE) as f32, ((fy - fz) * B_SCALE) as f32]
+            *l = (116.0 * fy - 16.0) * ls;
+            [(fx - fy) * a_s, (fy - fz) * bs]
         })
         .collect();
-    let l: Vec<f32> = lab.iter().map(|v| v[0]).collect();
     let nl = lce_plane(&l, w, h, portrait, step);
-    let inv = crate::matrix::Mat3(RGB2XYZ).inverse().expect("sRGB matrix invertible").0;
     rgb.par_chunks_mut(3).enumerate().for_each(|(i, p)| {
-        let fy = (nl[i] as f64 / L_SCALE + 16.0) / 116.0;
-        let fx = fy + lab[i][1] as f64 / A_SCALE;
-        let fz = fy - lab[i][2] as f64 / B_SCALE;
-        let xyz = [finv(fx) * wn[0], finv(fy) * wn[1], finv(fz) * wn[2]];
+        let fy = (nl[i] / ls + 16.0) / 116.0;
+        let fx = fy + ab[i][0] / a_s;
+        let fz = fy - ab[i][1] / bs;
+        let xyz = [finv(fx), finv(fy), finv(fz)];
         for r in 0..3 {
-            p[r] = ((inv[r * 3] * xyz[0] + inv[r * 3 + 1] * xyz[1] + inv[r * 3 + 2] * xyz[2]) * 16383.0 / scale as f64) as f32;
+            p[r] = back[r * 3] * xyz[0] + back[r * 3 + 1] * xyz[1] + back[r * 3 + 2] * xyz[2];
         }
     });
 }

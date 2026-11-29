@@ -45,6 +45,7 @@ mod hl_speed;
 mod classic_output;
 mod gamut_study;
 mod decode_bench;
+mod perf_bench;
 mod skin_chart;
 mod skin_image;
 mod hlclip_cmd;

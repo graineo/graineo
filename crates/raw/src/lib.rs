@@ -304,6 +304,9 @@ pub struct RawFile {
     source: RawSource,
     decoder: Box<dyn Decoder>,
     image: RawImage,
+    /// mosaic after normalisation, white balance, noise estimate and highlights, kept from the first base for the
+    /// next ones (preview at opening → full resolution, every full rendering of the X-Trans GPU path)
+    prepared: std::sync::Mutex<Option<std::sync::Arc<development::Prepared>>>,
 }
 
 /// Linear camera RGB after black/white level and demosaicing, cropped,
@@ -340,7 +343,7 @@ impl RawFile {
         if info.format == "RAF" {
             info.fuji_dr = fuji::dynamic_range(path);
         }
-        Ok(Self { info, source, decoder, image })
+        Ok(Self { info, source, decoder, image, prepared: Default::default() })
     }
 
     /// Embedded camera preview (largest available: full JPEG → preview → thumbnail),

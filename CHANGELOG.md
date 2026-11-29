@@ -639,3 +639,18 @@ SIGMA Photo Pro, Sigma, and Foveon are trademarks of Sigma Corporation. Film nam
 
 ### Faster
 - **Sigma Merrill highlight reconstruction** is about three to four times faster on large blown-out areas (e.g., a bright sky: 2.5 s → 0.8 s), with the same result.
+
+## 1.6.3 · Faster Sigma, Film, Bayer/X-Trans and Export
+
+### Faster
+- **Sigma Quattro:** the full-quality version is ready about 30% sooner and needs about a third less processor work, so the fans stay quieter.
+- **Sigma Merrill and the DP1s/DP2s generation:** the full-quality version is about 15–20% faster.
+- **Older Sigma cameras (SD9, SD10, SD14):** their raw data decode about seven times faster, so these photos open sooner.
+- **Film simulation:** a full-size image with film renders about twice as fast; slider moves with a film are about 25–30% faster.
+- **Bayer and X-Trans raw files:** after the first full-size render, every further slider move (exposure, white balance, tones, color …) refreshes the full-size image about ten times faster (24 MP: about 0.6 s → 0.07 s). The first full-size render is faster too.
+- **Export:** JPEG about three times faster, 16-bit PNG about four to five times faster.
+- **AI denoise** runs at a lower background priority, so the computer stays quieter while you work.
+
+### Improved
+- graineo now uses a single version of its graphics library; the app is about 4 MB smaller.
+- Sigma Quattro and film results can differ from 1.6.2 by amounts far below what the eye can see. Sigma photos are computed once more the first time you open them after the update.

@@ -108,8 +108,13 @@ fn f_lab_um(f: f32) -> f32 {
 }
 
 /// sRGB (encoded, 0…1) → Lab (D65).
+#[cfg(test)]
 pub fn lab_from_srgb(rgb: [f32; 3]) -> [f32; 3] {
-    let (r, g, b) = (decode_srgb(rgb[0]), decode_srgb(rgb[1]), decode_srgb(rgb[2]));
+    lab_from_linear([decode_srgb(rgb[0]), decode_srgb(rgb[1]), decode_srgb(rgb[2])])
+}
+
+/// Linear sRGB → Lab (D65).
+fn lab_from_linear([r, g, b]: [f32; 3]) -> [f32; 3] {
     let x = (0.412_456_4 * r + 0.357_576_1 * g + 0.180_437_5 * b) / D65_WHITE[0];
     let y = 0.212_672_9 * r + 0.715_152_2 * g + 0.072_175_0 * b;
     let z = (0.019_333_9 * r + 0.119_192_0 * g + 0.950_304_1 * b) / D65_WHITE[2];
@@ -145,14 +150,20 @@ fn im_gamut(lab: [f32; 3]) -> bool {
 }
 
 /// One pixel (encoded sRGB 0…1): `None` = unchanged.
+#[cfg(test)]
 pub fn pixel(rgb: [f32; 3], p: ColorTune) -> Option<[f32; 3]> {
+    pixel_with(rgb, || rgb.map(decode_srgb), p)
+}
+
+/// [`pixel`] with the linear values from `linear` (asked only for pixels the care can touch).
+fn pixel_with(rgb: [f32; 3], linear: impl FnOnce() -> [f32; 3], p: ColorTune) -> Option<[f32; 3]> {
     let [r, g, b] = rgb;
     let green = p.green_deg.abs() >= 0.05 && g > b + 0.02 && r <= g * 1.3;
     let blue = (p.blue_gain.abs() >= 0.002 || p.blue_deg.abs() >= 0.05) && b > r + 0.02 && b >= g * 0.95;
     if !green && !blue {
         return None;
     }
-    let lab = lab_from_srgb(rgb);
+    let lab = lab_from_linear(linear());
     let chroma = lab[1].hypot(lab[2]);
     let h = lab[2].atan2(lab[1]).to_degrees().rem_euclid(360.0);
     let light_weight = smooth_ramp(8.0, 25.0, lab[0]) * (1.0 - smooth_ramp(92.0, 100.0, lab[0]));
@@ -188,10 +199,14 @@ pub fn apply(data: &mut [u16], p: ColorTune) {
     if p.is_off() {
         return;
     }
+    // decoding through a table of all 16-bit values: the same values as `decode_srgb`, without three `powf` per pixel
+    static LINEAR: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    let lin = LINEAR.get_or_init(|| (0..=u16::MAX).map(|v| decode_srgb(v as f32 / 65535.0)).collect());
     data.par_chunks_mut(3 * 8192).for_each(|piece| {
         for px in piece.chunks_exact_mut(3) {
             let rgb = [px[0] as f32 / 65535.0, px[1] as f32 / 65535.0, px[2] as f32 / 65535.0];
-            if let Some(n) = pixel(rgb, p) {
+            let (a, b, c) = (px[0] as usize, px[1] as usize, px[2] as usize);
+            if let Some(n) = pixel_with(rgb, || [lin[a], lin[b], lin[c]], p) {
                 px[0] = (n[0] * 65535.0 + 0.5) as u16;
                 px[1] = (n[1] * 65535.0 + 0.5) as u16;
                 px[2] = (n[2] * 65535.0 + 0.5) as u16;

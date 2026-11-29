@@ -142,13 +142,16 @@ pub fn write_jpeg(img: &Rgb16, path: &Path, quality: u8) -> std::io::Result<()> 
     let (Some(width), Some(height)) = (dimension(img.width), dimension(img.height)) else {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "JPEG unterstützt Bildmaße von 1 bis 65.535 Pixeln; für größere Bilder TIFF wählen"));
     };
+    write_jpeg_bytes(img, path, quality, width, height, srgb_icc().as_deref())
+}
+
+/// Encode in parallel strips ([`crate::jpeg_par`], same pixels as a single-threaded encode) and write the file.
+pub(crate) fn write_jpeg_bytes(img: &Rgb16, path: &Path, quality: u8, width: u16, height: u16, icc: Option<&[u8]>) -> std::io::Result<()> {
+    use std::io::Write;
     let to_io = |e: jpeg_encoder::EncodingError| std::io::Error::other(e.to_string());
+    let bytes = crate::jpeg_par::encode_rgb(&img.to_rgb8(), width, height, quality, icc).map_err(to_io)?;
     let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let mut enc = jpeg_encoder::Encoder::new(&mut file, quality);
-    if let Some(icc) = srgb_icc() {
-        enc.add_icc_profile(&icc).map_err(to_io)?;
-    }
-    enc.encode(&img.to_rgb8(), width, height, jpeg_encoder::ColorType::Rgb).map_err(to_io)?;
+    file.write_all(&bytes)?;
     finish_file(file)
 }
 

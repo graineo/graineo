@@ -992,14 +992,16 @@ pub(crate) unsafe fn working(
         );
     }
     let (width, height) = (active[2] - active[0], active[3] - active[1]);
-    let mut out = Vec::with_capacity(width * height * 3);
-    let mut sharp_l = Vec::with_capacity(width * height);
-    for y in 0..height {
+    // graineo: the active area copied by rows in parallel
+    use rayon::prelude::*;
+    let mut out = vec![0f32; width * height * 3];
+    let mut sharp_l = vec![0; width * height];
+    out.par_chunks_mut((width * 3).max(1)).zip(sharp_l.par_chunks_mut(width.max(1))).enumerate().for_each(|(y, (o, l))| {
         let from = (active[1] + y) * prepared.row_stride + active[0] * 3;
-        out.extend_from_slice(&prepared.data[from..from + width * 3]);
+        o.copy_from_slice(&prepared.data[from..from + width * 3]);
         let from = (active[1] + y) * size[0] + active[0];
-        sharp_l.extend_from_slice(&sharp[from..from + width]);
-    }
+        l.copy_from_slice(&sharp[from..from + width]);
+    });
     Ok(SppWorking {
         data: out,
         width,

@@ -68,6 +68,38 @@ fn hook(input: &mut x3f_core::HighlightInput<'_>) -> bool {
     }
     let (stride, width) = (input.row_stride, input.width);
     let bits = |x: usize, y: usize| input.clipped[(y + top) * width + x + left];
+    // Nothing to do (most photos): the bottom layer has no clipped mark, the other layers fewer than 16 (their level is
+    // then "never clipped" below: no rebuild, nothing unmeasured) and no pixel reaches the neutral threshold (t = 0 in
+    // step 3). The image stays as it is, without the planar copies and the passes below.
+    {
+        let counts = (0..h)
+            .into_par_iter()
+            .map(|y| {
+                let row = &input.clipped[(y + top) * width + left..(y + top) * width + left + w];
+                let mut n = [0usize; 3];
+                for &b in row {
+                    for (c, k) in n.iter_mut().enumerate() {
+                        *k += usize::from(b & (1 << c) != 0);
+                    }
+                }
+                n
+            })
+            .reduce(|| [0; 3], |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+        if counts[0] == 0 && counts[1] < 16 && counts[2] < 16 {
+            let data: &[f32] = input.data;
+            let max_lo = (0..h)
+                .into_par_iter()
+                .map(|y| {
+                    let src = &data[(y + top) * stride + 3 * left..][..3 * w];
+                    src.chunks_exact(3).map(|p| p[0].min(p[1]).min(p[2])).fold(f32::NEG_INFINITY, f32::max)
+                })
+                .reduce(|| f32::NEG_INFINITY, f32::max);
+            if (max_lo as f64) <= input.threshold {
+                CAPTURE.with(|c| *c.borrow_mut() = Some(None));
+                return true;
+            }
+        }
+    }
     // 1. planar layers of the valid rectangle and the clip level per layer
     let data: &[f32] = input.data;
     let mut layers: [Vec<f32>; 3] = std::array::from_fn(|c| {

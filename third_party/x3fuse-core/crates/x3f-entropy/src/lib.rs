@@ -28,6 +28,9 @@
 
 use std::sync::OnceLock;
 
+/// Interleaved lanes per thread (Merrill planes), see the module.
+pub mod lanes;
+
 use rayon::prelude::*;
 
 /// Why the parallel decoder did not produce a result.

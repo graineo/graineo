@@ -72,7 +72,7 @@ impl RawImage {
         }
         // about two groups per thread over the three planes, so the pool stays busy
         let groups = (2 * n).div_ceil(3);
-        let lut = crate::true_lanes::Lut::new(huff);
+        let lut = crate::true_lanes::lut(huff);
         let one = |c: usize| -> Option<Vec<u16>> {
             let mut p = vec![0u16; rows * cols];
             crate::true_lanes::decode_plane(&lut, &data[starts[c]..starts[c] + plane_size[c] as usize], seeds[c] as i32, rows, cols, &mut p, groups)?;

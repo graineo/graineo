@@ -559,9 +559,41 @@ pub struct ColorSpace {
 }
 
 enum OutputCurve {
-    /// sampled curve (code k/(n−1) → linear value · 65535), inverted piecewise linearly
-    Table(Vec<f64>),
+    /// sampled curve (code k/(n−1) → linear value · 65535, non-decreasing), inverted piecewise linearly
+    Table(Vec<f64>, SegmentStart),
     Gamma(f64),
+}
+
+/// Buckets of [`SegmentStart`] over the linear range 0 … 65535.
+const SEGMENT_BUCKETS: usize = 4096;
+
+/// Where the segment search of a sampled curve starts, per bucket of the linear value: the segment of the bucket's
+/// lowest value. From there a few steps up (rarely down, rounding at a bucket edge) find exactly the segment the
+/// binary search over the whole curve finds, with one or two comparisons instead of ten.
+struct SegmentStart(Vec<u16>);
+
+impl SegmentStart {
+    fn new(t: &[f64]) -> Self {
+        let scale = SEGMENT_BUCKETS as f64 / 65535.0;
+        Self((0..SEGMENT_BUCKETS).map(|b| segment_end(t, b as f64 / scale, 1) as u16).collect())
+    }
+}
+
+/// End index `hi` of the curve segment for the linear value `v` (times 65535): the first sample at or above `v`
+/// among `t[1 .. n-1]` (at least 1, at most n − 1), searched upwards from `from` and corrected downwards. Equals the
+/// binary search `lo = 0, hi = n − 1; while hi − lo > 1 { mid; if t[mid] < v { lo = mid } else { hi = mid } }` on a
+/// non-decreasing curve.
+#[inline]
+fn segment_end(t: &[f64], v: f64, from: usize) -> usize {
+    let last = t.len() - 1;
+    let mut hi = from.clamp(1, last);
+    while hi > 1 && !(t[hi - 1] < v) {
+        hi -= 1;
+    }
+    while hi < last && t[hi] < v {
+        hi += 1;
+    }
+    hi
 }
 
 impl ColorSpace {
@@ -578,16 +610,13 @@ impl ColorSpace {
         let y = y.clamp(0.0, 1.0);
         let x = match &self.outp {
             OutputCurve::Gamma(g) => y.powf(1.0 / g),
-            OutputCurve::Table(t) => {
+            OutputCurve::Table(t, start) => {
                 let v = y * 65535.0;
                 let n = t.len();
                 // first segment whose end is at least v
-                let mut lo = 0usize;
-                let mut hi = n - 1;
-                while hi - lo > 1 {
-                    let mid = (lo + hi) / 2;
-                    if t[mid] < v { lo = mid } else { hi = mid }
-                }
+                let bucket = ((y * SEGMENT_BUCKETS as f64) as usize).min(SEGMENT_BUCKETS - 1);
+                let hi = segment_end(t, v, usize::from(start.0[bucket]));
+                let lo = hi - 1;
                 let (a, b) = (t[lo], t[hi]);
                 let f = if b > a { (v - a) / (b - a) } else { 0.0 };
                 (lo as f64 + f) / (n - 1) as f64
@@ -613,14 +642,15 @@ fn srgb() -> &'static ColorSpace {
     F.get_or_init(|| {
         // sRGB colorants adapted to D50 (s15.16), standard curve sampled at 1024 points
         let xyz = [[28578, 14581, 912], [25241, 46981, 6362], [9376, 3972, 46799]];
-        let curve = (0..1024)
+        let curve: Vec<f64> = (0..1024)
             .map(|k| {
                 let x = f64::from(k) / 1023.0;
                 let y = if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
                 (y * 65535.0).round()
             })
             .collect();
-        ColorSpace::new(ROMM_GAMMA, ROMM_XYZ, xyz, OutputCurve::Table(curve))
+        let start = SegmentStart::new(&curve);
+        ColorSpace::new(ROMM_GAMMA, ROMM_XYZ, xyz, OutputCurve::Table(curve, start))
     })
 }
 
@@ -635,6 +665,32 @@ fn adobe_rgb() -> &'static ColorSpace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn segment_start_equals_the_binary_search() {
+        let OutputCurve::Table(t, start) = &srgb().outp else { panic!("sRGB has a sampled curve") };
+        let binary = |v: f64| {
+            let (mut lo, mut hi) = (0usize, t.len() - 1);
+            while hi - lo > 1 {
+                let mid = (lo + hi) / 2;
+                if t[mid] < v { lo = mid } else { hi = mid }
+            }
+            hi
+        };
+        let mut y = 0.0f64;
+        while y <= 1.0 {
+            let bucket = ((y * SEGMENT_BUCKETS as f64) as usize).min(SEGMENT_BUCKETS - 1);
+            let v = y * 65535.0;
+            assert_eq!(segment_end(t, v, usize::from(start.0[bucket])), binary(v), "y {y}");
+            y += 0.000_013_7;
+        }
+        // exact sample values and bucket edges
+        for &v in t.iter() {
+            let y = v / 65535.0;
+            let bucket = ((y * SEGMENT_BUCKETS as f64) as usize).min(SEGMENT_BUCKETS - 1);
+            assert_eq!(segment_end(t, v, usize::from(start.0[bucket])), binary(v));
+        }
+    }
 
     fn neutral() -> Tone {
         Tone { exposure: 0.0, shadows: 0.0, contrast: 0.0, highlights: 0.0, color: [1.0; 3] }

@@ -474,6 +474,63 @@ pub(crate) unsafe fn true_decode(id: *mut ImageData, control: Control<'_>) -> Re
         .try_for_each(|color| unsafe { true_decode_one_color(shared.get(), color, control) })
 }
 
+/// graineo addition: CAMF type 4 (two-dimensional predictor, values packed as 12 bits) with the table decoder of
+/// [`FastTrue`] instead of the bit-by-bit tree descent; same values and packing as the loop in `load.rs`. `false`
+/// (output to be written again by that loop, which reports the error): no table, invalid code, difference beyond 31
+/// bits, predictor overflow or a stream that ends early.
+pub(crate) unsafe fn camf_grid_fast(tree: *const HuffTree, data: &[u8], seed: i32, rows: u32, cols: u32, out: &mut [u8]) -> bool {
+    let Some(fast) = (unsafe { FastTrue::build(tree) }) else { return false };
+    let mut br = FastBits::new(data);
+    let size = out.len();
+    let mut starts = [[seed; 2]; 2];
+    let (mut at, mut odd) = (0usize, false);
+    for row in 0..rows {
+        let mut acc = [0i32; 2];
+        for col in 0..cols {
+            let channel = (col & 1) as usize;
+            let previous = if col < 2 { starts[(row & 1) as usize][channel] } else { acc[channel] };
+            let (len, bits) = fast.table[br.peek(fast.max_len) as usize];
+            if len == 0 || bits > 31 || br.take(len as u32).is_err() {
+                return false;
+            }
+            let diff = if bits == 0 {
+                0
+            } else {
+                let bits = bits as u32;
+                let Ok(raw) = br.take(bits) else { return false };
+                let raw = raw as i64;
+                (if raw >> (bits - 1) == 0 { raw - ((1i64 << bits) - 1) } else { raw }) as i32
+            };
+            let Some(value) = previous.checked_add(diff) else { return false };
+            acc[channel] = value;
+            if col < 2 {
+                starts[(row & 1) as usize][channel] = value;
+            }
+            if !odd {
+                out[at] = ((value >> 4) & 0xff) as u8;
+                at += 1;
+                if at >= size {
+                    return true;
+                }
+                out[at] = ((value << 4) & 0xf0) as u8;
+            } else {
+                out[at] |= ((value >> 8) & 0x0f) as u8;
+                at += 1;
+                if at >= size {
+                    return true;
+                }
+                out[at] = (value & 0xff) as u8;
+                at += 1;
+                if at >= size {
+                    return true;
+                }
+            }
+            odd = !odd;
+        }
+    }
+    true
+}
+
 /// CAMF type 5 (single running byte predictor) in parallel pieces (graineo addition, see `x3f-entropy`);
 /// `false` when the sequential loop has to run (it then overwrites `out` completely).
 pub(crate) unsafe fn camf_running_parallel(tree: *const HuffTree, data: &[u8], seed: i32, out: &mut [u8], control: Control<'_>) -> bool {
@@ -494,6 +551,11 @@ unsafe fn true_decode_parallel(id_ptr: *mut ImageData, control: Control<'_>) -> 
         return false;
     }
     let Some(fast) = (unsafe { FastTrue::build(&tru.tree) }) else { return false };
+    // lookup of the lanes decoder (prefix codes of at most 8 bits), see below
+    let lut = (fast.max_len <= 8).then(|| {
+        let shift = 8 - fast.max_len;
+        x3f_entropy::lanes::Lut::from_slots(|b| fast.table[usize::from(b) >> shift])
+    });
     let Some(table) = x3f_entropy::Table::new(fast.table, fast.max_len) else { return false };
     let mut planes = Vec::with_capacity(3);
     for color in 0..3usize {
@@ -534,6 +596,19 @@ unsafe fn true_decode_parallel(id_ptr: *mut ImageData, control: Control<'_>) -> 
                 out_cols: output.columns as usize,
             },
         });
+    }
+    // graineo: planes of the same size (Merrill) first with the interleaved lanes (x3f-entropy::lanes; the split
+    // decoder falls back to one thread per plane there); prefix codes of at most 8 bits only
+    if let (false, false, false, Some(lut)) = (is_quattro_format(id.type_format), x3f_entropy::lanes::disabled(), x3f_entropy::disabled(), &lut) {
+        let n = x3f_entropy::threads();
+        if n >= x3f_entropy::lanes::MIN_THREADS {
+            // about two groups per thread over the three planes, so the pool stays busy
+            let groups = (2 * n).div_ceil(3);
+            // SAFETY: as below
+            if x3f_entropy::run_limited(|| unsafe { x3f_entropy::lanes::decode_planes(lut, &planes, groups) }).flatten().is_some() {
+                return control.check().is_ok();
+            }
+        }
     }
     // the three outputs are different channels of one area or different areas: they never overlap
     unsafe { x3f_entropy::decode_true_planes(&table, &planes, &|| control.check().is_err()) }.is_ok()

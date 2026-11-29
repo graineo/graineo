@@ -253,39 +253,47 @@ pub const CONTRAST_SOFT: f32 = 20.7;
 /// sRGB (D65) → XYZ (IEC 61966-2-1).
 const RGB2XYZ: [f64; 9] = [0.4124564, 0.3575761, 0.1804375, 0.2126729, 0.7151522, 0.0721750, 0.0193339, 0.1191920, 0.9503041];
 
-fn lab_f(t: f64) -> f64 {
-    const D: f64 = 6.0 / 29.0;
-    if t > D * D * D { t.cbrt() } else { t / (3.0 * D * D) + 4.0 / 29.0 }
+/// L*a*b* companding in f32 (the precision is far below a visible step: relative error of the cube root about 1 ulp).
+#[inline(always)]
+fn lab_f(t: f32) -> f32 {
+    const D: f32 = 6.0 / 29.0;
+    if t > D * D * D { crate::fastmath::cbrt_pos(t) } else { t / (3.0 * D * D) + 4.0 / 29.0 }
 }
 
-fn lab_finv(v: f64) -> f64 {
-    const D: f64 = 6.0 / 29.0;
+#[inline(always)]
+fn lab_finv(v: f32) -> f32 {
+    const D: f32 = 6.0 / 29.0;
     if v > D { v * v * v } else { 3.0 * D * D * (v - 4.0 / 29.0) }
 }
 
 /// Local contrast on L* (see module) of linear RGB counts `rgb` (`w × h`, interleaved, in place); `white`: counts of
-/// L* = 100.
+/// L* = 100. The colour conversions run in f32 (against f64: ΔE00 of the result below 0.01).
 pub fn local_contrast(rgb: &mut [f32], w: usize, h: usize, white: f32, gains: &[f32], soft: f32) {
     if w < 2 || h < 2 || gains.is_empty() {
         return;
     }
     let wn: [f64; 3] = std::array::from_fn(|r| RGB2XYZ[r * 3] + RGB2XYZ[r * 3 + 1] + RGB2XYZ[r * 3 + 2]);
     let k = 1.0 / white as f64;
-    let lab: Vec<[f32; 3]> = rgb
+    // RGB counts → XYZ / white point in one matrix, and back
+    let fwd: [f32; 9] = std::array::from_fn(|i| (RGB2XYZ[i] * k / wn[i / 3]) as f32);
+    let inv64 = crate::matrix::Mat3(RGB2XYZ).inverse().expect("sRGB matrix invertible").0;
+    let back: [f32; 9] = std::array::from_fn(|i| (inv64[i] * wn[i % 3] / k) as f32);
+    let mut l = vec![0f32; w * h];
+    let ab: Vec<[f32; 2]> = rgb
         .par_chunks(3)
-        .map(|p| {
-            let f: [f64; 3] = std::array::from_fn(|r| lab_f((RGB2XYZ[r * 3] * p[0] as f64 + RGB2XYZ[r * 3 + 1] * p[1] as f64 + RGB2XYZ[r * 3 + 2] * p[2] as f64) * k / wn[r]));
-            [(116.0 * f[1] - 16.0) as f32, (500.0 * (f[0] - f[1])) as f32, (200.0 * (f[1] - f[2])) as f32]
+        .zip(l.par_iter_mut())
+        .map(|(p, l)| {
+            let f: [f32; 3] = std::array::from_fn(|r| lab_f(fwd[r * 3] * p[0] + fwd[r * 3 + 1] * p[1] + fwd[r * 3 + 2] * p[2]));
+            *l = 116.0 * f[1] - 16.0;
+            [500.0 * (f[0] - f[1]), 200.0 * (f[1] - f[2])]
         })
         .collect();
-    let l: Vec<f32> = lab.iter().map(|v| v[0]).collect();
     let nl = pyramid_amplify(&l, w, h, gains, soft);
-    let inv = crate::matrix::Mat3(RGB2XYZ).inverse().expect("sRGB matrix invertible").0;
     rgb.par_chunks_mut(3).enumerate().for_each(|(i, p)| {
-        let fy = (nl[i] as f64 + 16.0) / 116.0;
-        let xyz = [lab_finv(fy + lab[i][1] as f64 / 500.0) * wn[0], lab_finv(fy) * wn[1], lab_finv(fy - lab[i][2] as f64 / 200.0) * wn[2]];
+        let fy = (nl[i] + 16.0) / 116.0;
+        let xyz = [lab_finv(fy + ab[i][0] / 500.0), lab_finv(fy), lab_finv(fy - ab[i][1] / 200.0)];
         for r in 0..3 {
-            p[r] = ((inv[r * 3] * xyz[0] + inv[r * 3 + 1] * xyz[1] + inv[r * 3 + 2] * xyz[2]) / k) as f32;
+            p[r] = back[r * 3] * xyz[0] + back[r * 3 + 1] * xyz[1] + back[r * 3 + 2] * xyz[2];
         }
     });
 }
@@ -309,26 +317,49 @@ fn binomial(src: &[f32], w: usize, h: usize) -> Vec<f32> {
     out
 }
 
+/// One pyramid step down: the binomial blur at the kept (even) positions only, `(w/2) × (h/2)` (rounded up). Same
+/// arithmetic per value as blurring the whole level and taking every second sample.
 fn shrink(src: &[f32], w: usize, h: usize) -> (Vec<f32>, usize, usize) {
-    let b = binomial(src, w, h);
+    const K: [f32; 5] = [1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0];
     let (w2, h2) = (w.div_ceil(2), h.div_ceil(2));
-    let out = (0..w2 * h2).into_par_iter().map(|i| b[(i / w2) * 2 * w + (i % w2) * 2]).collect();
+    let mut tmp = vec![0f32; w2 * h];
+    tmp.par_chunks_mut(w2).enumerate().for_each(|(y, row)| {
+        let s = &src[y * w..(y + 1) * w];
+        for (x2, o) in row.iter_mut().enumerate() {
+            let x = 2 * x2;
+            *o = (0..5).map(|i| K[i] * s[(x + i).saturating_sub(2).min(w - 1)]).sum();
+        }
+    });
+    let mut out = vec![0f32; w2 * h2];
+    out.par_chunks_mut(w2).enumerate().for_each(|(y2, row)| {
+        let y = 2 * y2;
+        let r: [&[f32]; 5] = std::array::from_fn(|i| {
+            let yy = (y + i).saturating_sub(2).min(h - 1);
+            &tmp[yy * w2..(yy + 1) * w2]
+        });
+        for (x2, o) in row.iter_mut().enumerate() {
+            *o = (0..5).map(|i| K[i] * r[i][x2]).sum();
+        }
+    });
     (out, w2, h2)
 }
 
-/// 2× enlargement: values on the even positions, binomial interpolation in between (normalised by the weights that
-/// fall on known values, so a constant stays constant up to the edges).
-fn enlarge(src: &[f32], w2: usize, w: usize, h: usize) -> Vec<f32> {
-    let mut z = vec![0f32; w * h];
-    let mut m = vec![0f32; w * h];
-    for y in (0..h).step_by(2) {
-        for x in (0..w).step_by(2) {
-            z[y * w + x] = src[(y / 2) * w2 + x / 2];
-            m[y * w + x] = 1.0;
-        }
-    }
-    let (z, m) = (binomial(&z, w, h), binomial(&m, w, h));
-    z.iter().zip(&m).map(|(a, b)| a / b).collect()
+/// 2× enlargement of two grids of the same size `w2`-wide to `w × h`: values on the even positions, binomial
+/// interpolation in between, normalised by the weights that fall on known values (so a constant stays constant up to
+/// the edges). The weight blur is shared by both.
+fn enlarge_pair(a: &[f32], b: &[f32], w2: usize, w: usize, h: usize) -> (Vec<f32>, Vec<f32>) {
+    let stuff = |src: Option<&[f32]>| {
+        let mut z = vec![0f32; w * h];
+        z.par_chunks_mut(w).enumerate().filter(|(y, _)| y % 2 == 0).for_each(|(y, row)| {
+            for x in (0..w).step_by(2) {
+                row[x] = src.map_or(1.0, |s| s[(y / 2) * w2 + x / 2]);
+            }
+        });
+        binomial(&z, w, h)
+    };
+    let m = stuff(None);
+    let div = |z: Vec<f32>| -> Vec<f32> { z.par_iter().zip(m.par_iter()).map(|(a, b)| a / b).collect() };
+    (div(stuff(Some(a))), div(stuff(Some(b))))
 }
 
 /// Laplacian pyramid of `l` with each detail value `d` of level `i` multiplied by `1 + (gains[i] − 1) / (1 + (d/soft)²)`
@@ -344,11 +375,11 @@ fn pyramid_amplify(l: &[f32], w: usize, h: usize, gains: &[f32], soft: f32) -> V
         levels.push(next);
     }
     let (mut acc, mut aw, _) = levels.pop().unwrap();
+    // the unamplified level below the current one is the shrink of it, computed above: kept, not computed again
+    let mut lower = acc.clone();
     while let Some((a, lw, lh)) = levels.pop() {
         let g = gains[levels.len()];
-        let (lo, _, _) = shrink(&a, lw, lh);
-        let up_lo = enlarge(&lo, aw, lw, lh);
-        let up_acc = enlarge(&acc, aw, lw, lh);
+        let (up_lo, up_acc) = enlarge_pair(&lower, &acc, aw, lw, lh);
         acc = (0..lw * lh)
             .into_par_iter()
             .map(|i| {
@@ -356,6 +387,7 @@ fn pyramid_amplify(l: &[f32], w: usize, h: usize, gains: &[f32], soft: f32) -> V
                 up_acc[i] + d * (1.0 + (g - 1.0) / (1.0 + (d / soft) * (d / soft)))
             })
             .collect();
+        lower = a;
         aw = lw;
     }
     acc

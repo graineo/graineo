@@ -13,7 +13,7 @@
 //! sum of `diff[symbol]` along the row, starting at zero at every row (16-bit arithmetic).
 //!
 //! Decoding uses a two-level lookup (a [`FIRST_BITS`]-bit first level, sub-tables for longer codes) and a
-//! 64-bit bit reader, on one thread. Codes are up to 24 bits long; a single table over 24 bits (64 MB) would
+//! 64-bit bit reader; rows go in groups of four in lockstep, the groups in parallel ([`decode_groups`]). Codes are up to 24 bits long; a single table over 24 bits (64 MB) would
 //! have to be built for every file and misses the processor cache on almost every symbol. The two-level table
 //! gives exactly the same result as that single table, including tables whose codes overlap (a later symbol
 //! wins).
@@ -161,6 +161,63 @@ impl<'a> Bits<'a> {
     }
 }
 
+/// Rows decoded in lockstep by one thread. Every row starts at its own byte offset, so the prefix-code chains of
+/// several rows are independent and overlap in the processor (instruction-level parallelism, as the interleaved
+/// lanes of the TRUE decoder).
+const LANES: usize = 4;
+
+/// All rows in groups of [`LANES`] (the last group shorter), groups in parallel on the decoding pool
+/// (`x3f_entropy::run_limited`; on one thread when that asks for sequential work). Same values as the row-by-row loop
+/// (each row its own reader and running sums). `false`: a row lies outside the data or holds an invalid code; nothing
+/// useful was written.
+fn decode_groups(dec: &Decoder, diff: &[i16], data: &[u8], start: &dyn Fn(usize) -> usize, columns: usize, rows: usize, planes: &mut [Vec<u16>; 3]) -> bool {
+    use rayon::prelude::*;
+    let mut ranges = Vec::with_capacity(rows);
+    for r in 0..rows {
+        let (a, b) = (start(r), start(r + 1));
+        if a > b || b > data.len() {
+            return false;
+        }
+        ranges.push(a..b);
+    }
+    let band = LANES * columns;
+    let [p0, p1, p2] = planes;
+    let group = |(g, ((o0, o1), o2)): (usize, ((&mut [u16], &mut [u16]), &mut [u16]))| -> bool {
+        let first = g * LANES;
+        let lanes = (rows - first).min(LANES);
+        let mut bits: [Bits<'_>; LANES] = std::array::from_fn(|k| Bits::new(&data[ranges[first + k.min(lanes - 1)].clone()]));
+        let mut sum = [[0i16; 3]; LANES];
+        let mut good = true;
+        let outs: [&mut [u16]; 3] = [o0, o1, o2];
+        let mut values = [[0u16; 3]; LANES];
+        for x in 0..columns {
+            for c in 0..3 {
+                for k in 0..LANES {
+                    let b = &mut bits[k];
+                    b.refill();
+                    let e = dec.lookup(b.acc);
+                    good &= e.len != 0;
+                    // an invalid code consumes nothing here; the group is decoded again by the row loop anyway
+                    b.consume(u32::from(e.len));
+                    sum[k][c] = sum[k][c].wrapping_add(diff[usize::from(e.sym)]);
+                    values[k][c] = sum[k][c] as u16;
+                }
+            }
+            for k in 0..lanes {
+                for c in 0..3 {
+                    outs[c][k * columns + x] = values[k][c];
+                }
+            }
+        }
+        good
+    };
+    let work = p0.par_chunks_mut(band).zip(p1.par_chunks_mut(band)).zip(p2.par_chunks_mut(band)).enumerate();
+    match x3f_entropy::run_limited(|| work.map(group).all(|ok| ok)) {
+        Some(ok) => ok,
+        None => p0.chunks_mut(band).zip(p1.chunks_mut(band)).zip(p2.chunks_mut(band)).enumerate().map(group).all(|ok| ok),
+    }
+}
+
 /// Decodes the content of a format-6 RAW section (without the 28-byte header).
 pub fn decode(body: &[u8], columns: usize, rows: usize) -> Result<RawImage> {
     let tab_end = SYMBOLS * 2 + SYMBOLS * 4;
@@ -187,6 +244,11 @@ pub fn decode(body: &[u8], columns: usize, rows: usize) -> Result<RawImage> {
     };
     let n = columns * rows;
     let mut planes = [vec![0u16; n], vec![0u16; n], vec![0u16; n]];
+    // fast way: groups of LANES rows decoded in lockstep, the groups in parallel; any damage takes the row-by-row
+    // loop below, which reports it exactly as before (`GRAINEO_X3F_LANES=0`: only the row loop, for comparisons)
+    if columns > 0 && rows > 0 && !x3f_entropy::lanes::disabled() && decode_groups(&dec, &diff, data, &start, columns, rows, &mut planes) {
+        return Ok(RawImage { columns, rows, planes });
+    }
     let [p0, p1, p2] = &mut planes;
     for r in 0..rows {
         let (a, b) = (start(r), start(r + 1));
