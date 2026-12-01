@@ -189,6 +189,20 @@ pub(super) fn print_positions(order: &[i64], sel: &Selection, printable: impl Fn
     sel.positions(order).into_iter().filter(|&p| printable(p)).collect()
 }
 
+/// A contact sheet with at most one photo selected fills itself from the view ("Alle"), with several selected from
+/// the selection ("Auswahl"): the switch of the strip is set by this rule on entering the room and on choosing a
+/// contact sheet, afterwards it is the user's.
+pub(super) fn sheet_uses_view(selected: usize) -> bool {
+    selected <= 1
+}
+
+/// The photos of a contact sheet filled from the view: every printable photo from the active one (else the first) to
+/// the end of the view, in view order – as many pages as they need; with the first photo active the whole view.
+pub(super) fn view_from_active(order: &[i64], sel: &Selection, printable: impl Fn(usize) -> bool) -> Vec<usize> {
+    let start = sel.active_pos(order).unwrap_or(0);
+    (start..order.len()).filter(|&p| printable(p)).collect()
+}
+
 /// Index in the print list (sorted view positions) of the photo at view position `pos`.
 pub(super) fn print_index(positions: &[usize], pos: usize) -> Option<usize> {
     positions.binary_search(&pos).ok()
@@ -241,7 +255,7 @@ pub(super) enum Follow {
 
 /// Cells of the strip: the layout of the shown photos and, in "Auswahl", which view positions they are.
 pub(super) struct Cells {
-    key: (u64, bool, u64, u32, usize),
+    key: (u64, bool, u64, u32, usize, bool),
     layout: filmstrip_layout::Layout,
     /// view positions of the cells ("Auswahl"); `None` = all of the view, cell = position
     shown: Option<Vec<usize>>,
@@ -300,6 +314,48 @@ impl App {
             }
             let ids: Vec<i64> = pos.into_iter().filter_map(|p| order.get(p).copied()).collect();
             self.print_room.sel = Selection::of_library(&ids, ids.first().copied());
+        }
+        // GRAINEO_PRINT_CELLS="4:2,1:-": view position 2 fixed to cell 4, cell 1 kept empty (cells from 1, across pages)
+        if let Ok(v) = crate::env::var("GRAINEO_PRINT_CELLS") {
+            for part in v.split(',') {
+                let Some((c, p)) = part.split_once(':') else { continue };
+                let Ok(c) = c.trim().parse::<usize>() else { continue };
+                let image = p.trim().parse::<usize>().ok().and_then(|p| order.get(p.max(1) - 1).copied());
+                self.print_room.t.cells.retain(|x| x.cell != c.max(1) - 1);
+                self.print_room.t.cells.push(print::template::CellPhoto { cell: c.max(1) - 1, image });
+            }
+        }
+        // GRAINEO_PRINT_ICC=<file>[,relative]: colour managed through this printer profile
+        if let Ok(v) = crate::env::var("GRAINEO_PRINT_ICC") {
+            let (path, rel) = v.split_once(',').map_or((v.as_str(), false), |(p, r)| (p, r == "relative"));
+            let c = &mut self.print_room.t.job.color;
+            c.mode = print::template::ColorMode::Profile;
+            c.profile = Some(path.to_string());
+            c.intent = if rel { print::template::Intent::Relative } else { print::template::Intent::Perceptual };
+        }
+        // GRAINEO_PRINT_PROOF="on,paper,gamut": the soft proof's switches
+        if let Ok(v) = crate::env::var("GRAINEO_PRINT_PROOF") {
+            let sp = &mut self.print_room.proof;
+            sp.on = v.contains("on");
+            sp.paper_white = v.contains("paper");
+            sp.gamut = v.contains("gamut");
+        }
+        // GRAINEO_PRINT_ZOOM="1|2[,dx,dy]": the page at 1:1 or 2:1, shifted by dx, dy points
+        if let Ok(v) = crate::env::var("GRAINEO_PRINT_ZOOM") {
+            let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            self.print_room.zoom = p.first().is_some_and(|z| *z >= 1.0);
+            self.print_room.zoom2 = p.first().is_some_and(|z| *z >= 2.0);
+            self.print_room.pan = Vec2::new(p.get(1).copied().unwrap_or(0.0), p.get(2).copied().unwrap_or(0.0));
+        }
+        // GRAINEO_PRINT_SHARPEN="off|low|standard|high[,matte]" and GRAINEO_PRINT_PPI=<n>: output sharpening, resolution
+        if let Ok(v) = crate::env::var("GRAINEO_PRINT_SHARPEN") {
+            use print::template::SharpenAmount as A;
+            let s = &mut self.print_room.t.job.sharpen;
+            s.amount = if v.starts_with("off") { A::Off } else if v.starts_with("low") { A::Low } else if v.starts_with("high") { A::High } else { A::Standard };
+            s.media = if v.contains("matte") { print::template::Media::Matte } else { print::template::Media::Glossy };
+        }
+        if let Some(ppi) = crate::env::var("GRAINEO_PRINT_PPI").ok().and_then(|v| v.parse().ok()) {
+            self.print_room.t.job.ppi = ppi;
         }
         match crate::env::var("GRAINEO_PRINT_STRIP").as_deref() {
             Ok("selection") => self.print_room.show_all = false,
@@ -403,7 +459,11 @@ impl App {
             }
             Action::ShowAll(all) => {
                 room.show_all = all;
-                library::settings::set(SHOW_ALL_KEY, serde_json::json!(all));
+                // on a contact sheet the switch chooses what is printed (this time); elsewhere it is how the strip
+                // looks, kept for the next time
+                if !room.t.is_contact_sheet() {
+                    library::settings::set(SHOW_ALL_KEY, serde_json::json!(all));
+                }
                 room.follow = Some(Follow::Center { instant: false });
             }
         }
@@ -418,16 +478,26 @@ impl App {
         ui.allocate_ui_with_layout(egui::vec2(header_w, filmstrip_layout::HEADER_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.set_min_size(egui::vec2(header_w, filmstrip_layout::HEADER_H));
             ui.set_max_height(filmstrip_layout::HEADER_H);
+            // keep the segmented switch off the right edge of the strip, like the buttons of the main filmstrip
+            ui.add_space(8.0);
             let mut all = self.print_room.show_all;
-            if lr::segmented_tips(ui, &mut all, &[(false, "Auswahl"), (true, "Alle")], &["Nur die ausgewählten Fotos zeigen", "Alle Fotos der Ansicht zeigen"], 6.0) {
+            let tips: [&str; 2] = if self.print_room.t.is_contact_sheet() {
+                ["Kontaktbogen aus den ausgewählten Fotos", "Kontaktbogen aus allen Fotos der Ansicht ab dem aktiven Foto"]
+            } else {
+                ["Nur die ausgewählten Fotos zeigen", "Alle Fotos der Ansicht zeigen"]
+            };
+            if lr::segmented_tips(ui, &mut all, &[(false, "Auswahl"), (true, "Alle")], &tips, 6.0) {
                 action = Some(Action::ShowAll(all));
+            }
+            if crate::strip_marks::header_button(ui, self.strip_info, filmstrip_layout::HEADER_H - 2.0) {
+                self.toggle_strip_info();
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let source = self.lib.source_title();
                 let count = if n == 1 {
-                    crate::menu::i18n::fill_names(crate::tr("{a} · 1 Bild"), &[("a", &source)])
+                    crate::menu::i18n::fill_names(crate::tr("{a} · 1 Foto"), &[("a", &source)])
                 } else {
-                    crate::menu::i18n::fill_names(crate::tr("{a} · {b} Bilder"), &[("a", &source), ("b", &n.to_string())])
+                    crate::menu::i18n::fill_names(crate::tr("{a} · {b} Fotos"), &[("a", &source), ("b", &n.to_string())])
                 };
                 ui.add(egui::Label::new(egui::RichText::new(count).small()).truncate());
                 if sel_n > 1 {
@@ -451,12 +521,12 @@ impl App {
         let cells_h = (ui.available_height() - filmstrip_layout::SCROLLBAR - MARK_H).max(1.0);
         // cells: rebuilt only when the view, the switch, the selection ("Auswahl") or the height changes
         let room = &self.print_room;
-        let key = (room.list_version, room.show_all, if room.show_all { 0 } else { room.sel_gen }, cells_h.to_bits(), self.entries.len());
+        let key = (room.list_version, room.show_all, if room.show_all { 0 } else { room.sel_gen }, cells_h.to_bits(), self.entries.len(), self.strip_info);
         if room.cells.as_ref().is_none_or(|c| c.key != key) {
             let shown = (!room.show_all).then(|| room.sel.positions(&room.order));
             let layout = match &shown {
-                None => filmstrip_layout::Layout::new(self.entries.iter().map(|e| e.aspect), cells_h),
-                Some(s) => filmstrip_layout::Layout::new(s.iter().map(|&p| self.entries[p].aspect), cells_h),
+                None => filmstrip_layout::Layout::with_info(self.entries.iter().map(|e| e.aspect), cells_h, self.strip_info),
+                Some(s) => filmstrip_layout::Layout::with_info(s.iter().map(|&p| self.entries[p].aspect), cells_h, self.strip_info),
             };
             self.print_room.cells = Some(Cells { key, layout, shown });
         }
@@ -551,16 +621,21 @@ impl App {
                 let pos = cells.pos(c);
                 let Some(e) = self.entries.get(pos) else { continue };
                 let (image, file) = (e.image, e.file);
+                let marks = crate::strip_marks::Marks { rating: e.meta.rating, flag: e.meta.flag.as_i8(), label: e.meta.label, quick: self.lib.in_quick(image) };
                 let printable = crate::developable_state(e.state) && crate::image_kind::of(&e.path).editable();
                 let r = Rect::from_min_size(origin + egui::vec2(layout.x(c), 0.0), egui::vec2(layout.width(c), cell_h));
-                let resp = ui.interact(r, ui.scope_id().with(("print-strip", image)), egui::Sense::click());
+                let resp = ui.interact(r, ui.scope_id().with(("print-strip", image)), if printable { egui::Sense::click_and_drag() } else { egui::Sense::click() });
+                // dragged onto a cell of the page: the photo is fixed to that cell (print_room.rs)
+                if resp.drag_started() {
+                    egui::DragAndDrop::set_payload(ui.ctx(), super::CellDrag { image, from: None });
+                }
                 let is_sel = self.print_room.sel.selected.contains(&image);
                 let is_main = main == Some(image);
                 if resp.hovered() && !is_sel {
                     ui.painter().rect_filled(r, 0.0, crate::lr::gray(0x3c));
                 }
                 if is_main {
-                    ui.painter().rect_stroke(r.expand(1.0), 0.0, egui::Stroke::new(2.0, crate::lr::TEXT_STRONG()), egui::StrokeKind::Inside);
+                    ui.painter().rect_stroke(r.expand(1.0), 0.0, egui::Stroke::new(1.5, crate::lr::TEXT_STRONG()), egui::StrokeKind::Inside);
                 } else if is_sel {
                     ui.painter().rect_stroke(r, 0.0, egui::Stroke::new(1.0, crate::lr::gray(0xc6)), egui::StrokeKind::Inside);
                 }
@@ -572,12 +647,21 @@ impl App {
                         let k = (img_area.width() / sz.x.max(1.0)).min(img_area.height() / sz.y.max(1.0));
                         let recede = multi && !is_sel && !resp.hovered();
                         let tint = if !printable { Color32::from_gray(80) } else if recede { Color32::from_gray(150) } else { Color32::WHITE };
-                        crate::library_turn::paint_image(ui.painter(), t.id(), Rect::from_center_size(img_area.center(), sz * k), q, tint);
+                        let ir = Rect::from_center_size(img_area.center(), sz * k);
+                        crate::library_turn::paint_image(ui.painter(), t.id(), ir, q, tint);
+                        // the same marks as in the main filmstrip (strip_marks.rs)
+                        crate::strip_marks::paint_label(ui.painter(), ir, e.meta.label);
                     }
                     None => {
                         wanted.push(image);
                         ui.painter().rect_filled(img_area, 0.0, crate::lr::gray(0x16));
                     }
+                }
+                // info bar below the photo (as in the main filmstrip, strip_marks.rs)
+                if let Some(px) = filmstrip_layout::bar_icon(cells_h).filter(|_| self.strip_info && layout.meta_h > filmstrip_layout::LABEL_BAND) {
+                    let bottom = r.top() + pad + layout.thumb_h;
+                    let bar = Rect::from_min_max(egui::pos2(r.left() + pad + 2.0, bottom + filmstrip_layout::LABEL_BAND), egui::pos2(r.right() - pad - 2.0, bottom + layout.meta_h));
+                    crate::strip_marks::paint_bar(ui.painter(), bar, px, marks, is_sel || resp.hovered(), false);
                 }
                 // thin mark below the photos on the page shown
                 if marked.contains(&pos) {
@@ -585,7 +669,7 @@ impl App {
                     ui.painter().line_segment([egui::pos2(r.left() + 3.0, y), egui::pos2(r.right() - 3.0, y)], egui::Stroke::new(2.0, lr::GOLD()));
                 }
                 if resp.hovered() {
-                    let name = e.name.clone();
+                    let name = crate::strip_marks::tip(&e.name, marks);
                     let tip = if !printable {
                         crate::trf!("{a} (lässt sich nicht drucken)", a = name)
                     } else {
@@ -736,6 +820,31 @@ mod tests {
         s.focus(&ORDER, 1);
         assert_eq!((s.main(), sel(&s)), (Some(11), vec![11, 13, 15]));
         assert_eq!(Selection::default().step_within(&ORDER, true), None);
+    }
+
+    /// Contact sheet: several selected → the selection; one or none → the view from the active photo to its end (the
+    /// whole view when the first photo is active), unprintable photos left out; the same rule for the darkroom's jump.
+    #[test]
+    fn contact_sheet_takes_the_selection_or_the_view_from_the_active_photo() {
+        let order: Vec<i64> = (10..20).collect();
+        let printable = |p: usize| p != 6;
+        let many = Selection::of_library(&[12, 15, 17], Some(15));
+        assert!(!sheet_uses_view(many.selected.len()));
+        assert_eq!(print_positions(&order, &many, printable), vec![2, 5, 7]);
+        let one = Selection::single(14);
+        assert!(sheet_uses_view(one.selected.len()));
+        assert_eq!(view_from_active(&order, &one, printable), vec![4, 5, 7, 8, 9]);
+        let first = Selection::single(10);
+        assert_eq!(view_from_active(&order, &first, |_| true), (0..10).collect::<Vec<_>>());
+        // nothing selected: from the photo the arrows go on from, else from the start
+        let none = Selection { active: Some(18), ..Default::default() };
+        assert!(sheet_uses_view(none.selected.len()));
+        assert_eq!(view_from_active(&order, &none, |_| true), vec![8, 9]);
+        assert_eq!(view_from_active(&order, &Selection::default(), |_| true).len(), 10);
+        // the built-in contact sheets are contact sheets, the photo templates are not
+        let b = print::template::builtin();
+        assert!(b.iter().filter(|t| t.name.starts_with("Kontaktbogen")).all(|t| t.is_contact_sheet()));
+        assert!(b.iter().filter(|t| !t.name.starts_with("Kontaktbogen")).all(|t| !t.is_contact_sheet()));
     }
 
     #[test]

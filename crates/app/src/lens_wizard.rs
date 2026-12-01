@@ -538,7 +538,7 @@ pub fn ui(ctx: &egui::Context) {
                             ui.horizontal(|ui| {
                                 let name = r.path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
                                 ui.add_sized([180.0, 18.0], egui::Label::new(egui::RichText::new(name).small().color(lr::TEXT())).truncate());
-                                egui::ComboBox::from_id_salt(("objektiv-art", i)).width(170.0).selected_text(crate::tr(kind_text(r.kind))).show_ui(ui, |ui| {
+                                crate::lr::combo(("objektiv-art", i)).width(170.0).selected_text(crate::tr(kind_text(r.kind))).show_ui(ui, |ui| {
                                     for k in [Kind::Auto, Kind::Grid, Kind::Flat, Kind::FlatRotated] {
                                         ui.selectable_value(&mut r.kind, k, crate::tr(kind_text(k)));
                                     }
@@ -786,9 +786,9 @@ fn outcome_ui(
                 if e.profile.is_some() {
                     ui.label(egui::RichText::new(crate::tr("DANACH ZUWEISEN")).small().color(lr::TEXT_DIM()));
                     if e.lens.as_deref().map(str::trim).unwrap_or("").is_empty() {
-                        ui.checkbox(assign_rule, crate::tr("allen Fotos dieser Kamera ohne Objektivangabe (Vorgabe)"));
+                        crate::lr::checkbox(ui, assign_rule, crate::tr("allen Fotos dieser Kamera ohne Objektivangabe (Vorgabe)"));
                     }
-                    ui.checkbox(assign_photo, crate::tr("dem geöffneten Foto"));
+                    crate::lr::checkbox(ui, assign_photo, crate::tr("dem geöffneten Foto"));
                 }
             }
             Some(Ok(r)) => {

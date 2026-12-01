@@ -263,6 +263,71 @@ pub fn plan(db: &Db, folder: i64, dest: &Path) -> Result<Plan, String> {
 /// the library at or below the target, no known folder at the target. Model see the module description.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn library_changes(db: &Db, root: i64, rel: &str, root_path: &str, root_name: &str, origin: &str, source: &Path, target: &Path, name: &str) -> Result<Vec<Change>, String> {
+    library_changes_with(db, root, rel, root_path, root_name, origin, source, target, name, false)
+}
+
+/// Folders the library knows at `target` (inside a root folder) whose entries all came from a sync and were never
+/// touched in graineo: the sync took a moved or renamed folder in as new before it was linked again ("Locate missing
+/// folder"). `Ok(None)`: the library knows no folder there; `Ok(Some(ids))`: only such folders (they may go when the
+/// old entries are linked to the folder); `Err`: there is something of value (an import, a rating, an edit …).
+///
+/// Untouched: no change in graineo (`image.changed`), no develop state or history, no virtual copy, no collection,
+/// no own keywords, no named face. From a sync: the image row was made by a run of kind `sync` or `folder` that is not
+/// older than the newest run that made the photos of the missing folder `old_rel` (in root `old_root`).
+pub(crate) fn sync_only_target(db: &Db, target: &Path, old_root: i64, old_rel: &str) -> Result<Option<Vec<i64>>, String> {
+    let target_s = with_slash(target);
+    let roots = db.roots().map_err(f)?;
+    let Some(b) = roots.iter().find(|r| target_s.starts_with(&r.path) && r.path != target_s) else { return Ok(None) };
+    let rel_b = &target_s[b.path.len()..];
+    let ids: Vec<i64> = db
+        .conn
+        .prepare("SELECT id FROM folder WHERE root = ?1 AND substr(path, 1, length(?2)) = ?2")
+        .map_err(f)?
+        .query_map(params![b.id, rel_b], |r| r.get(0))
+        .map_err(f)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(f)?;
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let old_run: Option<i64> = db
+        .conn
+        .query_row(
+            "SELECT max(i.run) FROM image i JOIN file d ON d.id = i.file JOIN folder o ON o.id = d.folder WHERE o.root = ?1 AND substr(o.path, 1, length(?2)) = ?2",
+            params![old_root, old_rel],
+            |r| r.get(0),
+        )
+        .map_err(f)?;
+    let ids_json = serde_json::to_string(&ids).map_err(|e| e.to_string())?;
+    let valuable: i64 = db
+        .conn
+        .query_row(
+            "WITH t(folder) AS (SELECT value FROM json_each(?1)),
+                  d(id) AS (SELECT id FROM file WHERE folder IN (SELECT folder FROM t))
+             SELECT count(*) FROM image i
+             WHERE i.file IN (SELECT id FROM d)
+               AND (i.copy IS NOT NULL OR i.changed IS NOT NULL OR coalesce(i.keywords_changed, 0) <> 0
+                    OR i.run IS NULL OR i.run < coalesce(?2, 0)
+                    OR NOT EXISTS (SELECT 1 FROM run r WHERE r.id = i.run AND r.kind IN ('sync', 'folder'))
+                    OR EXISTS (SELECT 1 FROM collection_image c WHERE c.image = i.id)
+                    OR EXISTS (SELECT 1 FROM face x WHERE x.image = i.id AND x.person IS NOT NULL))
+             + (SELECT count(*) FROM develop_state s WHERE s.file IN (SELECT id FROM d) AND (s.settings IS NOT NULL OR s.copy <> ''))
+             + (SELECT count(*) FROM develop_step s WHERE s.file IN (SELECT id FROM d))
+             + (SELECT count(*) FROM file x WHERE x.id IN (SELECT id FROM d) AND NOT EXISTS (SELECT 1 FROM image i WHERE i.file = x.id))",
+            params![ids_json, old_run],
+            |r| r.get(0),
+        )
+        .map_err(f)?;
+    if valuable > 0 {
+        return Err(format!("Die Bibliothek kennt am Ziel schon Einträge mit Bearbeitungen oder aus einem Import ({valuable}) – nichts wird überschrieben"));
+    }
+    Ok(Some(ids))
+}
+
+/// [`library_changes`]; `replace_target`: folders the library knows at the target do not stop it (the caller removes
+/// them first, see [`sync_only_target`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn library_changes_with(db: &Db, root: i64, rel: &str, root_path: &str, root_name: &str, origin: &str, source: &Path, target: &Path, name: &str, replace_target: bool) -> Result<Vec<Change>, String> {
     let source_s = with_slash(source);
     let target_s = with_slash(target);
     let roots = db.roots().map_err(f)?;
@@ -279,7 +344,7 @@ pub(crate) fn library_changes(db: &Db, root: i64, rel: &str, root_path: &str, ro
         }
         let rel_b = &target_s[b.path.len()..];
         let n: i64 = db.conn.query_row("SELECT count(*) FROM folder WHERE root = ?1 AND substr(path, 1, length(?2)) = ?2", params![b.id, rel_b], |r| r.get(0)).map_err(f)?;
-        if n > 0 {
+        if n > 0 && !replace_target {
             return Err(format!("Die Bibliothek kennt am Ziel schon einen Ordner „{name}“ – nichts wird überschrieben"));
         }
     }

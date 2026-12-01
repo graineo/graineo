@@ -30,6 +30,8 @@ mod resume;
 mod side;
 #[path = "import_thumbs.rs"]
 mod thumbs;
+#[path = "import_tree_ui.rs"]
+mod tree_ui;
 
 /// Widths of the side columns (points); the middle takes the rest.
 const LEFT_W: f32 = 222.0;
@@ -168,6 +170,29 @@ pub(super) struct Import {
     camera_files: Option<usize>,
     /// kind of source chosen in the switch at the top (follows the source once one is read)
     kind: SourceKind,
+    /// a folder as the source: its folder tree, read lazily in the background (cards and cameras are read whole)
+    tree: Option<library::import_tree::Tree>,
+    lister: Option<library::import_tree::Lister>,
+    /// the tree's version the photos were last taken from
+    tree_version: u64,
+    /// folders to check once the tree reaches them (photos dragged from several folders, a viewed folder's selection)
+    want_on: HashSet<PathBuf>,
+    /// "Hinzufügen" from a folder: "Später neue Fotos in diesen Ordnern aufnehmen" (off: the folders are fenced, only the
+    /// photos chosen now). On by default, off for the catch-all folders ([`take_new_by_default`])
+    pub(super) take_new: bool,
+    /// test aid: folders already checked by `GRAINEO_IMPORT_TREE`
+    collection_test_done: HashSet<String>,
+}
+
+/// Default of "Später neue Fotos in diesen Ordnern aufnehmen" for a source folder: off for the catch-all folders
+/// (Downloads, Desktop, Documents, home, [`sysdirs::catch_all_dirs`]) where files land from everywhere, else on.
+pub(super) fn take_new_by_default(q: &Path) -> bool {
+    take_new_default_in(q, &sysdirs::catch_all_dirs())
+}
+
+fn take_new_default_in(q: &Path, catch_all: &[PathBuf]) -> bool {
+    let norm = |p: &Path| p.to_string_lossy().trim_end_matches(['/', '\\']).to_lowercase();
+    !catch_all.iter().any(|c| norm(c) == norm(q))
 }
 
 fn read_mode() -> Mode {
@@ -198,6 +223,22 @@ pub(super) fn default_mode(kind: SourceKind, remembered_for_cards: Mode) -> Mode
 /// Why the import button is disabled, in plain words (shown next to it); `None`: it can start.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn block_reason(source: bool, scanning: bool, photos: usize, mode: Mode, target: bool, target_unreachable: bool, chosen: usize, folders: usize, collection_name_missing: bool) -> Option<&'static str> {
+    block_reason_ex(source, scanning, photos, mode, target, target_unreachable, chosen, folders, collection_name_missing, None)
+}
+
+/// Like [`block_reason`]; `existing`: only photos already in the library are chosen (`Some(nothing_to_apply)`): the
+/// button then hands them the collection and details, which needs no target, but something to apply.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn block_reason_ex(source: bool, scanning: bool, photos: usize, mode: Mode, target: bool, target_unreachable: bool, chosen: usize, folders: usize, collection_name_missing: bool, existing: Option<bool>) -> Option<&'static str> {
+    if let Some(nothing) = existing.filter(|_| source && !scanning && photos > 0) {
+        if collection_name_missing {
+            return Some("Gib der neuen Sammlung einen Namen");
+        }
+        if nothing {
+            return Some("Alle gewählten Fotos sind schon da – wähle eine Sammlung, Stichwörter oder eine Bewertung");
+        }
+        return None;
+    }
     if !source {
         return Some("Wähle zuerst eine Quelle: Karte, Kamera oder Ordner");
     }
@@ -335,7 +376,11 @@ impl Import {
             let c = &self.cells[ci];
             let first = self.cand[c.members[0]].path.clone();
             let fresh = sel::preselected(c.status);
-            let pre = preselection.as_ref().is_none_or(|v| c.members.iter().any(|&i| v.contains(&self.cand[i].path)));
+            // photos chosen beforehand: in their folders only these; a folder without one (checked later) takes all
+            let pre = preselection.as_ref().is_none_or(|v| {
+                let dir = self.cand[c.members[0]].path.parent();
+                c.members.iter().any(|&i| v.contains(&self.cand[i].path)) || !v.iter().any(|x| x.parent() == dir)
+            });
             // a cell that turned out to be already there (or uncertain) loses its check; a new one keeps the user's choice
             let on = match keep.as_ref().and_then(|k| k.get(&first)) {
                 Some(&was) => was && fresh,
@@ -343,13 +388,17 @@ impl Import {
             };
             self.cells[ci].on = on;
         }
-        // folders for "Hinzufügen" (the ones whose photos are all in the library start unchecked)
+        // folders for "Hinzufügen" (the ones whose photos are all in the library start unchecked; with photos chosen
+        // beforehand, only the folders holding one of them)
         self.folders = ci::folders_of(&self.cand);
+        let with_pick: HashSet<PathBuf> = self.cells.iter().filter(|c| c.on).filter_map(|c| self.cand[c.members[0]].path.parent().map(Path::to_path_buf)).collect();
         for (p, _, all_there) in &self.folders {
-            self.folders_on.entry(p.clone()).or_insert(!*all_there);
+            let on = if preselection.is_some() { with_pick.contains(p) } else { !*all_there };
+            self.folders_on.entry(p.clone()).or_insert(on);
         }
         if !self.folder_focus.as_ref().is_some_and(|f| self.folders.iter().any(|(p, _, _)| p == f)) {
-            self.folder_focus = self.folders.first().map(|(p, _, _)| p.clone());
+            let first_pick = self.folders.iter().find(|(p, _, _)| preselection.is_some() && with_pick.contains(p));
+            self.folder_focus = first_pick.or(self.folders.first()).map(|(p, _, _)| p.clone());
         }
         self.last_click = None;
         self.big = None;
@@ -379,8 +428,98 @@ impl Import {
         }
     }
 
+    /// Folders "Hinzufügen" takes: checked, and with at least one checked photo where it has photos to choose (a
+    /// folder whose photos were all unchecked one by one is left out like an unchecked folder).
     fn folders_chosen(&self) -> Vec<PathBuf> {
-        self.folders.iter().filter(|(p, _, _)| self.folders_on.get(p).copied().unwrap_or(false)).map(|(p, _, _)| p.clone()).collect()
+        self.folders
+            .iter()
+            .filter(|(p, _, _)| self.folders_on.get(p).copied().unwrap_or(false))
+            .filter(|(p, _, _)| {
+                let mut cells = (0..self.cells.len()).filter(|&ci| self.cand[self.cells[ci].members[0]].path.parent() == Some(p.as_path()) && self.selectable(ci)).peekable();
+                cells.peek().is_none() || cells.any(|ci| self.cells[ci].on)
+            })
+            .map(|(p, _, _)| p.clone())
+            .collect()
+    }
+
+    /// "Hinzufügen" with photos unchecked in a chosen folder: the files of the checked photos of the chosen folders
+    /// (RAW+JPEG with both files), so only they become library entries (`Options::files`); `None`: every chosen folder
+    /// as a whole.
+    fn in_place_files(&self) -> Option<Vec<PathBuf>> {
+        let folders: HashSet<PathBuf> = self.folders_chosen().into_iter().collect();
+        let in_chosen = |ci: usize| self.cand[self.cells[ci].members[0]].path.parent().is_some_and(|p| folders.contains(p));
+        let partial = (0..self.cells.len()).any(|ci| in_chosen(ci) && self.selectable(ci) && !self.cells[ci].on);
+        partial.then(|| (0..self.cells.len()).filter(|&ci| in_chosen(ci) && self.selectable(ci) && self.cells[ci].on).flat_map(|ci| self.cells[ci].members.iter().map(|&i| self.cand[i].path.clone())).collect())
+    }
+
+    /// Photos or folders chosen beforehand (a drop, a viewed folder's selection) that do not lie directly in the source
+    /// folder: the source folder itself starts unchecked, so its own photos do not come along unasked.
+    pub(super) fn fence_root(&mut self) {
+        if let Some(t) = self.tree.as_mut() {
+            if t.nodes.first().is_some_and(|r| !self.want_on.contains(&r.path)) {
+                t.set_alone(0, false);
+            }
+        }
+    }
+
+    /// Only photos already in the library are chosen: how many (the button then "In Sammlung übernehmen" /
+    /// "Angaben übernehmen" hands them the collection, keywords, rating and label). `None`: something new is chosen,
+    /// or nothing at all.
+    pub(super) fn only_existing(&self) -> Option<usize> {
+        if self.cand.is_empty() || self.scanning {
+            return None;
+        }
+        let there = |ci: usize| self.cells[ci].status == Status::There;
+        let n = if self.mode == Mode::InPlace {
+            let folders: HashSet<PathBuf> = self.folders_chosen().into_iter().collect();
+            if folders.is_empty() {
+                return None;
+            }
+            let cells: Vec<usize> = (0..self.cells.len()).filter(|&ci| self.cand[self.cells[ci].members[0]].path.parent().is_some_and(|p| folders.contains(p))).collect();
+            if cells.iter().any(|&ci| !there(ci)) {
+                return None;
+            }
+            cells.len()
+        } else {
+            if self.chosen().next().is_some() {
+                return None;
+            }
+            let pre = &self.preselection;
+            (0..self.cells.len()).filter(|&ci| there(ci) && self.cells[ci].members.iter().any(|&i| pre.as_ref().is_none_or(|v| v.contains(&self.cand[i].path)))).count()
+        };
+        (n > 0).then_some(n)
+    }
+
+    /// Something to hand photos already in the library: a collection, keywords, a rating or a label.
+    fn has_details(&self) -> bool {
+        self.collection != Choice::Nothing || !self.keywords.trim().is_empty() || self.stars > 0 || self.label > 0
+    }
+
+    /// Photos "Hinzufügen" takes when it takes only some ([`Self::in_place_files`]): checked cells of chosen folders.
+    fn in_place_photos(&self) -> Option<usize> {
+        self.in_place_files()?;
+        let folders: HashSet<PathBuf> = self.folders_chosen().into_iter().collect();
+        Some((0..self.cells.len()).filter(|&ci| self.cells[ci].on && self.selectable(ci) && self.cand[self.cells[ci].members[0]].path.parent().is_some_and(|p| folders.contains(p))).count())
+    }
+
+    /// A photo's check clicked while "Hinzufügen" is chosen (the folder's preview): in a checked folder the photo
+    /// alone; in an unchecked one the folder is checked with only this photo.
+    pub(super) fn toggle_in_place(&mut self, ci: usize) {
+        if !self.selectable(ci) {
+            return;
+        }
+        let Some(folder) = self.cand[self.cells[ci].members[0]].path.parent().map(Path::to_path_buf) else { return };
+        if !self.folders_on.get(&folder).copied().unwrap_or(false) {
+            self.folders_on.insert(folder.clone(), true);
+            for c in 0..self.cells.len() {
+                if self.cand[self.cells[c].members[0]].path.parent() == Some(folder.as_path()) {
+                    self.cells[c].on = false;
+                }
+            }
+            self.cells[ci].on = true;
+            return;
+        }
+        self.cells[ci].on = !self.cells[ci].on;
     }
 }
 
@@ -493,6 +632,12 @@ impl LibraryView {
             source_error: None,
             camera_files: None,
             kind: SourceKind::Card,
+            tree: None,
+            lister: None,
+            tree_version: 0,
+            want_on: HashSet::new(),
+            collection_test_done: HashSet::new(),
+            take_new: true,
         };
         if let Some(q) = source {
             self.import_start_scan(&mut imp, q, ctx);
@@ -503,6 +648,7 @@ impl LibraryView {
     fn import_start_scan(&mut self, imp: &mut Import, q: PathBuf, ctx: &egui::Context) {
         crate::import_bench::scan_started();
         imp.kind = source_kind(&q);
+        imp.take_new = take_new_by_default(&q);
         imp.source = Some(q.clone());
         imp.scanning = true;
         imp.cand.clear();
@@ -520,8 +666,22 @@ impl LibraryView {
         let scan = Arc::new(Mutex::new(Scan::default()));
         imp.scan = scan.clone();
         let ctx = ctx.clone();
+        imp.tree = None;
+        imp.lister = None;
+        imp.tree_version = 0;
         if library::import_source::is_camera(&q) {
             camera_scan(imp, &q, scan, ctx);
+            return;
+        }
+        if imp.kind == SourceKind::Folder {
+            // a folder: only the folder itself at first, the tree is read lazily (never the whole subtree at once)
+            let c2 = ctx.clone();
+            imp.lister = Some(library::import_tree::Lister::start(std::sync::Arc::new(move || c2.request_repaint()), std::sync::Arc::new(|| Db::standard().ok())));
+            imp.tree = Some(library::import_tree::Tree::new(&q));
+            imp.want_on = imp.preselection.iter().flatten().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
+            if imp.preselection.is_some() {
+                imp.fence_root();
+            }
             return;
         }
         std::thread::Builder::new()
@@ -546,6 +706,18 @@ impl LibraryView {
                 ctx.request_repaint();
             })
             .ok();
+    }
+
+    /// The import window for photos of a viewed folder ("Auswahl zur Bibliothek hinzufügen …"): the folder is the
+    /// source, exactly these photos are checked, and "Hinzufügen" takes only them. An import running in the background
+    /// keeps its window (shown instead).
+    pub(super) fn import_selection(&mut self, ctx: &egui::Context, folder: PathBuf, photos: HashSet<PathBuf>) {
+        if self.import.as_ref().is_some_and(|i| i.run.is_some() && i.finished.is_none()) {
+            self.import_show();
+            return;
+        }
+        self.import = None;
+        self.import_open_with(ctx, Some(folder), Some(photos));
     }
 
     /// The import window with this folder as the source ("Not in the library" → "Import …" of a row).
@@ -585,17 +757,24 @@ impl LibraryView {
             self.import_show();
             return true;
         }
-        if let Some(first) = folder.first() {
-            self.import_open_with(ctx, Some(first.clone()), None);
-        } else {
-            let source = files[0].parent().map(Path::to_path_buf);
-            self.import_open_with(ctx, source, Some(files.into_iter().collect()));
+        let (source, pre, want) = drop_source(&folder, &files);
+        self.import_open_with(ctx, source, pre);
+        // dropped folders are checked with all their photos (beside photos dropped with them)
+        if let Some(imp) = self.import.as_mut() {
+            if !want.is_empty() {
+                imp.want_on.extend(want);
+                imp.fence_root();
+            }
         }
         true
     }
 
     /// Take over the results of reading the source.
     fn import_take_scan(&mut self, imp: &mut Import) {
+        if imp.tree.is_some() {
+            import_take_tree(imp);
+            return;
+        }
         if !imp.scanning {
             return;
         }
@@ -629,13 +808,6 @@ impl LibraryView {
         imp.scanning = finished.is_none();
         imp.cand = k;
         imp.rebuild(None);
-        // Dragged photos partially selected: "Hinzufügen" would always take the whole folder, so copy right away
-        if let Some(v) = &imp.preselection {
-            if imp.cand.iter().any(|c| !c.duplicate && !v.contains(&c.path)) {
-                imp.mode = Mode::CopyFiles;
-                imp.mode_automatic = false;
-            }
-        }
         if imp.mode_automatic {
             if let Some(q) = imp.source.clone() {
                 imp.mode = default_mode(source_kind(&q), read_mode());
@@ -760,12 +932,20 @@ impl LibraryView {
         let in_place = imp.mode == Mode::InPlace;
         let chosen = imp.chosen().count();
         let folders = imp.folders_chosen().len();
-        let reason = block_reason(imp.source.is_some(), imp.scanning, imp.cand.len(), imp.mode, imp.target.is_some(), target_gone, chosen, folders, imp.collection == Choice::New && imp.new_collection.trim().is_empty());
+        let existing = imp.only_existing();
+        let reason = block_reason_ex(imp.source.is_some(), imp.scanning, imp.cand.len(), imp.mode, imp.target.is_some(), target_gone, chosen, folders, imp.collection == Choice::New && imp.new_collection.trim().is_empty(), existing.map(|_| !imp.has_details()));
         let can = !running && !done && reason.is_none();
         let photos = |n: usize| dialog::count(n, crate::tr("Foto"), crate::tr("Fotos"));
         // the button names what happens
+        let some_photos = if in_place { imp.in_place_photos() } else { None };
         let button = match imp.mode {
-            Mode::InPlace => crate::trf!("{a} hinzufügen", a = dialog::count(folders, crate::tr("Ordner"), crate::tr("Ordner"))),
+            // only photos already in the library: they get the collection and details
+            _ if existing.is_some() && imp.collection != Choice::Nothing => crate::tr("In Sammlung übernehmen").to_string(),
+            _ if existing.is_some() => crate::tr("Angaben übernehmen").to_string(),
+            Mode::InPlace => match some_photos {
+                Some(n) => crate::trf!("{a} hinzufügen", a = photos(n)),
+                None => crate::trf!("{a} hinzufügen", a = dialog::count(folders, crate::tr("Ordner"), crate::tr("Ordner"))),
+            },
             Mode::CopyFiles => crate::trf!("{a} kopieren", a = photos(chosen)),
             Mode::MoveFiles => crate::trf!("{a} verschieben", a = photos(chosen)),
         };
@@ -822,6 +1002,12 @@ impl LibraryView {
                                 side::folders(ui, imp);
                             } else if imp.big.is_some() {
                                 grid::big_view(ui, imp);
+                            } else if imp.tree.is_some() {
+                                // a folder: its tree above the photos of the checked folders
+                                let tree_h = (h * 0.34).clamp(5.0 * 22.0 + 40.0, 10.0 * 22.0 + 40.0);
+                                tree_ui::show(ui, imp, tree_h);
+                                ui.add_space(6.0);
+                                grid::show(ui, imp, h - tree_h - 6.0);
                             } else {
                                 grid::show(ui, imp, h);
                             }
@@ -837,7 +1023,11 @@ impl LibraryView {
                         ui.set_height(22.0);
                         ui.add_enabled_ui(!running && !done && !imp.cand.is_empty(), |ui| {
                             let t = if in_place {
-                                crate::trf!("{a} von {b} Ordnern gewählt", a = dialog::number(folders), b = dialog::number(imp.folders.len()))
+                                let mut s = crate::trf!("{a} von {b} Ordnern gewählt", a = dialog::number(folders), b = dialog::number(imp.folders.len()));
+                                if let Some(n) = some_photos {
+                                    s += &format!(" · {}", crate::trf!("{a} ausgewählt", a = photos(n)));
+                                }
+                                s
                             } else {
                                 let total = (0..imp.cells.len()).filter(|&ci| imp.selectable(ci) && imp.cell_visible(ci)).count();
                                 let t = imp.chosen_tally();
@@ -849,10 +1039,12 @@ impl LibraryView {
                             };
                             ui.label(egui::RichText::new(t).color(lr::TEXT()));
                             ui.add_space(12.0);
-                            if ui.button(crate::tr("Alle")).clicked() {
+                            // with a folder tree its own buttons choose the folders; these the photos
+                            let tree_folders = in_place && imp.tree.is_some();
+                            if !tree_folders && ui.button(crate::tr("Alle")).clicked() {
                                 if in_place { imp.set_all_folders(true) } else { grid::check_all(imp, true) }
                             }
-                            if ui.button(crate::tr("Keine")).clicked() {
+                            if !tree_folders && ui.button(crate::tr("Keine")).clicked() {
                                 if in_place { imp.set_all_folders(false) } else { grid::check_all(imp, false) }
                             }
                         });
@@ -960,6 +1152,11 @@ impl LibraryView {
             Some(t) if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && answer == Answer::Open && done && ctx.input(|i| i.time) > t => Answer::Primary,
             _ => answer,
         };
+        // GRAINEO_IMPORT_CLOSE=<s>: after the result "Schließen" (screenshots of the viewed folder after adding a selection)
+        let answer = match crate::env::var("GRAINEO_IMPORT_CLOSE").ok().and_then(|v| v.parse::<f64>().ok()) {
+            Some(t) if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && answer == Answer::Open && done && ctx.input(|i| i.time) > t => Answer::Cancel,
+            _ => answer,
+        };
         match answer {
             Answer::Cancel if running => {
                 imp.cancel.store(true, Ordering::Relaxed);
@@ -984,7 +1181,21 @@ impl LibraryView {
 
     /// Start the run in the background.
     fn import_start(&mut self, imp: &mut Import, ctx: &egui::Context) {
-        let candidates: Vec<Candidate> = if imp.mode == Mode::InPlace { imp.cand.clone() } else { imp.chosen_files() };
+        let existing_only = imp.only_existing().is_some();
+        let mut candidates: Vec<Candidate> = if imp.mode == Mode::InPlace { imp.cand.clone() } else { imp.chosen_files() };
+        // copy and move: the photos of the source already in the library (the ones dragged in, else all) are not
+        // copied again, but they get the collection, keywords, rating and label like the others
+        if imp.mode != Mode::InPlace {
+            let pre = imp.preselection.clone();
+            for c in imp.cells.iter().filter(|c| c.status == Status::There) {
+                for &i in &c.members {
+                    let k = &imp.cand[i];
+                    if k.duplicate && pre.as_ref().is_none_or(|v| v.contains(&k.path)) && !candidates.iter().any(|x| x.path == k.path) {
+                        candidates.push(k.clone());
+                    }
+                }
+            }
+        }
         let keywords: Vec<String> = imp.keywords.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         let opt = Options {
             mode: imp.mode,
@@ -1000,10 +1211,14 @@ impl LibraryView {
             parent_name: (imp.collection == Choice::New && imp.under_imports).then(|| "Importe".to_string()),
             keywords,
             folders: (imp.mode == Mode::InPlace).then(|| imp.folders_chosen()),
+            // "Hinzufügen" with photos unchecked: only the checked ones (copy and move get the chosen files already)
+            files: if imp.mode == Mode::InPlace { imp.in_place_files() } else { None },
             stars: imp.stars,
             label: imp.label,
             copyright: imp.copyright.trim().to_string(),
             journal: true,
+            fence: imp.mode == Mode::InPlace && imp.kind == SourceKind::Folder && !imp.take_new,
+            overwrite_existing: existing_only,
         };
         let set = library::settings::set;
         let camera = camera::is_camera(imp.source.as_deref());
@@ -1072,58 +1287,33 @@ impl LibraryView {
     fn import_finished(&mut self, imp: &mut Import, (e, loaded, preset, redevelop): (ci::Outcome, Option<super::Loaded>, Option<(String, usize)>, Vec<(i64, i64, PathBuf, develop::Settings)>), actions: &mut Vec<Action>) {
         let k = &e.copy_file;
         let photos = |n: usize| dialog::count(n, crate::tr("Foto"), crate::tr("Fotos"));
-        let files = |n: usize| dialog::count(n, crate::tr("Datei"), crate::tr("Dateien"));
-        let secs = (k.duration_ms / 1000) as u64;
-        let mut summary = match imp.mode {
-            Mode::InPlace => crate::trf!("{a} hinzugefügt (bleiben am Ort)", a = photos(e.added)),
-            Mode::MoveFiles => crate::trf!("{a} verschoben und geprüft ({b}, {c})", a = files(k.copied), b = dialog::size(k.bytes), c = dialog::duration(std::time::Duration::from_secs(secs))),
-            _ => crate::trf!("{a} kopiert und geprüft ({b}, {c})", a = files(k.copied), b = dialog::size(k.bytes), c = dialog::duration(std::time::Duration::from_secs(secs))),
-        };
-        let errors = k.error.iter().filter(|x| x.as_str() != "abgebrochen").count();
-        if errors > 0 {
-            summary += &crate::trf!(" · {a} nicht importiert", a = errors);
-        }
+        let summary = finished_line(imp.mode, &e, files_failed(k));
+        let errors = files_failed(k);
         let mut rows: Vec<String> = Vec::new();
         if k.cancelled {
             rows.push(crate::tr("Abgebrochen – schon Kopiertes ist geprüft und eingetragen.").to_string());
         }
-        if k.moved > 0 {
-            rows.push(crate::trf!("{a} verschoben, die Originale liegen im Papierkorb", a = photos(k.moved)));
-            if imp.source.as_deref().is_some_and(is_card) {
-                rows.push(crate::tr("Der Platz auf der Karte wird erst frei, wenn der Papierkorb geleert ist.").to_string());
-            }
-        }
-        if k.duplicate > 0 {
-            rows.push(crate::trf!("{a} schon in der Bibliothek, übersprungen", a = files(k.duplicate)));
-        }
-        let identical = imp.cells.iter().filter(|c| imp.cell_identical(c) && !c.on).count();
-        if identical > 0 && imp.mode != Mode::InPlace {
-            rows.push(crate::trf!("{a} identische Kopien übersprungen", a = dialog::number(identical)));
-        }
-        if k.backed_up > 0 {
-            rows.push(crate::trf!("{a} zusätzlich als zweite Kopie gesichert", a = files(k.backed_up)));
+        if k.moved > 0 && imp.source.as_deref().is_some_and(is_card) {
+            rows.push(crate::tr("Die Originale liegen im Papierkorb; der Platz auf der Karte wird frei, wenn er geleert ist.").to_string());
         }
         let from_camera = camera::is_camera(imp.source.as_deref());
-        if k.waited_secs > 0 {
-            let d = dialog::duration(std::time::Duration::from_secs(k.waited_secs));
-            rows.push(if from_camera { crate::trf!("{a} auf die Kamera gewartet", a = d) } else { crate::trf!("{a} auf das Laufwerk gewartet", a = d) });
-        }
         if from_camera && k.copied > 0 {
             rows.push(crate::tr("Auf der Kamera ist alles unverändert geblieben.").to_string());
-        }
-        if let Some((n, m)) = &e.collection {
-            rows.push(crate::trf!("in der Sammlung „{n}“ ({m})", n = n, m = m));
         }
         if let Some((n, m)) = &preset {
             rows.push(crate::trf!("Vorgabe „{n}“ auf {m} angewendet", n = crate::tr(n), m = photos(*m)));
         }
-        if let Some(x) = &e.catalog_error {
-            rows.push(crate::trf!("Die Fotos liegen fertig im Ziel, stehen aber noch nicht in der Bibliothek ({x}).\nSie erscheinen unter „Nicht in der Bibliothek“ und lassen sich dort mit einem Klick aufnehmen.", x = x));
+        if e.catalog_error.is_some() {
+            rows.push(crate::tr("Die Fotos konnten nicht in die Bibliothek eingetragen werden – bitte den Import wiederholen.").to_string());
         }
         rows.extend(e.notes.iter().map(|n| crate::menu::i18n::tr_msg(n).into_owned()));
+        // details (fold-out): the files that failed and why, a failed entry
         let mut details: Vec<String> = k.error.iter().filter(|x| x.as_str() != "abgebrochen").take(50).cloned().collect();
         if errors > 50 {
             details.push(crate::trf!("… und {a} weitere Fehler", a = errors - 50));
+        }
+        if let Some(x) = &e.catalog_error {
+            details.push(x.clone());
         }
         let verdict = if errors > 0 {
             dialog::Verdict::Red
@@ -1143,9 +1333,6 @@ impl LibraryView {
                 let k = k.clone();
                 self.reload_then(move |b, _| b.import_previews(&k));
             }
-        }
-        if e.catalog_error.is_some() {
-            self.set_source(Source::NotInCatalog);
         }
         // the preset shows in the grid right away: the previews of these photos are rendered again in the background
         if !redevelop.is_empty() {
@@ -1207,6 +1394,27 @@ impl LibraryView {
         if crate::env::var_os("GRAINEO_DATA_DIR").is_none() || imp.scanning || imp.cand.is_empty() {
             return;
         }
+        // GRAINEO_IMPORT_APPLY="collection=<name>;keywords=a,b;stars=<n>;label=<n>;backup=<folder>": "apply on import"
+        // and the second copy preset once (window tests of every way in)
+        if let Ok(v) = crate::env::var("GRAINEO_IMPORT_APPLY") {
+            let id = egui::Id::new("import-test-apply");
+            if ctx.data(|d| d.get_temp::<bool>(id)).is_none() {
+                ctx.data_mut(|d| d.insert_temp(id, true));
+                for part in v.split(';') {
+                    match part.split_once('=') {
+                        Some(("collection", n)) => {
+                            imp.collection = Choice::New;
+                            imp.new_collection = n.to_string();
+                        }
+                        Some(("keywords", k)) => imp.keywords = k.to_string(),
+                        Some(("stars", n)) => imp.stars = n.parse().unwrap_or(0),
+                        Some(("label", n)) => imp.label = n.parse().unwrap_or(0),
+                        Some(("backup", p)) => imp.backup = Some(PathBuf::from(p)),
+                        _ => {}
+                    }
+                }
+            }
+        }
         let Ok(v) = crate::env::var("GRAINEO_IMPORT_VIEW") else { return };
         let id = egui::Id::unique("import-testansicht");
         if ctx.data(|d| d.get_temp::<bool>(id)).is_some() {
@@ -1237,8 +1445,114 @@ impl LibraryView {
     }
 }
 
+#[cfg(test)]
+impl LibraryView {
+    /// Window tests: the import window's state once its source is read: (mode, photos checked for "Hinzufügen" when
+    /// it takes only some, the button's text). `None` while reading or without a window.
+    pub(crate) fn import_test_state(&self) -> Option<(Mode, Option<usize>, Vec<PathBuf>)> {
+        let imp = self.import.as_ref()?;
+        if imp.scanning || imp.cand.is_empty() {
+            return None;
+        }
+        Some((imp.mode, imp.in_place_photos(), imp.in_place_files().unwrap_or_default()))
+    }
+
+    /// Window tests: the import button, as a click on it does.
+    pub(crate) fn import_test_start(&mut self, ctx: &egui::Context) {
+        let Some(mut imp) = self.import.take() else { return };
+        self.import_start(&mut imp, ctx);
+        self.import = Some(imp);
+    }
+
+    /// Window tests: a new collection for the import.
+    pub(crate) fn import_test_collection(&mut self, name: &str) {
+        if let Some(imp) = self.import.as_mut() {
+            imp.collection = Choice::New;
+            imp.new_collection = name.to_string();
+        }
+    }
+
+    /// Window tests: the result line.
+    pub(crate) fn import_test_summary(&self) -> Option<String> {
+        self.import.as_ref()?.finished.as_ref().map(|f| f.summary.clone())
+    }
+
+    /// Window tests: the run is through and its result shown.
+    pub(crate) fn import_test_done(&self) -> bool {
+        self.import.as_ref().is_some_and(|i| i.finished.is_some())
+    }
+
+    /// Window tests: close the window ("Schließen").
+    pub(crate) fn import_test_close(&mut self) {
+        self.import = None;
+    }
+}
+
+/// A folder as the source: take what the tree's readers delivered, check the folders wanted, and take the photos of
+/// the checked folders into the grid when they changed (checks of photos shown so far stay).
+fn import_take_tree(imp: &mut Import) {
+    let (Some(tree), Some(lister)) = (imp.tree.as_mut(), imp.lister.as_ref()) else { return };
+    lister.pump(tree);
+    if !imp.want_on.is_empty() {
+        let wanted = imp.want_on.clone();
+        for i in 0..tree.nodes.len() {
+            let p = tree.nodes[i].path.clone();
+            if wanted.contains(&p) && !tree.nodes[i].on {
+                tree.set_alone(i, true);
+            }
+            // a folder on the way to a wanted one opens (its subfolders are read)
+            if i > 0 && !tree.nodes[i].open && wanted.iter().any(|w| w != &p && w.starts_with(&p)) {
+                tree.nodes[i].open = true;
+            }
+        }
+        lister.pump(tree);
+    }
+    // test aid (only with GRAINEO_DATA_DIR): GRAINEO_IMPORT_TREE="open;check=<name>;collection=<name>" opens the
+    // subfolders of the chosen folder, checks a folder by name as a click on its check does, names a new collection
+    if let Some(v) = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_IMPORT_TREE").ok()) {
+        for part in v.split(';') {
+            match part.split_once('=') {
+                None if part == "open" => {
+                    for n in tree.nodes.iter_mut().filter(|n| n.depth == 1) {
+                        n.open = true;
+                    }
+                }
+                Some(("check", name)) => {
+                    if let Some(i) = tree.nodes.iter().position(|n| n.name == name && n.children.is_some() && !n.on && !n.follow) {
+                        if !imp.collection_test_done.contains(name) {
+                            imp.collection_test_done.insert(name.to_string());
+                            tree.toggle(i);
+                        }
+                    }
+                }
+                Some(("collection", name)) if imp.collection == Choice::Nothing => {
+                    imp.collection = Choice::New;
+                    imp.new_collection = name.to_string();
+                }
+                _ => {}
+            }
+        }
+        lister.pump(tree);
+    }
+    let busy = tree.busy();
+    if tree.version != imp.tree_version {
+        imp.tree_version = tree.version;
+        let keep: HashMap<PathBuf, bool> = imp.cells.iter().filter(|c| sel::preselected(c.status)).map(|c| (imp.cand[c.members[0]].path.clone(), c.on)).collect();
+        imp.cand = tree.chosen_photos();
+        imp.rebuild(if keep.is_empty() { None } else { Some(keep) });
+        // the tree holds the folder checks: every folder with a photo in the grid is a checked one
+        imp.folders_on = imp.folders.iter().map(|(p, _, _)| (p.clone(), true)).collect();
+        if imp.mode_automatic {
+            imp.mode = default_mode(SourceKind::Folder, read_mode());
+        }
+    }
+    imp.scanning = busy;
+}
+
 /// Forget the source and what was read from it (another kind of source chosen at the top).
 fn import_clear_source(imp: &mut Import) {
+    imp.tree = None;
+    imp.lister = None;
     imp.scan = Arc::default();
     imp.scanning = false;
     imp.source = None;
@@ -1316,7 +1630,7 @@ fn column(ui: &mut egui::Ui, w: f32, h: f32, add: impl FnOnce(&mut egui::Ui)) {
     ui.allocate_ui_with_layout(egui::vec2(w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
         ui.set_width(w);
         ui.set_height(h);
-        ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
+        ui.spacing_mut().item_spacing = egui::vec2(crate::lr::ITEM_GAP, 5.0);
         add(ui);
     });
 }
@@ -1327,9 +1641,13 @@ fn divider(ui: &mut egui::Ui, h: f32) {
 }
 
 /// Column heading in capitals (like the panels of the library).
+/// Heading of a part of the import dialog: the small spaced capitals of `lr::subheading` (1.7), without its hairline
+/// (the parts are already separated by `lr::section_rule`).
 pub(super) fn heading(ui: &mut egui::Ui, text: &str) {
     ui.add_space(2.0);
-    ui.label(egui::RichText::new(crate::tr(text).to_uppercase()).font(lr::semibold(11.0)).color(crate::lr::gray(0x9a)));
+    let g = lr::caps_spaced(ui.painter(), text, egui::FontId::proportional(lr::SUBHEAD_SIZE), lr::SUBHEAD_LABEL(), 1.5);
+    let (r, _) = ui.allocate_exact_size(egui::vec2(g.size().x, 18.0), egui::Sense::hover());
+    lr::subheading_paint_ex(ui.painter(), r.expand2(egui::vec2(0.0, 0.0)), text, lr::SUBHEAD_LABEL(), false);
 }
 
 /// Files per type, RAW first: "20 X3F + 2 JPG".
@@ -1470,6 +1788,11 @@ mod tests {
         assert_eq!(default_mode(SourceKind::Card, Mode::CopyFiles), Mode::CopyFiles);
         assert_eq!(default_mode(SourceKind::Card, Mode::MoveFiles), Mode::MoveFiles);
         assert_eq!(default_mode(SourceKind::Card, Mode::InPlace), Mode::CopyFiles, "a card is never only added");
+        let catch_all = [PathBuf::from("/Users/x/Downloads"), PathBuf::from("/Users/x/Desktop"), PathBuf::from("/Users/x")];
+        assert!(!take_new_default_in(Path::new("/Users/x/Downloads/"), &catch_all), "Downloads: fenced by default");
+        assert!(!take_new_default_in(Path::new("/Users/x"), &catch_all), "home: fenced by default");
+        assert!(take_new_default_in(Path::new("/Users/x/Downloads/Urlaub"), &catch_all), "a folder in it is a normal folder");
+        assert!(take_new_default_in(Path::new("/Volumes/Fotos/2024"), &catch_all));
         assert_eq!(default_mode(SourceKind::Folder, Mode::CopyFiles), Mode::InPlace, "an archive is not doubled by accident");
         assert_eq!(default_mode(SourceKind::Folder, Mode::MoveFiles), Mode::InPlace);
     }
@@ -1488,6 +1811,20 @@ mod tests {
         assert_eq!(block_reason(true, false, 7, Mode::InPlace, false, false, 0, 2, false), None);
         assert_eq!(block_reason(true, false, 7, Mode::InPlace, false, false, 0, 0, false), Some("Wähle mindestens einen Ordner"));
         assert_eq!(block_reason(true, false, 7, Mode::InPlace, false, false, 0, 1, true), Some("Gib der neuen Sammlung einen Namen"));
+        // only photos already in the library: no target needed, but something to hand them
+        assert_eq!(block_reason_ex(true, false, 4, Mode::CopyFiles, false, false, 0, 0, false, Some(false)), None);
+        assert_eq!(block_reason_ex(true, false, 4, Mode::CopyFiles, false, false, 0, 0, false, Some(true)), Some("Alle gewählten Fotos sind schon da – wähle eine Sammlung, Stichwörter oder eine Bewertung"));
+        assert_eq!(block_reason_ex(true, false, 4, Mode::InPlace, false, false, 0, 1, true, Some(false)), Some("Gib der neuen Sammlung einen Namen"));
+        // a drop of folders and photos together: nothing of it is lost
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(drop_source(&[p("/D/Reise")], &[]), (Some(p("/D/Reise")), None, vec![]));
+        let (q, pre, want) = drop_source(&[p("/D/Reise"), p("/D/tief")], &[p("/D/a.jpg")]);
+        assert_eq!((q, want), (Some(p("/D")), vec![p("/D/Reise"), p("/D/tief")]));
+        assert_eq!(pre, Some([p("/D/a.jpg")].into_iter().collect()));
+        // the result line then names only them
+        let mut e = ci::Outcome { collection: Some(("X".into(), 4)), ..Default::default() };
+        e.copy_file.duplicate = 4;
+        assert_eq!(finished_line(Mode::CopyFiles, &e, 0), "4 Fotos waren schon da · in Sammlung „X“");
     }
 }
 
@@ -1512,4 +1849,85 @@ fn dir_has_photo(dir: &Path, is_photo: &dyn Fn(&Path) -> bool, depth: u32, budge
         }
     }
     subs.iter().any(|d| dir_has_photo(d, is_photo, depth - 1, budget))
+}
+
+/// The deepest folder holding all of `dirs`.
+/// What a drop from the Finder opens the import window with: the source folder, the photos chosen beforehand, the
+/// folders to check whole. One folder alone is the source itself; several folders, or folders and photos together,
+/// have their common folder as the source with each dropped folder checked and of the photos' folders only these
+/// photos (before, everything but the first folder was lost).
+pub(super) fn drop_source(folders: &[PathBuf], files: &[PathBuf]) -> (Option<PathBuf>, Option<HashSet<PathBuf>>, Vec<PathBuf>) {
+    if let ([one], true) = (folders, files.is_empty()) {
+        return (Some(one.clone()), None, Vec::new());
+    }
+    let source = common_folder(folders.iter().map(PathBuf::as_path).chain(files.iter().filter_map(|p| p.parent())));
+    let pre = (!files.is_empty()).then(|| files.iter().cloned().collect());
+    // a dropped folder that is the source itself is shown anyway
+    let want = folders.iter().filter(|f| Some(*f) != source.as_ref()).cloned().collect();
+    (source, pre, want)
+}
+
+pub(super) fn common_folder<'a>(dirs: impl Iterator<Item = &'a Path>) -> Option<PathBuf> {
+    let mut common: Option<PathBuf> = None;
+    for d in dirs {
+        common = Some(match common {
+            None => d.to_path_buf(),
+            Some(c) => c.ancestors().find(|a| d.starts_with(a)).map(Path::to_path_buf).unwrap_or_default(),
+        });
+    }
+    common.filter(|c| !c.as_os_str().is_empty())
+}
+
+/// Files that could not be imported (a cancel is not a failure).
+fn files_failed(k: &ci::Report) -> usize {
+    k.error.iter().filter(|x| x.as_str() != "abgebrochen").count()
+}
+
+/// The result in one line, without paths: what happened to how many photos, how many were in already, the collection,
+/// the size of copies, failures. E.g. "20 Fotos kopiert und hinzugefügt · in Sammlung „Testbilder“ (644 MB)".
+pub(super) fn finished_line(mode: Mode, e: &ci::Outcome, failed: usize) -> String {
+    let k = &e.copy_file;
+    let photos = |n: usize| dialog::count(n, crate::tr("Foto"), crate::tr("Fotos"));
+    let in_library = added_photos(e).max(e.added);
+    // photos chosen that were in the library already (they only go into the collection)
+    let there = match mode {
+        Mode::InPlace => in_library.saturating_sub(e.added),
+        _ => k.duplicate,
+    };
+    // nothing new: only the photos that were there already ("4 Fotos waren schon da · in Sammlung „X“")
+    let nothing_new = e.added == 0 && k.copied == 0 && there > 0;
+    let mut s = match mode {
+        _ if nothing_new && there == 1 => crate::tr("1 Foto war schon da").to_string(),
+        _ if nothing_new => crate::trf!("{a} waren schon da", a = photos(there)),
+        Mode::InPlace => crate::trf!("{a} hinzugefügt", a = photos(e.added)),
+        Mode::CopyFiles => crate::trf!("{a} kopiert und hinzugefügt", a = photos(in_library.min(k.copied.max(e.added)))),
+        Mode::MoveFiles => crate::trf!("{a} verschoben und hinzugefügt", a = photos(in_library.min(k.copied.max(e.added)))),
+    };
+    if there == 1 && !nothing_new {
+        s += crate::tr(" · 1 war schon da");
+    } else if there > 0 && !nothing_new {
+        s += &crate::trf!(" · {a} waren schon da", a = dialog::number(there));
+    }
+    if let Some((n, _)) = &e.collection {
+        s += &crate::trf!(" · in Sammlung „{n}“", n = n);
+    }
+    if failed > 0 {
+        s += &crate::trf!(" · {a} fehlgeschlagen", a = dialog::number(failed));
+    }
+    if mode != Mode::InPlace && k.bytes > 0 {
+        s += &format!(" ({})", dialog::size(k.bytes));
+    }
+    s
+}
+
+/// Photos an import added, as the library counts them: the distinct photos of the files taken in (a RAW+JPEG pair is
+/// one photo); the number of files where the photos are not known.
+fn added_photos(e: &ci::Outcome) -> usize {
+    if e.images.is_empty() {
+        return e.added;
+    }
+    let mut v = e.images.clone();
+    v.sort_unstable();
+    v.dedup();
+    v.len()
 }

@@ -20,7 +20,7 @@ pub enum Context {
     /// the photo comparison (photo_compare_ui.rs) in the library and in Develop: own keys while it is open, before
     /// those of the grid and the single image (it takes the key events it handles)
     Compare,
-    /// the print room (print_room.rs): it takes the whole window and switches the other shortcuts off
+    /// the module Print (print_room.rs): its own keys; of the others only the module keys act there
     PrintRoom,
     /// the slideshow (slideshow.rs): it takes the whole window and all keys
     Slideshow,
@@ -34,7 +34,7 @@ impl Context {
             Context::SingleImage => i18n::text(Text::SinglePhoto),
             Context::Sensor => i18n::text(Text::SensorView),
             Context::Compare => crate::tr("Vergleich"),
-            Context::PrintRoom => crate::tr("Druckraum"),
+            Context::PrintRoom => crate::tr("Drucken"),
             Context::Slideshow => crate::tr("Diashow"),
         }
     }
@@ -43,7 +43,7 @@ impl Context {
     pub fn overlaps(self, o: Context) -> bool {
         use Context::*;
         match (self, o) {
-            // while the print room is open no other shortcut acts (main.rs: `dialog_open`)
+            // while Print is open only its keys and the module keys act (main.rs: `dialog_open`, print_room.rs)
             (PrintRoom, PrintRoom) => true,
             (PrintRoom, _) | (_, PrintRoom) => false,
             (Slideshow, Slideshow) => true,
@@ -111,7 +111,7 @@ pub const ALL: &[Shortcut] = &[
     t("tab_info_grid", R, N, Key::I, "rechte Leiste: Reiter „Info“"),
     t("tab_edit", U, N, Key::E, "rechte Leiste: Reiter „Bearbeiten“"),
     t("export", U, CS, Key::E, "Exportieren (Dialog)"),
-    t("print", U, C, Key::P, "Drucken (Druckraum)"),
+    t("print", U, C, Key::P, "Drucken (Modul Drucken)"),
     // the comparison keeps ⌘↩ for itself while it is open (it takes its keys first)
     t("slideshow", U, C, Key::Enter, "Diashow: Auswahl, sonst alle Fotos der Ansicht"),
     t("merge_hdr", U, CS, Key::H, "HDR zusammenfügen (Dialog)"),
@@ -122,7 +122,7 @@ pub const ALL: &[Shortcut] = &[
     t("settings", U, C, Key::Comma, "Einstellungen"),
     // only while the settings are open (modal window); takes ⌘F before the library's search field
     t("prefs_search", U, C, Key::F, "Einstellungen durchsuchen"),
-    t("overview", U, C, Key::Slash, "diese Übersicht"),
+    t("overview", U, C, Key::K, "diese Übersicht"),
     // photo zoom in Develop and in the comparison (main.rs `zoom_shortcuts`); in the darkroom ⌘+ / ⌘− stay with the grain loupe
     t("image_zoom_in", U, C, Key::Plus, "Foto vergrößern (in der Dunkelkammer: Körnungs-Lupe)"),
     t("image_zoom_in_us", U, C, Key::Equals, "Foto vergrößern (US-Tastatur)"),
@@ -140,7 +140,7 @@ pub const ALL: &[Shortcut] = &[
     t("show_in_library_folder", U, CA, Key::F, "Im Ordner der Bibliothek anzeigen"),
     t("side_panels", U, N, Key::Tab, "Seitenleisten ein/aus"),
     t("all_panels", U, S, Key::Tab, "alle Bedienfelder ein/aus"),
-    ts("stars", U, N, &[Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5], "Sterne löschen / setzen (⇧: danach nächstes Bild)"),
+    ts("stars", U, N, &[Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5], "Sterne löschen / setzen (⇧: danach nächstes Foto)"),
     ts("label", U, N, &[Key::Num6, Key::Num7, Key::Num8, Key::Num9], "Farbetikett Rot / Gelb / Grün / Blau"),
     t("pick", U, N, Key::P, "pick"),
     t("reject", U, N, Key::X, "reject"),
@@ -158,7 +158,7 @@ pub const ALL: &[Shortcut] = &[
     t("sync_settings", U, CSA, Key::V, "Einstellungen vom Haupt-Foto auf die Auswahl übertragen"),
     t("reset_all", U, CSA, Key::R, "Alle Einstellungen zurücksetzen (⌘Z nimmt es zurück)"),
     t("auto_tone", U, C, Key::U, "Automatisch: Tonwerte aus dem Bild"),
-    t("virtual_copy", U, C, Key::Quote, "virtuelle Kopie anlegen"),
+    t("virtual_copy", U, CS, Key::D, "virtuelle Kopie anlegen"),
     t("new_collection", U, C, Key::N, "Neue Sammlung …"),
     t("quit", U, C, Key::Q, "graineo beenden (sichert die Einstellungen des Fotos)"),
     t("trash_rejected", U, CA, Key::Backspace, "abgelehnte Fotos in den Papierkorb"),
@@ -171,8 +171,12 @@ pub const ALL: &[Shortcut] = &[
     t("select_all", R, C, Key::A, "alle auswählen"),
     t("select_none", R, C, Key::D, "Auswahl aufheben"),
     t("search", R, C, Key::F, "Suchfeld der Bibliothek"),
+    t("filter_row", R, S, Key::F, "Filterzeile der Bibliothek auf-/zuklappen"),
+    t("grid_smaller", R, N, Key::Minus, "Vorschauen im Raster kleiner"),
+    t("grid_larger", R, N, Key::Plus, "Vorschauen im Raster größer"),
+    t("grid_larger_us", R, N, Key::Equals, "Vorschauen im Raster größer (US-Tastatur)"),
     t("jump_to_selection", R, N, Key::C, "zur Auswahl springen (aktives Foto in die Mitte des Rasters)"),
-    g("grid_arrows", R, "← → ↑ ↓", "aktives Bild wechseln"),
+    g("grid_arrows", R, "← → ↑ ↓", "aktives Foto wechseln"),
     t("move_collection_up", R, CA, Key::ArrowUp, "gezeigte Sammlung in ihrer Ebene nach oben"),
     t("move_collection_down", R, CA, Key::ArrowDown, "gezeigte Sammlung in ihrer Ebene nach unten"),
     g("grid_click", R, "⌘-/⇧-Klick", "Auswahl erweitern / Bereich"),
@@ -234,30 +238,31 @@ pub const ALL: &[Shortcut] = &[
     t("compare_open", E, N, Key::N, "Vergleichen: die im Filmstreifen ausgewählten Fotos"),
     t("grid_esc", E, N, Key::Escape, "zurück ins Raster (wenn kein Werkzeug offen ist)"),
     t("tab_edit_d", E, N, Key::D, "rechte Leiste: Reiter „Bearbeiten“"),
-    t("info_overlay", E, N, Key::I, "Bildinfos im Bild: kurz → ausführlich → aus"),
+    t("info_overlay", E, N, Key::I, "Infoleiste im Foto: 1 Zeile → 2 Zeilen → 4 Zeilen → aus"),
     t("pin_histogram", U, S, Key::H, "Histogramm oben festhalten (Bearbeiten, Masken) ein/aus"),
     t("spinner_info", U, A, Key::I, "Rechenschritt am Kreisel immer zeigen (an/aus, auch ⌃⌥I)"),
-    g("arrows", E, "← / →", "vorheriges / nächstes Bild"),
-    ts("stack_step_single", E, A, &[Key::ArrowLeft, Key::ArrowRight], "vorheriges / nächstes Bild mit gleichem Zoom, auch in zugeklappte Serien hinein (sie schließen sich wieder, wenn man sie verlässt)"),
+    g("arrows", E, "← / →", "vorheriges / nächstes Foto"),
+    ts("stack_step_single", E, A, &[Key::ArrowLeft, Key::ArrowRight], "vorheriges / nächstes Foto mit gleichem Zoom, auch in zugeklappte Serien hinein (sie schließen sich wieder, wenn man sie verlässt)"),
     t("stack_toggle_single", E, N, Key::S, "Serie/Stapel des aktiven Fotos auf-/zuklappen (Filmstreifen)"),
     t("stack_open_enter", E, N, Key::Enter, "zugeklappte Serie im Filmstreifen aufklappen (wie Doppelklick)"),
     t("zoom", E, N, Key::Z, "Einpassen ↔ 100 % (auch Leertaste)"),
     t("zoom_space", E, N, Key::Space, "Einpassen ↔ 100 %"),
-    t("before", E, N, Key::Backslash, "Standardentwicklung ↔ Aktuell (linke Seite wählbar)"),
+    t("before", E, S, Key::V, "Vorher ↔ Nachher: Standardentwicklung ↔ Aktuell (linke Seite wählbar)"),
     t("overlays", E, N, Key::H, "Retusche-Punkte und Maskenkonturen ein/aus (in den Werkzeugen „Masken“ und „Retusche“ sichtbar)"),
     t("tool_retouch", E, N, Key::Q, "rechte Leiste: Werkzeug „Retusche“"),
-    t("mask_overlay", E, S, Key::O, "Überlagerung der Maske: an, Darstellung wechseln, aus (im Werkzeug „Masken“)"),
+    t("mask_overlay", E, S, Key::O, "Überlagerung der Maske: Automatisch → Immer (Darstellungen) → Aus (im Werkzeug „Masken“)"),
     g("mask_delete", E, "⌫ / Entf", "gewählte Maske löschen (im Werkzeug „Masken“, statt des Fotos)"),
-    t("brush_smaller", E, N, Key::OpenBracket, "Pinsel kleiner"),
-    t("brush_larger", E, N, Key::CloseBracket, "Pinsel größer"),
-    t("brush_softer", E, S, Key::OpenBracket, "Pinsel weicher"),
-    t("brush_harder", E, S, Key::CloseBracket, "Pinsel härter"),
+    t("brush_smaller", E, N, Key::Comma, "Pinsel kleiner"),
+    t("brush_larger", E, N, Key::Period, "Pinsel größer"),
+    t("brush_softer", E, S, Key::Comma, "Pinsel weicher"),
+    t("brush_harder", E, S, Key::Period, "Pinsel härter"),
     g("brush_erase", E, "⌥ beim Malen", "Radiert aus der Maske"),
     g("brush_line", E, "⇧-Klick beim Malen", "Gerade Linie vom letzten Punkt"),
     g("mask_esc", E, "Esc", "Werkzeug der Maske beenden (Pinsel, Griffe, Klick-Auswahl)"),
     g("retouch_select", E, "Klick auf einen Kreis", "Retusche-Punkt wählen; Ziehen verschiebt Punkt oder Quelle"),
     g("retouch_delete", E, "⌫ / Entf", "gewählten Retusche-Punkt löschen (statt des Fotos)"),
     g("retouch_esc", E, "Esc", "Retusche-Werkzeug und Auswahl beenden"),
+    g("remove_confirm", E, "↩ / Esc", "„Stelle entfernen“: markierte Stelle entfernen / Markierung verwerfen"),
     t("camera_jpeg", E, S, Key::R, "Referenz: Kamera-JPEG"),
     t("black_white", E, N, Key::V, "Farbe ↔ Schwarzweiß"),
     t("focus_frame", E, S, Key::F, "Fokusfeld der Kamera ein/aus (Z/Klick: 100 % an dieser Stelle)"),
@@ -271,7 +276,7 @@ pub const ALL: &[Shortcut] = &[
     t("loupe", E, N, Key::O, "Lupe am Mauszeiger (Scrollen: 100/200/400 %)"),
     t("sensor_field", E, N, Key::M, "Messfeld (Foveon: Rauschen/SNR je Schicht)"),
     t("assessment_frame", E, S, Key::B, "Beurteilungsrahmen: Foto auf Mittelgrau mit weißem Rand ein/aus"),
-    t("lights_out", E, N, Key::L, "Licht aus: gedimmt → aus → normal"),
+    t("lights_out", U, N, Key::L, "Licht: gedämpft → aus → an (im Vergleich: Kopplung)"),
     t("full_screen", U, N, Key::F, "Vollbild (ganze App) ein/aus"),
     t("soft_proof", U, C, Key::Y, "Farbproof: Voller Umfang ↔ zuletzt gewählter Farbraum"),
     t("gamut_warning", U, CS, Key::Y, "Farbumfang-Warnung: Pixel außerhalb des Proof-Farbraums markieren"),
@@ -279,6 +284,8 @@ pub const ALL: &[Shortcut] = &[
     t("straighten", E, N, Key::A, "Ausrichten: Linie am Horizont ziehen"),
     t("curve_auto_brightness", E, S, Key::A, "Gradationskurve: Auto (Helligkeit)"),
     t("curve_auto_rgb", E, SA, Key::A, "Gradationskurve: Auto (RGB)"),
+    // the "WB" button of the auto row under the histogram (hist_block.rs)
+    t("wb_auto", E, CS, Key::U, "Weißabgleich: Automatisch"),
     t("rotate_left", U, C, Key::R, "90° nach links drehen"),
     t("rotate_right", U, CS, Key::R, "90° nach rechts drehen"),
     t("toolbar", E, S, Key::T, "Werkzeugleiste unter dem Bild ein/aus"),
@@ -290,9 +297,11 @@ pub const ALL: &[Shortcut] = &[
     t("dk_zoom_plus", E, C, Key::Plus, "Dunkelkammer: nächste Körnungs-Lupenstufe"),
     t("dk_zoom_equals", E, C, Key::Equals, "Dunkelkammer: nächste Körnungs-Lupenstufe (US-Tastatur)"),
     t("dk_zoom_minus", E, C, Key::Minus, "Dunkelkammer: vorherige Körnungs-Lupenstufe"),
-    t("dk_contact", E, N, Key::K, "Kontaktabzug der Dunkelkammer ein/aus (Esc schließt zuerst)"),
+    t("dk_contact", E, N, Key::K, "Papiervergleich der Dunkelkammer ein/aus (Esc schließt zuerst)"),
     t("f5", E, N, Key::F5, "obere Leiste ein/aus"),
     t("f6", E, N, Key::F6, "Filmstreifen ein/aus"),
+    // the switch in the filmstrip header (strip_marks.rs); also in the library and the print room
+    t("strip_info", U, CA, Key::I, "Infos im Filmstreifen ein/aus (Markierung, Sterne, Schnellsammlung auf den Miniaturen)"),
     t("f7", E, N, Key::F7, "linke Leiste ein/aus"),
     t("f8", E, N, Key::F8, "rechte Leiste ein/aus"),
     g("single_click", E, "Einfachklick ins Bild", "Einpassen ↔ 100 % an dieser Stelle (ohne aktives Werkzeug)"),
@@ -318,7 +327,10 @@ pub const ALL: &[Shortcut] = &[
     ts("print_deselect", PR, N, &[Key::Backspace, Key::Delete], "Haupt-Foto aus der Auswahl nehmen (nichts wird gelöscht)"),
     t("print_page_prev", PR, N, Key::PageUp, "vorige Seite"),
     t("print_page_next", PR, N, Key::PageDown, "nächste Seite"),
-    t("print_close", PR, N, Key::Escape, "Druckraum schließen"),
+    t("print_zoom", PR, N, Key::Z, "Ganze Seite ↔ 1:1 (auch Leertaste, Klick auf die Seite)"),
+    t("print_zoom_space", PR, N, Key::Space, "Ganze Seite ↔ 1:1"),
+    t("print_zoom_200", PR, S, Key::Z, "2:1"),
+    g("print_pan", PR, "Ziehen / Mausrad / Trackpad in 1:1", "Seite verschieben"),
     g("print_click", PR, "Klick / ⇧-Klick / ⌘-Klick im Filmstreifen", "Foto wählen / Bereich wählen / einzeln dazu oder weg"),
     // Slideshow (slideshow.rs): also stars, labels and P/X/U as everywhere
     t("slideshow_pause", SL, N, Key::Space, "Diashow anhalten / weiter"),
@@ -398,6 +410,7 @@ pub fn key_text(k: Key) -> String {
         Key::OpenBracket => "[".into(),
         Key::CloseBracket => "]".into(),
         Key::Comma => ",".into(),
+        Key::Period => ".".into(),
         Key::Slash => "/".into(),
         Key::Quote => "'".into(),
         Key::ArrowUp => "↑".into(),
@@ -459,6 +472,9 @@ fn combo_pressed(ctx: &egui::Context, m: Mods, key: Key) -> bool {
     })
 }
 
+/// Width of the key column in the overview.
+const KEY_COL: f32 = 96.0;
+
 /// Overview window (⌘/), generated from the table, grouped by context.
 pub fn window(ctx: &egui::Context, open: &mut bool) {
     if !*open {
@@ -469,15 +485,23 @@ pub fn window(ctx: &egui::Context, open: &mut bool) {
         crate::dialog::text(ui, crate::tr("Einzelne Buchstaben wirken, solange kein Eingabefeld den Fokus hat. Die Liste entsteht aus derselben Tabelle wie das Menü."));
         egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
             for kx in [Context::Everywhere, Context::Raster, Context::Compare, Context::SingleImage, Context::Sensor, Context::PrintRoom, Context::Slideshow] {
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new(kx.title()).strong());
-                egui::Grid::new(("keys", kx.title())).num_columns(2).min_col_width(210.0).spacing([24.0, 3.0]).show(ui, |ui| {
-                    for k in ALL.iter().filter(|k| k.context == kx) {
-                        ui.label(egui::RichText::new(display_of(&k.trigger)).monospace());
-                        ui.label(if k.id == "show_in_finder" { crate::system::show_label() } else { crate::tr(k.effect) });
-                        ui.end_row();
-                    }
-                });
+                ui.add_space(8.0);
+                crate::lr::subheading(ui, kx.title());
+                // a narrow key column (the keys need at most about 80 pt) and the effect wrapping in the rest, so
+                // no description is cut off
+                let w = ui.available_width();
+                for k in ALL.iter().filter(|k| k.context == kx) {
+                    ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.allocate_ui_with_layout(egui::vec2(KEY_COL, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                            ui.set_width(KEY_COL);
+                            ui.add(egui::Label::new(egui::RichText::new(display_of(&k.trigger)).monospace().color(crate::lr::TEXT_STRONG())).wrap());
+                        });
+                        let effect = if k.id == "show_in_finder" { crate::system::show_label() } else { crate::tr(k.effect) };
+                        ui.add(egui::Label::new(egui::RichText::new(effect).color(crate::lr::TEXT())).wrap());
+                    });
+                    ui.add_space(3.0);
+                }
             }
         });
     }, crate::dialog::Buttons::close());
@@ -500,8 +524,9 @@ mod tests {
 
     /// Deliberate overlaps: ⌘F searches the settings while they are open (modal), the library otherwise;
     /// in the darkroom ⌘+ / ⌘− zoom the grain loupe instead of the photo (main.rs `zoom_shortcuts`);
-    /// German ⇧⌘0 arrives as ⇧⌘= with the physical key 0 (prefs::scale_shortcuts checks the reset first).
-    const SHADOWED: &[(&str, &str)] = &[("prefs_search", "search"), ("image_zoom_in", "dk_zoom_plus"), ("image_zoom_in_us", "dk_zoom_equals"), ("image_zoom_out", "dk_zoom_minus"), ("slideshow", "cmp_finish")];
+    /// German ⇧⌘0 arrives as ⇧⌘= with the physical key 0 (prefs::scale_shortcuts checks the reset first);
+    /// L dims the lights everywhere, but the open comparison takes it first for its coupling (photo_compare_ui.rs).
+    const SHADOWED: &[(&str, &str)] = &[("prefs_search", "search"), ("image_zoom_in", "dk_zoom_plus"), ("image_zoom_in_us", "dk_zoom_equals"), ("image_zoom_out", "dk_zoom_minus"), ("slideshow", "cmp_finish"), ("cmp_coupled", "lights_out")];
 
     #[test]
     fn no_duplicate_bindings() {

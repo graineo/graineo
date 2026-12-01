@@ -268,8 +268,8 @@ impl App {
                     ui.label(egui::RichText::new(crate::trf!("Reserve {a}", a = name)).color(lr::TEXT_DIM()));
                     let (text, color) = match h.as_ref().and_then(|h| h.2[c]) {
                         None => ("–".to_string(), lr::TEXT_DIM()),
-                        Some(r) if r <= 0.05 => (crate::tr("ausgebrannt").to_string(), Color32::from_rgb(0xe8, 0x70, 0x70)),
-                        Some(r) => (format!("{r:+.1} EV").de_comma(), if r < 0.5 { Color32::from_rgb(0xe8, 0xc0, 0x60) } else { lr::TEXT() }),
+                        Some(r) if r <= 0.05 => (crate::tr("ausgebrannt").to_string(), lr::STATE_ERROR()),
+                        Some(r) => (format!("{r:+.1} EV").de_comma(), if r < 0.5 { lr::STATE_WARN() } else { lr::TEXT() }),
                     };
                     ui.label(egui::RichText::new(text).color(color).monospace());
                     ui.end_row();
@@ -363,7 +363,9 @@ fn toggle_row_impl(ui: &mut egui::Ui, icon: Option<lr::Icon>, name: &str, key: &
 }
 
 /// Width of the label column of the value grids (same in all sections, so the values line up).
-const GRID_LABEL_W: f32 = 120.0;
+/// Width of the label column of the value grids: with the grid spacing the values start where the controls after a
+/// [`lr::field_label`] start (one value column in the tray, 1.7 correction 3).
+const GRID_LABEL_W: f32 = 94.0;
 #[allow(non_snake_case)]
 fn CHART_BG() -> Color32 {
     crate::lr::gray(20)

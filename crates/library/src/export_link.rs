@@ -52,7 +52,8 @@ pub fn take_in(db: &Db, exported: &Path, image: i64) -> R<Option<i64>> {
         return Ok(None);
     }
     db.conn.execute("INSERT OR REPLACE INTO export_link(path, image, created) VALUES(?1, ?2, ?3)", params![path, image, crate::now()]).map_err(f)?;
-    let folder = db.create_folder(root, &rel, None).map_err(f)?;
+    // never `create_folder`: that would lift the marker of a partly added folder (its photos left out would come in)
+    let folder = db.ensure_folder(root, &rel).map_err(f)?;
     let meta = std::fs::metadata(exported).map_err(|e| e.to_string())?;
     let size = meta.len() as i64;
     let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);

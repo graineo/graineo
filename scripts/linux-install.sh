@@ -38,7 +38,13 @@ rm -rf "$APP/spektrafilm" "$APP/licenses" "$APP/lib"
 cp -R "$HERE/spektrafilm" "$HERE/licenses" "$APP/"
 ln -sfn "$APP/graineo" "$BIN/graineo"
 cp -f "$HERE/graineo.png" "$ICON"
-sed "s|^Exec=.*|Exec=\"$APP/graineo\" %F|; s|^Icon=.*|Icon=graineo|" "$HERE/graineo.desktop" > "$DESKTOP"
+# Exec value per the desktop entry spec: inside the quoted argument \ " ` $ get a backslash, then the string
+# escaping doubles every backslash, and % becomes %%. awk takes the value from the environment (no escape
+# processing, no sed metacharacters).
+case "$APP" in *"
+"*) echo "install.sh: the install path must not contain a line break" >&2; exit 1 ;; esac
+EXEC_PATH=$(printf '%s' "$APP/graineo" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g' -e 's/%/%%/g')
+EXEC="\"$EXEC_PATH\" %F" awk '/^Exec=/ { print "Exec=" ENVIRON["EXEC"]; next } /^Icon=/ { print "Icon=graineo"; next } { print }' "$HERE/graineo.desktop" > "$DESKTOP"
 refresh
 echo "graineo installed in $APP"
 echo "Start: graineo (from the application menu, or in a terminal if ~/.local/bin is in PATH)"

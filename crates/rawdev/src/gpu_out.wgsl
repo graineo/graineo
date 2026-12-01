@@ -392,8 +392,8 @@ fn kamera_look(cc: vec3<f32>) -> vec3<f32> {
 // Parameters (p): 0 w, 1 h, 2 k, 3 sw, 4 sh, 5..7 luminance of the camera map, 8 ev, 9 shadows, 10 highlights,
 // 11 whites, 12 blacks, 13 saturation, 14 vibrance, 15 mono, 16 look_n (0 = no look), 17 look_amount,
 // 18 has std look, 19 hue preservation, 20 saturation of the curve, 21..23 lum (working space), 24..32 M (row by row),
-// 33..41 ws_srgb, 42 unused, 43 dehaze on, 44/45 map width/height, 46..48 airlight,
-// 49 ω, 50 gain, 51 removes haze, 52 lower bound of t, 53 offset of the map in c (after the tone table),
+// 33..41 ws_srgb, 42 unused, 43 dehaze on, 44..46 white normalisation, 47..49 haze colour, 50 black point,
+// 51 white point, 52 signed strength, 53 lower bound of the transmission, 84..86 white renormalisation, 87 exponent of the haze share,
 // 54 noise brake on, 55/56 exponents of luminance/colour detail, 57 exposure slider (EV), 58 factor of the base
 // layer (1 or 2), 59/60 its width/height, 61 offset of the camera look in d.
 // a = RGB (camera), b = map (grid), c = tone curve, d = standard look + camera look, e = noise-brake base layer,
@@ -418,6 +418,77 @@ fn equalizer(xl: f32, mk: f32) -> f32 {
     return ev;
 }
 
+// ---- dehaze (develop/src/dehaze.rs, same operations) ----
+const DH_EPS: f32 = 1.1920929e-7;
+const DH_LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+fn dh_saturation(v: vec3<f32>) -> f32 {
+    let hi = max(v.x, max(v.y, v.z));
+    if (hi <= 0.0) { return 0.0; }
+    return max(0.0, hi - min(v.x, min(v.y, v.z))) / hi;
+}
+fn dh_soft_subtract(v: vec3<f32>, a: f32) -> vec3<f32> {
+    let d = v - vec3<f32>(a);
+    let knee = max(vec3<f32>(a) - abs(d), vec3<f32>(0.0));
+    return max(d, vec3<f32>(0.0)) + knee * knee * knee / max(6.0 * a * a, DH_EPS);
+}
+fn dh_core(pixel: vec3<f32>) -> vec3<f32> {
+    let s = p[52];
+    var reference = max(vec3<f32>(p[47], p[48], p[49]), vec3<f32>(DH_EPS));
+    var q = pixel;
+    var residual = vec3<f32>(0.0);
+    if (s > 0.0) {
+        let sub = min(2.0 * s, 1.0) * p[50];
+        reference = max(dh_soft_subtract(reference, sub), vec3<f32>(DH_EPS));
+        let value = dh_soft_subtract(pixel, sub);
+        var fraction = dot(reference, DH_LUMA) / max(dot(value + reference, DH_LUMA), DH_EPS);
+        if (p[87] != 1.0) { fraction = pow(max(fraction, 0.0), 1.0 - (1.0 - p[87]) * (1.0 - min(5.0 * dh_saturation(pixel), 1.0))); }
+        q = value * fraction;
+        residual = value * (1.0 - fraction);
+    }
+    let ratios = q / reference;
+    let raw_min = min(ratios.x, min(ratios.y, ratios.z));
+    var transmission = clamp(raw_min, 0.0, 1.0);
+    if (s > 0.0) {
+        let nrm = length(q) + DH_EPS;
+        let chroma = length(q - reference * raw_min) + DH_EPS;
+        let gate = 1.0 / (1.0 + exp(4.0 * (0.5 - (3.0 * nrm - 8.0 * chroma) / nrm)));
+        transmission *= gate;
+        residual += q * (1.0 - gate);
+        q *= gate;
+    }
+    var fl = 0.05;
+    if (s > 0.0) { fl = p[53]; }
+    let gain = 1.0 / max(1.0 - transmission * s, fl);
+    var out = residual + reference + (q - reference) * gain;
+    var limit = sqrt((2.0 * raw_min + 0.5) * (2.0 * raw_min + 0.5) + 1.0) * dh_saturation(q);
+    if (s > 0.0) {
+        let sp = dh_saturation(pixel);
+        let bright = clamp(dot(pixel, DH_LUMA) / max(p[51], DH_EPS), 0.0, 1.0);
+        let room = (1.0 - sp) * (1.0 - sp) * (1.0 - bright) * (1.0 - bright);
+        limit = min(limit, sp + max(limit - sp, 0.0) * room);
+    }
+    let sat = dh_saturation(out);
+    if (limit < sat) {
+        let l = dot(out, DH_LUMA);
+        out = vec3<f32>(l) + (out - vec3<f32>(l)) * (limit / sat);
+    }
+    return out;
+}
+fn dehaze(px: vec3<f32>) -> vec3<f32> {
+    let nm = vec3<f32>(p[44], p[45], p[46]);
+    let rgb = px * nm;
+    var c = dh_core(max(rgb, vec3<f32>(0.0)));
+    if (p[52] > 0.0) {
+        c = c * vec3<f32>(p[84], p[85], p[86]) + min(rgb, vec3<f32>(0.0));
+        let l3 = max(rgb - c, vec3<f32>(0.0)) / max(abs(rgb), vec3<f32>(1e-6));
+        let loss = max(l3.x, max(l3.y, l3.z));
+        if (loss > 0.0) { c = rgb + (c - rgb) * (1.0 / (1.0 + loss)); }
+    } else {
+        c += min(rgb, vec3<f32>(0.0));
+    }
+    return c / nm;
+}
+
 fn scene_m(cam: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(
         p[24] * cam.x + p[25] * cam.y + p[26] * cam.z,
@@ -433,30 +504,10 @@ fn scene_pixel(x: i32, y: i32, w: i32, h: i32) -> vec3<f32> {
     let brake = p[54] > 0.0;
     var base = vec3<f32>(0.0);
     if (brake) { base = brake_base(x, y, w); }
-    // dehaze (develop/src/dehaze.rs Dehaze::pixel): dark-channel map appended to buffer c after the tone table
+    // dehaze (develop/src/dehaze.rs Dehaze::pixel): global, no map
     if (p[43] > 0.0) {
-        let pw = i32(p[44]);
-        let ph = i32(p[45]);
-        let off = u32(p[53]);
-        let mfy = clamp((f32(y) + 0.5) * f32(ph) / f32(h) - 0.5, 0.0, f32(ph - 1));
-        let r0 = i32(mfy);
-        let tyy = mfy - f32(r0);
-        let r1 = min(r0 + 1, ph - 1);
-        let mfx = clamp((f32(x) + 0.5) * f32(pw) / f32(w) - 0.5, 0.0, f32(pw - 1));
-        let c0 = i32(mfx);
-        let txx = mfx - f32(c0);
-        let c1 = min(c0 + 1, pw - 1);
-        let dd = (c[off + u32(r0 * pw + c0)] * (1.0 - txx) + c[off + u32(r0 * pw + c1)] * txx) * (1.0 - tyy)
-            + (c[off + u32(r1 * pw + c0)] * (1.0 - txx) + c[off + u32(r1 * pw + c1)] * txx) * tyy;
-        let air = vec3<f32>(p[46], p[47], p[48]);
-        let tt = 1.0 - p[49] * dd;
-        if (p[51] > 0.5) {
-            cam = ((cam - air) / max(tt, p[52]) + air) * p[50];
-            base = ((base - air) / max(tt, p[52]) + air) * p[50];
-        } else {
-            cam = cam * tt + air * (1.0 - tt);
-            base = base * tt + air * (1.0 - tt);
-        }
+        cam = dehaze(cam);
+        if (brake) { base = dehaze(base); }
     }
     // luminance map: smooth surroundings (bilinear from the grid) + some pixel contribution (of the pixel before
     // dehaze, as the map of the CPU stage)
@@ -547,9 +598,22 @@ fn aus_pixel(@builtin(global_invocation_id) g: vec3<u32>) {
     let i = u32(y * w + x);
     let v = scene_pixel(x, y, w, h);
     // tone curve per channel with hue preservation
-    let pd = desaturate_negative(v);
+    var pd = desaturate_negative(v);
+    // primaries handling (process 2): working → rendering in p[66..75], back in p[75..84]
+    if (p[65] > 0.5) {
+        pd = vec3<f32>(
+            p[66] * pd.x + p[67] * pd.y + p[68] * pd.z,
+            p[69] * pd.x + p[70] * pd.y + p[71] * pd.z,
+            p[72] * pd.x + p[73] * pd.y + p[74] * pd.z);
+    }
     let per = vec3<f32>(ton_eval(pd.x), ton_eval(pd.y), ton_eval(pd.z));
     var t = preserve_hue_and_energy(pd, per, channel_order(pd), p[19]);
+    if (p[65] > 0.5) {
+        t = vec3<f32>(
+            p[75] * t.x + p[76] * t.y + p[77] * t.z,
+            p[78] * t.x + p[79] * t.y + p[80] * t.z,
+            p[81] * t.x + p[82] * t.y + p[83] * t.z);
+    }
     if (p[20] != 1.0) {
         let yy = p[21] * t.x + p[22] * t.y + p[23] * t.z;
         t = vec3<f32>(yy) + p[20] * (t - vec3<f32>(yy));

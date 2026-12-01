@@ -13,6 +13,8 @@ ab_glyph = "0.2"
 # Flate streams of the PDF (image and ICC profile)
 flate2 = "1"
 jpeg-encoder = "0.6"
+# printer profiles (ICC) and soft proof, the same version as graineo-color (BSD-3-Clause/Apache-2.0)
+moxcms = "=0.8.1"
 
 [dev-dependencies]
 sha2 = "0.11"

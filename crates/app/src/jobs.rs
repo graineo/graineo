@@ -34,9 +34,6 @@ const HISTOGRAM_BINS: usize = 256;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContactTarget { Paper, Recipes, Presets }
 
-/// Longest edge of the photos in the contact print (frame width on export).
-pub const PRINT_EDGE: usize = 800;
-
 pub enum Job {
     ExportLut { settings:develop::film::FilmSettings,name:String,path:PathBuf },
     /// LUT of the look chosen for a RAW photo (33³, the table of the development)
@@ -48,7 +45,8 @@ pub enum Job {
     Open { index: usize, path: PathBuf, settings: Settings, generation: usize, current: Arc<AtomicUsize> },
     /// Prepare the neighbouring image (aborted as soon as `cancel` is set)
     Prefetch { index: usize, path: PathBuf, settings: Settings, cancel: Arc<std::sync::atomic::AtomicBool> },
-    Prepare { index: usize, session: Arc<Mutex<Session>>, settings: Settings },
+    /// `own_key`: [`Settings::own_key`] the previews are asked for (kept on failure, see `PrepareFailed`)
+    Prepare { index: usize, session: Arc<Mutex<Session>>, settings: Settings, own_key: develop::OwnKey },
     /// `before`: before view (default settings) instead of the current development
     Render { index: usize, previews: Previews, cal: Arc<develop::Calibration>, settings: Settings, before: bool },
     /// Preview (`region: None`) or crop at full resolution with preserved gamut for display (photo texture, see
@@ -110,10 +108,6 @@ pub enum Job {
     Contact { index: usize, previews: Previews, cal: Arc<develop::Calibration>, rows: Vec<(usize, Vec<(usize, Settings)>)>, key: u64, target: ContactTarget },
     /// Darkroom live markers: distribution of scene brightness in stops relative to middle grey
     SceneDistribution { index: usize, previews: Previews, cal: Arc<develop::Calibration>, settings: Settings, key: u64 },
-    /// Contact print: several photos of the library (file, settings with the darkroom film), each
-    /// is loaded and developed and comes back individually; `valid` carries the key of the current print
-    /// (a newer key aborts this job)
-    Print { images: Vec<(PathBuf, Settings)>, key: u64, valid: Arc<std::sync::atomic::AtomicU64>, previews: Option<(Arc<library::preview::Cache>, Vec<Option<u64>>)> },
     /// New previews after a multi-edit: develop each photo (image ID, file ID, path, settings)
     /// with crop and rotation; a newer job (`valid` ≠ `key`) supersedes this one
     /// `large`: also renew the large preview of photos on other drives (a few edited photos; not for thousands)
@@ -125,7 +119,10 @@ pub enum Job {
 pub struct Previews {
     pub developed: Arc<Preview>,
     pub sensor: Arc<Preview>,
-    pub denoise_key: Option<(u8, u8)>,
+    /// Noise reduction and lens profile correction `developed` was made with ([`Settings::own_key`])
+    pub own_key: develop::OwnKey,
+    /// The photo (Sigma: resolves default lens rules for [`Settings::spp_key_at`])
+    pub path: PathBuf,
     /// Preview from Sigma's exact base, once computed
     pub spp: Option<Arc<Preview>>,
     /// Raw data (shared with the session) for the "Raw data" stage of the pipeline inspection
@@ -160,6 +157,8 @@ pub struct Loaded {
     pub kind: crate::image_kind::ImageKind,
     /// Damaged Sigma file, partly rescued: shares of the rescue (see [`crate::photo_state::damaged`])
     pub damage: Option<develop::damaged::Damage>,
+    /// Field of view as a 35 mm equivalent focal length from the file (wide-angle correction), read while opening
+    pub focal35: Option<f32>,
 }
 
 /// Message for a damaged, partly rescued Sigma file (see `develop::damaged`).
@@ -200,8 +199,9 @@ pub fn is_damaged(error: &str) -> bool {
     error.starts_with("Datei beschädigt") || error.starts_with(&damaged_head()) || error.contains("invalid Huffman code") || error.contains("truncated entropy stream") || error.contains(raw::DAMAGED)
 }
 
-/// [`load`] for an output (a print): a merged photo whose result is not in the cache is merged first – the reference
+/// [`load`] for an output (tests of merged photos): a merged photo whose result is not in the cache is merged first – the reference
 /// frame that stands in while the app computes is never the output; when it cannot be merged that is the error.
+#[cfg(test)]
 pub(crate) fn load_for_output(path: &PathBuf, settings: &Settings, keep_going: impl Fn() -> bool) -> Result<Option<Loaded>, String> {
     // (an output the user asked for: its full resolution is merged also when that result was cancelled before)
     let asked = |l: Loaded| {
@@ -218,6 +218,25 @@ pub(crate) fn load_for_output(path: &PathBuf, settings: &Settings, keep_going: i
         Some(l) if l.previews.foreign.as_ref().is_some_and(|d| d.stands_in()) => Err(rawdev::doc::MERGE_NOT_READY.into()),
         other => Ok(other.map(asked)),
     }
+}
+
+/// The automatic setting `a` of the auto row for a photo that is not open (a selection, `auto_multi.rs`): the photo is
+/// loaded like for its grid preview, measured with its own settings `settings` and the new settings returned. The fast
+/// preview is measured (as on the open photo before its exact base is there); the tone curve gets the histogram of a
+/// small rendering. `Err`: why it cannot act on this photo (German, translated where shown).
+pub(crate) fn auto_for_file(a: crate::hist_block::Auto, path: &PathBuf, settings: &Settings, keep_going: impl Fn() -> bool) -> Result<Settings, String> {
+    let Some(l) = load(path, settings, &keep_going)? else { return Err("abgebrochen".into()) };
+    if l.previews.foreign.as_ref().is_some_and(|d| d.stands_in()) {
+        return Err("Das zusammengefügte Foto ist noch nicht berechnet".into());
+    }
+    let hist = (a == crate::hist_block::Auto::Curve).then(|| {
+        let r = render_cached(&mut StageCache::default(), &l.previews, &l.cal, settings, 640, true);
+        let img = develop::geometry::apply(r.img, settings, r.orientation);
+        let (_, _, rgb) = shrink_to_target(&img, r.ratio, 640);
+        crate::rgb_histogram(&rgb)
+    });
+    let src = crate::hist_block::AutoSource { previews: &l.previews, cal: &l.cal, full_size: l.full_size, out_hist: hist.as_ref() };
+    crate::hist_block::auto_settings(a, &src, settings)
 }
 
 fn load(path: &PathBuf, settings: &Settings, keep_going: impl Fn() -> bool) -> Result<Option<Loaded>, String> {
@@ -252,6 +271,13 @@ fn load(path: &PathBuf, settings: &Settings, keep_going: impl Fn() -> bool) -> R
     })?;
     if !keep_going() {
         return Ok(None);
+    }
+    // camera, lens and the profile source of the lens panel, looked up here (file, LCP search, lensfun) so that the
+    // UI thread finds them cached (`develop::lens::mark_no_file_io`)
+    {
+        let id = crate::lens_assign::Identity::foveon(&session.cal.camera, path);
+        let pin = lensprof::assign::effective(&id.maker, &id.model, id.lens.as_deref(), settings.raw.lens_profile.as_deref());
+        drop(develop::lens::geometry_source(path, &develop::lens::GeoKey { pin, distortion: 100, vignette: 100, ca: true }));
     }
     // Classic: the exact view alongside the own previews (both from the finished preparation)
     let (mut previews, exact) = rayon::join(|| previews(&session, settings), || classic_exact_preview(&session, settings));
@@ -339,6 +365,7 @@ fn load(path: &PathBuf, settings: &Settings, keep_going: impl Fn() -> bool) -> R
     }
     let (camera_mode, saturation) = (session.cal.camera_mode.clone(), session.cal.saturation as f32);
     let damage = session.damage.as_ref().map(|(_, d)| d.clone());
+    let focal35 = crate::wide_angle_ui::sigma_focal35(&session.props, path);
     if let Some(d) = &damage {
         let note = damage_note(d);
         crate::log(&format!("{}: {note}", path.display()));
@@ -360,6 +387,7 @@ fn load(path: &PathBuf, settings: &Settings, keep_going: impl Fn() -> bool) -> R
         path: path.clone(),
         kind: crate::image_kind::ImageKind::Foveon,
         damage,
+        focal35,
     }))
 }
 
@@ -383,8 +411,8 @@ pub enum JobResult {
     /// `Job::Render` could not be computed (crash): ends the waiting state, no new attempt for these settings
     RenderFailed { index: usize, settings: Settings, before: bool },
     /// `Job::Prepare` could not be computed (crash): ends the waiting state; the previews stay, marked as made for
-    /// `denoise_key` so that the app does not ask again in a loop
-    PrepareFailed { index: usize, denoise_key: Option<(u8, u8)> },
+    /// `own_key` so that the app does not ask again in a loop
+    PrepareFailed { index: usize, own_key: develop::OwnKey },
     OpenFailed { index: usize, error: String },
     /// Preloading an image failed (not an error for the display, just cleanup)
     PrefetchFailed { index: usize },
@@ -420,10 +448,6 @@ pub enum JobResult {
     /// Crop at full resolution could not be computed (error or job crash) or was superseded at the gate by a newer
     /// crop of the same photo (`superseded`: no error, the app only releases the state and does not pause)
     RegionFailed { index: usize, superseded: bool },
-    /// Contact print: the developed photo no. `nr` (`None` = not loadable); `end`: last or aborted
-    Print { key: u64, nr: usize, image: Option<(usize, usize, Vec<u8>)>, end: bool },
-    /// Contact print: quick stand-in (library preview, without film) for photo no. `nr` until the developed one arrives
-    PrintPreview { key: u64, nr: usize, image: (usize, usize, Vec<u8>) },
     /// New preview of a photo after a multi-edit (image ID, file ID, width, height, RGB)
     Thumbnail { image: i64, file: i64, rgb: (usize, usize, Vec<u8>) },
 }
@@ -535,7 +559,7 @@ impl JobResult {
             | JobResult::SceneDistribution { index, .. } => Some(index),
             // Contact previews check their unique image/render keys themselves.
             // A list change must not discard their completion prematurely.
-            JobResult::Contact { .. } | JobResult::Print { .. } | JobResult::PrintPreview { .. } | JobResult::Thumbnail { .. } | JobResult::ExportProgress { .. } | JobResult::LayersExported { .. } => None,
+            JobResult::Contact { .. } | JobResult::Thumbnail { .. } | JobResult::ExportProgress { .. } | JobResult::LayersExported { .. } => None,
         }
     }
 }
@@ -606,8 +630,7 @@ pub fn terminal_result(job: &Job) -> Option<JobResult> {
         Job::Prefetch { index, .. } => Some(JobResult::PrefetchFailed { index: *index }),
         Job::Open { index, .. } => Some(JobResult::OpenFailed { index: *index, error: "abgebrochen".into() }),
         Job::Render { index, settings, before, .. } => Some(JobResult::RenderFailed { index: *index, settings: settings.clone(), before: *before }),
-        Job::Prepare { index, settings, .. } => Some(JobResult::PrepareFailed { index: *index, denoise_key: settings.denoise_key() }),
-        Job::Print { key, .. } => Some(JobResult::Print { key: *key, nr: usize::MAX, image: None, end: true }),
+        Job::Prepare { index, own_key, .. } => Some(JobResult::PrepareFailed { index: *index, own_key: own_key.clone() }),
         Job::Contact { index, key, target, .. } => Some(JobResult::Contact { index: *index, key: *key, row: 0, fields: Vec::new(), end: true, target: *target }),
         Job::Variants { index, key, .. } => Some(JobResult::Variants { index: *index, key: *key, images: Vec::new() }),
         Job::FilmThumbs { index, key, background, .. } => Some(JobResult::FilmThumbs { index: *index, key: *key, thumbs: Vec::new(), end: true, background: *background }),
@@ -745,7 +768,7 @@ fn lane(job: &Job) -> crate::threads::Lane {
     use crate::threads::Lane;
     match job {
         // the contact print is watched on screen, but its photos arrive one by one and nobody zooms into it meanwhile
-        Job::PrepareFull { .. } | Job::Spp { prefetch: true, .. } | Job::Print { .. } => Lane::Ahead,
+        Job::PrepareFull { .. } | Job::Spp { prefetch: true, .. } => Lane::Ahead,
         // film tiles: the visible ones stay in front (as "Visible" at the film gate, taking turns with the test strip;
         // as "Soon" they waited behind it, measured 16.11.2026), the quiet fill of the others runs in the background
         Job::Thumbnails { .. } | Job::FilmThumbs { background: true, .. } => Lane::Back,
@@ -1007,7 +1030,7 @@ fn sigma_preview<'a>(previews: &'a Previews, settings: &Settings) -> &'a Arc<Pre
 /// colour tiles and hover previews of a photo set to black and white come from the own pipeline, in colour.
 pub(crate) fn developed_preview<'a>(previews: &'a Previews, settings: &Settings) -> &'a Arc<Preview> {
     match &previews.spp {
-        Some(spp) if Session::uses_spp(settings) && spp.spp.as_ref().is_none_or(|(k, _)| crate::spp_accept::stands_in(k, &settings.spp_key_class(k.prepared))) => spp,
+        Some(spp) if Session::uses_spp(settings) && spp.spp.as_ref().is_none_or(|(k, _)| crate::spp_accept::stands_in(k, &settings.spp_key_at(&previews.path, k.prepared))) => spp,
         _ => &previews.developed,
     }
 }
@@ -1025,8 +1048,9 @@ pub(crate) fn previews(session: &Session, settings: &Settings) -> Previews {
     let mut sensor = Preview::plain(small.clone(), factor);
     sensor.rescue_rows = session.rescue_rows(factor, small.height).map(Arc::new);
     let sensor = Arc::new(sensor);
-    let developed = Arc::new(Preview::developed(small, factor, &session.cal, settings));
-    Previews { developed, sensor, denoise_key: settings.denoise_key(), spp: None, raw: session.raw_shared(), foreign: None }
+    // with the lens profile correction of Sigma's base: same geometry before and after the base arrives
+    let developed = Arc::new(Preview::developed_at(small, factor, &session.cal, settings, &session.path));
+    Previews { developed, sensor, own_key: settings.own_key(&session.path), path: session.path.clone(), spp: None, raw: session.raw_shared(), foreign: None }
 }
 
 /// Renders that are kept or printed (grid previews after a multi-edit, contact print) never start from a fast preview
@@ -1037,12 +1061,6 @@ fn exact_base_if_rough(loaded: &mut Loaded, settings: &Settings) {
     if !crate::preview_hold::enabled() || !crate::preview_hold::rough_for(&loaded.cal) {
         return;
     }
-    exact_base(loaded, settings);
-}
-
-/// Contact print: every Sigma photo is rendered from its exact base (disk cache, computed if missing), like the
-/// developed photo and the printed page – never from the fast own pipeline (yellow blown highlights, noise at high ISO).
-fn exact_base_for_print(loaded: &mut Loaded, settings: &Settings) {
     exact_base(loaded, settings);
 }
 
@@ -1073,7 +1091,7 @@ fn classic_exact_preview(session: &Session, settings: &Settings) -> Option<Arc<P
         // only a conversion of the finished chain (tens of milliseconds): computed, not read from or written to the
         // disk cache (≈ 50 MB per photo, slower to read than to compute)
         develop::spp::working_key(&session.path, &key, false, &AtomicBool::new(false)).map(|counts| {
-            let base = Arc::new(develop::session::SppBase::new(key, counts));
+            let base = Arc::new(develop::session::SppBase::new(key, counts, &session.path));
             session.install_spp_base(base.clone());
             base
         })
@@ -1214,11 +1232,11 @@ pub fn foreground_busy() -> bool {
 /// base. Order matters: the preview exists before `has_spp_for` becomes true (the view asks that before it requests
 /// crops from the base).
 fn install_spp_with_preview(session: &Mutex<Session>, key: develop::SppKey, counts: develop::Linear) -> Preview {
-    let matrix = {
+    let (matrix, path) = {
         let s = session.lock().unwrap_or_else(|e| e.into_inner());
-        s.cal.mode(key.mode.as_deref()).cam_to_srgb
+        (s.cal.mode(key.mode.as_deref()).cam_to_srgb, s.path.clone())
     };
-    let base = Arc::new(develop::session::SppBase::new(key, counts));
+    let base = Arc::new(develop::session::SppBase::new(key, counts, &path));
     let preview = Preview::from_spp(&base, matrix, PREVIEW_EDGE);
     session.lock().unwrap_or_else(|e| e.into_inner()).install_spp_base(base);
     preview
@@ -1255,7 +1273,6 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
     // the tone equalizer mask is a screen view: files, prints, thumbnails and comparison tiles never show it
     match &mut job {
         Job::Export { items, .. } => items.iter_mut().for_each(|(_, s, ..)| crate::tone_eq_ui::without_mask(s)),
-        Job::Print { images, .. } => images.iter_mut().for_each(|(_, s)| crate::tone_eq_ui::without_mask(s)),
         Job::Thumbnails { images, .. } => images.iter_mut().for_each(|(.., s)| crate::tone_eq_ui::without_mask(s)),
         Job::Variants { list, .. } => list.iter_mut().for_each(|(_, s)| crate::tone_eq_ui::without_mask(s)),
         Job::Contact { rows, .. } => rows.iter_mut().flat_map(|(_, r)| r.iter_mut()).for_each(|(_, s)| crate::tone_eq_ui::without_mask(s)),
@@ -1314,7 +1331,7 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 send(JobResult::Opened { index, loaded, prefetch: true });
             }
         }
-        Job::Prepare { index, session, settings } => {
+        Job::Prepare { index, session, settings, .. } => {
             let Ok(s) = session.lock() else { return };
             let previews = previews(&s, &settings);
             send(JobResult::Prepared { index, previews });
@@ -1740,49 +1757,6 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 send(JobResult::Contact { index, key, row, fields: finished, end: n == last, target });
             }
         }
-        Job::Print { images, key, valid, previews } => {
-            let is_current = || valid.load(Ordering::SeqCst) == key;
-            // first the quick stand-ins from the library's preview cache (no film), then the developed photos
-            if let Some((cache, keys)) = &previews {
-                let level = library::preview::small();
-                for (nr, k) in keys.iter().enumerate() {
-                    if !is_current() {
-                        break;
-                    }
-                    if let Some(img) = k.and_then(|k| cache.read(k, level)) {
-                        send(JobResult::PrintPreview { key, nr, image: (img.width() as usize, img.height() as usize, img.into_raw()) });
-                    }
-                }
-            }
-            // one after another: measured, 2 or 3 photos at once bring nothing (the load already uses several cores)
-            let last = images.len().saturating_sub(1);
-            for (nr, (path, s)) in images.iter().enumerate() {
-                if !is_current() {
-                    send(JobResult::Print { key, nr, image: None, end: true });
-                    return;
-                }
-                let t0 = std::time::Instant::now();
-                let image = match load_for_output(path, s, is_current) {
-                    Ok(Some(mut l)) => {
-                        exact_base_for_print(&mut l, s);
-                        let t1 = std::time::Instant::now();
-                        let r = render_cached(&mut StageCache::default(), &l.previews, &l.cal, s, PRINT_EDGE, true);
-                        let img = develop::geometry::apply(r.img, s, r.orientation);
-                        let out = shrink_to_target(&img, r.ratio, PRINT_EDGE);
-                        if crate::env::var_os("GRAINEO_LOG").is_some() {
-                            eprintln!("contact print {nr}: load {:.0?}, film+render {:.0?}", t1 - t0, t1.elapsed());
-                        }
-                        Some(out)
-                    }
-                    Ok(None) => None,
-                    Err(e) => {
-                        crate::log(&format!("contact print: {e}"));
-                        None
-                    }
-                };
-                send(JobResult::Print { key, nr, image, end: nr == last });
-            }
-        }
         Job::Thumbnails { images, key, valid, large } => {
             for (image, file, path, s) in images {
                 let is_current = || valid.load(Ordering::SeqCst) == key;
@@ -2042,6 +2016,8 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                         .map(|_| true)
                 } else {
                     Session::open_for(&path, &s).map_err(|e| e.to_string()).and_then(|mut sess| {
+                        // 2×: checked with the size actually written, crop and border included
+                        // (`develop::export::finish_output`, message `upscale::TOO_LARGE`)
                         let spp = develop::export::color::export(&mut sess, &s, format, engine, &out, color_space, &options).map_err(|e| e.to_string())?;
                         // Foveon: the scene-linear stage of the same development; the Sigma image itself is untouched
                         let headroom = s.hdr.effective(develop::HdrOutput::default_on(), s.film.is_active());
@@ -2120,7 +2096,7 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                     ),
                     Err(e) => {
                         errors += 1;
-                        (crate::trf!("Fehler bei {stem}: {e}", stem = stem, e = e), Some(source.clone()))
+                        (crate::trf!("Fehler bei {stem}: {e}", stem = stem, e = crate::menu::i18n::tr_msg(&e)), Some(source.clone()))
                     }
                 };
                 let done = i + 1;
@@ -2146,7 +2122,7 @@ fn take_in_library(db: Option<&library::db::Db>, written: Option<&PathBuf>, imag
 /// Closing message of an export without errors.
 fn finished_message(total: usize, skipped: usize, dir: &std::path::Path) -> String {
     if skipped == 0 {
-        crate::trf!("fertig – {total} Bild(er) in {a}", total = total, a = dir.display())
+        crate::trf!("fertig – {total} Foto(s) in {a}", total = total, a = dir.display())
     } else {
         crate::trf!("fertig – {n} gespeichert, {b} übersprungen (gibt es schon) in {a}", n = total - skipped, b = skipped, a = dir.display())
     }
@@ -3122,7 +3098,6 @@ mod gate_tests {
             (Job::RenderDetailWide { index: 0, session: None, foreign: None, settings: Settings::default(), region: Some([0; 4]), generation: 0, current: current.clone(), edit: EditStamp::none() }, |r| matches!(r, JobResult::RegionFailed { superseded: false, .. })),
             (spp_job(false), |r| matches!(r, JobResult::SppFailed { prefetch: false, .. })),
             (spp_job(true), |r| matches!(r, JobResult::SppFailed { prefetch: true, .. })),
-            (Job::Print { images: vec![], key: 4, valid: Arc::new(AtomicU64::new(0)), previews: None }, |r| matches!(r, JobResult::Print { key: 4, image: None, end: true, .. })),
             (Job::ToneCurve { settings: Default::default(), key: "k".into() }, |r| matches!(r, JobResult::ToneCurve { data: Err(_), .. })),
             (Job::FilmProbe { settings: Default::default(), key: 5 }, |r| matches!(r, JobResult::FilmProbe { key: 5, image: Err(_), .. })),
             (Job::ExportLut { settings: Default::default(), name: String::new(), path: PathBuf::new() }, |r| matches!(r, JobResult::LutExported { result: Err(_) })),
@@ -3158,7 +3133,7 @@ mod gate_tests {
         let s = Settings::default();
         let cases: Vec<(Job, fn(&JobResult) -> bool)> = vec![
             (Job::Render { index: 2, previews: previews.clone(), cal: cal.clone(), settings: s.clone(), before: false }, |r| matches!(r, JobResult::RenderFailed { index: 2, before: false, .. })),
-            (Job::Prepare { index: 2, session: session.clone(), settings: s.clone() }, |r| matches!(r, JobResult::PrepareFailed { index: 2, .. })),
+            (Job::Prepare { index: 2, session: session.clone(), settings: s.clone(), own_key: develop::OwnKey::default() }, |r| matches!(r, JobResult::PrepareFailed { index: 2, .. })),
             (Job::HoverRender { index: 2, previews: previews.clone(), cal: cal.clone(), settings: s.clone(), supersede: true }, |r| matches!(r, JobResult::HoverSuperseded { index: 2, .. })),
             (Job::SppInstall { index: 2, session: session.clone(), mode: s.spp_key_class(false), counts: previews.developed.lin.clone(), seconds: 0.0 }, |r| matches!(r, JobResult::SppFailed { index: 2, prefetch: false, .. })),
             (Job::FilmThumbs { index: 2, previews: previews.clone(), cal: cal.clone(), settings: s.clone(), key: 7, modes: vec![], valid: Arc::new(AtomicU64::new(7)), background: false }, |r| matches!(r, JobResult::FilmThumbs { key: 7, end: true, .. })),

@@ -19,7 +19,7 @@ pub(super) fn general(ui: &mut egui::Ui) {
                 ];
                 let shown = options.iter().find(|(c, _)| *c == selected).map(|(_, n)| *n).unwrap_or("");
                 let before = selected;
-                egui::ComboBox::from_id_salt("prefs-language").selected_text(shown).width(170.0).show_ui(ui, |ui| {
+                crate::lr::combo("prefs-language").selected_text(shown).width(170.0).show_ui(ui, |ui| {
                     for (c, name) in &options {
                         ui.selectable_value(&mut selected, *c, *name);
                     }
@@ -75,9 +75,10 @@ pub(super) fn general(ui: &mut egui::Ui) {
     });
     group(ui, i18n::text(Text::Data), |ui| {
         row(ui, i18n::text(Text::DataFolder), None, |ui| {
-            if ui.button(i18n::text(Text::MenuShowInFinder)).clicked() {
+            if lr::secondary_button(ui, None, i18n::text(Text::MenuShowInFinder)).clicked() {
                 crate::system::open(library::data_dir());
             }
+            ui.add_space(lr::PATH_GAP);
             // long paths are shortened in the middle; the full path opens via "Show in Finder"
             path_text(ui, &library::data_dir().display().to_string(), 340.0);
         });
@@ -101,7 +102,7 @@ pub(super) fn general(ui: &mut egui::Ui) {
         row(ui, crate::tr("Neue Version"), Some(&line), |ui| {
             if crate::update_ui::checking() {
                 ui.spinner();
-            } else if ui.button(crate::tr("Jetzt nach Updates suchen")).clicked() {
+            } else if lr::secondary_button(ui, None, "Jetzt nach Updates suchen").clicked() {
                 crate::update_ui::check_now(ui.ctx());
             }
         });
@@ -146,20 +147,22 @@ fn default_apps(ui: &mut egui::Ui) {
             row(ui, &name, None, |ui| {
                 if !is_own {
                     let enabled = own.is_some();
-                    if ui.add_enabled(enabled, egui::Button::new(crate::tr("graineo verwenden"))).clicked() {
+                    if ui.add_enabled_ui(enabled, |ui| lr::secondary_button(ui, None, "graineo verwenden")).inner.clicked() {
                         let r = crate::default_app::set_default(ext);
                         *MESSAGE.lock().unwrap() = r.err();
                         *CACHE.lock().unwrap() = None;
                     }
+                    ui.add_space(lr::PATH_GAP);
                 }
                 value(ui, &shown, if is_own { Signal::Green } else { Signal::Gray });
             });
         }
         let text = if more { crate::tr("Weniger Formate") } else { crate::tr("Weitere Formate (CR3, RAF, DNG, ARW, NEF, NRW)") };
         actions(ui, |ui| {
-            if ui.button(text).clicked() {
+            if lr::secondary_button(ui, None, text).clicked() {
                 ui.ctx().data_mut(|d| d.insert_temp(more_id, !more));
             }
+            ui.add_space(lr::PATH_GAP);
             if own.is_none() {
                 ui.label(egui::RichText::new(crate::tr("Nur in der installierten App einstellbar.")).small().color(lr::TEXT_DIM()));
             }

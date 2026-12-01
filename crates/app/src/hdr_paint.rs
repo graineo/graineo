@@ -602,14 +602,13 @@ fn render_frame_region(doc: &rawdev::RawDoc, i: usize, region: [usize; 4], setti
 /// The part of the source on screen (x, y, w, h in source pixels).
 pub fn visible_region(rect: egui::Rect, avail: egui::Rect, frame: &crate::Frame, full: [usize; 2]) -> [usize; 4] {
     let vis = rect.intersect(avail);
-    let to_src = |p: egui::Pos2| {
+    let u = |p: egui::Pos2| {
         let u = (p - rect.min) / rect.size();
-        frame.to_src([u.x, u.y])
+        [u.x, u.y]
     };
-    let pts = [vis.left_top(), vis.right_top(), vis.right_bottom(), vis.left_bottom()].map(to_src);
-    let (x0, x1) = pts.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
-    let (y0, y1) = pts.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
-    crate::darkroom_loupe::source_region([x0, y0, x1, y1], full)
+    // the border is sampled when the mapping bends edges (wide-angle correction)
+    let e = frame.src_extent(u(vis.left_top()), u(vis.right_bottom()));
+    crate::darkroom_loupe::source_region(e, full)
 }
 
 /// Each frame while zoomed in: the sharp crop of the held frame (texture and its region) when it is there; the crops of
@@ -1070,7 +1069,8 @@ pub fn panel(ui: &mut egui::Ui, info: &Info) -> Option<i64> {
         lr::choice(ui, "Werkzeug", &mut s.erase, &[(false, crate::tr("Malen")), (true, crate::tr("Verkleinern"))], "");
         ui.label(egui::RichText::new(crate::tr("Größe")).small().color(lr::TEXT_DIM()));
         let slider = crate::lr::slider_add(ui, egui::Slider::new(&mut s.brush, 4.0..=150.0).logarithmic(true).show_value(false));
-        lr::tip_key(ui, &slider, crate::tr("Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich (größer: ])"), "brush_smaller");
+        let (smaller, larger) = (crate::shortcuts::display("brush_smaller"), crate::shortcuts::display("brush_larger"));
+        lr::hover_tip(ui, &slider, &crate::trf!("Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich ({a} kleiner, {b} größer)", a = smaller, b = larger));
         let nb = ui.add(egui::Button::new(crate::tr("Neuer Bereich")));
         if nb.clicked() {
             s.selected = None;
@@ -1467,15 +1467,15 @@ pub fn overlay(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter, re
         [(q[0] / full[0]).clamp(0.0, 1.0), (q[1] / full[1]).clamp(0.0, 1.0)]
     };
     // detected motion over the photo (steps back while a control outside the photo is held, as for the masks)
-    if s.show_motion && s.settings.ghost != hdr::ghost::Level::Off && s.peek.is_none() && !crate::masks_ui::control_held(&ctx, avail) {
+    if s.show_motion && s.settings.ghost != hdr::ghost::Level::Off && s.peek.is_none() && !crate::masks_ui::control_held(&ctx, painter, rect.intersect(avail)) {
         if let Some(t) = motion_texture(&ctx, &info.base_key) {
             crate::paint_src_quad(painter, t, [0.0, 0.0, full[0], full[1]], frame, rect, Color32::WHITE);
             if let Some(l) = motion_label(&info.base_key) {
-                let g = painter.layout_no_wrap(l, egui::FontId::proportional(11.5), crate::lr::TEXT_STRONG());
+                let g = painter.layout_no_wrap(l, egui::FontId::proportional(11.5), crate::lr::photo_chip_text());
                 let r = egui::Rect::from_min_size(avail.left_top() + egui::vec2(12.0, 12.0), g.size() + egui::vec2(12.0, 6.0));
-                painter.rect_filled(r, 0.0, Color32::from_black_alpha(150));
+                painter.rect_filled(r, 0.0, crate::lr::photo_chip_fill(false));
                 painter.rect_filled(egui::Rect::from_min_size(r.left_top(), egui::vec2(3.0, r.height())), 0.0, Color32::from_rgb(0xe0, 0x30, 0xc0));
-                painter.galley(r.min + egui::vec2(8.0, 3.0), g, crate::lr::TEXT_STRONG());
+                painter.galley(r.min + egui::vec2(8.0, 3.0), g, crate::lr::photo_chip_text());
             }
         }
     }

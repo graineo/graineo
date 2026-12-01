@@ -2,7 +2,7 @@
 //! but into a newly created, unpredictable side file that then replaces the target name.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -12,6 +12,32 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 /// and the side file is removed.
 pub fn write_atomic(target: &Path, content: &[u8]) -> std::io::Result<()> {
     write_atomic_with(target, content, true)
+}
+
+/// Is `p` really gone (moved to the trash or deleted)? Only when the system says `NotFound` **and** its folder is
+/// still reachable: a drive that went away, a stale network mount or a permission error must never count as "gone"
+/// (the library entry would be removed while the photo is still there).
+pub fn is_gone(p: &Path) -> bool {
+    match std::fs::symlink_metadata(p) {
+        Ok(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => p.parent().is_some_and(|d| std::fs::metadata(d).is_ok_and(|m| m.is_dir())),
+        Err(_) => false,
+    }
+}
+
+/// Put an unreadable file aside as `<name>.defekt-<time>` (never replacing anything) instead of overwriting it, so
+/// nothing is lost. Returns the new path.
+pub fn set_aside_broken(p: &Path) -> std::io::Result<PathBuf> {
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let base = format!("{name}.defekt-{}", crate::now());
+    let mut target = p.with_file_name(&base);
+    let mut n = 2;
+    while target.exists() {
+        target = p.with_file_name(format!("{base}-{n}"));
+        n += 1;
+    }
+    rename_no_replace(p, &target)?;
+    Ok(target)
 }
 
 /// Like [`write_atomic`] without forcing the content to disk first (`fsync`) – for background copies such as the
@@ -161,6 +187,26 @@ pub fn rename_no_replace(from: &Path, by_key: &Path) -> std::io::Result<()> {
             _ => return Err(e),
         }
     }
+    #[cfg(windows)]
+    {
+        // `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` fails with ERROR_ALREADY_EXISTS / ERROR_FILE_EXISTS
+        // instead of replacing (`std::fs::rename` would replace). Without `MOVEFILE_COPY_ALLOWED` it only renames on
+        // the same volume, like `rename`. Atomic: the check and the move are one call.
+        use std::os::windows::ffi::OsStrExt;
+        let wide = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let (a, b) = (wide(from), wide(by_key));
+        // SAFETY: both buffers are NUL-terminated UTF-16 strings that live until the call returns.
+        let ok = unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(a.as_ptr(), b.as_ptr(), 0) };
+        if ok != 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(80) | Some(183) => Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)), // ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS
+            _ => Err(e),
+        };
+    }
+    #[allow(unreachable_code)]
     if std::fs::symlink_metadata(from).is_ok_and(|m| m.is_file()) {
         match std::fs::hard_link(from, by_key) {
             Ok(()) => return std::fs::remove_file(from),
@@ -193,6 +239,33 @@ mod tests {
         let d = std::env::temp_dir().join(format!("graineo-atomar-{}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(), TEST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn gone_only_with_reachable_folder() {
+        let d = tmp();
+        let f = d.join("A.JPG");
+        std::fs::write(&f, b"x").unwrap();
+        assert!(!is_gone(&f));
+        std::fs::remove_file(&f).unwrap();
+        assert!(is_gone(&f));
+        assert!(!is_gone(&d.join("weg/A.JPG")), "folder not reachable: not gone");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn broken_file_is_set_aside_not_replaced() {
+        let d = tmp();
+        let p = d.join("presets.json");
+        std::fs::write(&p, b"{kaputt").unwrap();
+        let a = set_aside_broken(&p).unwrap();
+        assert!(!p.exists() && a.file_name().unwrap().to_string_lossy().starts_with("presets.json.defekt-"));
+        std::fs::write(&p, b"{kaputt2").unwrap();
+        let b = set_aside_broken(&p).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read(&a).unwrap(), b"{kaputt");
+        assert_eq!(std::fs::read(&b).unwrap(), b"{kaputt2");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -358,7 +358,7 @@ mod tests {
 
     #[test]
     fn bands_put_together_give_the_whole_page() {
-        let (_, r) = page("Kontaktabzug A4 5 × 6", &[(300, 200), (200, 300), (250, 250)], 150.0);
+        let (_, r) = page("Kontaktbogen A4 5 × 6", &[(300, 200), (200, 300), (250, 250)], 150.0);
         let whole = r.full();
         let mut joined = Vec::new();
         let mut band = Vec::new();
@@ -415,7 +415,7 @@ mod tests {
     #[test]
     fn raster_checksum() {
         use sha2::{Digest, Sha256};
-        let (_, r) = page("Kontaktabzug A4 5 × 6", &[(300, 200), (200, 300), (250, 250), (600, 200)], 100.0);
+        let (_, r) = page("Kontaktbogen A4 5 × 6", &[(300, 200), (200, 300), (250, 250), (600, 200)], 100.0);
         let img = r.full();
         let bytes: Vec<u8> = img.data.iter().flat_map(|v| v.to_le_bytes()).collect();
         let hex: String = Sha256::digest(&bytes).iter().take(8).map(|b| format!("{b:02x}")).collect();

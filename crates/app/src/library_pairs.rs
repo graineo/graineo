@@ -251,8 +251,8 @@ fn level_reason(p: &Pair) -> String {
 
 fn level_color(l: Level) -> Color32 {
     match l {
-        Level::Safe => Color32::from_rgb(0x4c, 0xc2, 0x6a),
-        Level::Probable => Color32::from_rgb(0xe0, 0xb0, 0x40),
+        Level::Safe => crate::lr::STATE_OK(),
+        Level::Probable => crate::lr::STATE_WARN(),
         _ => lr::TEXT_DIM(),
     }
 }
@@ -394,83 +394,90 @@ impl LibraryView {
             (s.running, s.error.clone(), s.summary.clone())
         };
         let busy = self.pairs.ask.is_some();
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(crate::tr("RAW+JPEG DOPPELT")).color(lr::TEXT_DIM()).size(11.0));
-        let total = summary.safe + summary.probable + summary.unreachable + summary.own_data;
-        let head = if let Some(e) = &error {
-            crate::trf!("Suche nicht möglich: {f}", f = e)
-        } else if list.is_none() {
-            crate::tr("Wird gesucht …").to_string()
-        } else if total == 0 {
-            crate::tr("Keine doppelten Fotos aus RAW und JPEG gefunden.").to_string()
-        } else {
-            crate::trf!(
-                "{a} Paare gefunden: {b} sicher, {c} wahrscheinlich, {d} mit eigenen Daten, {e} mit nicht erreichbarem RAW",
-                a = thousands(total),
-                b = thousands(summary.safe),
-                c = thousands(summary.probable),
-                d = thousands(summary.own_data),
-                e = thousands(summary.unreachable)
-            )
-        };
-        ui.label(egui::RichText::new(head).color(lr::TEXT()));
-        ui.add_space(6.0);
-        let pairs_all: Arc<Vec<Pair>> = list.unwrap_or_default();
-        // Filter, order; ticking, sums and removing only on what is visible
-        if total > 0 {
-            self.pairs_filter_bar(ui, &pairs_all, &summary);
+        // 1.7: the head is a surface like the filter block of the grid; the sums go to the bottom bar
+        let mut out = None;
+        lr::surface(egui::Margin { bottom: lr::GAP_I, ..Default::default() }, egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.add_space(4.0);
-        }
-        let shown = self.pairs_visible(&pairs_all);
-        let chosen = |p: &Pair| removable(p) && self.pairs.checked.contains(&p.jpeg.image);
-        let n_checked = shown.iter().filter(|&&i| chosen(&pairs_all[i])).count();
-        let bytes_checked: i64 = shown.iter().filter(|&&i| chosen(&pairs_all[i])).map(|&i| pairs_all[i].jpeg.size.max(0)).sum();
-        let safe_shown = shown.iter().filter(|&&i| pairs_all[i].level == Level::Safe).count();
-        ui.horizontal_wrapped(|ui| {
-            let label = if n_checked == 0 { crate::tr("JPEGs entfernen …").to_string() } else { crate::trf!("{a} JPEGs entfernen …", a = thousands(n_checked)) };
-            let r = lr::main_button(ui, &label, n_checked > 0 && !busy);
-            lr::hover_tip(ui, &r, crate::tr("Die angehakten JPEGs entfernen; die RAWs bleiben"));
-            if r.clicked() {
-                self.pairs.ask = Some(Ask::Confirm);
+            ui.label(egui::RichText::new(crate::tr("RAW+JPEG DOPPELT")).color(lr::TEXT_DIM()).size(11.0));
+            let total = summary.safe + summary.probable + summary.unreachable + summary.own_data;
+            let head = if let Some(e) = &error {
+                crate::trf!("Suche nicht möglich: {f}", f = e)
+            } else if list.is_none() {
+                crate::tr("Wird gesucht …").to_string()
+            } else if total == 0 {
+                crate::tr("Keine doppelten Fotos aus RAW und JPEG gefunden.").to_string()
+            } else {
+                crate::trf!(
+                    "{a} Paare gefunden: {b} sicher, {c} wahrscheinlich, {d} mit eigenen Daten, {e} mit nicht erreichbarem RAW",
+                    a = thousands(total),
+                    b = thousands(summary.safe),
+                    c = thousands(summary.probable),
+                    d = thousands(summary.own_data),
+                    e = thousands(summary.unreachable)
+                )
+            };
+            ui.label(egui::RichText::new(head).color(lr::TEXT()));
+            ui.add_space(6.0);
+            let pairs_all: Arc<Vec<Pair>> = list.unwrap_or_default();
+            // Filter, order; ticking, sums and removing only on what is visible
+            if total > 0 {
+                self.pairs_filter_bar(ui, &pairs_all, &summary);
+                ui.add_space(4.0);
             }
-            ui.add_space(8.0);
-            let r = ui.add_enabled(safe_shown > 0, egui::Button::new(crate::tr("Alle sicheren")));
-            lr::hover_tip(ui, &r, crate::tr("Alle sichtbaren sicheren Paare anhaken"));
-            if r.clicked() {
-                self.pairs.checked.extend(shown.iter().map(|&i| &pairs_all[i]).filter(|p| p.level == Level::Safe).map(|p| p.jpeg.image));
-            }
-            let r = ui.add_enabled(n_checked > 0, egui::Button::new(crate::tr("Keine")));
-            lr::hover_tip(ui, &r, crate::tr("Alle sichtbaren Paare abhaken"));
-            if r.clicked() {
-                for &i in shown.iter() {
-                    self.pairs.checked.remove(&pairs_all[i].jpeg.image);
+            let shown = self.pairs_visible(&pairs_all);
+            let chosen = |p: &Pair| removable(p) && self.pairs.checked.contains(&p.jpeg.image);
+            let n_checked = shown.iter().filter(|&&i| chosen(&pairs_all[i])).count();
+            let bytes_checked: i64 = shown.iter().filter(|&&i| chosen(&pairs_all[i])).map(|&i| pairs_all[i].jpeg.size.max(0)).sum();
+            let safe_shown = shown.iter().filter(|&&i| pairs_all[i].level == Level::Safe).count();
+            ui.horizontal_wrapped(|ui| {
+                let label = if n_checked == 0 { crate::tr("JPEGs entfernen …").to_string() } else { crate::trf!("{a} JPEGs entfernen …", a = thousands(n_checked)) };
+                let r = lr::main_button(ui, &label, n_checked > 0 && !busy);
+                lr::hover_tip(ui, &r, crate::tr("Die angehakten JPEGs entfernen; die RAWs bleiben"));
+                if r.clicked() {
+                    self.pairs.ask = Some(Ask::Confirm);
                 }
-            }
-            let r = ui.add_enabled(!shown.is_empty() && !busy, egui::Button::new(crate::tr("Paare prüfen …")));
-            lr::hover_tip(ui, &r, crate::tr("Paare einzeln groß ansehen und anhaken"));
-            if r.clicked() {
-                self.pairs.review = Some(0);
-            }
-            ui.add_space(8.0);
-            if ui.add_enabled(!running && !busy, egui::Button::new(crate::tr("Neu suchen"))).clicked() {
-                self.pairs_scan(&ctx);
-            }
-            if running {
-                ui.add(egui::Spinner::new().size(12.0));
-            }
-            crate::help::info(ui, "raw-jpeg-doppelt", "RAW+JPEG doppelt", &crate::help::RAW_JPEG_PAIRS);
+                ui.add_space(8.0);
+                let r = ui.add_enabled(safe_shown > 0, egui::Button::new(crate::tr("Alle sicheren")));
+                lr::hover_tip(ui, &r, crate::tr("Alle sichtbaren sicheren Paare anhaken"));
+                if r.clicked() {
+                    self.pairs.checked.extend(shown.iter().map(|&i| &pairs_all[i]).filter(|p| p.level == Level::Safe).map(|p| p.jpeg.image));
+                }
+                let r = ui.add_enabled(n_checked > 0, egui::Button::new(crate::tr("Keine")));
+                lr::hover_tip(ui, &r, crate::tr("Alle sichtbaren Paare abhaken"));
+                if r.clicked() {
+                    for &i in shown.iter() {
+                        self.pairs.checked.remove(&pairs_all[i].jpeg.image);
+                    }
+                }
+                let r = ui.add_enabled(!shown.is_empty() && !busy, egui::Button::new(crate::tr("Paare prüfen …")));
+                lr::hover_tip(ui, &r, crate::tr("Paare einzeln groß ansehen und anhaken"));
+                if r.clicked() {
+                    self.pairs.review = Some(0);
+                }
+                ui.add_space(8.0);
+                if ui.add_enabled(!running && !busy, egui::Button::new(crate::tr("Neu suchen"))).clicked() {
+                    self.pairs_scan(&ctx);
+                }
+                if running {
+                    ui.add(egui::Spinner::new().size(12.0));
+                }
+                crate::help::info(ui, "raw-jpeg-doppelt", "RAW+JPEG doppelt", &crate::help::RAW_JPEG_PAIRS);
+            });
+            let sum = if total > 0 {
+                crate::trf!(
+                    "{a} angehakt von {b} sichtbar · {c} würden frei",
+                    a = thousands(n_checked),
+                    b = thousands(shown.len()),
+                    c = size_text(bytes_checked)
+                )
+            } else {
+                String::new()
+            };
+            out = Some((pairs_all, shown, sum));
         });
-        if total > 0 {
-            let sum = crate::trf!(
-                "{a} angehakt von {b} sichtbar · {c} würden frei",
-                a = thousands(n_checked),
-                b = thousands(shown.len()),
-                c = size_text(bytes_checked)
-            );
-            ui.add(egui::Label::new(egui::RichText::new(sum).small().color(lr::TEXT_DIM())).truncate());
-        }
-        ui.add_space(6.0);
-        ui.separator();
+        let Some((pairs_all, shown, sum)) = out else { return };
+        self.special_bar = Some((crate::tr("RAW+JPEG doppelt").to_string(), sum));
         if let Some(pos) = self.pairs.review {
             if busy || shown.is_empty() {
                 self.pairs.review = None;
@@ -678,14 +685,14 @@ impl LibraryView {
         };
         ui.horizontal_wrapped(|ui| {
             let current = view.year.map_or_else(|| crate::tr("Alle Jahre").to_string(), |y| y.to_string());
-            egui::ComboBox::from_id_salt("paare-jahr").selected_text(current).width(100.0).show_ui(ui, |ui| {
+            crate::lr::combo("paare-jahr").selected_text(current).width(100.0).show_ui(ui, |ui| {
                 ui.selectable_value(&mut view.year, None, crate::tr("Alle Jahre"));
                 for y in &years {
                     ui.selectable_value(&mut view.year, Some(*y), y.to_string());
                 }
             });
             let current = view.origin.as_deref().map_or_else(|| crate::tr("Alle Herkünfte").to_string(), origin_name);
-            let r = egui::ComboBox::from_id_salt("paare-herkunft").selected_text(current).width(140.0).show_ui(ui, |ui| {
+            let r = crate::lr::combo("paare-herkunft").selected_text(current).width(140.0).show_ui(ui, |ui| {
                 ui.selectable_value(&mut view.origin, None, crate::tr("Alle Herkünfte"));
                 for o in &origins {
                     ui.selectable_value(&mut view.origin, Some(o.to_string()), origin_name(o));
@@ -700,14 +707,14 @@ impl LibraryView {
                 (Why::Transfer, crate::tr("Bewertung/Stichwörter nur am JPEG")),
             ];
             let current = whys.iter().find(|w| w.0 == view.why).map_or("", |w| w.1);
-            let r = egui::ComboBox::from_id_salt("paare-grund").selected_text(current).width(190.0).show_ui(ui, |ui| {
+            let r = crate::lr::combo("paare-grund").selected_text(current).width(190.0).show_ui(ui, |ui| {
                 for (w, text) in whys {
                     ui.selectable_value(&mut view.why, w, text);
                 }
             });
             lr::hover_tip(ui, &r.response, crate::tr("Nach Grund filtern: warum ein JPEG eigene Daten hat oder was aufs RAW übertragen würde"));
             let current = view.format.clone().unwrap_or_else(|| crate::tr("Alle RAW-Formate").to_string());
-            egui::ComboBox::from_id_salt("paare-format").selected_text(current).width(130.0).show_ui(ui, |ui| {
+            crate::lr::combo("paare-format").selected_text(current).width(130.0).show_ui(ui, |ui| {
                 ui.selectable_value(&mut view.format, None, crate::tr("Alle RAW-Formate"));
                 for f in &formats {
                     ui.selectable_value(&mut view.format, Some(f.to_string()), *f);
@@ -720,7 +727,7 @@ impl LibraryView {
                 (Place::Other, crate::tr("JPEG in anderem Ordner")),
             ];
             let current = places.iter().find(|w| w.0 == view.place).map_or("", |w| w.1);
-            egui::ComboBox::from_id_salt("paare-ort").selected_text(current).width(170.0).show_ui(ui, |ui| {
+            crate::lr::combo("paare-ort").selected_text(current).width(170.0).show_ui(ui, |ui| {
                 for (w, text) in places {
                     ui.selectable_value(&mut view.place, w, text);
                 }
@@ -734,7 +741,7 @@ impl LibraryView {
                 (SortBy::Deviation, crate::tr("Größte Abweichung zuerst")),
             ];
             let current = sorts.iter().find(|w| w.0 == view.sort).map_or("", |w| w.1);
-            let r = egui::ComboBox::from_id_salt("paare-sortierung").selected_text(current).width(150.0).show_ui(ui, |ui| {
+            let r = crate::lr::combo("paare-sortierung").selected_text(current).width(150.0).show_ui(ui, |ui| {
                 for (w, text) in sorts {
                     ui.selectable_value(&mut view.sort, w, text);
                 }

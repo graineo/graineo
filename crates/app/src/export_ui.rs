@@ -1,7 +1,7 @@
 //! Layout of the export dialog (and of the single-column export panel).
 //!
 //! Wide dialog (content ≥ [`TWO_COLUMNS_MIN`]): two equally wide columns without headings of their own, on the left
-//! the sections "Bilder", "Format", "Größe und Metadaten", on the right "Ziel" and "Dateiname"; the template applies to
+//! the sections "Fotos", "Format", "Größe und Metadaten", on the right "Ziel" and "Dateiname"; the template applies to
 //! everything and sits in the dialog's title row. Below them a collapsed "Advanced" part (remembered) with the rarely used
 //! options, again in two columns. Narrow: the same parts one below the other. Rows that do not apply
 //! are greyed out; only the format detail rows below "Format" depend on the format and have no empty rows.
@@ -86,6 +86,9 @@ pub(crate) fn row_if(ui: &mut egui::Ui, label: &str, enabled: bool, add: impl Fn
     });
 }
 
+/// Width of every drop-down list of the export dialog (format, size, resizing): one column edge.
+const COMBO_W: f32 = 160.0;
+
 /// Segments when they fit into the row, otherwise a drop-down list (same choice, same tooltips).
 pub(crate) fn choice<T: PartialEq + Clone>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, &str)], tips: &[&str]) -> bool {
     const PAD: f32 = 8.0;
@@ -96,7 +99,7 @@ pub(crate) fn choice<T: PartialEq + Clone>(ui: &mut egui::Ui, id: &str, value: &
     }
     let shown = options.iter().find(|(v, _)| v == value).map(|(_, l)| crate::tr(l).to_string()).unwrap_or_default();
     let mut changed = false;
-    egui::ComboBox::from_id_salt(id).selected_text(shown).width(ui.available_width().clamp(80.0, 240.0)).show_ui(ui, |ui| {
+    crate::lr::combo(id).selected_text(shown).width(COMBO_W.min(ui.available_width()).max(80.0)).show_ui(ui, |ui| {
         for (i, (v, l)) in options.iter().enumerate() {
             let r = ui.selectable_label(value == v, crate::tr(l));
             if let Some(t) = tips.get(i).filter(|t| !t.is_empty()) {
@@ -227,8 +230,11 @@ impl App {
         // a sub-heading with a disclosure triangle; collapsed, the line carries what is set there
         ui.add_space(8.0);
         let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 19.5), egui::Sense::click());
-        let color = if r.hovered() { crate::lr::gray(0xe2) } else { crate::lr::gray(0xbc) };
-        let title = format!("{} {}", if open { "▾" } else { "▸" }, crate::tr("Erweitert"));
+        let color = if r.hovered() { crate::lr::TEXT_STRONG() } else { crate::lr::TEXT() };
+        // the Phosphor caret of the section headers (1.7; was a text triangle), the title after it
+        lr::paint_icon(ui.painter(), egui::Rect::from_center_size(egui::pos2(rect.left() + 5.5, rect.center().y), egui::vec2(11.0, 11.0)), if open { lr::Icon::CaretDown } else { lr::Icon::CaretRight }, if r.hovered() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
+        let rect = rect.with_min_x(rect.left() + 16.0);
+        let title = crate::tr("Erweitert").to_string();
         let mut line = rect;
         if !open && !set.is_empty() {
             // right end of the line, shortened when the dialog is narrow
@@ -237,7 +243,7 @@ impl App {
             let summary = child.add(egui::Label::new(egui::RichText::new(set.join(" · ")).small().color(lr::TEXT_DIM())).truncate().selectable(false));
             line = rect.with_max_x(summary.rect.left() - 10.0);
         }
-        paint_band(ui.painter(), line, &title, 11.5, color, crate::lr::gray(0x36));
+        paint_band(ui.painter(), line, &title, 11.5, color, crate::lr::RULE());
         ui.add_space(2.0);
         lr::hover_tip(ui, &r, crate::tr("Abzug, Foveon, GPS, Stichwörter, Unterordner, Nummer"));
         if r.clicked() {
@@ -255,7 +261,7 @@ impl App {
         let sel = self.selection();
         let visible = self.visible();
         let all = self.entries.len();
-        let mut options: Vec<(usize, String)> = vec![(0, if sel.len() > 1 { crate::trf!("Auswahl ({a})", a = sel.len()) } else { crate::tr("Dieses Bild").into() })];
+        let mut options: Vec<(usize, String)> = vec![(0, if sel.len() > 1 { crate::trf!("Auswahl ({a})", a = sel.len()) } else { crate::tr("Dieses Foto").into() })];
         if visible.len() != all {
             options.push((1, crate::trf!("Gefilterte ({a})", a = visible.len())));
         }
@@ -265,7 +271,7 @@ impl App {
         if scope == 1 && visible.len() == all {
             scope = 0;
         }
-        section(ui, crate::tr("Bilder"));
+        section(ui, crate::tr("Fotos"));
         row(ui, crate::tr("Umfang"), |ui| {
             choice(ui, "export-scope", &mut scope, &labels, &[]);
         });
@@ -555,7 +561,7 @@ impl App {
                 });
                 if x3f_only {
                     row(ui, "", |ui| {
-                        ui.checkbox(&mut self.export_options.dng_embed_original, crate::tr("Original-X3F einbetten"));
+                        lr::switch_text(ui, &mut self.export_options.dng_embed_original, crate::tr("Original-X3F einbetten"));
                     });
                 }
             }
@@ -567,10 +573,10 @@ impl App {
                 });
                 let pairs = items.iter().filter(|&&i| self.lib.sidecar_jpeg_of(self.entries[i].image).is_some()).count();
                 row(ui, "", |ui| {
-                    let r = ui.checkbox(&mut self.export_original_sidecars, crate::tr("XMP-Begleitdatei"));
+                    let r = lr::switch_text(ui, &mut self.export_original_sidecars, crate::tr("XMP-Begleitdatei"));
                     lr::hover_tip(ui, &r, crate::tr("Begleitdatei (XMP) mit Bewertung und Entwicklung"));
                     if pairs > 0 {
-                        let r = ui.checkbox(&mut self.export_original_pair, crate::tr("Kamera-JPEG"));
+                        let r = lr::switch_text(ui, &mut self.export_original_pair, crate::tr("Kamera-JPEG"));
                         lr::hover_tip(ui, &r, crate::tr("Kamera-JPEG der RAW+JPEG-Paare"));
                     }
                 });
@@ -596,10 +602,13 @@ impl App {
             Short,
             Frame,
             Mp,
+            /// "2× hochrechnen": twice the width and height (excludes shrinking)
+            Double,
         }
-        let before = (self.export_limit_size, self.export_size);
+        let before = (self.export_limit_size, self.export_size, self.export_upscale);
         row_if(ui, crate::tr("Größe"), finished, |ui| {
             let mut g = match (self.export_limit_size, self.export_size) {
+                _ if self.export_upscale => G::Double,
                 (false, _) => G::Full,
                 (_, OutputSize::LongEdge(_)) => G::Long,
                 (_, OutputSize::ShortEdge(_)) => G::Short,
@@ -607,16 +616,22 @@ impl App {
                 (_, OutputSize::Megapixel(_)) => G::Mp,
             };
             let old = g;
-            let options = [(G::Full, crate::tr("Volle Auflösung")), (G::Long, crate::tr("Lange Kante")), (G::Short, crate::tr("Kurze Kante")), (G::Frame, crate::tr("Breite × Höhe")), (G::Mp, "Megapixel")];
+            let options = [(G::Full, crate::tr("Volle Auflösung")), (G::Double, crate::tr("2× hochrechnen")), (G::Long, crate::tr("Lange Kante")), (G::Short, crate::tr("Kurze Kante")), (G::Frame, crate::tr("Breite × Höhe")), (G::Mp, "Megapixel")];
             let shown = options.iter().find(|(v, _)| *v == g).map(|(_, l)| *l).unwrap_or_default();
-            let r = egui::ComboBox::from_id_salt("export-size-kind").selected_text(shown).width(128.0).show_ui(ui, |ui| {
+            let r = crate::lr::combo("export-size-kind").selected_text(shown).width(COMBO_W).show_ui(ui, |ui| {
                 for (v, l) in &options {
                     ui.selectable_value(&mut g, *v, *l);
                 }
             });
-            lr::hover_tip(ui, &r.response, crate::tr("Hoch- wie Querformat; kleinere Bilder werden nicht vergrößert."));
+            let tip = if g == G::Double {
+                crate::tr("Doppelte Breite und Höhe: Lanczos in linearem Licht ohne Überschwinger, die Ausgabeschärfung danach; höchstens 200 MP")
+            } else {
+                crate::tr("Hoch- wie Querformat; kleinere Fotos werden nicht vergrößert.")
+            };
+            lr::hover_tip(ui, &r.response, tip);
             if g != old {
-                self.export_limit_size = g != G::Full;
+                self.export_upscale = g == G::Double;
+                self.export_limit_size = !matches!(g, G::Full | G::Double);
                 match g {
                     G::Long if !matches!(self.export_size, OutputSize::LongEdge(_)) => self.export_size = OutputSize::LongEdge(2048),
                     G::Short if !matches!(self.export_size, OutputSize::ShortEdge(_)) => self.export_size = OutputSize::ShortEdge(1080),
@@ -652,12 +667,13 @@ impl App {
                     ui.label("px");
                 }
                 OutputSize::Megapixel(mp) => {
-                    lr::text_field(ui, egui::DragValue::new(mp).range(0.5..=100.0).clamp_existing_to_range(false).speed(0.1).max_decimals(1));
+                    lr::text_field(ui, lr::localized(egui::DragValue::new(mp).range(0.5..=100.0).clamp_existing_to_range(false).speed(0.1).max_decimals(1)));
                     ui.label("MP");
                 }
             }
         });
-        if (self.export_limit_size, self.export_size) != before {
+        if (self.export_limit_size, self.export_size, self.export_upscale) != before {
+            library::settings::set("exportUpscale", serde_json::Value::Bool(self.export_upscale));
             library::settings::set("exportLimitSize", serde_json::Value::Bool(self.export_limit_size));
             if let Ok(v) = serde_json::to_value(self.export_size) {
                 library::settings::set("exportSize", v);
@@ -688,7 +704,7 @@ impl App {
                 F::Soft => crate::tr("Hann-gefenstertes Sinc (Fensterbreite 3), in XnView und ImageMagick „Hanning“."),
                 F::Smooth => crate::tr("Mitchell-Netravali, kubisch (B = C = 1/3; Fensterbreite 2). Kaum Überschwingen."),
             };
-            let r = egui::ComboBox::from_id_salt("export-resize").selected_text(name(self.export_resize)).width(128.0).show_ui(ui, |ui| {
+            let r = crate::lr::combo("export-resize").selected_text(name(self.export_resize)).width(COMBO_W).show_ui(ui, |ui| {
                 for f in F::ALL {
                     let r = ui.selectable_value(&mut self.export_resize, f, format!("{} – {}", name(f), brief(f)));
                     lr::hover_tip(ui, &r, detail(f));
@@ -735,7 +751,7 @@ impl App {
     /// Left part of "Advanced": print border, Foveon quality, GPS, keywords (greyed out where they do not apply).
     fn export_what_advanced(&mut self, ui: &mut egui::Ui, scope: &Scope) {
         row_if(ui, crate::tr("Abzug"), scope.finished, |ui| {
-            let r = ui.checkbox(&mut self.export_as_print, crate::tr("Papier- und Filmrand mitnehmen"));
+            let r = lr::switch_text(ui, &mut self.export_as_print, crate::tr("Papier- und Filmrand mitnehmen"));
             lr::hover_tip(ui, &r, crate::tr("Papier- und Filmrand aus der Dunkelkammer mitnehmen"));
         });
         row_if(ui, crate::tr("Foveon"), scope.has_x3f && scope.finished, |ui| {
@@ -745,15 +761,15 @@ impl App {
                 &mut self.export_engine,
                 &[(Engine::Spp, crate::tr("Beste Qualität")), (Engine::Own, crate::tr("Entwurf (schnell)"))],
                 &[
-                    crate::tr("Volle Foveon-Verarbeitung wie in der Vorschau, etwa 1–3 s je Bild."),
-                    crate::tr("Entwurf: ohne Foveon-Schärfung und ohne erweiterte Rauschminderung, etwas weicher, etwa 1 s je Bild."),
+                    crate::tr("Volle Foveon-Verarbeitung wie in der Vorschau, etwa 1–3 s je Foto."),
+                    crate::tr("Entwurf: ohne Foveon-Schärfung und ohne erweiterte Rauschminderung, etwas weicher, etwa 1 s je Foto."),
                 ],
             );
         });
         let metadata = scope.finished && self.export_options.metadata != develop::export::Metadata::None;
         let before = self.export_options.gps;
         row_if(ui, crate::tr("GPS"), metadata, |ui| {
-            let r = ui.checkbox(&mut self.export_options.gps, crate::tr("Standort (GPS) mitschreiben"));
+            let r = lr::switch_text(ui, &mut self.export_options.gps, crate::tr("Standort (GPS) mitschreiben"));
             lr::hover_tip(ui, &r, crate::tr("Nur wenn das Original einen Standort hat"));
         });
         if self.export_options.gps != before {
@@ -776,7 +792,7 @@ impl App {
                 "export-target",
                 &mut self.export_naming.beside,
                 &[(false, crate::tr("Ordner")), (true, crate::tr("Neben dem Original"))],
-                &[crate::tr("Alle Bilder in einen gewählten Ordner"), crate::tr("Jedes Bild in den Ordner seines Originals (mit Unterordner aus „Erweitert“)")],
+                &[crate::tr("Alle Fotos in einen gewählten Ordner"), crate::tr("Jedes Foto in den Ordner seines Originals (mit Unterordner aus „Erweitert“)")],
             );
         });
         self.export_naming_commit(&before);
@@ -784,13 +800,11 @@ impl App {
         row_if(ui, crate::tr("Ordner"), !beside, |ui| {
             let none = self.export_dir.is_none();
             let dir = self.export_dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| crate::tr("– noch kein Ordner –").into());
-            let button_w = ui.painter().layout_no_wrap(crate::tr("Ändern …").to_string(), egui::TextStyle::Button.resolve(ui.style()), lr::TEXT()).size().x + 2.0 * ui.spacing().button_padding.x;
-            let w = (ui.available_width() - button_w - ui.spacing().item_spacing.x).max(40.0);
-            let r = ui.add_sized([w, 18.0], egui::Label::new(egui::RichText::new(&dir).color(if none { lr::TEXT_DIM() } else { lr::TEXT() })).truncate());
-            if !none {
-                lr::hover_tip(ui, &r, &dir);
-            }
-            if ui.button(crate::tr("Ändern …")).clicked() {
+            let button_w = ui.painter().layout_no_wrap(crate::tr("Ändern …").to_string(), egui::TextStyle::Button.resolve(ui.style()), lr::TEXT()).size().x + 20.0;
+            let w = (ui.available_width() - button_w - lr::PATH_GAP - ui.spacing().item_spacing.x).max(40.0);
+            lr::path_field(ui, (!none).then_some(dir.as_str()), "– noch kein Ordner –", w);
+            ui.add_space(lr::PATH_GAP);
+            if lr::secondary_button(ui, None, "Ändern …").clicked() {
                 file_dialog::target_folder(ui.ctx(), "export-ordner", |d| d);
             }
         });
@@ -798,7 +812,7 @@ impl App {
             self.set_export_dir(d);
         }
         row(ui, "", |ui| {
-            if ui.checkbox(&mut self.reveal_after_export, crate::system::show_after_label()).changed() {
+            if lr::switch_text(ui, &mut self.reveal_after_export, crate::system::show_after_label()).clicked() {
                 // remembered like the default in the preferences (the same value, "export" → "reveal")
                 let mut e = library::settings::value("export");
                 if !e.is_object() {
@@ -845,9 +859,9 @@ impl App {
             let message = &self.export_names_ui.message;
             let (line, color) = if !notes.is_empty() {
                 // yellow only where files are replaced or left out; "get a number" is plain information
-                (notes.join(" · "), if warn { egui::Color32::from_rgb(0xe0, 0xb0, 0x40) } else { lr::TEXT_DIM() })
+                (notes.join(" · "), if warn { crate::lr::STATE_WARN() } else { lr::TEXT_DIM() })
             } else if !message.is_empty() {
-                (message.clone(), egui::Color32::from_rgb(0xe0, 0xb0, 0x40))
+                (message.clone(), crate::lr::STATE_WARN())
             } else {
                 (crate::menu::i18n::tr_msg(&self.export_status).to_string(), lr::TEXT_DIM())
             };
@@ -856,11 +870,41 @@ impl App {
     }
 }
 
-/// Quality slider 60–100 for JPEG and JPEG XL (lossy).
+/// Quality slider 60–100 for JPEG and JPEG XL (lossy), in the look of the 1.7 slider rows (thin track, square knob,
+/// value at the right; a click or drag sets it, a double click goes back to 92, ← → step by one; the wheel does
+/// nothing).
 fn quality_slider(ui: &mut egui::Ui, v: &mut u8) {
-    ui.spacing_mut().slider_width = (ui.available_width() - 60.0).clamp(80.0, 220.0);
-    let r = crate::lr::slider_add(ui, egui::Slider::new(v, 60..=100).clamping(egui::SliderClamping::Edits));
-    lr::hover_tip(ui, &r, crate::tr("Verlustbehaftet; 92 ist kaum vom Original zu unterscheiden"));
+    const DEFAULT: u8 = 92;
+    let w = (ui.available_width() - 4.0).clamp(80.0, 260.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::click_and_drag());
+    let value_w = 30.0;
+    let track = egui::Rect::from_min_max(egui::pos2(rect.left() + 6.0, rect.center().y - 1.0), egui::pos2(rect.right() - value_w - 10.0, rect.center().y + 1.0));
+    let to_v = |x: f32| (60.0 + ((x - track.left()) / track.width()).clamp(0.0, 1.0) * 40.0).round() as u8;
+    if resp.double_clicked() {
+        *v = DEFAULT;
+    } else if resp.dragged() || resp.clicked() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            *v = to_v(p.x);
+        }
+    }
+    if resp.has_focus() {
+        let (l, r) = ui.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+        if l {
+            *v = v.saturating_sub(1).max(60);
+        }
+        if r {
+            *v = (*v + 1).min(100);
+        }
+    }
+    let t = (*v as f32 - 60.0) / 40.0;
+    let x = track.left() + t * track.width();
+    let p = ui.painter();
+    p.rect_filled(track, 1.0, lr::SLIDER_RAIL());
+    p.rect_filled(egui::Rect::from_min_max(track.min, egui::pos2(x, track.max.y)), 1.0, lr::SLIDER_FILL());
+    let knob = egui::Rect::from_center_size(egui::pos2(x, track.center().y), egui::vec2(10.0, 10.0));
+    p.rect_filled(knob, 1.0, if resp.hovered() || resp.dragged() { lr::TEXT_STRONG() } else { lr::SLIDER_KNOB() });
+    p.text(egui::pos2(rect.right() - 2.0, rect.center().y), egui::Align2::RIGHT_CENTER, v.to_string(), egui::FontId::monospace(11.0), lr::TEXT());
+    lr::hover_tip(ui, &resp, crate::tr("Verlustbehaftet; 92 ist kaum vom Original zu unterscheiden"));
 }
 
 #[cfg(test)]

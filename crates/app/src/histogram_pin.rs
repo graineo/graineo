@@ -1,5 +1,5 @@
-//! The display at the top of the Edit and Masks trays (selection "Anzeige", histogram / parade / waveform /
-//! vectorscope, line with shooting data or the values under the pointer) and its pin: pinned, the display stays at the
+//! The display at the top of the Edit, Masks and Retouch trays (histogram / parade / waveform / vectorscope, with the
+//! head row above it and, in Edit, the auto row below it: hist_block.rs) and its pin: pinned, the display stays at the
 //! top while the tray below it scrolls. The choice is a program setting (`settings.json`, key [`KEY`], default off) and
 //! applies to every tray with this display.
 //!
@@ -8,7 +8,7 @@
 //! then too little would be left for the tray, it scrolls along again for as long as the window stays this low (the
 //! setting is kept).
 //!
-//! Size: three steps S/M/L ([`SIZES`], switch in the head row, double click on the display = next step), one setting
+//! Size: three steps S/M/L ([`SIZES`], cells in the head row, double click on the display = next step), one setting
 //! for every kind of display (key [`SIZE_KEY`]), so switching between histogram and vectorscope never changes the
 //! height. Pinned, the step is the upper limit: a low window still shrinks the display as before.
 //!
@@ -74,8 +74,9 @@ pub fn display_height() -> f32 {
 pub const MIN_H: f32 = 56.0;
 /// The scroll area under the pinned display keeps at least this height.
 pub const MIN_SCROLL: f32 = 240.0;
-/// Height of the head row, the line under the display and the separator (with spacing).
-pub const OVERHEAD: f32 = 58.0;
+/// Height of the rows around the display with their spacing (head row above, auto row below: hist_block.rs). The
+/// trays without the auto row (Masks, Retouch) count it too, so the pinned display has the same height in all of them.
+pub const OVERHEAD: f32 = 2.0 * crate::hist_block::ROW_H + 2.0 * crate::hist_block::SPACE + 6.0;
 
 /// 0 = not read yet, 1 = off, 2 = on (read once from the settings, then kept here).
 static PINNED: AtomicU8 = AtomicU8::new(0);
@@ -249,42 +250,21 @@ fn drawn_id() -> egui::Id {
     egui::Id::unique("histogram-pinned-drawn")
 }
 
-/// Pin button of the head row: Phosphor push pin, filled while pinned, tooltip with the shortcut.
-fn pin_button(ui: &mut egui::Ui) {
-    let on = pinned();
-    let tip = lr::with_shortcut("Histogramm oben festhalten", SHORTCUT);
-    // a little smaller than the other icon buttons: as high as the size switch next to it
-    if lr::icon_button_sized(ui, lr::Icon::PushPin, on, &tip, egui::vec2(22.0, 18.0), 12.0) {
-        set_pinned(!on);
-    }
-}
-
-/// Size switch of the head row: three small fields S, M, L.
-fn size_switch(ui: &mut egui::Ui) {
-    let step = size_step();
-    let (w, h) = (15.0, 18.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(3.0 * w, h), egui::Sense::hover());
-    let painter = ui.painter().clone();
-    painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, crate::lr::gray(0x3a)), egui::StrokeKind::Inside);
-    for (i, label) in ["S", "M", "L"].into_iter().enumerate() {
-        let seg = egui::Rect::from_min_size(rect.min + egui::vec2(i as f32 * w, 0.0), egui::vec2(w, h));
-        let resp = ui.interact(seg, ui.scope_id().with(("display-size", i)), egui::Sense::click());
-        let on = step == i;
-        if on {
-            painter.rect_filled(seg.shrink(2.0), 0.0, crate::lr::gray(0x4a));
-        } else if resp.hovered() {
-            painter.rect_filled(seg.shrink(2.0), 0.0, crate::lr::gray(0x2c));
-        }
-        let color = if on { crate::lr::TEXT_STRONG() } else if resp.hovered() { lr::TEXT() } else { lr::TEXT_DIM() };
-        painter.text(seg.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(10.0), color);
-        lr::hover_tip(ui, &resp, &crate::trf!("Größe der Anzeige: {s} (Doppelklick auf die Anzeige: nächste Größe)", s = label));
-        if resp.clicked() && !on {
-            set_size_step(i);
-        }
-    }
-}
-
 impl App {
+    /// Tone curve auto of the open photo from its histogram (curve_auto.rs), as the buttons of the curve section and
+    /// their shortcuts: brightness (black and white point) or per channel (`rgb`). One press = one ⌘Z.
+    pub(crate) fn tone_curve_auto(&mut self, rgb: bool) {
+        let Some(c) = self.current.as_ref() else { return };
+        let (Some(h), Some(e)) = (c.out_hist.as_ref(), self.entries.get_mut(c.index)) else { return };
+        let s = &mut e.settings;
+        let acted = !s.bypass.curve;
+        if rgb {
+            crate::curve_auto::per_channel(&mut s.tone_curve, h, acted);
+        } else if crate::curve_auto::brightness(&mut s.tone_curve, h, acted) {
+            self.curve_channel = 0;
+        }
+    }
+
     /// Before the scroll area of the trays: the shortcut, and the pinned display above the scroll area when it is on
     /// and fits. `with_display`: the tray shows the display (Edit, Masks), `enabled`: its photo is the active one.
     pub(crate) fn pinned_histogram(&mut self, ui: &mut egui::Ui, with_display: bool, enabled: bool) {
@@ -326,28 +306,16 @@ impl App {
         }
     }
 
-    /// Head row (selection and pin), display of `h` points and the line with shooting data or values, separator.
+    /// Head row (kind, size, pin), display of `h` points and, in the Edit tray, the auto row (hist_block.rs).
     fn histogram_head(&mut self, ui: &mut egui::Ui, h: f32) -> Option<(lr::HistRegion, f32)> {
-        let c = self.current.as_ref()?;
+        self.current.as_ref()?;
         let mut hist_drag = None;
-        // histogram, RGB parade, waveform or vectorscope – selection on the right in the header (as in x3fuse), all
-        // the same height so nothing jumps when switching
-        const NAMES: [&str; 4] = ["Histogramm", "RGB-Parade", "Waveform", "Vektorskop"];
+        // histogram, RGB parade, waveform or vectorscope – chosen in the head row, all the same height so nothing
+        // jumps when switching
         let mut sel = self.dev_scope.min(3);
-        ui.horizontal(|ui| {
-            let g = lr::caps(ui.painter(), "Anzeige", egui::FontId::proportional(10.0), lr::TEXT_DIM());
-            let (r, _) = ui.allocate_exact_size(egui::vec2(g.size().x, 18.0), egui::Sense::hover());
-            ui.painter().galley(egui::pos2(r.left(), r.center().y - g.size().y / 2.0), g, lr::TEXT_DIM());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::ComboBox::from_id_salt("dev-scope").selected_text(crate::tr(NAMES[sel as usize])).width(118.0).show_ui(ui, |ui| {
-                    for (i, n) in NAMES.iter().enumerate() {
-                        ui.selectable_value(&mut sel, i as u8, crate::tr(n));
-                    }
-                });
-                pin_button(ui);
-                size_switch(ui);
-            });
-        });
+        crate::hist_block::head_row(ui, &mut sel);
+        ui.add_space(crate::hist_block::SPACE);
+        let c = self.current.as_ref()?;
         let index = c.index;
         if let Some(img) = take(index) {
             if let Some(c) = &mut self.current {
@@ -361,6 +329,11 @@ impl App {
         let tex = c.wave_tex.clone();
         let small = size_step() == 0;
         let mut recompute = false;
+        // 1.7 (design): the display on the photo ground ([`lr::IMAGE_BG`]), rounded inside the panel
+        let display = egui::Rect::from_min_size(ui.available_rect_before_wrap().min, egui::vec2(ui.available_width(), h));
+        ui.painter().rect_filled(display, lr::RADIUS_INNER, lr::IMAGE_BG());
+        // (pointer in the display: tone value 0–1, the SDR part of a histogram for the marks)
+        let mut readout_at: (Option<f32>, Option<egui::Rect>) = (None, None);
         let double = match sel {
             0 => match &c.out_hist {
                 Some(hist) => {
@@ -371,13 +344,19 @@ impl App {
                         self.show_clipping = !self.show_clipping;
                     }
                     hist_drag = r.drag;
+                    readout_at = (r.hover, r.marks);
                     r.double_clicked
                 }
                 // not computed yet: keep its place
                 None => ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click()).1.double_clicked(),
             },
-            1 => lr::scope_view_h(ui, tex.as_ref(), lr::Scope::Parade, h, true),
-            2 => lr::scope_view_h(ui, tex.as_ref(), lr::Scope::RgbWaveform, h, true),
+            // parade and waveform: dragging their height changes shadows, exposure or highlights like the histogram
+            1 | 2 => {
+                let r = lr::scope_view_drag(ui, tex.as_ref(), if sel == 1 { lr::Scope::Parade } else { lr::Scope::RgbWaveform }, h, true);
+                hist_drag = r.drag;
+                readout_at = (r.hover, None);
+                r.double_clicked
+            }
             _ => {
                 let r = vectorscope::view(ui, tex.as_ref(), h, small);
                 recompute = r.zoom_changed;
@@ -401,18 +380,48 @@ impl App {
         } else if sel > 0 && (recompute || (tex.is_none() && !pending() && !self.rendering)) {
             self.refresh_scope(ui.ctx());
         }
-        let c = self.current.as_ref()?;
-        // One fixed line: shooting data, and when hovering the image the sensor values in the same place – nothing
-        // below shifts.
-        let line = match &self.readout {
-            Some(r) => egui::RichText::new(r).small().monospace().color(lr::TEXT()),
-            None => egui::RichText::new(&c.loaded.summary).small().color(lr::TEXT_DIM()),
-        };
-        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 16.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(line).truncate());
-        });
-        ui.separator();
+        // values under the pointer, on the photo or in the display: a box in a top corner (hist_readout.rs)
+        if sel < 3 {
+            self.paint_readout(ui, display, readout_at);
+        }
+        ui.add_space(crate::hist_block::SPACE);
+        if self.tool_rail_active() == crate::workspace::ToolTab::Edit {
+            self.auto_row(ui);
+        }
+        ui.add_space(6.0);
         hist_drag
+    }
+
+    /// The readout box of the display: pointer in the display → its tone value, on the photo → the pixel's R G B.
+    fn paint_readout(&self, ui: &egui::Ui, display: egui::Rect, (hover, marks): (Option<f32>, Option<egui::Rect>)) {
+        use crate::hist_readout::{self as hr, Readout, TestPointer};
+        let test = hr::test_pointer();
+        let photo = match test {
+            Some(TestPointer::Photo(u, v)) => Some([u, v]),
+            Some(TestPointer::Display(_)) => None,
+            None => self.readout,
+        };
+        let hover = match test {
+            Some(TestPointer::Display(t)) => Some(t),
+            _ => hover,
+        };
+        let pixel = || {
+            let c = self.current.as_ref()?;
+            let e = self.entries.get(c.index)?;
+            let [u, v] = photo?;
+            let (w, h, px) = crate::photo_copy::view_of(e.image, e.copy.as_deref())?;
+            hr::sample(w, h, &px, u, v)
+        };
+        let (r, pointer_x) = match (hover, pixel()) {
+            (Some(t), _) => {
+                // histogram: x of the pointer, so the box makes way; parade and waveform: the pointer is above it only
+                let x = marks.map(|m| m.left() + m.width() * t).or_else(|| ui.ctx().pointer_hover_pos().map(|p| p.x));
+                (Readout::Tone(t), x)
+            }
+            (None, Some(v)) => (Readout::Pixel(v), None),
+            (None, None) => return,
+        };
+        hr::paint(ui, egui::Id::unique("hist-readout"), display, marks, r, pointer_x);
     }
 }
 

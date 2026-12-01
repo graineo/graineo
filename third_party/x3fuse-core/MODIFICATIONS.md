@@ -580,3 +580,6 @@ leaves the step out):
   `adapter_pick.rs` (instance descriptor, adapter options, error scopes, fallible mapped ranges, write-only upload
   views); the NLM pipelines now share an explicit bind group layout (wgpu 30 keeps a derived layout exclusive to its
   pipeline). `cargo test -p x3f-sys --features spp-gpu --lib -- --include-ignored`: 280 passed on the GPU.
+- 2026-11-30 (graineo): `crates/x3f-sys/src/load.rs`, `allocate_image`: image planes above 400 million pixels
+  (`parse::MAX_PIXELS`, the same ceiling as graineo's image reader) are rejected as invalid data before allocating.
+  `Input::read_alloc` was already bounded by the remaining section bytes and `MAX_ALLOCATION` (1 GiB); unchanged.

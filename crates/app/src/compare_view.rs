@@ -322,26 +322,54 @@ pub fn pane_rects(n: usize, area: Rect, cols: usize, rows: usize, gap: f32) -> V
 
 /// Name tag at the top left of a pane; with `menu` a small arrow (the tag opens the list of sources).
 pub(crate) fn tag(painter: &egui::Painter, at: Pos2, text: &str, menu: bool, hot: bool, max_width: f32) -> Rect {
-    let t = if menu { format!("{}  ▾", text.to_uppercase()) } else { text.to_uppercase() };
-    // one line, shortened with "…" if the pane is narrower than the name
-    let mut job = egui::text::LayoutJob::simple(t, egui::FontId::monospace(11.0), crate::lr::TEXT_STRONG(), (max_width - 14.0).max(40.0));
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
+    tag_ex(painter, at, text, menu, hot, max_width, true)
+}
+
+/// [`tag`]; `enabled` false dims the text (a button on the photo that cannot be used right now).
+pub(crate) fn tag_ex(painter: &egui::Painter, at: Pos2, text: &str, menu: bool, hot: bool, max_width: f32, enabled: bool) -> Rect {
+    tag_full(painter, at, text, menu, hot, max_width, enabled).0
+}
+
+/// [`tag_ex`], also telling whether the name was shortened with "…" (the caller shows the full name as a tooltip,
+/// [`tag_tip`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tag_full(painter: &egui::Painter, at: Pos2, text: &str, menu: bool, hot: bool, max_width: f32, enabled: bool) -> (Rect, bool) {
+    // the chip of the image info box: legible in every theme (was black with TEXT_STRONG, dark on dark in Light)
+    let ink = if enabled { crate::lr::photo_chip_text() } else { crate::lr::photo_chip_text().gamma_multiply(0.45) };
+    let font = egui::FontId::monospace(11.0);
+    // one line: the name shortened with "…" to the width of the pane, the menu arrow always kept
+    let arrow = if menu { painter.layout_no_wrap("  ▾".into(), font.clone(), ink).size().x } else { 0.0 };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(&text.to_uppercase(), 0.0, egui::TextFormat::simple(font.clone(), ink));
+    job.wrap = egui::text::TextWrapping { max_width: (max_width - 14.0 - arrow).max(30.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let full_w = painter.layout_no_wrap(text.to_uppercase(), font.clone(), ink).size().x;
+    if menu {
+        job.append("  ▾", 0.0, egui::TextFormat::simple(font, ink));
+        job.wrap.max_width += arrow;
+    }
     let g = painter.layout_job(job);
+    let cut = full_w + arrow > g.size().x + 0.5;
     let pad = Vec2::new(7.0, 4.0);
     let r = Rect::from_min_size(at, g.size() + pad * 2.0);
-    painter.rect_filled(r, 0.0, Color32::from_black_alpha(if hot { 220 } else { 170 }));
+    painter.rect_filled(r, 0.0, crate::lr::photo_chip_fill(hot));
     if menu {
-        painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, crate::lr::overlay(if hot { 170 } else { 80 })), egui::StrokeKind::Inside);
+        painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, crate::lr::photo_chip_text().gamma_multiply(if hot { 0.65 } else { 0.3 })), egui::StrokeKind::Inside);
     }
-    painter.galley(r.min + pad, g, crate::lr::TEXT_STRONG());
-    r
+    painter.galley(r.min + pad, g, ink);
+    (r, cut)
+}
+
+/// The full name of a shortened tag ([`tag_full`]) as a tooltip while the pointer is over the tag.
+pub(crate) fn tag_tip(ui: &egui::Ui, rect: Rect, id: egui::Id, text: &str) {
+    let r = ui.interact(rect, id, egui::Sense::hover());
+    crate::lr::hover_tip(ui, &r, text);
 }
 
 /// Number mark of a look tile in the comparison (top left of the tile image).
 pub fn pick_mark(painter: &egui::Painter, corner: Pos2, n: usize) {
     let c = corner + Vec2::new(11.0, 11.0);
-    painter.circle_filled(c, 9.0, crate::lr::gray(0xf0));
+    // fixed colours: the mark lies on the photo (gray() turns dark in the light theme)
+    painter.circle_filled(c, 9.0, Color32::from_gray(0xf0));
     painter.circle_stroke(c, 9.5, egui::Stroke::new(1.0, Color32::from_black_alpha(160)));
     painter.text(c, egui::Align2::CENTER_CENTER, n.to_string(), lr::semibold(11.0), Color32::BLACK);
 }
@@ -689,10 +717,16 @@ impl App {
             let hit = pointer_pane.map_or(Rect::NOTHING, |k| image_rect(rects[k], center_u, pane_size).intersect(rects[k]));
             match self.navigation.click.answer(resp, generation, clicks, hit) {
                 Some(crate::media_library::Geste::Raster) => {
+                    // the first click of the double click had zoomed: back to the view before it
+                    if let Some((z, p)) = self.navigation.click.take_before() {
+                        self.navigation.zoom.cancel();
+                        (self.zoom, self.pan) = (z, p);
+                    }
                     self.to_grid();
                     return true;
                 }
                 Some(crate::media_library::Geste::Zoom(p)) => {
+                    self.navigation.click.remember(self.zoom, self.pan);
                     let (z, target_center) = if self.zoom > 1.01 {
                         (1.0, Vec2::new(0.5, 0.5))
                     } else {
@@ -876,7 +910,11 @@ impl App {
             let menu = matches!(kind, Kind::BeforeAfter | Kind::Before) && k == 0;
             let at = r.intersect(rect).left_top() + Vec2::new(10.0, 10.0);
             let hot = menu && (self.before.menu_open || ui.rect_contains_pointer(Rect::from_min_size(at, Vec2::new(10.0, 10.0))));
-            let tr = tag(painter, at, &pane.label, menu, hot, rect.right() - at.x - 10.0);
+            // as wide as the pane (a long name ends in "…", the full name is the tooltip)
+            let (tr, cut) = tag_full(painter, at, &pane.label, menu, hot, r.intersect(rect).right() - at.x - 10.0, true);
+            if cut {
+                tag_tip(ui, tr, egui::Id::new(("compare-tag", k)), &pane.label);
+            }
             tag_rects.push(tr);
         }
         // request the camera JPEG once per image (it may not exist)
@@ -941,11 +979,9 @@ impl App {
             // and: swap left and right (not for the camera JPEG: it cannot become the state of the sliders)
             let can_swap = matches!(self.before_pane().1.image, PaneImage::Settings(_));
             let swap_at = plus_rect.right_top() + Vec2::new(4.0, 0.0);
-            let swap_rect = tag(painter, swap_at, "↔", false, false, 40.0);
+            let swap_rect = tag_ex(painter, swap_at, "↔", false, false, 40.0, can_swap);
             let swap_resp = ui.interact(swap_rect, egui::Id::new("compare-swap-button"), egui::Sense::click());
-            if !can_swap {
-                painter.rect_filled(swap_rect, 0.0, Color32::from_black_alpha(120));
-            } else if swap_resp.hovered() {
+            if can_swap && swap_resp.hovered() {
                 tag(painter, swap_at, "↔", false, true, 40.0);
             }
             let swap_tip = if can_swap { lr::with_shortcut("Links und Rechts tauschen", "swap_sides") } else { crate::tr("Tauschen nicht möglich: die Kamera-JPEG lässt sich nicht als Stand der Regler übernehmen").to_string() };
@@ -958,7 +994,7 @@ impl App {
         // hint at the bottom right
         let hint = match kind {
             Kind::BeforeAfter => crate::tr("Y beendet den Vergleich").to_string(),
-            Kind::Before => crate::tr("\\ zum Umschalten").to_string(),
+            Kind::Before => crate::trf!("{k} zum Umschalten", k = crate::shortcuts::display("before")),
             Kind::Looks => crate::tr("Klick auf ein Feld übernimmt den Look · Esc beendet").to_string(),
             Kind::Pipeline => crate::tr("Nur zum Vergleichen – ändert die Entwicklung nicht").to_string(),
         };

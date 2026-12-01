@@ -93,17 +93,17 @@ pub static HISTOGRAM: Card = card(
 );
 pub static SCOPE_WAVE: Card = card(
     "Helligkeit über die Bildbreite.",
-    "Links im Bild ist links in der Anzeige. Oben ist hell, unten dunkel.",
+    "Links im Bild ist links in der Anzeige. Oben ist hell, unten dunkel.\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt",
     None,
 );
 pub static SCOPE_PARADE: Card = card(
     "Rot, Grün und Blau nebeneinander, jeweils über die Bildbreite.",
-    "Oben ist hell, unten dunkel. Gleich hohe Spuren an einer Stelle bedeuten neutrales Grau; ein Farbstich zeigt sich als Spur, die höher oder tiefer liegt als die anderen.",
+    "Oben ist hell, unten dunkel. Gleich hohe Spuren an einer Stelle bedeuten neutrales Grau; ein Farbstich zeigt sich als Spur, die höher oder tiefer liegt als die anderen.\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt",
     None,
 );
 pub static SCOPE_RGB_WAVE: Card = card(
     "Rot, Grün und Blau übereinander, über die Bildbreite.",
-    "Links im Bild ist links in der Anzeige. Oben ist hell, unten dunkel; wo sich alle drei Farben decken, wird die Spur weiß (neutral).",
+    "Links im Bild ist links in der Anzeige. Oben ist hell, unten dunkel; wo sich alle drei Farben decken, wird die Spur weiß (neutral).\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt",
     None,
 );
 pub static VECTORSCOPE: Card = Card {
@@ -178,15 +178,15 @@ static FILM_CONTRAST: Card = card("", "Steilheit der Filmkurven, wie längere od
 static PAPER_CONTRAST: Card = card("", "Gradation des Papiers: + hart (kräftige Schwärzen, helle Lichter), − weich.", None);
 static FILM_DIR: Card = card("", "DIR-Kuppler hemmen beim Entwickeln die Nachbarschichten. Das trennt Farben deutlicher und betont Kanten – wie bei modernen Farbfilmen. 0 = aus, 1 = wie der Film.", None);
 pub static DR_CONTACT: Card = card(
-    "Viele Fotos auf einem Blatt, oder ein Foto auf allen Papieren.",
-    "## Kontaktabzug
-Ein Blatt mit Filmstreifen zu je sechs Bildern, mit Perforation und Bildnummern, aus den ausgewählten Fotos (mindestens zwei), sonst dem aktiven und den folgenden. Alle Fotos bekommen Film und Papier des aktiven Fotos. „Exportieren …“ speichert es als JPEG oder TIFF.
-
-## Alle Papiere
+    "Ein Foto auf allen Papieren und Gradationen.",
+    "## Papiervergleich
 Jedes Feld zeigt dein Foto mit einem Papier (Zeile) und einem Grad (Spalte). Ein Klick übernimmt beides; der Bogen bleibt offen. Bei Diafilm zeigt die Reihe die Empfindlichkeiten (EI).
 
 ### Tasten
-K öffnet den Kontaktabzug, K oder Esc schließt den Bogen.",
+K öffnet den Papiervergleich, K oder Esc schließt ihn.
+
+## Kontaktbogen
+„Kontaktbogen …“ öffnet das Modul Drucken mit der Vorlage Kontaktbogen: die ausgewählten Fotos mit Film und Papier des aktiven Fotos.",
     None,
 );
 static FILM_GRAIN_SECTION: Card = card(
@@ -210,7 +210,7 @@ static FILM_HALATION: Card = card("", "Halation: Licht wird an der Filmrückseit
 // ── Library ──
 static LIB_CATALOG: Card = card(
     "Die ganze Bibliothek und feste Auswahlen.",
-    "• **Alle Fotos** – aus Lightroom-Import und hinzugefügten Ordnern\n• **Zuletzt importiert** – der letzte Lauf, der neue Bilder brachte\n• **Fehlende Fotos** – Datei nicht gefunden oder Volume nicht verbunden; gelöscht wird nichts\n\n**Auswahl** – Mit gedrückter Umschalttaste ziehen, um Fotos zur Auswahl hinzuzufügen. Ohne Umschalttaste lassen sich Fotos auf Sammlungen ziehen.",
+    "• **Alle Fotos** – aus Lightroom-Import und hinzugefügten Ordnern\n• **Zuletzt importiert** – der letzte Lauf, der neue Fotos brachte\n• **Fehlende Fotos** – Datei nicht gefunden oder Volume nicht verbunden; gelöscht wird nichts\n\n**Auswahl** – Mit gedrückter Umschalttaste ziehen, um Fotos zur Auswahl hinzuzufügen. Ohne Umschalttaste lassen sich Fotos auf Sammlungen ziehen.",
     None,
 );
 static LIB_FOLDERS: Card = card(
@@ -282,7 +282,7 @@ pub static LIBRARY_CHECK: Card = card(
 );
 pub static GPU: Card = card(
     "Ob und mit welcher Grafikkarte graineo rechnet.",
-    "• **Grafikkarte verwenden** – aus: alles rechnet auf dem Prozessor (Rauschminderung, Film, Masken, andere RAW-Formate). Langsamer, der Lüfter läuft eher an. Wirkt ab dem nächsten Rechnen\n• **Grafikschnittstelle** (Windows) – Automatisch wechselt nach einem Abbruch im Grafiktreiber zu Direct3D 12, danach zu OpenGL. Wirkt ab dem nächsten Start\n• **Grafikkarte** – gilt für das Fenster und alle Rechnungen. Automatisch nimmt die leistungsstärkste Karte. Fehlt die gewählte Karte beim Start, gilt Automatisch. Wirkt ab dem nächsten Start",
+    "• **Grafikkarte verwenden** – aus: alles rechnet auf dem Prozessor (Rauschminderung, Film, Masken, andere RAW-Formate). Langsamer, der Lüfter läuft eher an. Wirkt ab dem nächsten Rechnen\n• **Grafikschnittstelle** (Windows, Linux) – Automatisch wechselt nach einem Abbruch im Grafiktreiber zur nächsten Schnittstelle, zuletzt zu **Ohne Grafikkarte**: Fenster und Rechnungen laufen dann nur auf dem Prozessor, langsamer, aber unabhängig vom Grafiktreiber. Wirkt ab dem nächsten Start\n• **Grafikkarte** – gilt für das Fenster und alle Rechnungen. Automatisch nimmt die leistungsstärkste Karte. Fehlt die gewählte Karte beim Start, gilt Automatisch. Wirkt ab dem nächsten Start",
     None,
 );
 
@@ -358,13 +358,13 @@ pub static DUPLICATES: Card = card(
     None,
 );
 
-/// "Ordner ansehen" (⌘O): the "?" in the band (view_folder_band.rs). Says only what the code does: develop edits are
+/// "Ordner ansehen" (⌘O): the "?" in the block "OFFENER ORDNER" (view_folder_tree.rs). Says only what the code does: develop edits are
 /// saved as a sidecar next to the photo (`raw_app::save_to_sidecar`), ratings only with the switch, filters on stars,
 /// flags and labels work, the search finds file names only (the rows of a viewed folder have no camera, date or
 /// keywords), everything kept in the library comes only after adding.
 pub static VIEW_FOLDER: Card = card(
     "Der Ordner ist nur geöffnet, nicht in der Bibliothek. Die Fotos selbst verändert graineo nie.",
-    "### Was gespeichert wird\n• **Entwickeln** – jede Änderung an den Reglern (auch virtuelle Kopien) wird als Begleitdatei NAME.xmp neben dem Foto gespeichert\n• **Bewerten** (Sterne, Markierung, Etikett) – gesperrt, solange „Bewertungen als XMP“ aus ist; eingeschaltet landen sie ebenfalls als XMP neben den Fotos\n\n### Was hier geht\n• Ansehen, Entwickeln, Exportieren\n• Filtern nach Sternen, Markierung und Etikett (Werte aus vorhandenen XMP)\n• Suchen nach Dateinamen\n\n### Erst nach dem Hinzufügen\nSpaltenfilter (Kamera, Objektiv, Datum …), Suche nach Inhalt, Stichwörtern und Orten, Sammlungen, Personen, Duplikate und Serien. Beim Hinzufügen übernimmt die Bibliothek Bewertungen und Entwicklungen aus den XMP.\n\n### Ordnerbaum\nLinks unter „Angesehen“ zeigt ein Klick auf einen Ordner seine Fotos; „Unterordner einbeziehen“ aus: nur die Fotos direkt darin. **Aktualisieren** liest den Ordner neu, leise auch, wenn du zu graineo zurückkehrst.\n\n### Verlassen\n**Schließen** im Streifen oder per Rechtsklick auf den Ordner links. Eine andere Quelle zeigt die Bibliothek; der Ordner bleibt unter „Angesehen“. **Zur Bibliothek hinzufügen …** öffnet den Import mit diesem Ordner.",
+    "### Was gespeichert wird\n• **Entwickeln** – jede Änderung an den Reglern (auch virtuelle Kopien) wird als Begleitdatei NAME.xmp neben dem Foto gespeichert\n• **Bewerten** (Sterne, Markierung, Etikett) – gesperrt, solange „Bewertungen als XMP“ aus ist; eingeschaltet landen sie ebenfalls als XMP neben den Fotos\n\n### Was hier geht\n• Ansehen, Entwickeln, Exportieren\n• Filtern nach Sternen, Markierung und Etikett (Werte aus vorhandenen XMP)\n• Suchen nach Dateinamen\n\n### Erst nach dem Hinzufügen\nSpaltenfilter (Kamera, Objektiv, Datum …), Suche nach Inhalt, Stichwörtern und Orten, Sammlungen, Personen, Duplikate und Serien. Beim Hinzufügen übernimmt die Bibliothek Bewertungen und Entwicklungen aus den XMP.\n\n### Ordnerbaum\nLinks im Block „Offener Ordner“ zeigt ein Klick auf einen Ordner seine Fotos. Im Menü ⋯ am Ordner: „Unterordner einbeziehen“ (aus: nur die Fotos direkt darin), „Bewertungen als XMP“ und **Ordner neu einlesen**; neu eingelesen wird leise auch, wenn du zu graineo zurückkehrst.\n\n### Verlassen\n**✕** am Ordner oder per Rechtsklick auf den Ordner. Solange er offen ist, ist die Bibliothek links gesperrt. **Zur Bibliothek hinzufügen …** öffnet den Import mit diesem Ordner.\n\n### Nur einige Fotos aufnehmen\nFotos auswählen (⌘- oder ⇧-Klick), dann **Auswahl zur Bibliothek hinzufügen …** im Kontextmenü oder unten im Block: nur diese Fotos kommen in die Bibliothek, der Rest des Ordners bleibt draußen, auch bei späteren Abgleichen und für neue Dateien darin. Weitere Fotos fügst du später genauso hinzu. Aufgenommene Fotos bleiben hier an ihrem Platz, tragen die Marke der Bibliothek und haben Bewertungen und Entwicklung aus der Bibliothek; **Nicht in der Bibliothek** zeigt nur den Rest.",
     None,
 );
 
@@ -486,7 +486,7 @@ static HDR_GLOW: Card = card(
 );
 static DEHAZE: Card = card(
     "Nimmt Dunst und Schleier aus dem Bild.",
-    "Schätzt Farbe und Dichte des Dunstes je Bildstelle („Dark Channel“). Ferne, dunstige Bereiche gewinnen Kontrast und Farbe, nahe bleiben fast gleich.\n• **+** – entfernt Dunst; das Bild wird etwas dunkler (zur Hälfte ausgeglichen)\n• **−** – legt einen Schleier in der Dunstfarbe darüber\n\n### Tipp\nHohe Werte verstärken Rauschen in dunklen Flächen. Bei Nicht-Sigma-Fotos dauert der Export etwa doppelt so lange.",
+    "Schätzt eine Dunstfarbe für das ganze Bild und nimmt sie dort heraus, wo das Bild unbunt oder dunstfarbig ist. Kräftige Farben, Weiß und tiefe Schatten bleiben, es entsteht kein Farbstich.\n• **+** – entfernt Dunst\n• **−** – legt einen Schleier in der Dunstfarbe darüber\n\n### Himmel schützen\nSchont die dichtesten Dunstbereiche (Himmel, Ferne): 0 = keine Schonung, 1 = starke.",
     None,
 );
 static TONE_EQ: Card = card(
@@ -501,7 +501,7 @@ static TONE_EQ_MASK: Card = card(
 );
 static COLOR_CASTS: Card = card(
     "Nimmt Farbstiche aus ausgebrannten Lichtern.",
-    "• **Lichter neutral** (nur Foveon) – nur in fast gesättigten hellen Stellen\n\nHelligkeit und kräftige Farben bleiben. Der Schalter im Kopf schaltet den Regler vorübergehend ab.",
+    "• **Lichter neutral** (nur Foveon) – nur in fast gesättigten hellen Stellen\n• **Lichter-Farbe** und **Lichter-Detail** (Merrill, Quattro) – Farbe und Zeichnung in rekonstruierten Lichtern\n• **Rekonstruktion** (RAW) – Standard ergänzt aus den Nachbarfarben, Große Flächen für Himmel, Sonne und Lampen\n\nHelligkeit und kräftige Farben bleiben. Der Schalter im Kopf schaltet den Abschnitt vorübergehend ab.",
     None,
 );
 static FILL_LIGHT: Card = card("", "Eine sehr weich gerechnete Helligkeitskarte zeigt, wo das Bild in dunkler Umgebung liegt; dort wird angehoben – für R, G und B gleich, die Farben bleiben. Ideal bei Gegenlicht und Innenräumen mit hellem Fenster; − drückt dunkle Bereiche weiter ab. Gerechnet wie das Fill Light der Kamera-Software (Retinex-Verfahren).", example_pair!("fill_light", "Vorher", "+1,0"));
@@ -514,17 +514,17 @@ static SATURATION: Card = card("", "Wirkt auf alle Farben gleich stark; −1 erg
 static CURVE: Card = card("Punktkurve auf den fertigen Bildwerten nach der Tonkurve der Kamera.", "Eine sanfte S-Kurve gibt den Mitteltönen Kontrast; mit den Kanälen Rot, Grün und Blau lassen sich Farbstiche formen.\n\n### Tasten\nKlicken setzt einen Punkt · Ziehen verschiebt · Doppelklick entfernt", example_pair!("curve", "Vorher", "S-Kurve"));
 static COLOR_MIXER: Card = card("Farbton, Sättigung und Helligkeit einzelner Farbbereiche.", "Jeder der acht Bereiche erfasst die Töne um seine Mitte und blendet weich in die Nachbarn über; Grautöne bleiben unberührt. Beispiel: Blau-Luminanz senkt den Himmel ab, Wolken und Laub bleiben.", example_pair!("color_mixer", "Vorher", "Blau-Luminanz −0,80"));
 static SKIN_TONES: Card = card("Farbton und Sättigung nur im Bereich der Hauttöne.", "• **Hautton** – links rosiger, rechts gelblicher und goldener\n• **Hautsättigung** – Hauttöne blasser oder kräftiger\n\nDer Bereich ist fest: ein breites Band warmer, mäßig bunter Töne von sehr heller bis sehr dunkler Haut. Er wird nicht aus dem Foto gemessen, und alle Hauttöne werden gleich behandelt. Alle anderen Farben, Grau, Schwarz und Weiß bleiben genau, wie sie sind.\n\n### Gut zu wissen\nDie Regler kennen keine Personen: Holz, Sand, Leder oder warmes Licht im selben Farbbereich ändern sich mit, ebenso Orange.", None);
-static BW_MIX: Card = card("Wie ein Farbfilter vor Schwarzweißfilm.", "Mit **Schwarzweiß** in den Grundeinstellungen mischt graineo bei Sigma-Fotos die Sensorschichten direkt. Der Foveon misst an jedem Pixel drei Schichten: oben vor allem Blau, Mitte Grün, unten Rot. Für Schwarzweiß werden sie direkt gewichtet addiert – in voller Auflösung, zusammen immer 100 %.\n• **Viel „Unten“** – wie ein Rotfilter: blauer Himmel wird dunkel\n• **Dreieck** – Ecke = nur diese Schicht, Seitenmitte = zwei je zur Hälfte, Mitte = alle gleich\n\n### Tasten\n⌥ beim Ziehen: ohne Einrasten · Doppelklick: Mitte", example_pair!("bw_mix", "Summe", "Rotfilter"));
+static BW_MIX: Card = card("Wie ein Farbfilter vor Schwarzweißfilm.", "Mit **Schwarzweiß** unter der Look-Zeile mischt graineo bei Sigma-Fotos die Sensorschichten direkt. Der Foveon misst an jedem Pixel drei Schichten: oben vor allem Blau, Mitte Grün, unten Rot. Für Schwarzweiß werden sie direkt gewichtet addiert – in voller Auflösung, zusammen immer 100 %.\n• **Viel „Unten“** – wie ein Rotfilter: blauer Himmel wird dunkel\n• **Dreieck** – Ecke = nur diese Schicht, Seitenmitte = zwei je zur Hälfte, Mitte = alle gleich\n\n### Tasten\n⌥ beim Ziehen: ohne Einrasten · Doppelklick: Mitte", example_pair!("bw_mix", "Summe", "Rotfilter"));
 static LAYER_MIXER: Card = card("Verteilt die drei Foveon-Schichten frei auf Rot, Grün und Blau – statt der Farbmatrix der Kamera.", "Wie ein Kanalmixer, aber mit den Sensorschichten: Ausgabe Rot, Grün oder Blau wählen und festlegen, wie viel Prozent aus der unteren (≈ Rot/IR), mittleren (≈ Grün) und oberen Schicht (≈ Blau) kommen.\n• **Summe 100 %** – Grau bleibt neutral; mehr macht den Kanal heller\n• **Negative Anteile** – entmischen die überlappenden Schichten\n• **IR NRG** – Falschfarben-Infrarot (Vegetation rot)\n• **R↔B** – klassischer IR-Kanaltausch für blauen Himmel\n\n### Tipp\nFür Infrarot- und Vollspektrum-Umbauten; bei normalen Fotos auf „Sigma“ lassen.", None);
 static GRADING: Card = card("Tönt Schatten, Mitteltöne und Lichter getrennt.", "Jedes Rad legt einen Farbton (Richtung) und dessen Stärke (Abstand zur Mitte) fest; die Helligkeit bleibt gleich. Klassisch: kühle Schatten, warme Lichter – oder Sepia und Selen für Schwarzweiß.\n\n### Bedienung\nRad ziehen: Farbton und Stärke · ⇧ beim Ziehen: nur die Stärke · Doppelklick: neutral", example_pair!("color_grading", "Vorher", "Split-Tone"));
 static CALIBRATION: Card = card("Ändert die drei Grundfarben des Kameraprofils.", "• **Farbton** – dreht eine Grundfarbe zur nächsten (Rot → Gelb, Grün → Cyan, Blau → Violett)\n• **Sättigung** – macht sie bunter oder blasser\n• **Schatten-Tönung** – entfernt einen Grün- oder Magentastich in den Tiefen\n\nWirkt sanfter als der Farbmischer, wie ein anderes Profil. Werte aus Lightroom werden übernommen.\n\n### Tipp\nRot-Farbton etwas nach links für rosigere Haut, Blau-Sättigung höher für kräftigere Farben insgesamt.", None);
-pub static RETOUCH: Card = card("Flecken entfernen und rote Augen korrigieren.", "• **Heilen** – Struktur von einer Quelle, an Helligkeit und Farbe der Umgebung angepasst (Sensorflecken, Pickel)\n• **Klonen** – kopiert die Quelle genau\n• **Rote Augen** – auf die Pupille klicken\n\nWerkzeug wählen, auf den Fleck klicken; die Quelle wählt graineo daneben, Ziehen beim Setzen legt sie selbst fest. Klick auf einen Kreis wählt den Punkt; Radius und Deckkraft wirken auf ihn.\n\n### Tasten\nH Punkte ein/aus · ⌫ gewählten löschen · Esc Werkzeug beenden", None);
+pub static RETOUCH: Card = card("Flecken entfernen und rote Augen korrigieren.", "• **Heilen** – Struktur von einer Quelle, an Helligkeit und Farbe der Umgebung angepasst (Sensorflecken, Pickel)\n• **Klonen** – kopiert die Quelle genau\n• **Rote Augen** – auf die Pupille klicken\n\nWerkzeug wählen, auf den Fleck klicken; die Quelle wählt graineo daneben, Ziehen beim Setzen legt sie selbst fest. Klick auf einen Kreis wählt den Punkt; Radius und Deckkraft wirken auf ihn.\n\nDie Kreise erscheinen nur, solange der Zeiger über dem Foto ist – so lässt sich das Ergebnis ohne sie beurteilen.\n\n### Tasten\nH Markierungen über dem Foto ↔ aus · ⌫ gewählten löschen · Esc Werkzeug beenden", None);
 static BALANCE: Card = card("", "Verschiebt die Grenze, ab der ein Ton als Schatten oder als Licht gilt. Wirkt nur, wenn mindestens ein Farbrad eine Stärke hat.", example_pair!("color_grading", "Vorher", "Split-Tone"));
 
 // ── Effects ──
 static VIGNETTE: Card = card("", "Bezieht sich auf den freigestellten Ausschnitt. Dezent eingesetzt lenkt sie den Blick zur Bildmitte.\n\n• **Mittelpunkt** – Klein: Die Abdunklung beginnt nah an der Mitte und läuft breit aus. Groß: Nur die äußersten Ecken werden erfasst.", example_pair!("vignette", "Vorher", "−0,60"));
 static GRAIN: Card = card("", "Ein ortsfestes Muster, das in den Mitteltönen am stärksten ist und in Tiefschwarz und Weiß kaum. Es sitzt in Vorschau, 100 % und Export an derselben Stelle.\n\n• **Korngröße** – Die Größe bezieht sich auf die Bildbreite – das Korn wirkt bei jeder Ausgabegröße gleich grob.\n• **Rauigkeit** – Mischt eine zweite, halb so große Kornlage hinzu: Das Korn wirkt unregelmäßiger, eher wie Film als wie Rauschen.", example_pair!("grain", "100 %", "Korn 0,50"));
-static MATTE: Card = card("", "Der dunkelste Ton wird zu einem Grau angehoben, alle anderen rücken anteilig nach. Wirkt nach Kurve und Color Grading – eine steile Kurve drückt ihn nicht wieder zu.", example_pair!("matte_shadows", "Vorher", "0,12"));
+static MATTE: Card = card("", "Der dunkelste Ton wird zu einem Grau angehoben, alle anderen rücken anteilig nach. Wirkt nach Kurve und Farbtonung – eine steile Kurve drückt ihn nicht wieder zu.", example_pair!("matte_shadows", "Vorher", "0,12"));
 
 // ── Profile ──
 static INTENSITY: Card = card(
@@ -547,6 +547,8 @@ pub static CROP_ALIGN: Card = card(
     None,
 );
 static PERSPECTIVE_V: Card = card("", "Entzerrt um die Bildmitte, als wäre die Kamera nicht nach oben oder unten gekippt. Der Ausschnitt bleibt so groß wie möglich ohne leere Ecken.\n\n### Tipp\nGebäude von unten: nach links ziehen, bis die Kanten parallel stehen. „Senkrecht“ über den Reglern macht das automatisch.", None);
+static WIDE_STRENGTH: Card = card("", "Ultra-Weitwinkel bilden geradlinig ab: Gegenstände am Bildrand wirken in die Breite gezogen. Die Stärke rechnet die Abbildung zum Rand hin stufenlos in eine Zylinderprojektion (Pannini) um, aus Brennweite und Sensorgröße. **Waagerecht** hält senkrechte Linien gerade, **Senkrecht** waagerechte, **Beides** wirkt in beide Richtungen. Die Bildmitte bleibt; leere Ränder fängt der Ausschnitt ab.", None);
+static WIDE_SIDES: Card = card("", "Staucht zusätzlich nur zum gewählten Rand hin, mit weichem Übergang; die Mitte bleibt unverändert. Links und rechts wirken nur waagerecht, oben und unten nur senkrecht. Doppelklick auf „Ränder“ setzt alle vier zurück.", None);
 static PERSPECTIVE_H: Card = card("", "Wie senkrecht, nur für eine seitlich verdrehte Aufnahme: Waagerechte Kanten einer Fassade laufen dann parallel. Sparsam einsetzen – eine schräg gesehene Fassade wirkt sonst flach wie von vorn.", None);
 
 // ── Detail ──
@@ -582,6 +584,8 @@ pub fn for_slider(label: &str, hint: &str) -> Option<&'static Card> {
         "Weißabgleich" => &WHITE_BALANCE,
         "Temperatur" => &TEMPERATURE,
         "Tönung" => &TINT,
+        // before the plain "Belichtung"/"Kontrast": the tone equalizer's mask sliders share these labels
+        "Glättung" | "Kanten" | "Belichtung" | "Kontrast" if hint.contains("Maske") => &TONE_EQ_MASK,
         "Belichtung" => &EXPOSURE,
         "Kontrast" => &CONTRAST,
         "Lichter" => &HIGHLIGHTS,
@@ -589,7 +593,6 @@ pub fn for_slider(label: &str, hint: &str) -> Option<&'static Card> {
         "Fill Light (Retinex)" | "Fill Light" => &FILL_LIGHT,
         "Dunst entfernen" => &DEHAZE,
         "Ausgleich" if hint == crate::tone_eq_ui::BALANCE_HINT => &TONE_EQ,
-        "Glättung" | "Kanten" | "Belichtung" | "Kontrast" if hint.contains("Maske") => &TONE_EQ_MASK,
         "Lichter neutral" => &HIGHLIGHTS_NEUTRAL,
         "Binning" => &BINNING,
         "Rauschbremse" if !hint.is_empty() => &NOISE_BRAKE_RAW,
@@ -618,6 +621,8 @@ pub fn for_slider(label: &str, hint: &str) -> Option<&'static Card> {
         "Betrag" if hint.starts_with("Zusätzlich") => &SHARPENING,
         "Farbton" if hint.contains("Saum") => &HUE,
         "Foveon-Schärfe" => &SHARPNESS_SIGMA,
+        "Stärke" if hint == crate::wide_angle_ui::STRENGTH_HINT => &WIDE_STRENGTH,
+        "Links" | "Rechts" | "Oben" | "Unten" if hint == crate::wide_angle_ui::SIDE_HINT => &WIDE_SIDES,
         "Senkrecht" if hint.starts_with("Perspektive") => &PERSPECTIVE_V,
         "Waagerecht" if hint.starts_with("Perspektive") => &PERSPECTIVE_H,
         "Luminanz" => &NR_LUMA,
@@ -630,14 +635,15 @@ pub fn for_slider(label: &str, hint: &str) -> Option<&'static Card> {
 pub fn for_section(title: &str) -> Option<&'static Card> {
     Some(match title {
         "Gradationskurve" => &CURVE,
-        "Farbstiche" => &COLOR_CASTS,
+        "Weißabgleich" => &WHITE_BALANCE,
+        "Ausgebrannte Lichter" => &COLOR_CASTS,
         "Tonwert-Equalizer" => &TONE_EQ,
         "Freistellen & Ausrichten" => &CROP_ALIGN,
         "Farbmischer" => &COLOR_MIXER,
         "Hauttöne" => &SKIN_TONES,
         "Schichtmischer" => &LAYER_MIXER,
-        "S/W-Mischung (Sensorschichten)" => &BW_MIX,
-        "Color Grading" => &GRADING,
+        "S/W-Mischung" => &BW_MIX,
+        "Farbtonung" => &GRADING,
         "Kalibrierung" => &CALIBRATION,
         "Filmmaterial" => &FILM_MATERIAL,
         "Profil wählen" => &FILM_RENDERING,
@@ -652,6 +658,7 @@ pub fn for_section(title: &str) -> Option<&'static Card> {
         "Stichwörter" => &LIB_KEYWORDS,
         "Bewertung" => &LIB_RATING,
         "Metadaten" => &LIB_METADATA,
+        "Verlauf" => &HISTORY,
         "KI" => &BIB_AI,
         "Stichwörter bearbeiten" => &LIB_KEYWORDS,
         _ => return None,
@@ -829,15 +836,55 @@ pub fn question_mark(ui: &egui::Ui, center: egui::Pos2, id: egui::Id, show: bool
     if !open {
         return;
     }
-    // Card to the left of or below the icon, in the foreground
+    card_below(ui, rect, id, title, hint, card, controls);
+}
+
+/// Open the card of `id` (e.g. "Hilfe zu diesem Abschnitt" in a section's menu ⋯); [`card_at`] shows it.
+pub fn open_card(ctx: &egui::Context, id: egui::Id) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique("hilfe-offen"), id);
+        d.insert_temp(id.with("opened-frame"), frame);
+    });
+}
+
+/// Is the card of `id` open (opened by [`open_card`])?
+pub fn card_is_open(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("hilfe-offen"))) == Some(id)
+}
+
+/// Close whatever card is open.
+pub fn close_card(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<egui::Id>(egui::Id::unique("hilfe-offen")));
+}
+
+/// The card of `id` below `anchor` while it is open (opened by [`open_card`], or by the test hook
+/// `GRAINEO_HELP_OPEN`); without a "?" of its own.
+pub fn card_at(ui: &egui::Ui, anchor: egui::Rect, id: egui::Id, title: &str, card: &Card, controls: &str) {
+    let open_id = egui::Id::unique("hilfe-offen");
+    let mut open = ui.ctx().data(|d| d.get_temp::<egui::Id>(open_id)) == Some(id);
+    if !open && crate::env::help_open_test(title, |w| crate::tr(w).to_string()) {
+        open_card(ui.ctx(), id);
+        open = true;
+    }
+    if open {
+        card_below(ui, anchor, id, title, "", card, controls);
+    }
+}
+
+/// Card to the left of or below `rect`, in the foreground; a click elsewhere or Esc closes it.
+fn card_below(ui: &egui::Ui, rect: egui::Rect, id: egui::Id, title: &str, hint: &str, card: &Card, controls: &str) {
+    let open_id = egui::Id::unique("hilfe-offen");
     let area = egui::Area::new(id.with("karte"))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::RIGHT_TOP)
-        .fixed_pos(rect.left_bottom() + egui::vec2(-4.0, 4.0))
+        .fixed_pos(rect.right_bottom() + egui::vec2(0.0, 4.0))
         .show(ui.ctx(), |ui| {
             card_frame(ui).show(ui, |ui| show_card(ui, title, hint, card, controls));
         });
-    let outside = ui.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !rect.contains(p)));
+    // the click that opened the card (a menu entry) must not close it again
+    let opened_now = ui.ctx().data(|d| d.get_temp::<u64>(id.with("opened-frame"))) == Some(ui.ctx().cumulative_frame_nr());
+    let outside = !opened_now && ui.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !rect.contains(p)));
     if outside || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         ui.ctx().data_mut(|d| d.remove::<egui::Id>(open_id));
     }
@@ -859,6 +906,10 @@ pub fn info(ui: &mut egui::Ui, salt: &str, title: &str, card: &Card) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
     let id = ui.scope_id().with(("hilfe-info", salt));
     question_mark(ui, rect.center(), id, true, crate::tr(title), "", card, "");
+    // right-to-left rows (settings): the control before it in the row keeps the app's gap, never glued to it
+    if ui.layout().prefer_right_to_left() {
+        ui.add_space(4.0);
+    }
 }
 
 #[cfg(test)]
@@ -887,7 +938,7 @@ mod tests {
     }
 }
 
- pub static LOCAL_MASKS: Card=Card {short:"Masken",text:"Oben stehen alle Masken: das Auge schaltet eine aus, ⋯ benennt um, dupliziert, invertiert, verschiebt oder löscht. „+ Neue Maske ▾“ legt eine an: automatisch, als Form oder als Bereich.\n• **Teile** – eine Maske besteht aus Teilen: + hinzufügen, − abziehen, ∩ schneiden\n• **Werkzeug** – der gewählte Teil zeichnet im Bild: Pinsel malt, Verlauf und Ellipse an den Griffen ziehen, Farbbereich nimmt mit der Pipette Proben (⇧ dazu, ⌥ weg), Klick-Auswahl nimmt Klicks oder einen gezogenen Rahmen\n• **Kante** – Bitmap-Masken (Motiv, Personen, Klick-Auswahl) dehnen oder schrumpfen, ohne neu zu rechnen\n• **Tiefe** – wählt ganze Segmente nach ihrer Entfernung (Vorne, Mitte, Hinten); ein Klick ins Bild nimmt ein Segment dazu oder heraus\n• **Kante verfeinern** – gezeichnete Masken und Bereiche folgen in einem schmalen Band den Kanten im Bild\n• **Stärke** – Deckkraft der ganzen Maske\n• **Reihenfolge** – oben wird zuerst angewendet; Helligkeits- und Farbbereiche lesen den Stand davor\n\nDie Korrekturen folgen dem Bild auch nach Freistellen und Drehen.\n\n### Tasten\nH Konturen aus · ⇧O Überlagerung (Rot → Maske → Bild auf Grau → Abdeckfolie → aus) · Esc Werkzeug beenden · ⌫ Maske löschen · ⌘Z rückgängig",example:None,extra:None};
+ pub static LOCAL_MASKS: Card=Card {short:"Masken",text:"Oben stehen alle Masken: das Auge schaltet eine aus, ⋯ benennt um, dupliziert, invertiert, verschiebt oder löscht. „+ Neue Maske ▾“ legt eine an: automatisch, als Form oder als Bereich.\n• **Teile** – eine Maske besteht aus Teilen: + hinzufügen, − abziehen, ∩ schneiden\n• **Werkzeug** – der gewählte Teil zeichnet im Bild: Pinsel malt, Verlauf und Ellipse an den Griffen ziehen, Farbbereich nimmt mit der Pipette Proben (⇧ dazu, ⌥ weg), Klick-Auswahl nimmt Klicks oder einen gezogenen Rahmen\n• **Kante** – Bitmap-Masken (Motiv, Personen, Klick-Auswahl) dehnen oder schrumpfen, ohne neu zu rechnen\n• **Tiefe** – wählt ganze Segmente nach ihrer Entfernung (Vorne, Mitte, Hinten); ein Klick ins Bild nimmt ein Segment dazu oder heraus\n• **Kante verfeinern** – gezeichnete Masken und Bereiche folgen in einem schmalen Band den Kanten im Bild\n• **Stärke** – Deckkraft der ganzen Maske\n• **Überlagerung** – Automatisch: beim Malen, an Griffen, Formreglern und beim Überfahren einer Maske, kurz danach blendet sie aus · Immer: außer beim Ziehen von Wirkungsreglern · Aus\n• **Reihenfolge** – oben wird zuerst angewendet; Helligkeits- und Farbbereiche lesen den Stand davor\n\nDie Korrekturen folgen dem Bild auch nach Freistellen und Drehen.\n\n### Tasten\nH Konturen aus · ⇧O Überlagerung (Automatisch → Immer: Rot → Maske → Bild auf Grau → Abdeckfolie → Aus) · Esc Werkzeug beenden · ⌫ Maske löschen · ⌘Z rückgängig",example:None,extra:None};
 
 /// The split changes no stored edit or processing order.
 pub static FILM_AND_LOOK: Card = card(
@@ -1016,7 +1067,7 @@ pub static SUBJECT_MASKS: Card = card(
 
 /// Removing objects (inpainting model LaMa).
 pub static REMOVE_OBJECTS: Card = card(
-    "„Stelle entfernen“ füllt eine angeklickte Stelle mit Inhalt, den ein Modell aus der Umgebung erfindet. Das ist keine Fotografie mehr, sondern eine Vermutung.",
-    "• **Gut** – Himmel, Wasser, Wiese, Wand, Muster\n• **Schlecht** – Gesichter, Schrift, Kanten von Gegenständen, große Flächen\n• **Größe** – Radius des nächsten Kreises\n\nDie Füllung wird einmal berechnet und in der Bibliothek gespeichert; Helligkeit und Farbe passen sich beim Entwickeln der Umgebung an. Für kleine Flecken auf echtem Bildinhalt ist „Heilen“ meist besser. Das Modell („Objekte entfernen“, Einstellungen → Module) rechnet auf dem Rechner, nichts verlässt ihn.",
+    "„Stelle entfernen“ füllt eine markierte Stelle mit Inhalt, den ein Modell aus der Umgebung erfindet. Das ist keine Fotografie mehr, sondern eine Vermutung.",
+    "1. **Markieren** – „Stelle entfernen“ einschalten und die Stelle mit dem Pinsel anmalen. Mehrere Striche sind möglich, ⌥ radiert, ⌘Z nimmt den letzten Strich zurück, [ und ] ändern die Pinselgröße. Noch wird nichts gerechnet.\n2. **Entfernen** – ↩ oder „Entfernen“ startet die Berechnung; Esc oder „Verwerfen“ verwirft die Markierung.\n\nKlick auf eine entfernte Stelle zeigt ihre Markierung: nachmalen und „Neu berechnen“, ⌫ stellt das Foto dort wieder her. Die Markierungen erscheinen nur, solange der Zeiger über dem Foto ist; H blendet sie ganz aus.\n\n• **Gut** – Himmel, Wasser, Wiese, Wand, Muster\n• **Schlecht** – Gesichter, Schrift, Kanten von Gegenständen, große Flächen\n\nDie Füllung wird einmal berechnet und in der Bibliothek gespeichert; Helligkeit und Farbe passen sich beim Entwickeln der Umgebung an. Für kleine Flecken auf echtem Bildinhalt ist „Heilen“ meist besser. Das Modell („Objekte entfernen“, Einstellungen → Module) rechnet auf dem Rechner, nichts verlässt ihn.",
     None,
 );

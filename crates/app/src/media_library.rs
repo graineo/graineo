@@ -1,5 +1,6 @@
-//! Workspace navigation. Single clicks wait for the end of the
-//! egui double-click window so that a double click does not trigger a zoom request.
+//! Workspace navigation. A single click on the photo zooms at once (speculatively, no wait for the double-click
+//! window); a second click within that window takes the zoom back to the view before it and runs the double click
+//! (to the grid). Dragging never counts as a click.
 use crate::{lr, masks_ui, App};
 use eframe::egui::{self, Context, Pos2, Response};
 
@@ -24,7 +25,10 @@ impl Navigation {
 }
 #[derive(Default)]
 pub struct ImageClick {
+    /// a speculative zoom is out: until when a second click turns it into a double click, where, which photo
     pending: Option<(f64, Pos2, usize)>,
+    /// the view (zoom, pan) before the speculative zoom, set by the caller with [`ImageClick::remember`]
+    before: Option<(f32, egui::Vec2)>,
 }
 #[derive(Debug, PartialEq)]
 pub enum Geste {
@@ -34,6 +38,17 @@ pub enum Geste {
 impl ImageClick {
     pub fn cancel(&mut self) {
         self.pending = None;
+        self.before = None;
+    }
+    /// The view before the zoom just started for a [`Geste::Zoom`]: a double click puts it back.
+    pub fn remember(&mut self, zoom: f32, pan: egui::Vec2) {
+        if self.pending.is_some() {
+            self.before = Some((zoom, pan));
+        }
+    }
+    /// For [`Geste::Raster`]: the view to go back to when the first click of the double click had zoomed.
+    pub fn take_before(&mut self) -> Option<(f32, egui::Vec2)> {
+        self.before.take()
     }
     fn step(
         &mut self,
@@ -41,7 +56,7 @@ impl ImageClick {
         delay: f64,
         generation: usize,
         enabled: bool,
-        down: bool,
+        _down: bool,
         single: Option<Pos2>,
         double: bool,
     ) -> Option<Geste> {
@@ -53,14 +68,18 @@ impl ImageClick {
             self.cancel();
         }
         if double {
-            self.cancel();
+            // the first click already zoomed: `before` stays for the caller (take_before) to undo it
+            self.pending = None;
             return Some(Geste::Raster);
         }
         if let Some(pos) = single {
+            // zoom at once; the double-click window stays open for an undo
             self.pending = Some((now + delay, pos, generation));
+            self.before = None;
+            return Some(Geste::Zoom(pos));
         }
-        if !down && self.pending.is_some_and(|(until, _, _)| now >= until) {
-            return self.pending.take().map(|(_, p, _)| Geste::Zoom(p));
+        if self.pending.is_some_and(|(until, _, _)| now >= until) {
+            self.cancel();
         }
         None
     }
@@ -123,31 +142,59 @@ impl App {
             && !crate::help::card_open(ctx)
             && !crate::tone_eq_ui::adjust_on()
     }
-    /// Module bar top right, in the same place in every state: Library · Develop · Darkroom
-    /// (in workflow order). The active area is highlighted.
-    pub(crate) fn module_bar(&mut self, ui: &mut egui::Ui) {
+    /// Module tabs in the middle of the top bar, in the same place in every state: Library · Develop · Darkroom
+    /// (in workflow order), centred on `centre_x` within `bar`. The active area is highlighted. Returns the rectangle
+    /// the tabs take.
+    pub(crate) fn module_bar(&mut self, ui: &mut egui::Ui, bar: egui::Rect, centre_x: f32) -> egui::Rect {
         let has_image = self.has_photo();
         // original on an unreachable location: the darkroom needs it (Develop shows the preview with a notice)
         let unreachable = self.active_unreachable();
-        let darkroom = self.darkroom_active();
-        let media_library = self.in_grid();
+        let printing = self.print_room.open;
+        let darkroom = self.darkroom_active() && !printing;
+        let media_library = self.in_grid() && !printing;
         let (t_lib, t_dev, t_dark) = (lr::with_shortcut("Bibliothek: Fotos finden und auswählen", "grid"), lr::with_shortcut("Entwickeln: das Foto digital entwickeln", "single_photo_d"), lr::with_shortcut("Dunkelkammer: Film entwickeln und auf Papier abziehen", "darkroom"));
+        let t_print = lr::with_shortcut("Drucken: Fotos auf Papier oder in ein PDF bringen", "print");
         let bar_entries = [
             lr::BarEntry { text: crate::tr("BIBLIOTHEK"), active: media_library, enabled: true, hover_tip: t_lib.as_str() },
-            lr::BarEntry { text: crate::tr("ENTWICKELN"), active: !media_library && !darkroom, enabled: has_image, hover_tip: t_dev.as_str() },
+            lr::BarEntry { text: crate::tr("ENTWICKELN"), active: !media_library && !darkroom && !printing, enabled: has_image, hover_tip: t_dev.as_str() },
             lr::BarEntry {
                 text: crate::tr("DUNKELKAMMER"),
                 active: darkroom,
                 enabled: has_image && !unreachable,
                 hover_tip: if unreachable { crate::tr("Dunkelkammer: Original nicht erreichbar") } else { t_dark.as_str() },
             },
+            lr::BarEntry { text: crate::tr("DRUCKEN"), active: printing, enabled: true, hover_tip: t_print.as_str() },
         ];
         let accent = lr::GOLD();
-        match lr::bar_with(ui, &bar_entries, accent) {
-            Some(0) if !media_library => self.to_grid(),
-            Some(1) if media_library => self.to_single_image(),
-            Some(1) if darkroom => self.leave_darkroom(),
-            Some(2) if !darkroom => self.enter_darkroom(),
+        let (clicked, area) = lr::module_tabs(ui, bar, centre_x, &bar_entries, accent);
+        if let Some(c) = clicked {
+            self.switch_module(c);
+        }
+        area
+    }
+    /// Go to module `m` of the top bar (0 Library, 1 Develop, 2 Darkroom, 3 Print): Print is a module like the others,
+    /// leaving it goes to the module asked for (its state stays for the next visit).
+    pub(crate) fn switch_module(&mut self, m: usize) {
+        let printing = self.print_room.open;
+        if m == 3 {
+            if !printing {
+                self.open_print_room(None, None);
+            }
+            return;
+        }
+        if printing {
+            if self.print_room.busy() {
+                // a running job keeps the module (its progress and cancel button are there)
+                return;
+            }
+            self.close_print_room();
+        }
+        let (lib, dark) = (self.in_grid(), self.darkroom_active());
+        match m {
+            0 if !lib => self.to_grid(),
+            1 if lib => self.to_single_image(),
+            1 if dark => self.leave_darkroom(),
+            2 if !dark => self.enter_darkroom(),
             _ => {}
         }
     }
@@ -178,21 +225,21 @@ impl App {
 mod tests {
     use super::*;
     #[test]
-    fn single_click_waits_double_click_never_zooms() {
+    fn single_click_zooms_at_once_double_click_undoes_it() {
         let mut k = ImageClick::default();
         let p = Pos2::new(70.0, 20.0);
-        assert_eq!(k.step(1.0, 0.3, 1, true, false, Some(p), false), None);
+        // the zoom starts in the frame of the click (before: 0.3 s later, at the end of the double-click window)
+        assert_eq!(k.step(1.0, 0.3, 1, true, false, Some(p), false), Some(Geste::Zoom(p)));
+        k.remember(1.0, egui::Vec2::ZERO);
         assert_eq!(k.step(1.29, 0.3, 1, true, false, None, false), None);
-        assert_eq!(
-            k.step(1.3, 0.3, 1, true, false, None, false),
-            Some(Geste::Zoom(p))
-        );
-        assert_eq!(k.step(1.4, 0.3, 1, true, false, None, false), None);
-        k.step(2.0, 0.3, 1, true, false, Some(p), false);
-        assert_eq!(
-            k.step(2.2, 0.3, 1, true, false, Some(p), true),
-            Some(Geste::Raster)
-        );
+        // window over: no undo any more
+        assert_eq!(k.step(1.31, 0.3, 1, true, false, None, false), None);
+        assert_eq!(k.take_before(), None);
+        // second click within the window: grid, and the view before the first click comes back
+        assert_eq!(k.step(2.0, 0.3, 1, true, false, Some(p), false), Some(Geste::Zoom(p)));
+        k.remember(1.0, egui::vec2(5.0, -3.0));
+        assert_eq!(k.step(2.2, 0.3, 1, true, false, Some(p), true), Some(Geste::Raster));
+        assert_eq!(k.take_before(), Some((1.0, egui::vec2(5.0, -3.0))));
         assert_eq!(k.step(2.6, 0.3, 1, true, false, None, false), None);
     }
     #[test]
@@ -200,7 +247,10 @@ mod tests {
         let mut k = ImageClick::default();
         let p = Pos2::ZERO;
         k.step(0.0, 0.3, 4, true, false, Some(p), false);
-        assert_eq!(k.step(0.4, 0.3, 4, false, false, None, true), None);
+        k.remember(1.0, egui::Vec2::ZERO);
+        // dragging (not enabled) ends the window: nothing to undo, no grid
+        assert_eq!(k.step(0.1, 0.3, 4, false, false, None, true), None);
+        assert_eq!(k.take_before(), None);
         k.step(1.0, 0.3, 4, true, false, Some(p), false);
         assert_eq!(k.step(1.5, 0.3, 5, true, false, None, false), None);
         k.step(2.0, 0.3, 5, true, false, Some(p), false);
@@ -242,7 +292,7 @@ mod tests {
         };
         run(0.0, vec![], true);
         run(1.0, vec![egui::Event::PointerMoved(p), event(true)], true);
-        assert_eq!(run(1.02, vec![event(false)], true), None);
+        assert_eq!(run(1.02, vec![event(false)], true), Some(Geste::Zoom(p)), "zoom in the frame of the release");
         run(1.1, vec![event(true)], true);
         assert_eq!(run(1.12, vec![event(false)], true), Some(Geste::Raster));
         assert_eq!(run(1.7, vec![], true), None);
@@ -250,10 +300,10 @@ mod tests {
         run(2.02, vec![event(false)], false);
         assert_eq!(run(2.5, vec![], true), None);
         run(3.0, vec![event(true)], true);
-        run(3.02, vec![event(false)], true);
-        assert_eq!(run(3.5, vec![], true), Some(Geste::Zoom(p)));
+        assert_eq!(run(3.02, vec![event(false)], true), Some(Geste::Zoom(p)));
+        assert_eq!(run(3.5, vec![], true), None);
         run(4.0, vec![event(true)], true);
-        run(4.02, vec![event(false)], true);
+        assert_eq!(run(4.02, vec![event(false)], true), Some(Geste::Zoom(p)));
         let secondary = |pressed| egui::Event::PointerButton {
             pos: p,
             button: egui::PointerButton::Secondary,
@@ -330,21 +380,19 @@ mod workspace_tests {
             pressed,
             modifiers: Default::default(),
         };
-        frame(&mut a, 1.0, vec![egui::Event::PointerMoved(p), event(true)]);
-        frame(&mut a, 1.02, vec![event(false)]);
-        frame(&mut a, 1.319, vec![]);
         let fitted = a.image_rect.unwrap();
         let uv_before = (p - fitted.min) / fitted.size();
-        assert_eq!(a.zoom, 1.0);
-        frame(&mut a, 1.321, vec![]);
+        frame(&mut a, 1.0, vec![egui::Event::PointerMoved(p), event(true)]);
+        // the zoom starts in the frame of the release (speculative, no wait for the double-click window)
+        frame(&mut a, 1.02, vec![event(false)]);
         if a.navigation.zoom.active() {
             assert_eq!(a.zoom, 1.0);
-            frame(&mut a, 1.411, vec![]);
+            frame(&mut a, 1.11, vec![]);
             assert!(a.zoom > 1.1 && a.zoom < a.one_to_one);
             let size = a.fit_size * a.zoom;
             let uv_mid = (p - (fitted.center() + a.pan - size * 0.5)) / size;
             assert!((uv_mid-uv_before).length()<1e-4);
-            frame(&mut a, 1.502, vec![]);
+            frame(&mut a, 1.202, vec![]);
             assert!(!a.navigation.zoom.active());
         }
         assert!(a.zoom > 1.1);
@@ -357,12 +405,11 @@ mod workspace_tests {
         );
         frame(&mut a, 2.0, vec![event(true)]);
         frame(&mut a, 2.02, vec![event(false)]);
-        frame(&mut a, 2.321, vec![]);
         if a.navigation.zoom.active() {
             assert!(a.zoom > 1.1);
-            frame(&mut a, 2.411, vec![]);
+            frame(&mut a, 2.11, vec![]);
             assert!(a.zoom > 1.0 && a.zoom < a.one_to_one);
-            frame(&mut a, 2.502, vec![]);
+            frame(&mut a, 2.202, vec![]);
         }
         assert_eq!(a.zoom, 1.0);
         assert_eq!(a.pan, egui::Vec2::ZERO);
@@ -372,6 +419,7 @@ mod workspace_tests {
         frame(&mut a, 3.1, vec![event(true)]);
         frame(&mut a, 3.12, vec![event(false)]);
         assert!(a.in_grid());
+        assert_eq!((a.zoom, a.pan), (1.0, egui::Vec2::ZERO), "the double click takes the speculative zoom back");
         assert!(!a.navigation.zoom.active());
         assert_eq!(a.zoom, 1.0);
         assert_eq!(a.tool_tab, ToolTab::Info);

@@ -111,7 +111,7 @@ pub(crate) fn state(previews: &crate::jobs::Previews, cal: &develop::Calibration
         model: cal.model,
         iso: capture_iso(cal),
         wants_base: s.view == develop::View::Developed && develop::Session::uses_spp(s),
-        has_base: previews.spp.as_ref().is_some_and(|p| p.spp.as_ref().is_none_or(|(k, _)| crate::spp_accept::stands_in(k, &s.spp_key_class(k.prepared)))),
+        has_base: previews.spp.as_ref().is_some_and(|p| p.spp.as_ref().is_none_or(|(k, _)| crate::spp_accept::stands_in(k, &s.spp_key_at(&previews.path, k.prepared)))),
         gave_up,
     }
 }

@@ -163,7 +163,7 @@ impl crate::App {
             crate::tr("Vorhandene Dateien überschreiben?"),
             crate::dialog::WIDTH,
             |ui| {
-                crate::dialog::text(ui, &crate::trf!("Dateien gleichen Namens im Zielordner werden durch den Export ersetzt ({n} Bilder). Die alten kommen in den Papierkorb.", n = n));
+                crate::dialog::text(ui, &crate::trf!("Dateien gleichen Namens im Zielordner werden durch den Export ersetzt ({n} Fotos). Die alten kommen in den Papierkorb.", n = n));
                 crate::dialog::hint(ui, crate::tr("Das Original eines Fotos wird nie ersetzt."));
             },
             crate::dialog::Buttons::destructive(crate::tr("Überschreiben"), true),
@@ -210,7 +210,7 @@ impl crate::App {
         } else if n == 1 {
             crate::tr("Exportieren").to_string()
         } else {
-            crate::trf!("{a} Bilder exportieren", a = n)
+            crate::trf!("{a} Fotos exportieren", a = n)
         }
     }
 
@@ -228,35 +228,50 @@ impl crate::App {
     pub(crate) fn export_name_rows(&mut self, ui: &mut egui::Ui, items: &[usize]) {
         let before = self.export_naming.clone();
         row(ui, crate::tr("Muster"), |ui| {
-            let w = (ui.available_width() - 30.0).max(80.0);
-            lr::edit_field(ui, egui::TextEdit::singleline(&mut self.export_naming.pattern).id_salt("export-name-pattern").desired_width(w).font(egui::TextStyle::Monospace));
-            let r = ui.add_enabled(self.export_naming.pattern != names::DEFAULT_PATTERN, egui::Button::new("↺").small());
-            lr::hover_tip(ui, &r, crate::tr("Zurück zum Originalnamen ({name})"));
-            if r.clicked() {
+            let w = (ui.available_width() - 32.0).max(80.0);
+            let field = lr::edit_field(ui, egui::TextEdit::singleline(&mut self.export_naming.pattern).id_salt("export-name-pattern").desired_width(w).font(egui::TextStyle::Monospace));
+            // reset as a normal symbol button, as high as the field and centred beside it
+            let h = field.rect.height();
+            let changed = self.export_naming.pattern != names::DEFAULT_PATTERN;
+            let reset = ui.add_enabled_ui(changed, |ui| lr::icon_button_sized(ui, lr::Icon::ArrowCounterClockwise, false, crate::tr("Zurück zum Originalnamen ({name})"), egui::vec2(h, h), 14.0)).inner;
+            if reset {
                 self.export_naming.pattern = names::DEFAULT_PATTERN.into();
             }
+        });
+        // the file name the pattern gives for the first photo, in plain text (the placeholders are hard to read)
+        let first = {
+            let _ = self.export_preview(ui.ctx(), items);
+            let collision = self.export_naming_effective().collision;
+            shown_name(&self.export_names_ui.plan, &self.export_names_ui.endings, collision, 0)
+        };
+        row(ui, crate::tr("Ergebnis"), |ui| {
+            let text = first.unwrap_or_else(|| "–".into());
+            ui.add(egui::Label::new(egui::RichText::new(text).color(lr::TEXT_DIM())).truncate());
         });
         let digits = names::number_digits(&self.export_naming.pattern);
         let sample = items.first().and_then(|&i| self.lib.row_of_image(self.entries[i].image)).and_then(|r| r.capture.clone()).unwrap_or_else(|| "2026-07-14T09:05:00".into());
         row(ui, crate::tr("Einfügen"), |ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            ui.spacing_mut().button_padding.x = 4.0;
+            // small framed buttons in the style of the app's secondary buttons (they read as buttons, not as text)
+            const CHIP_H: f32 = 20.0;
+            ui.spacing_mut().item_spacing.x = crate::ui_overlap::GAP_CONTROLS;
             let mut add: Option<String> = None;
             let chip = |ui: &mut egui::Ui, label: &str, tip: &str| {
-                let r = ui.add(egui::Button::new(egui::RichText::new(label).small()));
+                let r = lr::secondary_button_sized(ui, None, label, 0.0, CHIP_H);
                 lr::hover_tip(ui, &r, tip);
                 r.clicked()
             };
-            if chip(ui, crate::tr("Original"), crate::tr("Originalname {name}")) {
+            if chip(ui, "Original", crate::tr("Originalname {name}")) {
                 add = Some("{name}".into());
             }
-            if chip(ui, crate::tr("Text"), crate::tr("Eigener Text: im Feld überschreiben")) {
+            if chip(ui, "Text", crate::tr("Eigener Text: im Feld überschreiben")) {
                 add = Some(crate::tr("Text").into());
             }
-            if chip(ui, crate::tr("Nr."), crate::tr("Laufende Nummer {n:3}")) {
+            if chip(ui, "Nr.", crate::tr("Laufende Nummer {n:3}")) {
                 add = Some(format!("{{n:{}}}", digits.unwrap_or(3)));
             }
-            let r = ui.menu_button(egui::RichText::new(format!("{} ▾", crate::tr("Datum"))).small(), |ui| {
+            let date = lr::secondary_button_sized(ui, Some(lr::Icon::CaretDown), "Datum", 0.0, CHIP_H);
+            lr::hover_tip(ui, &date, crate::tr("Aufnahmedatum"));
+            egui::Popup::menu(&date).show(|ui| {
                 for f in DATE_FORMATS {
                     let example = names::format_date(&sample, f).unwrap_or_default();
                     if ui.button(format!("{example}    {f}")).clicked() {
@@ -265,11 +280,10 @@ impl crate::App {
                     }
                 }
             });
-            lr::hover_tip(ui, &r.response, crate::tr("Aufnahmedatum"));
-            // camera, title and black-and-white: as chips when they fit, otherwise in a "more" menu (never a second line)
-            let font = egui::TextStyle::Small.resolve(ui.style());
-            let rest = [(crate::tr("Kamera"), "{camera}", "{camera}"), (crate::tr("Titel"), crate::tr("Titel aus der Bibliothek, falls vorhanden"), "{title}"), (crate::tr("S/W"), crate::tr("„_mono“ bei Schwarzweiß"), "{mono}")];
-            let need: f32 = rest.iter().map(|(l, _, _)| ui.painter().layout_no_wrap(l.to_string(), font.clone(), lr::TEXT()).size().x + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x).sum();
+            // camera, title and black-and-white: as buttons when they fit, otherwise in a "more" menu (never a second line)
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let rest = [("Kamera", "{camera}", "{camera}"), ("Titel", crate::tr("Titel aus der Bibliothek, falls vorhanden"), "{title}"), ("S/W", crate::tr("„_mono“ bei Schwarzweiß"), "{mono}")];
+            let need: f32 = rest.iter().map(|(l, _, _)| ui.painter().layout_no_wrap(crate::tr(l).to_string(), font.clone(), lr::TEXT()).size().x + 20.0 + ui.spacing().item_spacing.x).sum();
             if need <= ui.available_width() {
                 for (label, tip, value) in rest {
                     if chip(ui, label, tip) {
@@ -277,9 +291,10 @@ impl crate::App {
                     }
                 }
             } else {
-                ui.menu_button(egui::RichText::new(format!("{} ▾", crate::tr("Mehr"))).small(), |ui| {
+                let more = lr::secondary_button_sized(ui, Some(lr::Icon::CaretDown), "Mehr", 0.0, CHIP_H);
+                egui::Popup::menu(&more).show(|ui| {
                     for (label, tip, value) in rest {
-                        let r = ui.button(label);
+                        let r = ui.button(crate::tr(label));
                         lr::hover_tip(ui, &r, tip);
                         if r.clicked() {
                             add = Some(value.into());
@@ -455,9 +470,9 @@ impl crate::App {
             let shown = self.export_names_ui.chosen.clone().unwrap_or_else(|| crate::tr("– keine –").into());
             // the list takes the room the two buttons leave
             let font = egui::TextStyle::Button.resolve(ui.style());
-            let buttons: f32 = [crate::tr("Sichern …"), crate::tr("Löschen")].iter().map(|t| ui.painter().layout_no_wrap(t.to_string(), font.clone(), lr::TEXT()).size().x + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x).sum();
+            let buttons: f32 = [crate::tr("Sichern …"), crate::tr("Löschen")].iter().map(|t| ui.painter().layout_no_wrap(t.to_string(), font.clone(), lr::TEXT()).size().x + 20.0 + ui.spacing().item_spacing.x).sum();
             let w = (ui.available_width() - buttons - 2.0 * ui.spacing().item_spacing.x + 12.0).clamp(60.0, 400.0);
-            egui::ComboBox::from_id_salt("export-template").selected_text(shown).width(w).show_ui(ui, |ui| {
+            crate::lr::combo("export-template").selected_text(shown).width(w).show_ui(ui, |ui| {
                 if list.is_empty() {
                     ui.label(egui::RichText::new(crate::tr("Noch keine Vorlagen")).color(lr::TEXT_DIM()));
                 }
@@ -467,13 +482,13 @@ impl crate::App {
                     }
                 }
             });
-            let r = ui.button(crate::tr("Sichern …"));
+            let r = lr::secondary_button(ui, None, "Sichern …");
             lr::hover_tip(ui, &r, crate::tr("Name, Ziel, Format und Größe als Vorlage sichern"));
             if r.clicked() {
                 self.export_names_ui.typing = Some(String::new());
             }
             let chosen_path = self.export_names_ui.chosen.as_ref().and_then(|c| list.iter().find(|(_, t)| &t.name == c)).map(|(p, _)| p.clone());
-            let r = ui.add_enabled(chosen_path.is_some(), egui::Button::new(crate::tr("Löschen")));
+            let r = ui.add_enabled_ui(chosen_path.is_some(), |ui| lr::secondary_button(ui, None, "Löschen")).inner;
             lr::hover_tip(ui, &r, crate::tr("Vorlage in den Papierkorb legen"));
             if r.clicked() {
                 remove = chosen_path;
@@ -546,6 +561,11 @@ impl crate::App {
         if let Some(l) = t.limit_size {
             self.export_limit_size = l;
             library::settings::set("exportLimitSize", serde_json::Value::Bool(l));
+            // a template names its size: the doubling (not part of templates) gives way
+            if self.export_upscale {
+                self.export_upscale = false;
+                library::settings::set("exportUpscale", serde_json::Value::Bool(false));
+            }
         }
         if let Some(s) = t.output_size() {
             self.export_size = s;

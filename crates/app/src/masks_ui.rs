@@ -1,6 +1,7 @@
 //! Local masks: visible controls and image-space drawing, stored with development settings.
 use egui::{Color32, Context, Ui};
 use crate::lr;
+use crate::mask_overlay::{held_step, overlay_visible, Activity, Held, Visibility};
 use masks::{Adjustments, Document, Layer, Mask, Operation};
 #[derive(Clone, Default)]
 struct State {
@@ -172,7 +173,7 @@ fn point(ui: &mut Ui, label: &str, p: &mut [f32; 2]) {
         ui.add_space(lr::TEXT_INSET);
         ui.label(label);
         for v in p {
-            crate::lr::text_field(ui, egui::DragValue::new(v).speed(0.005).range(-2.0..=2.0).clamp_existing_to_range(false));
+            crate::lr::text_field(ui, crate::lr::localized(egui::DragValue::new(v).speed(0.005).range(-2.0..=2.0).clamp_existing_to_range(false)));
         }
     });
 }
@@ -436,7 +437,7 @@ pub(crate) fn corrections(ui: &mut Ui, a: &mut Adjustments, v4: bool) {
         slider(ui, "Sättigung", &mut a.saturation, -1.0..=1.0, 0.0, 0.01);
         locked(ui, &mut |ui| {
             // the wheels of the global colour grading (drag: hue and strength, ⇧: strength only, double-click: neutral)
-            lr::note(ui, crate::tr("Color Grading"));
+            lr::note(ui, crate::tr("Farbtonung"));
             let w = ((lr::visible_width(ui) - 16.0) / 3.0).min(100.0);
             ui.horizontal(|ui| {
                 ui.add_space(lr::TEXT_INSET);
@@ -713,7 +714,7 @@ fn strength(ui: &mut Ui, layer: &mut Layer, fields: bool) -> bool {
     let analysis = layer.mask.has_raster();
     let open = fields && !analysis;
     let mut fine = if analysis { 0.0 } else { layer.refine * 100.0 };
-    let f = ui.add_enabled_ui(open, |ui| lr::slider_plain_f32(ui, "Kante verfeinern (%)", &mut fine, 0.0..=100.0, 0.0, 1.0));
+    let f = shape_controls(ui, |ui| ui.add_enabled_ui(open, |ui| lr::slider_plain_f32(ui, "Kante verfeinern (%)", &mut fine, 0.0..=100.0, 0.0, 1.0)));
     let probe = ui.interact(f.response.rect, ui.scope_id().with("refine_why"), egui::Sense::hover());
     lr::hover_tip(
         ui,
@@ -1123,34 +1124,53 @@ pub fn panel(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std
     }
     // ⇧O: overlay on, then through the kinds of showing it, then off
     if crate::shortcuts::pressed(ui.ctx(), "mask_overlay") {
-        let (on, mode) = next_overlay(overlay_shown(ui.ctx(), &s, brush_ready(&s)), overlay_mode(ui.ctx()));
-        set_overlay(ui.ctx(), &mut s, on);
+        let (v, mode) = next_overlay(visibility(ui.ctx()), overlay_mode(ui.ctx()));
+        set_visibility(ui.ctx(), v);
         set_overlay_mode(ui.ctx(), mode);
+    }
+    // test hook: GRAINEO_MASKS_TEST=…;show=off|auto|always (default for tests: always, as the screenshots before)
+    let test_show = egui::Id::unique("mask_overlay_test_show");
+    if masks_test().is_ok() && !ui.ctx().data(|d| d.get_temp::<bool>(test_show).unwrap_or(false)) {
+        ui.ctx().data_mut(|d| d.insert_temp(test_show, true));
+        let v = match masks_test_opt("show").as_deref() {
+            Some("off") => Visibility::Off,
+            Some("auto") => Visibility::Auto,
+            _ => Visibility::Always,
+        };
+        set_visibility(ui.ctx(), v);
     }
     if let Some(m) = masks_test_opt("overlay").and_then(|v| v.parse::<usize>().ok()).and_then(|i| Overlay::ALL.get(i).copied()) {
         set_overlay_mode(ui.ctx(), m);
     }
-    // heading with the overlay switch, its kind and the help card (fixed place)
-    lr::category_with(ui, "Masken", 176.0, |ui| {
-        crate::help::info(ui, "local_masks", "Masken", &crate::help::LOCAL_MASKS);
+    // the overlay: a switch and its kind in one row (1.7: no second heading "MASKEN" below the tray's head, which
+    // carries the help card; the kind as a combo box with the Phosphor caret)
+    ui.horizontal(|ui| {
         let mode = overlay_mode(ui.ctx());
-        let k = ui.add_sized([20.0, ui.spacing().interact_size.y], egui::Button::new("▾"));
-        lr::tip_key(ui, &k, crate::tr("Darstellung der Überlagerung wählen"), "mask_overlay");
-        egui::Popup::menu(&k).id(egui::Id::unique("mask_overlay_kind")).show(|ui| {
-            for m in Overlay::ALL {
-                if lr::menu_item(ui, &format!("{} {}", if m == mode { "●" } else { "  " }, crate::tr(m.label())), "", true) {
-                    set_overlay_mode(ui.ctx(), m);
-                    set_overlay(ui.ctx(), &mut s, true);
+        let mut v = visibility(ui.ctx());
+        let labels: Vec<String> = Visibility::ALL.iter().map(|v| crate::tr(v.label()).to_string()).collect();
+        let options: Vec<(Visibility, &str)> = Visibility::ALL.iter().zip(&labels).map(|(v, l)| (*v, l.as_str())).collect();
+        let r = ui.scope(|ui| lr::segmented_pad(ui, &mut v, &options, 6.0));
+        lr::tip_key(ui, &r.response, crate::tr("Überlagerung der Maske: aus, automatisch beim Formen oder immer"), "mask_overlay");
+        if r.inner {
+            set_visibility(ui.ctx(), v);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mut pick = mode;
+            let c = lr::combo("mask_overlay_kind").selected_text(crate::tr(mode.label())).width(ui.available_width().min(110.0)).show_ui(ui, |ui| {
+                for m in Overlay::ALL {
+                    ui.selectable_value(&mut pick, m, crate::tr(m.label()));
+                }
+            });
+            lr::tip_key(ui, &c.response, crate::tr("Darstellung der Überlagerung wählen"), "mask_overlay");
+            if pick != mode {
+                set_overlay_mode(ui.ctx(), pick);
+                if visibility(ui.ctx()) == Visibility::Off {
+                    set_visibility(ui.ctx(), Visibility::Auto);
                 }
             }
         });
-        let shown = overlay_shown(ui.ctx(), &s, brush_ready(&s));
-        let r = ui.add(egui::Button::new(crate::tr("Überlagerung")).selected(shown));
-        lr::tip_key(ui, &r, &crate::trf!("Wirkung der Maske im Bild zeigen: {kind}", kind = crate::tr(mode.label())), "mask_overlay");
-        if r.clicked() {
-            set_overlay(ui.ctx(), &mut s, !shown);
-        }
     });
+    ui.add_space(4.0);
     let count = local.as_ref().map_or(0, |d| d.layers.len());
     // no mask yet: the tiles of a new mask stay open in the tray
     if count == 0 {
@@ -1237,7 +1257,8 @@ pub fn panel(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std
         let count = crate::mask_parts::count(&layer.mask);
         s.part = s.part.min(count - 1);
         if let Some(part) = crate::mask_parts::part_mut(&mut layer.mask, s.part) {
-            if let Some(r) = part_settings(ui, &mut s, part, path) {
+            // the settings of the part form the selection: the overlay stays while they are dragged
+            if let Some(r) = shape_controls(ui, |ui| part_settings(ui, &mut s, part, path)) {
                 request = Some(r);
             }
         }
@@ -1515,7 +1536,9 @@ pub fn overlay(
     // a row of the list under the pointer: its mask is shown red for a moment (without changing the selection)
     if let Some(h) = s.hover.filter(|h| *h != s.selected && open) {
         if let Some(l) = d.layers.get(h) {
-            weights_overlay(ui, painter, rect, frame, full, l, index);
+            if visibility(ui.ctx()) != Visibility::Off {
+                weights_overlay(ui, painter, rect, frame, full, l, index, 1.0);
+            }
         }
     }
     let Some(layer) = d.layers.get_mut(s.selected) else {
@@ -1529,7 +1552,7 @@ pub fn overlay(
     let pointer = resp.interact_pointer_pos().filter(|p| rect.contains(*p) && ui.clip_rect().contains(*p));
     if acting && tool == PartTool::Brush {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
-        // [ ] size, ⇧[ ⇧] hardness of the next strokes
+        // , . size, ⇧, ⇧. hardness of the next strokes
         if let Some(b) = brush_keys(ui.ctx(), s.brush.unwrap_or(BRUSH)) {
             s.brush = Some(b);
             if let Some(leaf) = mask_parts::part_mut(&mut layer.mask, s.part).map(mask_parts::last_leaf) {
@@ -1669,11 +1692,26 @@ pub fn overlay(
             painter.add(egui::Shape::dashed_line(&corners, egui::Stroke::new(1.0, Color32::from_rgb(230, 180, 70)), 6.0, 4.0));
         }
     }
-    // while a control outside the photo is held down (a slider, also when held still), the overlay steps aside so the
-    // effect is visible; it comes back on release
-    let slider_drag = control_held(ui.ctx(), rect);
-    if overlay_shown(ui.ctx(), &s, acting && tool == PartTool::Brush) && !slider_drag && s.hover.is_none_or(|h| h == s.selected) {
-        weights_overlay(ui, painter, rect, frame, full, layer, index);
+    // the overlay of the selected mask: by the choice Aus / Automatisch / Immer and what goes on (mask_overlay.rs);
+    // a held effect control makes it step aside so the effect is visible, shape controls and handles keep it
+    let held = held_control(ui.ctx(), painter, rect);
+    // `weights`: a new mask or result asks to be shown once (it then lingers like after shaping)
+    let shown_once = std::mem::take(&mut s.weights);
+    let shaping = held == Held::Shape || s.grab.is_some() || s.start.is_some() || s.over_handle || s.hover == Some(s.selected) || shown_once;
+    let now = ui.input(|i| i.time);
+    let activity = Activity { painting: acting && tool == PartTool::Brush, shaping, effect_held: held == Held::Effect, since_shaping: since_shaping(ui.ctx(), shaping, now) };
+    let choice = visibility(ui.ctx());
+    let opacity = overlay_visible(choice, activity);
+    if opacity > 0.0 && s.hover.is_none_or(|h| h == s.selected) {
+        weights_overlay(ui, painter, rect, frame, full, layer, index, opacity);
+    }
+    if crate::mask_overlay::fading(choice, activity) {
+        let left = activity.since_shaping.map_or(0.0, |t| crate::mask_overlay::LINGER - t);
+        if left > 0.0 {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+        } else {
+            ui.ctx().request_repaint();
+        }
     }
     // the segment borders of the selected depth part
     if open && tool == PartTool::Segments && crate::depth_ui::segments_shown(ui.ctx()) {
@@ -1811,27 +1849,25 @@ fn last_point(part: &mut Mask) -> Option<([f32; 2], Mask, bool)> {
     }
 }
 
-fn auto_off_id() -> egui::Id {
-    egui::Id::unique("mask_overlay_auto_off")
-}
-
-/// The overlay was switched off on purpose (button, ⇧O): it no longer comes on by itself while painting, until it is
-/// switched on again (for all photos of the session).
-fn auto_off(ctx: &Context) -> bool {
-    ctx.data_mut(|d| d.get_temp::<bool>(auto_off_id()).unwrap_or(false))
-}
-
-/// Is the brush of the selected part ready to paint in the image (from the panel's point of view: the "Masks" tool is
-/// open there)? Then the overlay comes on by itself.
-fn brush_ready(s: &State) -> bool {
-    (s.draw || s.armed) && s.tool == PartTool::Brush
-}
-
 /// Is a control outside the photo held down? The press is remembered when it starts and forgotten only when no
 /// button is down any more: egui's `press_origin` is cleared by the release of any other button (or a lost event)
 /// while the primary button is still down, which made the overlay reappear during a slider drag.
-pub(crate) fn control_held(ctx: &Context, rect: egui::Rect) -> bool {
-    let id = egui::Id::new("masks_control_held");
+///
+/// `photo` is the painter of the photo: a press counts as "on the photo" only inside its visible part (rect within
+/// the painter's clip) and when the photo's own layer is the topmost there. Floating fields, panel zones and other
+/// surfaces that lie over the photo in a layer of their own (sliders, tone equalizer, curves, mask softness) count as
+/// controls outside the photo, also where they cover it.
+pub(crate) fn control_held(ctx: &Context, photo: &egui::Painter, rect: egui::Rect) -> bool {
+    held_control(ctx, photo, rect) == Held::Effect
+}
+
+/// What the primary button is held on (see [`control_held`]): the photo (nothing), a shape control or another
+/// control.
+pub(crate) fn held_control(ctx: &Context, photo: &egui::Painter, rect: egui::Rect) -> Held {
+    let id = egui::Id::unique("masks_control_held");
+    let area = rect.intersect(photo.clip_rect());
+    let layer = photo.layer_id();
+    let on_photo = |p: egui::Pos2| on_photo(area.contains(p), ctx.layer_id_at(p), layer);
     let (down, pressed_at, origin) = ctx.input(|i| {
         (
             i.pointer.primary_down(),
@@ -1839,58 +1875,142 @@ pub(crate) fn control_held(ctx: &Context, rect: egui::Rect) -> bool {
             i.pointer.press_origin(),
         )
     });
-    let prev = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    let held = held_outside(prev, down, pressed_at.map(|p| rect.contains(p)), origin.map(|p| rect.contains(p)));
+    let prev = ctx.data(|d| d.get_temp::<Held>(id)).unwrap_or_default();
+    let kind = |p: egui::Pos2| {
+        if on_photo(p) {
+            Held::None
+        } else if in_shape_controls(ctx, p) {
+            Held::Shape
+        } else {
+            Held::Effect
+        }
+    };
+    let held = held_step(prev, down, pressed_at.map(kind), origin.map(kind));
     if held != prev {
         ctx.data_mut(|d| d.insert_temp(id, held));
     }
     held
 }
 
-/// State step of `control_held`: `pressed_inside` is set in the frame the primary button went down (inside the photo
-/// or not), `origin_inside` is egui's own press origin, a fallback if that frame was missed.
-fn held_outside(prev: bool, down: bool, pressed_inside: Option<bool>, origin_inside: Option<bool>) -> bool {
-    if !down {
-        return false;
+/// Controls that form the selection of a mask (edge, softness, ranges, brush size, flow, density, refined edge …),
+/// drawn by `add`: the overlay stays while they are held, so the change of the mask is visible. All other controls
+/// (the corrections of the mask, "Stärke", every other panel) make it step aside. Returns what `add` returns.
+pub(crate) fn shape_controls<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let r = ui.scope(add);
+    let rect = r.response.rect.intersect(ui.clip_rect());
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|d| {
+        let mut rects = d.get_temp::<ShapeRects>(shape_rects_id()).unwrap_or_default();
+        rects.note(pass, rect);
+        d.insert_temp(shape_rects_id(), rects);
+    });
+    r.inner
+}
+
+fn shape_rects_id() -> egui::Id {
+    egui::Id::unique("mask_shape_controls")
+}
+
+/// Where the shape controls were drawn: in this pass and the one before (the panel may be drawn after the photo).
+#[derive(Clone, Default, Debug)]
+struct ShapeRects {
+    pass: u64,
+    now: Vec<egui::Rect>,
+    before: Vec<egui::Rect>,
+}
+
+impl ShapeRects {
+    fn note(&mut self, pass: u64, rect: egui::Rect) {
+        if pass != self.pass {
+            self.before = if pass == self.pass + 1 { std::mem::take(&mut self.now) } else { Vec::new() };
+            self.now.clear();
+            self.pass = pass;
+        }
+        self.now.push(rect);
     }
-    match pressed_inside {
-        Some(inside) => !inside,
-        None => prev || origin_inside == Some(false),
+
+    fn contains(&self, pass: u64, p: egui::Pos2) -> bool {
+        let lists: &[&Vec<egui::Rect>] = if pass == self.pass {
+            &[&self.now, &self.before]
+        } else if pass == self.pass + 1 {
+            &[&self.now]
+        } else {
+            &[]
+        };
+        lists.iter().any(|l| l.iter().any(|r| r.contains(p)))
     }
 }
 
-/// Is the overlay shown: switched on, or the brush is ready (`painting`) and the overlay was not switched off on
-/// purpose ("auto")?
-fn overlay_shown(ctx: &Context, s: &State, painting: bool) -> bool {
-    s.weights || (painting && !auto_off(ctx))
+fn in_shape_controls(ctx: &Context, p: egui::Pos2) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<ShapeRects>(shape_rects_id())).is_some_and(|r| r.contains(pass, p))
 }
 
-/// Switch the overlay on or off on purpose: off stays off while painting, on stays on.
-fn set_overlay(ctx: &Context, s: &mut State, on: bool) {
-    s.weights = on;
-    ctx.data_mut(|d| d.insert_temp(auto_off_id(), !on));
+/// Does a press at a point belong to the photo: inside its visible area, and no other layer (a floating field, a
+/// popup) on top there?
+fn on_photo(inside: bool, top: Option<egui::LayerId>, photo: egui::LayerId) -> bool {
+    inside && top.is_none_or(|t| t == photo)
+}
+
+/// The choice "Aus / Automatisch / Immer" for the session.
+pub(crate) fn visibility(ctx: &Context) -> Visibility {
+    ctx.data(|d| d.get_temp::<Visibility>(visibility_id())).unwrap_or_default()
+}
+
+fn set_visibility(ctx: &Context, v: Visibility) {
+    ctx.data_mut(|d| d.insert_temp(visibility_id(), v));
+}
+
+fn visibility_id() -> egui::Id {
+    egui::Id::unique("mask_overlay_visibility")
+}
+
+fn shaped_at_id() -> egui::Id {
+    egui::Id::unique("mask_overlay_shaped_at")
+}
+
+/// Seconds since the mask was last being formed; `shaping` now restarts it.
+fn since_shaping(ctx: &Context, shaping: bool, now: f64) -> Option<f64> {
+    let id = shaped_at_id();
+    if shaping {
+        ctx.data_mut(|d| d.insert_temp(id, now));
+    }
+    ctx.data(|d| d.get_temp::<f64>(id)).map(|t| (now - t).max(0.0))
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::mask_overlay::Held;
 
-    /// The overlay stays hidden for the whole press on a control outside the photo, even when egui loses its press
-    /// origin (another button released meanwhile); it is released only with the button, and a press in the photo
-    /// never hides it.
+    /// A press on a floating field (or popup) lying over the photo is a control, not the photo; only the photo's own
+    /// layer inside its visible area counts as the photo.
     #[test]
-    fn a_press_outside_the_photo_is_remembered_until_release() {
-        use super::held_outside;
-        let mut h = held_outside(false, true, Some(false), Some(false));
-        assert!(h);
-        // press origin lost while the primary button is still down
-        h = held_outside(h, true, None, None);
-        assert!(h, "must not flip back while held");
-        // an old-style check would have said false here; now release ends it
-        assert!(!held_outside(h, false, None, None));
-        // a press in the photo (brush stroke) never counts
-        assert!(!held_outside(false, true, Some(true), Some(true)));
-        // a new press in the photo after one outside replaces the state
-        assert!(!held_outside(true, true, Some(true), None));
+    fn a_field_over_the_photo_is_not_the_photo() {
+        use super::on_photo;
+        let photo = egui::LayerId::background();
+        let field = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("field"));
+        assert!(on_photo(true, Some(photo), photo));
+        assert!(!on_photo(true, Some(field), photo), "slider of a floating field over the photo");
+        assert!(!on_photo(false, Some(photo), photo), "outside the visible photo (panel)");
+        // a press on a field over the photo hides the overlay until release
+        let h = crate::mask_overlay::held_step(Held::None, true, Some(if on_photo(true, Some(field), photo) { Held::None } else { Held::Effect }), None);
+        assert_eq!(h, Held::Effect);
+        assert_eq!(crate::mask_overlay::held_step(h, false, None, None), Held::None);
+    }
+
+    /// Shape controls are found where they were drawn in this or the last pass, and forgotten after that.
+    #[test]
+    fn shape_controls_are_remembered_for_one_pass() {
+        let r = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 20.0));
+        let inside = egui::pos2(50.0, 20.0);
+        let mut s = super::ShapeRects::default();
+        s.note(5, r);
+        assert!(s.contains(5, inside));
+        assert!(s.contains(6, inside), "photo drawn before the panel in the next pass");
+        assert!(!s.contains(7, inside), "panel no longer drawn");
+        assert!(!s.contains(5, egui::pos2(500.0, 20.0)));
+        // a press on a shape control keeps the overlay, one on another control hides it
+        assert!(!s.contains(5, egui::pos2(500.0, 20.0)), "another control: an effect control");
     }
 
     /// A click on a menu button opens its popup (a regression: `open_memory(None)` had replaced the click, and
@@ -2203,24 +2323,21 @@ mod brush_view_tests {
         // photo 200 × 100 shown at 200 × 100 points: radius 10 % of the short side = 10 points, soft edge from 5
         assert!(d.rings.iter().any(|r| (r - 10.0).abs() < 0.5) && d.rings.iter().any(|r| (r + 5.0).abs() < 0.5), "{:?}", d.rings);
         // switched off on purpose: no overlay while painting, the ring stays
-        let mut st = state(&ctx, 0);
-        set_overlay(&ctx, &mut st, false);
-        ctx.data_mut(|d| d.insert_temp(key(), st));
+        set_visibility(&ctx, Visibility::Off);
         paint(&ctx, &mut local, egui::pos2(30.0, 90.0), egui::pos2(180.0, 90.0));
         let d = drawn(&frame_of(&ctx, &mut local, vec![egui::Event::PointerMoved(egui::pos2(100.0, 60.0))]));
         assert_eq!(d.meshes, 0, "off stays off while painting");
         assert!(!d.rings.is_empty(), "the ring shows without the overlay");
-        // switched on again: shown (also later while painting)
-        let mut st = state(&ctx, 0);
-        set_overlay(&ctx, &mut st, true);
-        ctx.data_mut(|d| d.insert_temp(key(), st));
+        // "Immer": shown
+        set_visibility(&ctx, Visibility::Always);
         assert!(drawn(&frame_of(&ctx, &mut local, vec![egui::Event::PointerMoved(egui::pos2(100.0, 60.0))])).meshes >= 1);
-        // not painting (drawing off, overlay not switched on): no overlay, no ring
+        // "Automatisch", not painting, nothing formed lately: no overlay, no ring
         let mut st = state(&ctx, 0);
         st.weights = false;
         st.draw = false;
         ctx.data_mut(|d| d.insert_temp(key(), st));
-        ctx.data_mut(|d| d.insert_temp(auto_off_id(), false));
+        set_visibility(&ctx, Visibility::Auto);
+        ctx.data_mut(|d| d.remove::<f64>(shaped_at_id()));
         let d = drawn(&frame_of(&ctx, &mut local, vec![egui::Event::PointerMoved(egui::pos2(100.0, 60.0))]));
         assert_eq!((d.meshes, d.rings.len()), (0, 0));
         // gradients keep their line
@@ -2291,6 +2408,18 @@ mod brush_view_tests {
     fn key_event(key: egui::Key, shift: bool) -> Vec<egui::Event> {
         let m = egui::Modifiers { shift, ..Default::default() };
         [true, false].map(|pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: m }).to_vec()
+    }
+
+    /// A key as egui reports it on a German layout: ⇧, and ⇧. arrive as ";" and ":" (logical key), the physical key
+    /// stays , and . (egui-winit: logical key first, the position as `physical_key`).
+    fn key_event_de(physical: egui::Key, shift: bool) -> Vec<egui::Event> {
+        let m = egui::Modifiers { shift, ..Default::default() };
+        let key = match (physical, shift) {
+            (egui::Key::Comma, true) => egui::Key::Semicolon,
+            (egui::Key::Period, true) => egui::Key::Colon,
+            (k, _) => k,
+        };
+        [true, false].map(|pressed| egui::Event::Key { key, physical_key: Some(physical), pressed, repeat: false, modifiers: m }).to_vec()
     }
 
     /// ⌥ while painting erases: the stroke goes into an erasing part "− Brush" at the end (made once, then reused);
@@ -2364,24 +2493,29 @@ mod brush_view_tests {
         assert_eq!((pts.len(), pts[2].len()), (3, 1));
     }
 
-    /// [ ] change the size by a quarter, ⇧[ ⇧] the hardness by 10 %; a brush not drawn yet takes it at once.
+    /// , . change the size by a quarter, ⇧, ⇧. the hardness by 10 % (1.7, before [ ]); a brush not drawn yet takes it
+    /// at once. ⇧, and ⇧. also work as a German keyboard reports them (";" and ":" with the physical , and .).
     #[test]
-    fn bracket_keys_change_size_and_hardness() {
+    fn comma_period_keys_change_size_and_hardness() {
         let ctx = Context::default();
         let mut local = brush_mask(&ctx);
         let b0 = state(&ctx, 0).brush.unwrap_or(BRUSH);
-        frame_of(&ctx, &mut local, key_event(egui::Key::CloseBracket, false));
+        frame_of(&ctx, &mut local, key_event(egui::Key::Period, false));
         let b = state(&ctx, 0).brush.unwrap();
         assert!((b[0] - b0[0] * 1.25).abs() < 1e-6 && b[1] == b0[1]);
-        frame_of(&ctx, &mut local, key_event(egui::Key::OpenBracket, false));
-        frame_of(&ctx, &mut local, key_event(egui::Key::OpenBracket, false));
+        frame_of(&ctx, &mut local, key_event(egui::Key::Comma, false));
+        frame_of(&ctx, &mut local, key_event_de(egui::Key::Comma, false));
         let b = state(&ctx, 0).brush.unwrap();
         assert!((b[0] - b0[0] / 1.25).abs() < 1e-6);
-        frame_of(&ctx, &mut local, key_event(egui::Key::OpenBracket, true));
+        frame_of(&ctx, &mut local, key_event_de(egui::Key::Comma, true));
         let b = state(&ctx, 0).brush.unwrap();
         assert!((b[1] - (b0[1] - 0.1)).abs() < 1e-6, "{b:?}");
-        for _ in 0..12 {
-            frame_of(&ctx, &mut local, key_event(egui::Key::CloseBracket, true));
+        frame_of(&ctx, &mut local, key_event(egui::Key::Comma, true));
+        let b = state(&ctx, 0).brush.unwrap();
+        assert!((b[1] - (b0[1] - 0.2)).abs() < 1e-6, "{b:?}");
+        for _ in 0..6 {
+            frame_of(&ctx, &mut local, key_event(egui::Key::Period, true));
+            frame_of(&ctx, &mut local, key_event_de(egui::Key::Period, true));
         }
         assert_eq!(state(&ctx, 0).brush.unwrap()[1], 1.0);
         // the placeholder of the brush mask took the settings
@@ -2583,18 +2717,19 @@ fn segments_overlay(ui: &Ui, painter: &egui::Painter, rect: egui::Rect, frame: &
             t
         }
     };
-    texture_overlay(painter, rect, frame, full, &tex);
+    texture_overlay(painter, rect, frame, full, &tex, 1.0);
 }
 
 /// A texture in the mask space laid over the shown photo (following crop and rotation of `frame`).
-fn texture_overlay(painter: &egui::Painter, rect: egui::Rect, frame: &crate::Frame, full: [f32; 2], tex: &egui::TextureHandle) {
+fn texture_overlay(painter: &egui::Painter, rect: egui::Rect, frame: &crate::Frame, full: [f32; 2], tex: &egui::TextureHandle, opacity: f32) {
+    let tint = Color32::WHITE.gamma_multiply(opacity);
     const N: u32 = 24;
     let mut mesh = egui::Mesh::with_texture(tex.id());
     for j in 0..=N {
         for i in 0..=N {
             let uv = egui::pos2(i as f32 / N as f32, j as f32 / N as f32);
             let u = frame.from_src([uv.x * full[0], uv.y * full[1]]);
-            mesh.vertices.push(egui::epaint::Vertex { pos: rect.min + egui::vec2(u[0], u[1]) * rect.size(), uv, color: Color32::WHITE });
+            mesh.vertices.push(egui::epaint::Vertex { pos: rect.min + egui::vec2(u[0], u[1]) * rect.size(), uv, color: tint });
         }
     }
     for j in 0..N {
@@ -2607,7 +2742,7 @@ fn texture_overlay(painter: &egui::Painter, rect: egui::Rect, frame: &crate::Fra
     painter.with_clip_rect(rect).add(egui::Shape::mesh(mesh));
 }
 
-fn weights_overlay(ui: &Ui, painter: &egui::Painter, rect: egui::Rect, frame: &crate::Frame, full: [f32; 2], layer: &Layer, index: usize) {
+fn weights_overlay(ui: &Ui, painter: &egui::Painter, rect: egui::Rect, frame: &crate::Frame, full: [f32; 2], layer: &Layer, index: usize, opacity: f32) {
     use std::hash::{Hash, Hasher};
     let mask = &layer.mask;
     // colour and brightness ranges (and a refined edge) are computed on the image the mask sees, when it is there
@@ -2633,7 +2768,7 @@ fn weights_overlay(ui: &Ui, painter: &egui::Painter, rect: egui::Rect, frame: &c
             t
         }
     };
-    texture_overlay(painter, rect, frame, full, &tex);
+    texture_overlay(painter, rect, frame, full, &tex, opacity);
 }
 
 /// How the overlay shows the weights of a mask.
@@ -2688,16 +2823,18 @@ fn set_overlay_mode(ctx: &Context, m: Overlay) {
     ctx.data_mut(|d| d.insert_temp(overlay_id(), m));
 }
 
-/// ⇧O: off → on (the kind chosen last) → the next kinds → off after the last kind.
-fn next_overlay(on: bool, mode: Overlay) -> (bool, Overlay) {
-    if !on {
-        return (true, mode);
-    }
-    let i = Overlay::ALL.iter().position(|m| *m == mode).unwrap_or(0);
-    if i + 1 < Overlay::ALL.len() {
-        (true, Overlay::ALL[i + 1])
-    } else {
-        (false, Overlay::ALL[0])
+/// ⇧O: Automatisch → Immer with red → the next kinds → Aus → Automatisch.
+fn next_overlay(v: Visibility, mode: Overlay) -> (Visibility, Overlay) {
+    match v {
+        Visibility::Off => (Visibility::Auto, Overlay::Red),
+        Visibility::Auto => (Visibility::Always, Overlay::Red),
+        Visibility::Always => {
+            let i = Overlay::ALL.iter().position(|m| *m == mode).unwrap_or(0);
+            match Overlay::ALL.get(i + 1) {
+                Some(next) => (Visibility::Always, *next),
+                None => (Visibility::Off, Overlay::Red),
+            }
+        }
     }
 }
 
@@ -2914,16 +3051,21 @@ mod list_tests {
 mod overlay_tests {
     use super::*;
 
-    /// ⇧O goes through all kinds and then off; the kinds colour full and empty weights as named.
+    /// ⇧O: Automatisch → Immer with each kind → Aus → Automatisch; the kinds colour full and empty weights as named.
     #[test]
     fn shift_o_cycles_and_kinds_paint_as_named() {
-        let mut state = (false, Overlay::Red);
+        use Visibility::*;
+        let mut state = (Visibility::default(), Overlay::Red);
+        assert_eq!(state.0, Auto, "default: Automatisch");
         let mut seen = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..6 {
             state = next_overlay(state.0, state.1);
             seen.push(state);
         }
-        assert_eq!(seen, vec![(true, Overlay::Red), (true, Overlay::Mask), (true, Overlay::ImageOnGrey), (true, Overlay::Rubylith), (false, Overlay::Red)]);
+        assert_eq!(
+            seen,
+            vec![(Always, Overlay::Red), (Always, Overlay::Mask), (Always, Overlay::ImageOnGrey), (Always, Overlay::Rubylith), (Off, Overlay::Red), (Auto, Overlay::Red)]
+        );
         // red: only where the mask acts; rubylith: only where it does not
         assert_eq!((Overlay::Red.pixel(0.0).a(), Overlay::Rubylith.pixel(1.0).a()), (0, 0));
         assert!(Overlay::Red.pixel(1.0).a() > 100 && Overlay::Rubylith.pixel(0.0).a() > 100);
@@ -3118,11 +3260,11 @@ mod layout_tests {
         let t = texts(&shapes);
         let x = |name: &str| t.iter().find(|(s, _, _)| s == name || s.starts_with(name)).unwrap_or_else(|| panic!("{name} not drawn: {:?}", t.iter().map(|t| &t.0).collect::<Vec<_>>())).1;
         let edge = x("WIRKUNG");
-        for name in ["TEILE · HIMMEL", "KORREKTUREN", "STÄRKE (%)", "Anfang und Ende im Bild ziehen", "Klick-Auswahl:", "Auswahl berechnet", "●"] {
+        for name in ["TEILE · HIMMEL", "KORREKTUREN", "Stärke (%)", "Anfang und Ende im Bild ziehen", "Klick-Auswahl:", "Auswahl berechnet", "●"] {
             assert!((x(name) - edge).abs() <= 1.0, "{name} starts at {}, the headings at {edge}", x(name));
         }
         let group = x("LICHT");
-        assert!((x("BELICHTUNG") - group).abs() <= 1.0, "slider names in a group at {}, its title at {group}", x("BELICHTUNG"));
+        assert!((x("Belichtung") - group).abs() <= 1.0, "slider names in a group at {}, its title at {group}", x("Belichtung"));
         assert!(group - edge >= 12.0, "group content not clearly indented: {group} vs {edge}");
         for (s, _, r) in &t {
             assert!(*r <= right + 0.5, "{s} runs past the tray ({r} > {right})");

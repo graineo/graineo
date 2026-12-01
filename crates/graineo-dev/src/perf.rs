@@ -484,7 +484,7 @@ fn basis(out: &Path, files: &[&str]) -> Result<()> {
             }
             // preview from the base at 2400 and the disk sizes of the stages
             let matrix = session.cal.mode(key.mode.as_deref()).cam_to_srgb;
-            let base = develop::session::SppBase::new(key.clone(), lin);
+            let base = develop::session::SppBase::new(key.clone(), lin, path);
             let mut from = Vec::new();
             for _ in 0..RUNS {
                 let t = Instant::now();

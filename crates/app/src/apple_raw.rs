@@ -20,6 +20,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
+/// Label column of the pipeline rows: as wide as the longest label ("ENTWICKELT MIT"), so the segments and the
+/// values below start in one column (1.7 correction 3).
+const LABEL_COL: f32 = 104.0;
+
 use develop::Settings;
 use eframe::egui::{self, Color32, Rect, TextureHandle, TextureOptions};
 use raw::apple::{self, Params, Probe, Steps};
@@ -87,6 +91,7 @@ pub fn graineo_settings(current: &Settings, steps: Steps) -> Settings {
     s.perspective_v = current.perspective_v;
     s.perspective_h = current.perspective_h;
     s.perspective_guides = current.perspective_guides.clone();
+    s.wide_angle = current.wide_angle.clone();
     if steps == Steps::Neutral {
         s.raw.nr_luma = 0.0;
         s.raw.nr_color = 0.0;
@@ -745,7 +750,7 @@ impl crate::App {
             let before = (self.apple.pipeline, self.apple.steps, self.apple.pin.clone());
             let mut new_engine: Option<Option<String>> = None;
             ui.horizontal(|ui| {
-                crate::lr::field_label(ui, "Entwicklung");
+                crate::lr::field_label_w(ui, "Entwicklung", LABEL_COL);
                 let current = if dev.is_some() { EngineSel::Apple } else { EngineSel::Graineo };
                 let graineo_tip = match &graineo_blocked {
                     Some(why) if why == raw::DECODE_IMPLAUSIBLE => crate::tr("nicht möglich: graineos Dekodierung ergibt für diese Datei kein brauchbares Bild").to_string(),
@@ -776,7 +781,7 @@ impl crate::App {
             });
             ui.add_space(2.0);
             ui.horizontal(|ui| {
-                crate::lr::field_label(ui, "Apple-Version");
+                crate::lr::field_label_w(ui, "Apple-Version", LABEL_COL);
                 ui.add_enabled_ui(blocked.is_none(), |ui| {
                     let newest = probe.as_ref().and_then(|p| apple::newest(&p.versions, &p.engine_default));
                     let newest_text = match &newest {
@@ -797,7 +802,7 @@ impl crate::App {
                     let resp = ui
                         .scope(|ui| {
                             crate::lr::field_style(ui);
-                            egui::ComboBox::from_id_salt("apple-raw-version").width(130.0).selected_text(shown).show_ui(ui, |ui| {
+                            crate::lr::combo("apple-raw-version").width(130.0).selected_text(shown).show_ui(ui, |ui| {
                                 if dev.is_none() {
                                     ui.selectable_value(&mut pin, None, newest_text);
                                 }
@@ -826,7 +831,7 @@ impl crate::App {
             let compare_possible = raw_view && blocked.is_none();
             ui.add_enabled_ui(compare_possible, |ui| {
                 ui.horizontal(|ui| {
-                    crate::lr::field_label(ui, "Ansicht");
+                    crate::lr::field_label_w(ui, "Ansicht", LABEL_COL);
                     let mut view = if self.apple.pipeline == Pipeline::Graineo { Pipeline::Graineo } else { Pipeline::Compare };
                     if crate::lr::segmented_tips(ui, &mut view, &[(Pipeline::Graineo, "Foto"), (Pipeline::Compare, "Vergleich")], &["Die Entwicklung dieses Fotos", "Links graineo, rechts Apple; Zoomen und Verschieben wirken auf beide"], 8.0) {
                         self.apple.pipeline = view;
@@ -835,7 +840,7 @@ impl crate::App {
                 ui.add_space(2.0);
                 ui.add_enabled_ui(self.apple.pipeline != Pipeline::Graineo, |ui| {
                     ui.horizontal(|ui| {
-                        crate::lr::field_label(ui, "Schritte");
+                        crate::lr::field_label_w(ui, "Schritte", LABEL_COL);
                         let tip_n = "Rauschminderung, Schärfen und Objektivkorrektur auf beiden Seiten aus; Weißabgleich und Belichtung aus dem Foto";
                         let tip_s = "Jede Pipeline mit ihren eigenen Vorgaben – Apple und graineo machen dann nicht dieselben Schritte";
                         crate::lr::segmented_tips(ui, &mut self.apple.steps, &[(Steps::Neutral, "neutral"), (Steps::Standard, "Standard")], &[tip_n, tip_s], 8.0);
@@ -878,10 +883,13 @@ impl crate::App {
                 _ => "–".to_string(),
             };
             let (status, bad) = engine_status(dev.as_deref(), &choice, blocked.as_deref(), on.then(|| self.apple.status(&camera)));
-            egui::Grid::new("apple-raw-rows").num_columns(2).spacing([10.0, 3.0]).min_col_width(110.0).show(ui, |ui| {
+            egui::Grid::new("apple-raw-rows").num_columns(2).spacing([ui.spacing().item_spacing.x, 3.0]).min_col_width(LABEL_COL).show(ui, |ui| {
                 for (label, text, warn) in [(crate::tr("Entwickelt mit"), developed, false), (crate::tr("Zeit"), dev_time, false), (crate::tr("Vergleich"), compare_text, false), (crate::tr("Status"), status, bad)] {
-                    ui.label(egui::RichText::new(label).color(crate::lr::TEXT_DIM()));
-                    let color = if warn { Color32::from_rgb(0xe8, 0x90, 0x70) } else { crate::lr::TEXT() };
+                    // 1.7: labels in small spaced capitals like the rows above and the metadata
+                    let mut job = egui::text::LayoutJob::default();
+                    job.append(&label.to_uppercase(), 0.0, egui::TextFormat { font_id: egui::FontId::proportional(crate::lr::SMALL_SIZE), color: crate::lr::TEXT_DIM(), extra_letter_spacing: 1.1, ..Default::default() });
+                    ui.label(job);
+                    let color = if warn { crate::lr::STATE_ERROR() } else { crate::lr::TEXT() };
                     let r = ui.add(egui::Label::new(egui::RichText::new(&text).color(color)).truncate());
                     crate::lr::hover_tip(ui, &r, &text);
                     ui.end_row();

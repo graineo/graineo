@@ -25,9 +25,10 @@
 
 use develop::Settings;
 
-/// Highest `readerFormat` of a stored development this version understands (see the module text).
-pub const READER_FORMAT: u64 = 1;
-/// Key of that number at the top level of a stored development (written only by newer versions that need it).
+/// Highest `readerFormat` of a stored development this version understands (see the module text). 1.7 writes 2 for
+/// edits that use its new fields ([`develop::Settings::needs_reader_format`]); 1.6 understands up to 1 and so keeps them.
+pub const READER_FORMAT: u64 = develop::settings::READER_FORMAT;
+/// Key of that number at the top level of a stored development (written only by versions that need it).
 pub const READER_FORMAT_KEY: &str = "readerFormat";
 
 /// A stored development as this version sees it.
@@ -148,7 +149,7 @@ mod tests {
         assert!(matches!(read_value(Some(&v)), Stored::Foreign(_)), "mask document of a newer version");
         assert!(matches!(read(Some("{\"exposure\":")), Stored::Foreign(_)));
         let mut newer: serde_json::Value = serde_json::from_str(&plain).unwrap();
-        newer[READER_FORMAT_KEY] = 2.into();
+        newer[READER_FORMAT_KEY] = (READER_FORMAT + 1).into();
         assert!(serde_json::from_value::<Settings>(newer.clone()).is_ok(), "unknown top-level fields alone parse");
         assert!(matches!(read_value(Some(&newer)), Stored::Foreign(_)), "a newer reader format protects them");
         newer[READER_FORMAT_KEY] = READER_FORMAT.into();
@@ -158,6 +159,11 @@ mod tests {
         assert_eq!(stop(check(Some(&unknown)), true), Some(Ok(())), "stops without a word");
         assert_eq!(stop(check(Some(&unknown)), false), Some(Err(newer_text())));
         assert_eq!(stop(Ok(()), false), None, "readable: saving goes on");
+        // what 1.7 writes for an edit with process 2: readable here, refused by the guard of 1.6 (`readerFormat` above 1)
+        let v17 = serde_json::to_value(Settings { exposure: 0.3, process: develop::process::CURRENT, ..Default::default() }).unwrap();
+        let n = v17[READER_FORMAT_KEY].as_u64().unwrap();
+        assert!(n > 1, "1.6 (READER_FORMAT 1) refuses to overwrite it");
+        assert!(matches!(read_value(Some(&v17)), Stored::Readable(_)));
         // an unknown engine value of a newer version is readable (the field is a free text)
         let engine = serde_json::to_string(&Settings { raw: develop::settings::RawAdjust { engine: Some("future:1".into()), ..Default::default() }, ..Default::default() }).unwrap();
         assert!(matches!(read(Some(&engine)), Stored::Readable(_)));

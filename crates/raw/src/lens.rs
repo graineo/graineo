@@ -298,6 +298,41 @@ pub fn no_profile_reason(maker: &str, model: &str, lens: Option<&str>) -> &'stat
     "Objektiv nicht in der Datenbank"
 }
 
+/// lensfun lens (its first model name, for [`PIN_LENSFUN`]) for a lens name read from a file, as the automatic choice
+/// would take it, but without the strict crop-factor rule: an entry calibrated on a slightly smaller sensor still
+/// counts (lensfun lists the Sigma SD1 Merrill at 1.5 and calibrates Sigma's APS-C lenses at 1.52–1.53, so the strict
+/// rule finds nothing for these Foveon cameras). A mount that fits the camera comes first.
+pub fn lensfun_name_loose(maker: &str, model: &str, lens: &str) -> Option<String> {
+    let lens = lens.trim();
+    if lens.is_empty() || lensfun::teleconverter(lens).is_some() {
+        return None;
+    }
+    let db = Database::active();
+    let cam = db.camera(maker, model);
+    // a lens of Sigma's "Global Vision" lines (Art, Contemporary, Sports) is another optical design than an older EX
+    // lens of the same focal length and aperture: never take the EX profile for it (no profile is better)
+    let same_line = |o: &&lensfun::Lens| !line_conflict(lens, o.models.first().map_or("", String::as_str));
+    if let Some(c) = cam {
+        if let Some(o) = db.lenses(c, &[lens]).into_iter().find(same_line) {
+            return o.models.first().cloned();
+        }
+    }
+    let any: Vec<_> = db.lenses_any_mount(lens).into_iter().filter(same_line).collect();
+    let pick = any.iter().find(|o| db.mount_fits(cam, &o.mounts) && o.crop <= cam.map_or(f32::MAX, |c| c.crop) * 1.05).or(any.first())?;
+    pick.models.first().cloned()
+}
+
+/// Is `lens` (as the camera names it) one of Sigma's Art/Contemporary/Sports lenses ("| A", "| Art 013", "Contemporary
+/// 013") while the lensfun model `candidate` is an older EX lens without that mark? Then the two are different lenses.
+fn line_conflict(lens: &str, candidate: &str) -> bool {
+    let words = |s: &str| s.split(|c: char| !c.is_ascii_alphanumeric()).map(str::to_ascii_lowercase).filter(|w| !w.is_empty()).collect::<Vec<_>>();
+    let (l, c) = (words(lens), words(candidate));
+    let line = |w: &[String]| w.iter().any(|x| matches!(x.as_str(), "art" | "contemporary" | "sports"));
+    let global_vision = line(&l) || lens.contains("| A") || lens.contains("| C") || lens.contains("| S");
+    let ex = c.iter().any(|x| x == "ex");
+    global_vision && ex && !line(&c) && !candidate.contains("[A]") && !candidate.contains("[C]") && !candidate.contains("[S]")
+}
+
 /// Prefix of a manually chosen lensfun lens in [`LensOptions::pinned`] (followed by its first model name).
 pub const PIN_LENSFUN: &str = "lensfun:";
 /// Prefix of a manually chosen Adobe profile in [`LensOptions::pinned`] (followed by the LCP file name).
@@ -817,193 +852,235 @@ impl RawFile {
             return None;
         }
         let i = &self.info;
-        let img = Placement::image_center(w, h);
         let full = i.active.unwrap_or(crate::Region { x: 0, y: 0, w: i.width, h: i.height });
-        let z = i.crop.unwrap_or(full);
-        let offset = [z.x.saturating_sub(full.x) as f64, z.y.saturating_sub(full.y) as f64];
-        // DNG opcodes refer to the whole image before the DefaultCrop (active area)
-        let dng_placement = |c: [f64; 2]| -> Placement {
-            let mx = c[0] as f32 * (full.w as f32 - 1.0);
-            let my = c[1] as f32 * (full.h as f32 - 1.0);
-            let dx = mx.max(full.w as f32 - 1.0 - mx);
-            let dy = my.max(full.h as f32 - 1.0 - my);
-            Placement { center: [mx - offset[0] as f32, my - offset[1] as f32], unit: dx.hypot(dy).max(1.0) }
+        let input = LensInput {
+            maker: &i.maker,
+            model: &i.model,
+            format: &i.format,
+            lens: i.exif.lens.as_deref(),
+            lens_db: i.exif.lens_db.as_deref(),
+            focal_length: i.exif.focal_length,
+            aperture: i.exif.aperture,
+            distance: i.exif.distance,
+            full,
+            crop: i.crop.unwrap_or(full),
         };
-        let mut geometry: Option<Part> = None;
-        let mut vignette: Option<Part> = None;
-        let dv = o.distortion;
-        let qf = o.lateral_ca;
-        // fine adjustment as in darktable: factor 1 + s·(f − 1)
-        let mix = |f: [f32; 3]| -> [f32; 3] {
-            let g = 1.0 + dv * (f[1] - 1.0);
-            if qf {
-                [g * f[0] / f[1].max(1e-6), g, g * f[2] / f[1].max(1e-6)]
-            } else {
-                [g; 3]
-            }
-        };
-        let part = |source: String, kind: Source, placement: Placement, f: Radial| Part { source, kind, placement, f, lcp: None, map: None };
-        let embedded = self.lens_embedded().unwrap_or_default();
-        // exception: Fujifilm/Sony bring a built-in profile; the reference exports then use
-        // that one (measured: X100 previews match the embedded data, not the LCP).
-        let camera_first = matches!(i.format.as_str(), "RAF" | "ARW" | "ORF" | "RW2" | "RWL") && embedded.geo.is_some();
-        // 0. own profiles, 1./2. Adobe LCP or private backup
-        let obj = i.exif.lens.as_deref();
-        // assigned profile: found by its reference; missing or switched off → no own profile (camera/lensfun/none follow)
-        let pin_lensfun = o.pinned.as_deref().and_then(|p| p.strip_prefix(PIN_LENSFUN));
-        let pin_lcp = o.pinned.as_deref().and_then(|p| p.strip_prefix(PIN_LCP));
-        let own = match o.pinned.as_deref() {
-            _ if pin_lensfun.is_some() || pin_lcp.is_some() => None,
-            Some(r) => lensprof::ProfileRef::parse(r).and_then(|r| lensprof::store::load(&r)),
-            None => lensprof::store::find_auto(&i.maker, &i.model, obj),
-        };
-        let custom_profile = own
-            .filter(|s| !s.profile.entries.is_empty() && s.profile.covers(i.exif.focal_length))
-            .map(|s| (s.profile.clone(), format!("{}.json", s.id), Source::Custom));
-        if custom_profile.is_some() || pin_lcp.is_some() || (o.adobe && !camera_first && pin_lensfun.is_none()) {
-            let found: Option<(lcp::Profile, String, Source)> = if custom_profile.is_some() { custom_profile } else if let Some(f) = pin_lcp {
-                // manual choice: exactly this file (whatever lens or camera it was made for)
-                lcp::by_file(f, o.extra_folders.as_deref()).and_then(|h| lcp::load(&h.path)).map(|p| (p, f.to_string(), Source::AdobeLcp))
-            } else { match lcp::search(&i.maker, &i.model, obj, o.extra_folders.as_deref()) {
-                Some(header) => lcp::load(&header.path).filter(|p| p.covers(i.exif.focal_length)).map(|p| {
-                    if o.backup_enabled {
-                        // silent: errors while backing up do not prevent the correction
-                        let _ = lcp::write_backup(&i.maker, &i.model, obj, &header, &p, false);
-                    }
-                    let file = header.path.file_name().and_then(|f| f.to_str()).unwrap_or("").to_string();
-                    (p, file, Source::AdobeLcp)
-                }),
-                None => None,
-            }
-            .or_else(|| lcp::load_backup(&i.maker, &i.model, obj).filter(|s| s.profile.covers(i.exif.focal_length)).map(|s| (s.profile, s.origin, Source::Backup))) };
-            if let Some((prof, file, kind)) = found {
-                let distance = i.exif.distance.or_else(|| if i.format.starts_with("CR") { canon_focus(self.source.buf(), &i.format) } else { None });
-                let a = prof.select(i.exif.focal_length, i.exif.aperture, distance);
-                // sensor size: only compensate for a clearly different crop factor (profile of another camera)
-                let crop_img = Database::active().camera(&i.maker, &i.model).map(|k| k.crop as f64).unwrap_or(a.crop);
-                let compensation = if (crop_img / a.crop - 1.0).abs() > 0.1 { crop_img / a.crop } else { 1.0 };
-                let basis = LcpParam {
-                    geo: a.geo,
-                    ca: a.ca,
-                    vig: a.vig,
-                    full: [full.w as f64, full.h as f64],
-                    offset,
-                    d: full.w.max(full.h) as f64 * compensation,
-                    strength: o.distortion as f64,
-                    lateral_ca: o.lateral_ca,
-                };
-                let name = format!("{}: {} ({file})", kind.short(), a.name);
-                if a.geo.is_some() || a.ca.is_some() {
-                    let mut t = part(name.clone(), kind, img, Radial::from_func(|_| [1.0; 3]));
-                    t.lcp = Some(LcpParam { vig: None, ..basis.clone() });
-                    geometry = Some(t);
+        let canon = || if i.format.starts_with("CR") { canon_focus(self.source.buf(), &i.format) } else { None };
+        correction_for(&input, &self.lens_embedded().unwrap_or_default(), &canon, w, h, o)
+    }
+}
+
+/// Camera and lens of an image for [`correction_for`] (a RAW file's info, or a Sigma X3F's properties).
+#[derive(Debug, Clone, Copy)]
+pub struct LensInput<'a> {
+    pub maker: &'a str,
+    pub model: &'a str,
+    /// container format ("X3F", "CR2" …)
+    pub format: &'a str,
+    pub lens: Option<&'a str>,
+    /// lens according to the rawler lens database (if recognized)
+    pub lens_db: Option<&'a str>,
+    pub focal_length: Option<f32>,
+    pub aperture: Option<f32>,
+    /// subject distance in meters, if given
+    pub distance: Option<f32>,
+    /// active area of the sensor image and the crop of the developed image inside it
+    pub full: crate::Region,
+    pub crop: crate::Region,
+}
+
+/// Lens correction for a developed image of size `w`×`h` from the sources in the order of
+/// [`RawFile::lens_correction`]; `embedded`: the camera's own correction data, `distance`: subject distance read on
+/// demand when the file has none (Canon focus data).
+pub fn correction_for(inp: &LensInput, embedded: &Embedded, distance: &dyn Fn() -> Option<f32>, w: usize, h: usize, o: &LensOptions) -> Option<Correction> {
+    if !o.anything() {
+        return None;
+    }
+    let img = Placement::image_center(w, h);
+    let full = inp.full;
+    let z = inp.crop;
+    let offset = [z.x.saturating_sub(full.x) as f64, z.y.saturating_sub(full.y) as f64];
+    // DNG opcodes refer to the whole image before the DefaultCrop (active area)
+    let dng_placement = |c: [f64; 2]| -> Placement {
+        let mx = c[0] as f32 * (full.w as f32 - 1.0);
+        let my = c[1] as f32 * (full.h as f32 - 1.0);
+        let dx = mx.max(full.w as f32 - 1.0 - mx);
+        let dy = my.max(full.h as f32 - 1.0 - my);
+        Placement { center: [mx - offset[0] as f32, my - offset[1] as f32], unit: dx.hypot(dy).max(1.0) }
+    };
+    let mut geometry: Option<Part> = None;
+    let mut vignette: Option<Part> = None;
+    let dv = o.distortion;
+    let qf = o.lateral_ca;
+    // fine adjustment as in darktable: factor 1 + s·(f − 1)
+    let mix = |f: [f32; 3]| -> [f32; 3] {
+        let g = 1.0 + dv * (f[1] - 1.0);
+        if qf {
+            [g * f[0] / f[1].max(1e-6), g, g * f[2] / f[1].max(1e-6)]
+        } else {
+            [g; 3]
+        }
+    };
+    let part = |source: String, kind: Source, placement: Placement, f: Radial| Part { source, kind, placement, f, lcp: None, map: None };
+            // exception: Fujifilm/Sony bring a built-in profile; the reference exports then use
+    // that one (measured: X100 previews match the embedded data, not the LCP).
+    let camera_first = matches!(inp.format, "RAF" | "ARW" | "ORF" | "RW2" | "RWL") && embedded.geo.is_some();
+    // 0. own profiles, 1./2. Adobe LCP or private backup
+    let obj = inp.lens;
+    // assigned profile: found by its reference; missing or switched off → no own profile (camera/lensfun/none follow)
+    let pin_lensfun = o.pinned.as_deref().and_then(|p| p.strip_prefix(PIN_LENSFUN));
+    let pin_lcp = o.pinned.as_deref().and_then(|p| p.strip_prefix(PIN_LCP));
+    let own = match o.pinned.as_deref() {
+        _ if pin_lensfun.is_some() || pin_lcp.is_some() => None,
+        Some(r) => lensprof::ProfileRef::parse(r).and_then(|r| lensprof::store::load(&r)),
+        None => lensprof::store::find_auto(inp.maker, inp.model, obj),
+    };
+    let custom_profile = own
+        .filter(|s| !s.profile.entries.is_empty() && s.profile.covers(inp.focal_length))
+        .map(|s| (s.profile.clone(), format!("{}.json", s.id), Source::Custom));
+    if custom_profile.is_some() || pin_lcp.is_some() || (o.adobe && !camera_first && pin_lensfun.is_none()) {
+        let found: Option<(lcp::Profile, String, Source)> = if custom_profile.is_some() { custom_profile } else if let Some(f) = pin_lcp {
+            // manual choice: exactly this file (whatever lens or camera it was made for)
+            lcp::by_file(f, o.extra_folders.as_deref()).and_then(|h| lcp::load(&h.path)).map(|p| (p, f.to_string(), Source::AdobeLcp))
+        } else { match lcp::search(inp.maker, inp.model, obj, o.extra_folders.as_deref()) {
+            Some(header) => lcp::load(&header.path).filter(|p| p.covers(inp.focal_length)).map(|p| {
+                if o.backup_enabled {
+                    // silent: errors while backing up do not prevent the correction
+                    let _ = lcp::write_backup(inp.maker, inp.model, obj, &header, &p, false);
                 }
-                if a.vig.is_some() && !embedded.shading_done {
-                    let mut t = part(name, kind, img, Radial::from_func(|_| [1.0; 3]));
-                    t.lcp = Some(LcpParam { strength: o.vignette as f64, ..basis });
-                    vignette = Some(t);
-                }
+                let file = header.path.file_name().and_then(|f| f.to_str()).unwrap_or("").to_string();
+                (p, file, Source::AdobeLcp)
+            }),
+            None => None,
+        }
+        .or_else(|| lcp::load_backup(inp.maker, inp.model, obj).filter(|s| s.profile.covers(inp.focal_length)).map(|s| (s.profile, s.origin, Source::Backup))) };
+        if let Some((prof, file, kind)) = found {
+            let distance = inp.distance.or_else(distance);
+            let a = prof.select(inp.focal_length, inp.aperture, distance);
+            // sensor size: only compensate for a clearly different crop factor (profile of another camera)
+            let crop_img = Database::active().camera(inp.maker, inp.model).map(|k| k.crop as f64).unwrap_or(a.crop);
+            let compensation = if (crop_img / a.crop - 1.0).abs() > 0.1 { crop_img / a.crop } else { 1.0 };
+            let basis = LcpParam {
+                geo: a.geo,
+                ca: a.ca,
+                vig: a.vig,
+                full: [full.w as f64, full.h as f64],
+                offset,
+                d: full.w.max(full.h) as f64 * compensation,
+                strength: o.distortion as f64,
+                lateral_ca: o.lateral_ca,
+            };
+            let name = format!("{}: {} ({file})", kind.short(), a.name);
+            if a.geo.is_some() || a.ca.is_some() {
+                let mut t = part(name.clone(), kind, img, Radial::from_func(|_| [1.0; 3]));
+                t.lcp = Some(LcpParam { vig: None, ..basis.clone() });
+                geometry = Some(t);
+            }
+            if a.vig.is_some() && !embedded.shading_done {
+                let mut t = part(name, kind, img, Radial::from_func(|_| [1.0; 3]));
+                t.lcp = Some(LcpParam { strength: o.vignette as f64, ..basis });
+                vignette = Some(t);
             }
         }
-        // manually chosen lensfun lens: before the camera data
-        if let Some(name) = pin_lensfun {
-            if let Some((p, label)) = lensfun_pinned_profile(&i.maker, &i.model, name, i.exif.focal_length, i.exif.aperture) {
+    }
+    // manually chosen lensfun lens: before the camera data
+    if let Some(name) = pin_lensfun {
+        if let Some((p, label)) = lensfun_pinned_profile(inp.maker, inp.model, name, inp.focal_length, inp.aperture) {
+            if geometry.is_none() && (p.distortion.is_some() || p.lateral_ca.is_some()) {
+                let pp = p.clone();
+                geometry = Some(part(label.clone(), Source::Lensfun, img, Radial::from_func(|r| mix(pp.geometry(r)))));
+            }
+            if vignette.is_none() && p.vignette.is_some() && !embedded.shading_done {
+                let s = o.vignette;
+                vignette = Some(part(label, Source::Lensfun, img, Radial::from_func(|r| [1.0 - s * (1.0 - p.falloff(r)); 3])));
+            }
+        }
+    }
+    // 3. camera
+    if geometry.is_none() || vignette.is_none() {
+        if geometry.is_none() {
+            if let Some((k, g, source_radius)) = &embedded.geo {
+                let f = if *source_radius {
+                    // nodes in the source radius → convert to the target radius (darktable v2)
+                    let fine_table: Vec<(f32, [f32; 3])> = (0..2048)
+                        .map(|j| {
+                            let rin = j as f32 / 2047.0 * R_MAX;
+                            let gg: [f32; 3] = std::array::from_fn(|c| spline(k, &g.iter().map(|v| v[c]).collect::<Vec<_>>(), rin));
+                            (rin / gg[1].max(1e-6), gg)
+                        })
+                        .collect();
+                    Radial::from_func(|r| {
+                        let idx = fine_table.partition_point(|p| p.0 < r).min(fine_table.len() - 1);
+                        mix(fine_table[idx].1)
+                    })
+                } else {
+                    Radial::from_func(|r| mix(std::array::from_fn(|c| spline(k, &g.iter().map(|v| v[c]).collect::<Vec<_>>(), r))))
+                };
+                geometry = Some(part(embedded.source.to_string(), Source::Camera, img, f));
+            } else if let Some((ks, c)) = &embedded.dng_warp {
+                // radial part only (tangential terms kt0/kt1 are 0 in our own files)
+                let ks = ks.clone();
+                let f = Radial::from_func(|r| {
+                    let r2 = (r * r) as f64;
+                    let ev = |k: &[f64; 6]| (k[0] + r2 * (k[1] + r2 * (k[2] + r2 * k[3]))) as f32;
+                    // one plane applies to all channels, otherwise per channel (R, G, B)
+                    mix(if ks.len() >= 3 { [ev(&ks[0]), ev(&ks[1]), ev(&ks[2])] } else { [ev(&ks[0]); 3] })
+                });
+                geometry = Some(part("DNG WarpRectilinear".into(), Source::Camera, dng_placement(*c), f));
+            }
+        }
+        if vignette.is_none() {
+            let s = o.vignette;
+            if let Some((k, v)) = &embedded.vig {
+                vignette = Some(part(embedded.source.to_string(), Source::Camera, img, Radial::from_func(|r| [1.0 - s * (1.0 - spline(k, v, r)); 3])));
+            } else if let Some((k, c)) = &embedded.dng_vig {
+                let k = *k;
+                vignette = Some(part(
+                    "DNG FixVignetteRadial".into(),
+                    Source::Camera,
+                    dng_placement(*c),
+                    Radial::from_func(|r| {
+                        let r2 = (r * r) as f64;
+                        let g = 1.0 + r2 * (k[0] + r2 * (k[1] + r2 * (k[2] + r2 * (k[3] + r2 * k[4]))));
+                        [1.0 - s * (1.0 - 1.0 / g as f32); 3]
+                    }),
+                ));
+            } else if let Some(mut gm) = embedded.dng_gainmap.clone() {
+                gm.full = [full.w as f64, full.h as f64];
+                gm.offset = offset;
+                gm.strength = s as f64;
+                let mut t = part("DNG GainMap".into(), Source::Camera, img, Radial::from_func(|_| [1.0; 3]));
+                t.map = Some(gm);
+                vignette = Some(t);
+            }
+        }
+    }
+    // 4. lensfun
+    if o.lensfun && pin_lensfun.is_none() && (geometry.is_none() || vignette.is_none()) {
+        let db = Database::active();
+        if let Some(cam_entry) = db.camera(inp.maker, inp.model) {
+            let names: Vec<&str> = [inp.lens, inp.lens_db].into_iter().flatten().collect();
+            let obj = db.lenses(cam_entry, &names);
+            if let Some(p) = lensfun::Profile::determine(cam_entry, &obj, inp.focal_length, inp.aperture) {
+                let name = format!("lensfun: {}", p.name);
                 if geometry.is_none() && (p.distortion.is_some() || p.lateral_ca.is_some()) {
                     let pp = p.clone();
-                    geometry = Some(part(label.clone(), Source::Lensfun, img, Radial::from_func(|r| mix(pp.geometry(r)))));
+                    geometry = Some(part(name.clone(), Source::Lensfun, img, Radial::from_func(|r| mix(pp.geometry(r)))));
                 }
                 if vignette.is_none() && p.vignette.is_some() && !embedded.shading_done {
                     let s = o.vignette;
-                    vignette = Some(part(label, Source::Lensfun, img, Radial::from_func(|r| [1.0 - s * (1.0 - p.falloff(r)); 3])));
+                    vignette = Some(part(name, Source::Lensfun, img, Radial::from_func(|r| [1.0 - s * (1.0 - p.falloff(r)); 3])));
                 }
             }
         }
-        // 3. camera
-        if geometry.is_none() || vignette.is_none() {
-            if geometry.is_none() {
-                if let Some((k, g, source_radius)) = &embedded.geo {
-                    let f = if *source_radius {
-                        // nodes in the source radius → convert to the target radius (darktable v2)
-                        let fine_table: Vec<(f32, [f32; 3])> = (0..2048)
-                            .map(|j| {
-                                let rin = j as f32 / 2047.0 * R_MAX;
-                                let gg: [f32; 3] = std::array::from_fn(|c| spline(k, &g.iter().map(|v| v[c]).collect::<Vec<_>>(), rin));
-                                (rin / gg[1].max(1e-6), gg)
-                            })
-                            .collect();
-                        Radial::from_func(|r| {
-                            let idx = fine_table.partition_point(|p| p.0 < r).min(fine_table.len() - 1);
-                            mix(fine_table[idx].1)
-                        })
-                    } else {
-                        Radial::from_func(|r| mix(std::array::from_fn(|c| spline(k, &g.iter().map(|v| v[c]).collect::<Vec<_>>(), r))))
-                    };
-                    geometry = Some(part(embedded.source.to_string(), Source::Camera, img, f));
-                } else if let Some((ks, c)) = &embedded.dng_warp {
-                    // radial part only (tangential terms kt0/kt1 are 0 in our own files)
-                    let ks = ks.clone();
-                    let f = Radial::from_func(|r| {
-                        let r2 = (r * r) as f64;
-                        let ev = |k: &[f64; 6]| (k[0] + r2 * (k[1] + r2 * (k[2] + r2 * k[3]))) as f32;
-                        // one plane applies to all channels, otherwise per channel (R, G, B)
-                        mix(if ks.len() >= 3 { [ev(&ks[0]), ev(&ks[1]), ev(&ks[2])] } else { [ev(&ks[0]); 3] })
-                    });
-                    geometry = Some(part("DNG WarpRectilinear".into(), Source::Camera, dng_placement(*c), f));
-                }
-            }
-            if vignette.is_none() {
-                let s = o.vignette;
-                if let Some((k, v)) = &embedded.vig {
-                    vignette = Some(part(embedded.source.to_string(), Source::Camera, img, Radial::from_func(|r| [1.0 - s * (1.0 - spline(k, v, r)); 3])));
-                } else if let Some((k, c)) = &embedded.dng_vig {
-                    let k = *k;
-                    vignette = Some(part(
-                        "DNG FixVignetteRadial".into(),
-                        Source::Camera,
-                        dng_placement(*c),
-                        Radial::from_func(|r| {
-                            let r2 = (r * r) as f64;
-                            let g = 1.0 + r2 * (k[0] + r2 * (k[1] + r2 * (k[2] + r2 * (k[3] + r2 * k[4]))));
-                            [1.0 - s * (1.0 - 1.0 / g as f32); 3]
-                        }),
-                    ));
-                } else if let Some(mut gm) = embedded.dng_gainmap.clone() {
-                    gm.full = [full.w as f64, full.h as f64];
-                    gm.offset = offset;
-                    gm.strength = s as f64;
-                    let mut t = part("DNG GainMap".into(), Source::Camera, img, Radial::from_func(|_| [1.0; 3]));
-                    t.map = Some(gm);
-                    vignette = Some(t);
-                }
-            }
-        }
-        // 4. lensfun
-        if o.lensfun && pin_lensfun.is_none() && (geometry.is_none() || vignette.is_none()) {
-            let db = Database::active();
-            if let Some(cam_entry) = db.camera(&i.maker, &i.model) {
-                let names: Vec<&str> = [i.exif.lens.as_deref(), i.exif.lens_db.as_deref()].into_iter().flatten().collect();
-                let obj = db.lenses(cam_entry, &names);
-                if let Some(p) = lensfun::Profile::determine(cam_entry, &obj, i.exif.focal_length, i.exif.aperture) {
-                    let name = format!("lensfun: {}", p.name);
-                    if geometry.is_none() && (p.distortion.is_some() || p.lateral_ca.is_some()) {
-                        let pp = p.clone();
-                        geometry = Some(part(name.clone(), Source::Lensfun, img, Radial::from_func(|r| mix(pp.geometry(r)))));
-                    }
-                    if vignette.is_none() && p.vignette.is_some() && !embedded.shading_done {
-                        let s = o.vignette;
-                        vignette = Some(part(name, Source::Lensfun, img, Radial::from_func(|r| [1.0 - s * (1.0 - p.falloff(r)); 3])));
-                    }
-                }
-            }
-        }
-        if o.distortion == 0.0 && !o.lateral_ca {
-            geometry = None;
-        }
-        if o.vignette == 0.0 {
-            vignette = None;
-        }
-        Correction::finish(w, h, geometry, vignette, o.manual)
     }
+    if o.distortion == 0.0 && !o.lateral_ca {
+        geometry = None;
+    }
+    if o.vignette == 0.0 {
+        vignette = None;
+    }
+    Correction::finish(w, h, geometry, vignette, o.manual)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1101,14 +1178,14 @@ impl Correction {
     }
 
     /// Apply the correction to a linear RGB image (size must match).
-    pub fn apply(&self, px: &mut Vec<[f32; 3]>, w: usize, h: usize) {
+    pub fn apply(&self, px: &mut [[f32; 3]], w: usize, h: usize) {
         assert_eq!((w, h), (self.width, self.height), "image size does not match the correction");
         self.apply_scaled(px, w, h);
     }
 
     /// Apply to a downscaled image of the same region (preview): `w`×`h` covers the
     /// whole image of the correction (`width`×`height`); coordinates are converted.
-    pub fn apply_scaled(&self, px: &mut Vec<[f32; 3]>, w: usize, h: usize) {
+    pub fn apply_scaled(&self, px: &mut [[f32; 3]], w: usize, h: usize) {
         let (sx, sy) = (self.width as f32 / w.max(1) as f32, self.height as f32 / h.max(1) as f32);
         // center of the preview pixel in full pixels and back
         let is_unit = sx == 1.0 && sy == 1.0;
@@ -1160,6 +1237,23 @@ impl Correction {
                     let qp = if is_unit { q[c] } else { [(q[c][0] + 0.5) / sx - 0.5, (q[c][1] + 0.5) / sy - 0.5] };
                     o[c] = sample(&layers[c], w, h, qp, tab);
                 }
+            }
+        });
+    }
+}
+
+impl Correction {
+    /// The geometry alone (no vignetting) on one plane of the full image (`w`×`h` = the correction's size), with the
+    /// source points of the green channel: for an image that travels with the RGB data (e.g. a detail layer).
+    pub fn apply_plane(&self, plane: &mut [f32], w: usize, h: usize) {
+        assert_eq!((w, h), (self.width, self.height), "image size does not match the correction");
+        let Some(g) = &self.geometry else { return };
+        let tab = lanczos_table();
+        let src = plane.to_vec();
+        plane.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            for (x, o) in row.iter_mut().enumerate() {
+                let q = self.source(g, x as f32, y as f32);
+                *o = sample(&src, w, h, q[1], tab);
             }
         });
     }
@@ -1384,5 +1478,40 @@ mod tests {
         assert_eq!(spline(&k, &y, -1.0), 1.0);
         assert!((spline(&k, &y, 0.75) - 3.0).abs() < 1e-6);
         assert_eq!(spline(&k, &y, 2.0), 4.0);
+    }
+}
+
+#[cfg(test)]
+mod sigma_lens_tests {
+    use super::*;
+
+    /// Sigma Foveon cameras: the lens names graineo derives from the X3F (PROP lens ID table, EXIF LensModel of the
+    /// sd Quattro, or focal/aperture range) find their lensfun profile, so distortion and vignetting can be corrected.
+    #[test]
+    fn foveon_lens_names_find_lensfun_profiles() {
+        for (model, lens, focal, want) in [
+            ("SIGMA SD1 Merrill", "SIGMA 18-35mm F1.8 DC HSM | A", 24.0, "18-35mm"),
+            ("SIGMA SD1 Merrill", "SIGMA 50-100mm F1.8", 70.0, "50-100mm"),
+            ("SIGMA SD1 Merrill", "SIGMA 24-105mm F4 DG OS HSM | A", 50.0, "24-105mm"),
+            ("SIGMA sd Quattro", "18-35mm F1.8 DC HSM | Art 013", 24.0, "18-35mm"),
+            ("SIGMA sd Quattro", "50-100mm F1.8 DC HSM | Art 016", 70.0, "50-100mm"),
+            ("SIGMA sd Quattro H", "SIGMA 18-35mm F1.8", 24.0, "18-35mm"),
+            // NAS scan 1.7: lens ID 8015 of the SD1 Merrill, and two sd Quattro lenses
+            ("SIGMA SD1 Merrill", "SIGMA 24mm F1.4 DG HSM | A", 24.0, "24mm f/1.4"),
+            ("SIGMA sd Quattro", "17-70mm F2.8-4 DC MACRO OS HSM | Contemporary 013", 24.0, "17-70mm"),
+            ("SIGMA sd Quattro", "50mm F1.4 DG HSM | Art 014", 50.0, "50mm f/1.4"),
+        ] {
+            let n = lensfun_name_loose("SIGMA", model, lens).unwrap_or_default();
+            let p = lensfun_pinned_profile("SIGMA", model, &n, Some(focal), Some(4.0));
+            let name = p.as_ref().map(|p| p.1.clone()).unwrap_or_default();
+            assert!(name.contains(want), "{model} / {lens}: {name:?}");
+            assert!(p.is_some_and(|p| p.0.distortion.is_some() && p.0.vignette.is_some()), "{model} / {lens}");
+        }
+        // the 30 mm Art 013 is no 30 mm EX (other optics; lensfun has no Art 013): no profile rather than a wrong one
+        let n = lensfun_name_loose("SIGMA", "SIGMA sd Quattro", "30mm F1.4 DC HSM | Art 013");
+        assert!(n.as_deref().is_none_or(|n| !n.contains("EX")), "{n:?}");
+        assert!(line_conflict("30mm F1.4 DC HSM | Art 013", "Sigma 30mm f/1.4 EX DC HSM"));
+        assert!(!line_conflict("18-35mm F1.8 DC HSM | Art 013", "Sigma 18-35mm f/1.8 DC HSM [A]"));
+        assert!(!line_conflict("SIGMA 30mm F1.4 EX DC HSM", "Sigma 30mm f/1.4 EX DC HSM"));
     }
 }

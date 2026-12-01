@@ -5,7 +5,9 @@
 //! `develop::install_gpu_adapter_hooks` to the vendored crates; the window gets it through egui-wgpu's
 //! `native_adapter_selector`, so window and computing use the same card. Is the card not there at the start, the
 //! automatic choice applies and the log says so once. Takes effect at the next start, like the graphics interface.
-//! Software renderers (WARP, llvmpipe) are not offered: every computing path refuses them anyway.
+//! Software renderers (WARP, llvmpipe) are not offered here: every computing path refuses them anyway. The window
+//! draws with one only in the mode "Ohne Grafikkarte (Software)" of the graphics interface (`graphics_api`); the card
+//! chosen here does not apply then.
 
 use std::sync::{Arc, OnceLock};
 
@@ -31,6 +33,9 @@ pub fn set(choice: Option<&pools::AdapterChoice>) {
 /// At the start, before any GPU device: hand the saved choice to every GPU path.
 pub fn at_start() {
     develop::install_gpu_adapter_hooks();
+    if pools::software_render() {
+        return;
+    }
     if let Some(c) = saved() {
         crate::crash_log::start_note(&format!("graphics card: {} (vendor 0x{:04x}, device 0x{:04x}) chosen", c.name, c.vendor, c.device));
         pools::set_adapter_choice(c);
@@ -47,9 +52,40 @@ fn rank(t: wgpu::DeviceType) -> u8 {
     }
 }
 
-/// Adapter selector of the window (only installed when a card is chosen): the chosen card when it is there and can
-/// draw into the window, otherwise the high-performance choice, logged once.
+/// Index of the software renderer among the adapters (`DeviceType::Cpu`, e.g. WARP "Microsoft Basic Render Driver",
+/// llvmpipe), `None` when there is none. Pure for the test.
+pub fn pick_software(types: &[wgpu::DeviceType]) -> Option<usize> {
+    types.iter().position(|t| *t == wgpu::DeviceType::Cpu)
+}
+
+/// Adapter selector of the window in the mode "Ohne Grafikkarte": the software renderer that can draw into the
+/// window; without one (e.g. no WARP in a stripped Windows, no Mesa on Linux) the high-performance choice, so that a
+/// window still opens (logged; the badge in the title bar says it).
+fn software_selector() -> egui_wgpu::NativeAdapterSelectorMethod {
+    Arc::new(|adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
+        let usable: Vec<&wgpu::Adapter> = adapters.iter().filter(|a| surface.is_none_or(|s| a.is_surface_supported(s))).collect();
+        let types: Vec<wgpu::DeviceType> = usable.iter().map(|a| a.get_info().device_type).collect();
+        if let Some(i) = pick_software(&types) {
+            let info = usable[i].get_info();
+            crate::crash_log::start_note(&format!("graphics card: software renderer {} ({:?})", info.name, info.backend));
+            return Ok(usable[i].clone());
+        }
+        let all: Vec<String> = adapters.iter().map(|a| a.get_info()).map(|i| format!("{} ({:?}, {:?})", i.name, i.backend, i.device_type)).collect();
+        crate::log(&format!("graphics card: no software renderer among {}; the window uses the high-performance choice", all.join(", ")));
+        crate::crash_log::start_note("graphics card: no software renderer found, the window uses a graphics card");
+        usable.iter().min_by_key(|a| rank(a.get_info().device_type)).map(|a| (*a).clone()).ok_or_else(|| "no graphics adapter can draw into the window".to_string())
+    })
+}
+
+/// Adapter selector of the window (installed when a card is chosen, or in the mode "Ohne Grafikkarte"): the chosen
+/// card when it is there and can draw into the window, otherwise the high-performance choice, logged once.
 pub fn window_selector() -> Option<egui_wgpu::NativeAdapterSelectorMethod> {
+    // macOS has no software renderer of its own (the test hook keeps Metal); for a measurement with lavapipe (Mesa's
+    // Vulkan on the processor, `WGPU_BACKEND=vulkan`, see AGENTS.md) the same selector applies
+    let mac_without = cfg!(target_os = "macos") && !std::env::var("WGPU_BACKEND").is_ok_and(|b| b.contains("vulkan"));
+    if crate::graphics_api::software_active() && !mac_without {
+        return Some(software_selector());
+    }
     pools::adapter_choice()?;
     Some(Arc::new(|adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
         let usable: Vec<&wgpu::Adapter> = adapters.iter().filter(|a| surface.is_none_or(|s| a.is_surface_supported(s))).collect();
@@ -125,5 +161,13 @@ mod tests {
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].choice.name, "NVIDIA GeForce GTX 1050");
         assert!(c[1].integrated);
+    }
+
+    #[test]
+    fn software_renderer_is_found_for_the_window() {
+        use wgpu::DeviceType::*;
+        assert_eq!(pick_software(&[IntegratedGpu, Cpu]), Some(1));
+        assert_eq!(pick_software(&[DiscreteGpu, IntegratedGpu]), None);
+        assert_eq!(pick_software(&[]), None);
     }
 }

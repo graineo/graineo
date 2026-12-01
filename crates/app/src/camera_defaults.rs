@@ -274,7 +274,7 @@ pub fn chips(e: &Entry) -> Vec<String> {
     let only = paste::merge(&d, &e.settings, &e.groups());
     let mut out = crate::history::chips(&d, &only);
     // chosen groups that equal graineo's values still belong to the default
-    for (name, _) in paste::GROUPS.iter().filter(|(n, _)| e.groups.iter().any(|g| g == n)) {
+    for (name, _) in paste::GROUPS.iter().filter(|(n, _)| e.groups.iter().any(|g| paste::canonical(g) == *n)) {
         let g = paste::Groups::from_names([*name]);
         if paste::merge(&d, &e.settings, &g) == d {
             out.push(crate::trf!("{g}: Standard", g = crate::tr(name)));
@@ -326,7 +326,19 @@ fn group_values(d: &Settings, s: &Settings, i: usize) -> Vec<String> {
     if only == *d {
         return Vec::new();
     }
-    let c = crate::history::chips(d, &only);
+    let name = paste::GROUPS[i].0;
+    // a chip that only repeats the group's name ("Lokale Korrekturen", "Weißabgleich" …) says nothing in its row:
+    // local corrections count their masks, otherwise the remaining chips or "verändert"
+    let mut c: Vec<String> = crate::history::chips(d, &only).into_iter().filter(|t| t != crate::tr(name)).collect();
+    if name == "Lokale Korrekturen" {
+        let n = only.local.as_ref().map_or(0, |l| l.layers.len());
+        c.insert(0, match n {
+            0 => crate::tr("keine Masken").to_string(),
+            1 => crate::tr("1 Maske").to_string(),
+            n => crate::trf!("{n} Masken", n = n),
+        });
+    }
+    c.dedup();
     if c.is_empty() { vec![crate::tr("verändert").to_string()] } else { c }
 }
 
@@ -433,7 +445,7 @@ fn row(ui: &mut egui::Ui, e: &mut Edit, i: usize, dim: bool) {
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(egui::vec2(220.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.set_width(220.0);
-            ui.checkbox(&mut e.groups.0[i], egui::RichText::new(crate::tr(name)).color(color));
+            crate::lr::checkbox(ui, &mut e.groups.0[i], egui::RichText::new(crate::tr(name)).color(color));
             if e.mode == Mode::Replace && e.kept.0[i] {
                 let x = ui.add(egui::Button::new(egui::RichText::new("×").color(lr::TEXT_DIM())).frame(false));
                 lr::hover_tip(ui, &x, crate::tr("Gruppe aus dem Standard nehmen"));
@@ -601,6 +613,20 @@ mod tests {
     }
 
     #[test]
+    fn rows_never_repeat_the_group_name() {
+        let d = Settings::default();
+        let radial = |x: f32| masks::Layer::new(masks::Mask::Radial { center: [x, 0.5], radii: [0.2, 0.2], angle: 0.0, feather: 0.5 }, masks::Adjustments { exposure: 0.5, ..Default::default() });
+        let s = Settings { local: Some(masks::Document { version: 2, layers: vec![radial(0.3), radial(0.6), radial(0.8)] }), ..d.clone() };
+        let i = paste::GROUPS.iter().position(|(n, _)| *n == "Lokale Korrekturen").unwrap();
+        let v = group_values(&d, &s, i);
+        assert_eq!(v.first().map(String::as_str), Some(crate::trf!("{n} Masken", n = 3).as_str()), "{v:?}");
+        // no group's row repeats its own name as its value
+        for (k, (name, _)) in paste::GROUPS.iter().enumerate() {
+            assert!(!group_values(&d, &s, k).iter().any(|t| t == crate::tr(name)), "{name}");
+        }
+    }
+
+    #[test]
     fn key_follows_the_library() {
         assert_eq!(camera_key("Canon", "Canon EOS RP"), "Canon EOS RP");
         assert_eq!(camera_key("FUJIFILM", "X-T2"), "FUJIFILM X-T2");
@@ -711,7 +737,7 @@ mod tests {
         let mut photo = base.clone();
         photo.exposure = 0.4;
         let idx = |g: &str| paste::GROUPS.iter().position(|(n, _)| *n == g).unwrap();
-        let (lens, cast, tone) = (idx("Objektivkorrekturen"), idx("Farbstiche"), idx("Tonwert"));
+        let (lens, cast, tone) = (idx("Objektivkorrekturen"), idx("Ausgebrannte Lichter"), idx("Tonwert"));
         assert!(changed(&Settings::default(), &photo, lens) && changed(&Settings::default(), &photo, cast), "against neutral values they differ");
         assert!(!changed(&base, &photo, lens) && !changed(&base, &photo, cast));
         assert!(group_values(&base, &photo, lens).is_empty());

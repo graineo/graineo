@@ -68,6 +68,8 @@ impl Preset {
                     // keeps its own removals, masks come along only where their rule computes them anew
                     removals: cur.removals.clone(),
                     local: p.local.as_ref().and_then(|d| d.for_other_photo().0),
+                    // the field of view of the wide-angle correction belongs to the photo (as pasting)
+                    wide_angle: develop::wide_angle::WideAngle { focal35: cur.wide_angle.focal35, ..p.wide_angle.clone() },
                     ..p.clone()
                 };
             }
@@ -189,7 +191,7 @@ mod recipe_tests {
     fn own_preset_leaves_photo_bound_parts_behind() {
         use masks::{Adjustments, Document, Instances, Layer, Mask, RasterSource};
         let id = format!("sha256:{}", "a".repeat(64));
-        let removal = develop::spots::Removal { center: [0.5, 0.5], radius: 0.1, region: [0.3, 0.3, 0.4, 0.4], patch: format!("sha256:{}", "b".repeat(64)) };
+        let removal = develop::spots::Removal { center: [0.5, 0.5], radius: 0.1, region: [0.3, 0.3, 0.4, 0.4], patch: format!("sha256:{}", "b".repeat(64)), ..Default::default() };
         let layer = |source| Layer::new(Mask::Raster { raster: id.clone(), source, feather: 0.0, range: None, edge: 0.0 }, Adjustments { exposure: 1.0, ..Default::default() });
         let local = Document { version: 3, layers: vec![layer(RasterSource::Subject { instances: Instances::All }), layer(RasterSource::Painted)] };
         let photo = Settings { exposure: 0.4, removals: vec![removal.clone()], local: Some(local), ..Settings::default() };
@@ -419,10 +421,17 @@ pub fn library() -> Vec<Category> {
 }
 
 pub fn load() -> Vec<Preset> {
-    path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    let Some(p) = path() else { return Vec::new() };
+    let Ok(s) = std::fs::read_to_string(&p) else { return Vec::new() };
+    match serde_json::from_str(&s) {
+        Ok(v) => v,
+        Err(e) => {
+            // keep the broken file for the user instead of overwriting it with the next save
+            eprintln!("presets {}: {e}", p.display());
+            let _ = library::files::set_aside_broken(&p);
+            Vec::new()
+        }
+    }
 }
 
 pub fn save(presets: &[Preset]) {
@@ -430,8 +439,15 @@ pub fn save(presets: &[Preset]) {
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
+        if let Ok(old) = std::fs::read_to_string(&p) {
+            if serde_json::from_str::<Vec<Preset>>(&old).is_err() {
+                let _ = library::files::set_aside_broken(&p);
+            }
+        }
         if let Ok(json) = serde_json::to_string_pretty(presets) {
-            let _ = std::fs::write(p, json);
+            if let Err(e) = library::files::write_atomic(&p, json.as_bytes()) {
+                eprintln!("presets {}: {e}", p.display());
+            }
         }
     }
 }

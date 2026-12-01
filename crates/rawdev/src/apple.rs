@@ -467,6 +467,7 @@ fn assemble(path: &Path, dev: Arc<AppleDev>, preview: Arc<Stage>) -> RawDoc {
             full_gpu: Mutex::new(None),
         full_busy: Mutex::new(()),
         preview_detail: Mutex::new(Vec::new()),
+        seg: Default::default(),
         correction: Mutex::new(None),
         looks_cache: Mutex::new(Vec::new()),
         matched: Mutex::new(None),

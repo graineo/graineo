@@ -68,7 +68,7 @@ const X3F_CMBM: u32 = 0x4d62_4d43;
 const TRUE_PLANES: usize = 3;
 
 use crate::control::{Control, Error, Result};
-use crate::parse::{alloc, bytes_at, checked_size, copy_alloc, cstr_at, u32_at, Input};
+use crate::parse::{alloc, bytes_at, checked_size, copy_alloc, cstr_at, u32_at, Input, MAX_PIXELS};
 
 /// Build a bounded tree. Its allocation is owned by the parsed section.
 unsafe fn build_tree(tree: &mut x3f_hufftree_t, codes: &[(u32, u32, u32)]) -> Result<()> {
@@ -231,6 +231,10 @@ unsafe fn allocate_image(
 ) -> Result<()> {
     if rows == 0 || columns == 0 {
         return Err(Error::InvalidData("empty image plane"));
+    }
+    // Same pixel ceiling as the app's image reader: larger planes only come from damaged or hostile headers.
+    if (rows as usize).checked_mul(columns as usize).is_none_or(|n| n > MAX_PIXELS) {
+        return Err(Error::InvalidData("image plane too large"));
     }
     let stride = columns.checked_mul(channels).ok_or(Error::Allocation)?;
     let count = checked_size(rows as usize, stride as usize)?;

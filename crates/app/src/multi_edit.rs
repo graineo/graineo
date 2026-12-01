@@ -206,6 +206,7 @@ impl App {
     pub(crate) fn multi_follow(&mut self, ctx: &egui::Context) {
         self.multi.ctx = Some(ctx.clone());
         self.multi_messages();
+        self.auto_selection_follow(ctx.input(|i| i.time));
         self.multi_test_hook(ctx);
         // while the active photo is (re)loaded there is no `current`: the base stays (a colour mode switch reloads it)
         let Some(cur) = self.current.as_ref().map(|c| c.index) else { return };
@@ -469,7 +470,7 @@ impl App {
     }
 
     /// Selected images other than the active one that can be edited.
-    fn multi_targets(&self, cur: usize) -> Vec<usize> {
+    pub(crate) fn multi_targets(&self, cur: usize) -> Vec<usize> {
         let grid: HashSet<i64> = self.lib.selection().into_iter().collect();
         (0..self.entries.len())
             .filter(|&i| i != cur && (self.entries[i].selected || grid.contains(&self.entries[i].image)))

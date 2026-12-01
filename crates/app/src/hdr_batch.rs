@@ -110,7 +110,7 @@ impl Group {
         let n = self.rows.len();
         let spread = self.spread().map(|s| format!(" · {} EV", crate::menu::i18n::format::decimal(crate::menu::i18n::language(), s, if s.fract().abs() < 0.05 { 0 } else { 1 }))).unwrap_or_default();
         let done = if self.merged { format!(" · {}", crate::tr("schon zusammengefügt")) } else { String::new() };
-        format!("{}{spread}{done}", crate::trf!("{n} Bilder", n = n))
+        format!("{}{spread}{done}", crate::trf!("{n} Fotos", n = n))
     }
 }
 

@@ -68,6 +68,14 @@ pub struct Params {
 /// the reference's automatic mix, small values) 0.4 was narrowly best (ΔE 2.54 vs. 2.56 without mixer, worse with larger factors)
 const GRAY_MIXER_FACTOR: f32 = 0.4;
 
+/// Primaries handling of the sigmoid for process 2 ([`raw::tone::Primaries`]): the inset of darktable's "smooth" preset
+/// (10/10/15 %), no rotation, full purity. Chosen by measurement on 22 RAWs (Bayer and X-Trans) against process 1 and
+/// on saturated exposure ramps (test `sigmoid_primaries_study`, `sigmoid_ramp_study`): normal colours stay closest
+/// (ΔE00 median 0.03, 95 % 0.47; with the preset's rotation 0.04/0.58 and up to 1.37 in bright saturated areas,
+/// purity 0 desaturates everything, median 0.86), hue steps along the ramps stay as small as before (0.9°), and
+/// saturated colours reach white 1–1.3 EV earlier instead of tearing off at the gamut edge.
+pub const SIGMOID_PRIMARIES: raw::tone::Primaries = raw::tone::Primaries { inset: [0.1, 0.1, 0.15], rotation: [0.0; 3], purity: 1.0 };
+
 pub fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -136,7 +144,9 @@ impl Params {
         let plain = doc.plain.load(std::sync::atomic::Ordering::Relaxed) || linear;
         // per-camera saturation of the standard development (only for RAWs; finished images skip the curve)
         let saturation = if doc.finished || doc.apple.is_some() || camera_look || plain { 1.0 } else { raw::development::camera_saturation(&doc.info.maker, &doc.info.model) };
-        let tone = Sigmoid { contrast: 1.8 * (0.55 * c).exp2(), saturation, ..raw::development::default_tone() };
+        // process 2: inset primaries around the curve, so bright saturated colours run smoothly to white
+        let primaries = (develop::process::modern(s) && !doc.finished && !linear).then_some(SIGMOID_PRIMARIES);
+        let tone = Sigmoid { contrast: 1.8 * (0.55 * c).exp2(), saturation, primaries, ..raw::development::default_tone() };
         let std_look = if camera_look || plain { None } else { doc.std_look.clone() };
         let curve = ToneCurve::new(tone);
         // finished images have no sigmoid (no white to roll towards)
@@ -186,6 +196,7 @@ impl Params {
             tone: self.curve.table().to_vec(),
             hue: tone.hue,
             curve_saturation: tone.saturation,
+            primaries: self.curve.primaries_matrices(),
             ev: self.ev,
             shadows: self.shadows,
             highlights: self.highlights,
@@ -487,9 +498,9 @@ pub fn prepare(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], 
                 &own
             }
         };
-        if let Some(dz) = field.at(s.dehaze) {
+        if let Some(dz) = field.at(s.dehaze, s.sky_protect, [1.0; 3]) {
             out.par_iter_mut().enumerate().for_each(|(k, p)| *p = dz.pixel(k, *p));
-            // the cached base layer follows the same per-pixel affine dehaze step
+            // the cached base layer follows the same per-pixel dehaze step
             if let Some(b) = base.as_mut() {
                 b.par_chunks_mut(3).enumerate().for_each(|(k, q)| {
                     let v = dz.pixel(k, [q[0], q[1], q[2]]);
@@ -594,7 +605,7 @@ pub fn render_finished_haze(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, m
     if doc.info.sensor == raw::Sensor::XTrans && s.raw.false_color > 0.0 && full_resolution(geo) {
         crate::false_color::suppress(&mut img, s.raw.false_color);
     }
-    if s.raw.texture != 0.0 {
+    if s.raw.texture != 0.0 && !develop::process::modern(s) {
         structure(&mut img, s.raw.texture, geo.scale);
     }
     let t = std::time::Instant::now();
@@ -685,5 +696,149 @@ mod blacks_tests {
     #[test]
     fn middle_gray_shared() {
         assert_eq!(masks::MID_GRAY, raw::tone::MID_GRAY);
+    }
+}
+
+#[cfg(test)]
+mod primaries_tests {
+    use super::*;
+    use raw::tone::Primaries;
+
+    fn lab(e: [f32; 3]) -> [f32; 3] {
+        raw::learn_look::srgb_to_lab(e)
+    }
+
+    /// Process 1 keeps the sigmoid without primaries (old code path), process 2 has them; finished images never.
+    /// `GRAINEO_BENCH_RAW=<file> cargo test -p rawdev --release primaries_by_process -- --ignored`
+    #[test]
+    #[ignore]
+    fn primaries_by_process() {
+        let Ok(p) = std::env::var("GRAINEO_BENCH_RAW") else { return };
+        let doc = crate::RawDoc::open(std::path::Path::new(&p), &|| true).unwrap().unwrap();
+        let mut s = Settings::default();
+        assert!(Params::new(&doc, &s).curve.primaries_matrices().is_some());
+        s.process = develop::process::LEGACY;
+        assert!(Params::new(&doc, &s).curve.primaries_matrices().is_none());
+    }
+
+    /// Synthetic ramps: saturated colours with rising exposure through the output stage (sigmoid, sRGB, gamut,
+    /// encoding). Largest ΔE00 per 0.05 EV, plateaus (L* standing still while still coloured = a clipped channel
+    /// tearing off), largest hue step (degrees, while chroma > 10), and where the colour first reaches near white.
+    /// `cargo test -p rawdev --release sigmoid_ramp_study -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn sigmoid_ramp_study() {
+        let variants: Vec<(String, Option<Primaries>)> = [0.0f32, 0.5, 0.8, 1.0]
+            .iter()
+            .map(|&pu| (format!("smooth purity {pu}"), Some(Primaries::smooth(pu))))
+            .chain([("inset only, purity 1".to_string(), Some(Primaries { rotation: [0.0; 3], ..Primaries::smooth(1.0) })), ("process 1".to_string(), None)])
+            .collect();
+        for (name, pr) in &variants {
+            let c = ToneCurve::new(Sigmoid { primaries: *pr, ..raw::development::default_tone() });
+            let lum = raw::color::rec2020_to_xyz_d65()[1];
+            let ws = raw::color::mul(&raw::color::inv(&raw::color::srgb_to_xyz_d65()).unwrap(), &raw::color::rec2020_to_xyz_d65());
+            let (mut worst_step, mut worst_hue, mut plateaus) = (0f32, 0f32, 0usize);
+            let mut whites = Vec::new();
+            for col in [[1.0f32, 0.04, 0.02], [0.03, 1.0, 0.05], [0.04, 0.06, 1.0], [1.0, 0.6, 0.02], [1.0, 0.05, 0.7], [0.05, 0.7, 1.0]] {
+                let mut prev: Option<[f32; 3]> = None;
+                let mut white_at = f32::NAN;
+                let mut ev = -4.0f32;
+                while ev <= 9.0 {
+                    let v = col.map(|x| x * 0.18 * ev.exp2());
+                    let t = c.pixel(v, lum);
+                    let srgb = raw::color::mulv(&ws, t);
+                    let y = 0.2126 * srgb[0] + 0.7152 * srgb[1] + 0.0722 * srgb[2];
+                    let mn = srgb[0].min(srgb[1]).min(srgb[2]);
+                    let srgb = if mn < 0.0 && y > 0.0 { let f = y / (y - mn); srgb.map(|x| y + f * (x - y)) } else { srgb };
+                    let e = srgb.map(|x| raw::srgb_oetf(x.clamp(0.0, 1.0)));
+                    let l = lab(e);
+                    let chroma = (l[1] * l[1] + l[2] * l[2]).sqrt();
+                    if let Some(pv) = prev {
+                        worst_step = worst_step.max(raw::learn_look::de2000(pv, l));
+                        let pc = (pv[1] * pv[1] + pv[2] * pv[2]).sqrt();
+                        if chroma > 10.0 && pc > 10.0 {
+                            let dh = (l[2].atan2(l[1]) - pv[2].atan2(pv[1])).to_degrees();
+                            let dh = (dh + 540.0).rem_euclid(360.0) - 180.0;
+                            worst_hue = worst_hue.max(dh.abs());
+                        }
+                        if chroma > 5.0 && (l[0] - pv[0]).abs() < 0.02 && l[0] > 30.0 {
+                            plateaus += 1;
+                        }
+                    }
+                    if white_at.is_nan() && chroma < 5.0 && l[0] > 95.0 {
+                        white_at = ev;
+                    }
+                    prev = Some(l);
+                    ev += 0.05;
+                }
+                whites.push(white_at);
+            }
+            let w: Vec<String> = whites.iter().map(|v| format!("{v:+.1}")).collect();
+            println!("{name:<22}: ΔE00/0.05 EV max {worst_step:.2}, hue step max {worst_hue:.1}°, plateau steps {plateaus}, near white at EV [{}]", w.join(" "));
+        }
+    }
+
+    /// Measurement for the choice of [`SIGMOID_PRIMARIES`]: ΔE00 of process 2 variants against process 1 on the preview
+    /// of every RAW in `GRAINEO_SIG_DIR` (median, 95 %, share above 2), all pixels and the saturated bright ones.
+    /// `GRAINEO_SIG_DIR=<dir> cargo test -p rawdev --release sigmoid_primaries_study -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn sigmoid_primaries_study() {
+        let Ok(dir) = std::env::var("GRAINEO_SIG_DIR") else { return };
+        let variants: Vec<(String, Primaries)> = [0.0f32, 0.5, 0.8, 1.0]
+            .iter()
+            .map(|&pu| (format!("smooth purity {pu}"), Primaries::smooth(pu)))
+            .chain(std::iter::once(("inset only, purity 1".to_string(), Primaries { rotation: [0.0; 3], ..Primaries::smooth(1.0) })))
+            .collect();
+        let mut all: Vec<Vec<f32>> = vec![Vec::new(); variants.len()];
+        let mut sat: Vec<Vec<f32>> = vec![Vec::new(); variants.len()];
+        let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| crate::doc::is_raw(p)).collect();
+        files.sort();
+        for f in files {
+            let Ok(Some(doc)) = crate::RawDoc::open(&f, &|| true) else { continue };
+            let mut s1 = Settings::default();
+            s1.process = develop::process::LEGACY;
+            let st = doc.preview_stage(&s1);
+            let mask = st.mask(doc.lum()).to_vec();
+            let p1 = Params::new(&doc, &s1);
+            let base: Vec<[f32; 3]> = st.px.iter().zip(&mask).map(|(&q, &m)| p1.pixel(q, m)).collect();
+            let mut line = format!("{:<40}", f.file_name().unwrap().to_string_lossy());
+            for (k, (_, pr)) in variants.iter().enumerate() {
+                let mut p2 = Params::new(&doc, &s1);
+                p2.curve = ToneCurve::new(Sigmoid { primaries: Some(*pr), ..p2.curve.parameter() });
+                let mut d = Vec::with_capacity(base.len());
+                for ((&q, &m), b) in st.px.iter().zip(&mask).zip(&base) {
+                    let e = p2.pixel(q, m);
+                    let (lb, le) = (lab(*b), lab(e));
+                    let de = raw::learn_look::de2000(lb, le);
+                    d.push(de);
+                    let c = (lb[1] * lb[1] + lb[2] * lb[2]).sqrt();
+                    if lb[0] > 70.0 && c > 40.0 {
+                        sat[k].push(de);
+                    }
+                }
+                d.sort_by(|a, b| a.total_cmp(b));
+                line += &format!("  {:.2}/{:.2}", d[d.len() / 2], d[d.len() * 95 / 100]);
+                all[k].extend(d);
+            }
+            println!("{line}");
+        }
+        for (k, (name, _)) in variants.iter().enumerate() {
+            let q = |v: &mut Vec<f32>, f: f32| {
+                v.sort_by(|a, b| a.total_cmp(b));
+                if v.is_empty() { f32::NAN } else { v[((v.len() - 1) as f32 * f) as usize] }
+            };
+            let n = all[k].len().max(1);
+            let above2 = all[k].iter().filter(|v| **v > 2.0).count() as f32 / n as f32 * 100.0;
+            println!(
+                "{name:<26} all: median {:.2}, 95 % {:.2}, >2: {:.1} %  | bright saturated ({} px): median {:.2}, 95 % {:.2}",
+                q(&mut all[k], 0.5),
+                q(&mut all[k], 0.95),
+                above2,
+                sat[k].len(),
+                q(&mut sat[k], 0.5),
+                q(&mut sat[k], 0.95)
+            );
+        }
     }
 }

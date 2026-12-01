@@ -13,6 +13,9 @@ masks = { path = "../masks" }
 print = { path = "../print" }
 retouch = { path = "../retouch" }
 x3f = { path = "../x3f" }
+# lens profiles (lensfun, Adobe LCP, own) for distortion and vignetting of Foveon photos (lens.rs)
+raw = { path = "../raw" }
+lensprof = { path = "../lensprof" }
 rayon = "1"
 # run-time choice of AVX2+FMA on x86_64 for hot loops (MIT OR Apache-2.0)
 pools = { path = "../pools" }
@@ -57,6 +60,8 @@ film-f64 = ["spektrafilm-core/precision-f64"]
 
 [dev-dependencies]
 serde_json = "1"
+# the look-stage shaders (look_gpu.rs) are checked to translate for Metal, D3D12 (HLSL) and Vulkan (SPIR-V); the naga of wgpu 30
+naga = { version = "30", features = ["wgsl-in", "hlsl-out", "spv-out", "msl-out"] }
 # only for the examples (resize_study decodes JPEG and writes PNG)
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # reference decoder for the JPEG XL tests (already in the tree through rawler)

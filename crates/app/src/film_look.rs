@@ -1,6 +1,6 @@
 //! Film/paper simulation and color looks have separate selection areas.
 //! Settings and computation stay the same as before this UI split.
-use super::{App, Job, Settings, app_file, film_profiles_ui, help, lr, mode_label, raw_app};
+use super::{App, Job, Settings, app_file, film_profiles_ui, lr, mode_label, raw_app};
 use eframe::egui::{self, Color32, TextureHandle};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -217,14 +217,10 @@ struct Group {
     package: bool,
 }
 fn film_groups() -> Vec<Group> {
-    use develop::film::{self, Category};
+    use develop::film;
     let mut groups = Vec::new();
-    for cat in [
-        Category::BlackWhite,
-        Category::ColorNegative,
-        Category::Slide,
-        Category::Cine,
-    ] {
+    // the same groups and titles as the darkroom's film list (film_groups.rs)
+    for (cat, _, title) in crate::film_groups::GROUPS {
         let mut films: Vec<_> = film::films().iter().filter(|f| f.category == cat).collect();
         films.sort_by_key(|f| f.name.to_lowercase());
         let entries = films
@@ -238,7 +234,7 @@ fn film_groups() -> Vec<Group> {
             .collect::<Vec<_>>();
         if !entries.is_empty() {
             groups.push(Group {
-                name: crate::trf!("Filme · {a}", a = crate::tr(cat.label())),
+                name: title.to_string(),
                 entries,
                 package: true,
             });
@@ -385,19 +381,21 @@ fn look_card(
         if s.is_linear() { crate::tr("Ohne Kurve, Look, Schärfen, Entrauschen") } else { crate::tr("Farbmodus der Kamera") }.into(),
     )
 }
-/// Head of "Film & Look": thumbnail, name (up to two lines), subline and an optional dimmed note –
-/// pure information without a frame. On the right, top-aligned, the symbol buttons darkroom and look
-/// comparison. Fixed height (one row more only with a note), so nothing below jumps.
-/// Returns: (darkroom clicked, comparison clicked).
+/// Head of the "Look" tool: thumbnail, name (up to two lines), subline and an optional dimmed note –
+/// pure information without a frame. On the right, top-aligned, the symbol buttons LUT, darkroom and look
+/// comparison (comparison at a fixed place on the far right). Fixed height (one row more only with a note), so
+/// nothing below jumps. `lut`: whether the shown look can be saved as a LUT, else why not.
+/// Returns: (LUT clicked, darkroom clicked, comparison clicked).
 fn look_header(
     ui: &mut egui::Ui,
     presentation: &(String, String, String),
     note: Option<&str>,
     thumbs: &HashMap<String, TextureHandle>,
     compare_on: bool,
-) -> (bool, bool) {
+    lut: Result<(), &str>,
+) -> (bool, bool, bool) {
     const THUMB: egui::Vec2 = egui::vec2(60., 40.);
-    const BUTTONS_W: f32 = 26. * 2. + 4.;
+    const BUTTONS_W: f32 = 26. * 3. + 4. * 2.;
     let (key, title, sub) = presentation;
     ui.add_space(4.);
     // fixed height: room for two name rows and the subline (plus the note), whatever the name length
@@ -444,64 +442,25 @@ fn look_header(
         p.galley(egui::pos2(x, y), g, lr::TEXT_DIM());
         y += h + 1.;
     }
-    // symbol buttons: comparison on the far right (fixed place), darkroom to its left
+    // symbol buttons: comparison on the far right (fixed place), darkroom to its left, the LUT of the shown look left
+    // of that (locked without an exportable look; the tooltip says why)
+    let step = egui::vec2(-(lr::DRAWN_ICON_BUTTON.x + 4.), 0.);
     let compare_rect = egui::Rect::from_min_size(egui::pos2(rect.right() - lr::DRAWN_ICON_BUTTON.x, rect.top()), lr::DRAWN_ICON_BUTTON);
-    let darkroom_rect = compare_rect.translate(egui::vec2(-(lr::DRAWN_ICON_BUTTON.x + 4.), 0.));
+    let darkroom_rect = compare_rect.translate(step);
+    let lut_rect = darkroom_rect.translate(step);
+    let lut_tip = match lut {
+        Ok(()) => crate::tr("Gewählten Look als 3D-LUT (.cube) speichern"),
+        Err(reason) => crate::tr(reason),
+    };
+    let lut_clicked = lr::drawn_icon_button_tip(ui, lut_rect, "film-look-lut", lr::DrawnIcon::Cube, false, lut.is_ok(), lut_tip);
     let darkroom = lr::drawn_icon_button_at(ui, darkroom_rect, "film-look-darkroom", lr::DrawnIcon::Enlarger, false, crate::tr("In der Dunkelkammer bearbeiten"));
     let compare = lr::drawn_icon_button_at(ui, compare_rect, "film-look-compare", lr::DrawnIcon::TwoFields, compare_on, crate::tr("Looks vergleichen (⌘-Klick auf Kacheln)"));
-    ui.add_space(6.);
-    (darkroom, compare)
+    (lut_clicked, darkroom, compare)
 }
+/// Head of a collapsible group of tiles: the same building block as the darkroom's film groups (film_groups.rs), with
+/// the count after the title; it sticks to the top while the packs scroll.
 fn package_header(ui: &mut egui::Ui, name: &str, count: usize, open: bool, available: bool) -> bool {
-    let (rect, r) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.), egui::Sense::click());
-    package_header_paint(ui.painter(), rect, name, count, open, available, r.hovered(), r.has_focus());
-    // sticks to the top while the packs scroll; a click on that copy counts like a click here
-    let id = ui.id().with(("paket", name));
-    let owned = name.to_string();
-    crate::sticky::register(crate::sticky::RANK_CATEGORY, id, rect, move |p, bar, hovered| {
-        package_header_paint(p, bar, &owned, count, open, available, hovered, false);
-    });
-    r.clicked() || crate::sticky::take_click(ui, id)
-}
-#[allow(clippy::too_many_arguments)]
-fn package_header_paint(p: &egui::Painter, rect: egui::Rect, name: &str, count: usize, open: bool, available: bool, hovered: bool, focus: bool) {
-    p.rect_filled(
-        rect,
-        3.,
-        crate::lr::gray(if hovered { 0x26 } else { 0x1c }),
-    );
-    if focus {
-        p.rect_stroke(
-            rect,
-            3.,
-            egui::Stroke::new(1., lr::TEXT()),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let color = if available {
-        lr::TEXT()
-    } else {
-        crate::lr::gray(0x68)
-    };
-    let clip = p.with_clip_rect(egui::Rect::from_min_max(
-        rect.min,
-        egui::pos2(rect.right() - 35., rect.bottom()),
-    ));
-    let g = lr::caps(
-        &clip,
-        &format!("{} {name}", if open { "▾" } else { "▸" }),
-        lr::semibold(10.5),
-        color,
-    );
-    clip.galley(rect.min + egui::vec2(4., 5.), g, color);
-    p.text(
-        rect.right_center() - egui::vec2(5., 0.),
-        egui::Align2::RIGHT_CENTER,
-        count.to_string(),
-        lr::semibold(10.5),
-        color,
-    );
+    crate::film_groups::head(ui, name, &crate::film_groups::head_text(name, count), open, available, true)
 }
 #[derive(Default)]
 struct LookAction {
@@ -571,16 +530,22 @@ fn group_ui(
     let stars: Vec<_> = items.iter().map(|e| favs.contains(&e.key)).collect();
     let availability: Vec<_> = items.iter().map(|e| e.available).collect();
     let selected = items.iter().position(|e| e.key == current);
-    let r = lr::thumb_grid_fav_available(
-        ui,
-        &crate::trf!("profil-{a}", a = g.name),
-        &list,
-        selected,
-        3,
-        &stars,
-        items.iter().all(|e| e.key.starts_with("look:film:")),
-        &availability,
-    );
+    // the tiles of a collapsible group stand flush with its title (film_groups.rs)
+    let indent = if g.package { lr::FOLD_INDENT } else { 0.0 };
+    let mut grid = None;
+    lr::fold_body(ui, indent, |ui| {
+        grid = Some(lr::thumb_grid_fav_available(
+            ui,
+            &crate::trf!("profil-{a}", a = g.name),
+            &list,
+            selected,
+            3,
+            &stars,
+            items.iter().all(|e| e.key.starts_with("look:film:")),
+            &availability,
+        ));
+    });
+    let Some(r) = grid else { return action };
     requested.extend(
         r.visible
             .iter()
@@ -615,37 +580,43 @@ fn group_ui(
     action
 }
 impl App {
-    /// A row in "Edit": current film or look; a click opens the "Film & Look" tool.
+    /// A row in "Edit": current film or look; a click opens the "Look" tool (user 30.11.2026: formerly "Film & Look").
     pub(super) fn profile_row(&mut self, ui: &mut egui::Ui) {
         let Some(c) = &self.current else { return };
         let s = self.entries[c.index].settings.clone();
         let (foreign, camera_mode) = (c.loaded.previews.foreign.clone(), c.loaded.camera_mode.clone());
-        let name = if s.film.is_active() { crate::trf!("Film · {a}", a = film_card(&s).1) } else { crate::trf!("Look · {a}", a = look_card(&s, foreign.as_deref(), &camera_mode).1) };
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
+        // 1.7 (design): the name of the film or look alone, the row's label says what it is
+        let name = if s.film.is_active() { film_card(&s).1 } else { look_card(&s, foreign.as_deref(), &camera_mode).1 };
+        // as high as the other controls of the tray (user, 30.11.2026); the whole row is the click area
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), lr::CONTROL_H), egui::Sense::click());
         let p = ui.painter();
-        p.rect_filled(rect, 0.0, if resp.hovered() { crate::lr::gray(0x2a) } else { crate::lr::gray(0x1e) });
-        let g = lr::caps(p, crate::tr("Film & Look"), egui::FontId::proportional(10.0), lr::TEXT_DIM());
-        p.galley(egui::pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, lr::TEXT_DIM());
+        p.rect_filled(rect, lr::RADIUS_INNER, if resp.hovered() { lr::HOVER_FILL() } else { lr::WINDOW() });
+        lr::paint_icon(p, egui::Rect::from_center_size(egui::pos2(rect.left() + 18.0, rect.center().y), egui::vec2(15.0, 15.0)), lr::Icon::Film, lr::TEXT_DIM());
         // mark "Kamera-Standard" when the photo's camera has own start values (camera_defaults.rs), tooltip with the values
         let default_entry = crate::camera_defaults::camera_of(&c.loaded).and_then(|k| crate::camera_defaults::find(&k));
         let mut name_right = rect.right() - 26.0;
         if let Some(e) = &default_entry {
             // compact mark: camera icon in a thin frame (the look name keeps its room)
             let mark = egui::Rect::from_center_size(egui::pos2(rect.right() - 40.0, rect.center().y), egui::vec2(20.0, 18.0));
-            p.rect_stroke(mark, 0.0, egui::Stroke::new(1.0, crate::lr::gray(0x5a)), egui::StrokeKind::Inside);
+            p.rect_stroke(mark, lr::RADIUS_INNER, egui::Stroke::new(1.0, lr::BTN2_FRAME()), egui::StrokeKind::Inside);
             lr::paint_icon(p, mark.shrink(3.0), lr::Icon::Camera, lr::TEXT_DIM());
             name_right = mark.left() - 6.0;
             let tip = ui.interact(mark, ui.scope_id().with("camera-default-mark"), egui::Sense::hover());
             lr::hover_tip(ui, &tip, &crate::camera_defaults::tooltip(e));
         }
         let p = ui.painter();
-        let clip = p.with_clip_rect(egui::Rect::from_min_max(egui::pos2(rect.left() + 100.0, rect.top()), egui::pos2(name_right, rect.bottom())));
-        clip.text(egui::pos2(rect.left() + 100.0, rect.center().y), egui::Align2::LEFT_CENTER, name, egui::TextStyle::Body.resolve(ui.style()), lr::TEXT());
-        lr::paint_icon(p, egui::Rect::from_center_size(egui::pos2(rect.right() - 14.0, rect.center().y), egui::vec2(12.0, 12.0)), lr::Icon::Chevron, lr::TEXT_DIM());
+        // the name alone after the film symbol (no label "LOOK"); a long name ends in "…", one line
+        let x = rect.left() + 33.0;
+        let mut job = egui::text::LayoutJob::single_section(name.to_string(), egui::TextFormat { font_id: egui::TextStyle::Body.resolve(ui.style()), color: lr::TEXT_STRONG(), ..Default::default() });
+        job.wrap = egui::text::TextWrapping { max_width: (name_right - x).max(0.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let g = p.layout_job(job);
+        p.galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, lr::TEXT_STRONG());
+        lr::hover_tip(ui, &resp, crate::tr("Look wählen"));
+        lr::paint_icon(p, egui::Rect::from_center_size(egui::pos2(rect.right() - 14.0, rect.center().y), egui::vec2(11.0, 11.0)), lr::Icon::CaretRight, lr::TEXT_DIM());
         if resp.clicked() {
             self.choose_tool(crate::workspace::ToolTab::FilmLook);
         }
-        ui.add_space(4.0);
+        ui.add_space(8.0);
     }
 
     /// "Intensity" of the active film or look; greyed out (same place) when the rendering has none.
@@ -728,34 +699,35 @@ impl App {
         let look_ready = foreign.is_none() || rawdev::film_profiles::missing(&look_settings).is_none();
         let note = (!film_an && !look_ready).then(|| crate::tr("Nicht verfügbar"));
         self.look_compare.panel_frame = ui.ctx().cumulative_frame_nr();
-        let (darkroom_clicked, compare_clicked) = look_header(ui, &presentation, note, &thumbs, self.look_compare.on);
+        // the LUT belongs to the shown look: its symbol sits in the head (locked without an exportable look)
+        let lut = self.look_lut_available();
+        let (lut_clicked, darkroom_clicked, compare_clicked) = look_header(ui, &presentation, note, &thumbs, self.look_compare.on, lut);
+        if lut_clicked {
+            self.film_look_lut_open();
+        }
         // Film sliders (paper, print, grain …) exist only in the darkroom
         if darkroom_clicked {
             self.enter_darkroom();
             return;
         }
+        // fixed grid (user 30.11.2026): head, 8, strength, 12, hairline, 8, search, 10, the first category; the "?" of
+        // the tool sits in its head (tool_rail.rs, R4)
+        let spacing = ui.spacing().item_spacing.y;
+        ui.add_space((8. - spacing).max(0.));
         self.profile_amount_ui(ui);
-        ui.add_space(4.);
-        // fixed place; without an exportable look the button is dimmed and the tooltip says why
-        let lut = self.look_lut_available();
-        let lut_button = ui.add(egui::Button::new(egui::RichText::new(crate::tr("LOOK ALS LUT SPEICHERN …")).color(if lut.is_ok() { lr::TEXT() } else { lr::TEXT_DIM() })));
-        lr::hover_tip(ui, &lut_button, match lut {
-            Ok(()) => "Gewählten Look als 3D-LUT (.cube) speichern",
-            Err(reason) => reason,
-        });
-        if lut_button.clicked() && lut.is_ok() {
-            self.film_look_lut_open();
+        // 1.7: the calibration of other cameras (primaries of the profile) below the intensity, collapsed
+        if foreign.is_some() {
+            let s = &mut self.entries[index].settings;
+            crate::raw_app::calibration(ui, s);
         }
-        ui.add_space(4.);
-        ui.horizontal(|ui| {
-            let w = ui.available_width() - 16. - ui.spacing().item_spacing.x;
-            lr::search_field(ui, &mut self.profile_choice.search, "film-look", crate::tr("Look oder Film suchen"), w);
-            if self.look_compare.on {
-                help::info(ui, "look-compare-help", crate::tr("Looks vergleichen"), &help::LOOK_COMPARE);
-            } else {
-                help::info(ui, "film-look-browser-help", crate::tr("Film und Look"), &help::FILM_AND_LOOK);
-            }
-        });
+        ui.add_space((12. - spacing).max(0.));
+        let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.), egui::Sense::hover());
+        ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1., lr::RULE()));
+        ui.add_space((8. - spacing).max(0.));
+        let w = ui.available_width();
+        lr::search_field_h(ui, &mut self.profile_choice.search, "film-look", crate::tr("Suchen"), w, lr::DRAWN_ICON_BUTTON.y);
+        // the first category brings 14 pt of its own above its band (lr::category): together 10 pt
+        ui.add_space(10. - 14. - spacing);
         if compare_clicked {
             if self.look_compare.on {
                 crate::log("look comparison: switched off");

@@ -234,7 +234,7 @@ pub fn status_line(ui: &mut egui::Ui, path: &Path, tools: &[Tool], idle: Option<
 pub fn image_hint(ui: &egui::Ui, painter: &egui::Painter, area: egui::Rect, path: &Path) {
     let Some(s) = current(path, &[Tool::Subject, Tool::Person, Tool::Click, Tool::Remove, Tool::Depth, Tool::Sky, Tool::Sample, Tool::Parts]) else { return };
     let t = format!("{} · {}", crate::tr(s.tool.name()), text(&s));
-    let galley = painter.layout_no_wrap(t, egui::FontId::proportional(12.5), crate::lr::overlay(235));
+    let galley = painter.layout_no_wrap(t, egui::FontId::proportional(12.5), Color32::from_white_alpha(235));
     let pad = egui::vec2(10.0, 6.0);
     let spin = 14.0;
     let size = galley.size() + pad * 2.0 + egui::vec2(spin + 8.0, 0.0);

@@ -38,10 +38,6 @@ pub struct Contact {
     tex: HashMap<(usize, usize), TextureHandle>,
     /// Cell magnification (1 = everything fits the window, more = the sheet scrolls)
     pub zoom: f32,
-    /// Contact print (film strip) instead of grid, see `darkroom_print.rs`
-    pub print: crate::darkroom_print::Print,
-    /// last used of the two sheet views (K opens it again): true = contact print
-    pub last_print: bool,
 }
 
 /// One cell of the sheet.
@@ -179,7 +175,7 @@ fn cache_key(image: i64, s: &Settings, m: &Model) -> u64 {
 impl Contact {
     /// A contact sheet is being computed (status in the title bar).
     pub fn computing(&self) -> bool {
-        self.computing.is_some() || self.print.computing()
+        self.computing.is_some()
     }
 
     /// Number of finished cells (tests).
@@ -220,37 +216,25 @@ impl Contact {
 }
 
 impl App {
-    /// Open the sheet in a view (`print`: contact print, otherwise paper comparison), or close it (`None`).
-    /// The contact print shows the thumbnail strip while it is open and restores the previous state afterwards.
-    pub(crate) fn contact_view(&mut self, view: Option<bool>) {
-        let k = &mut self.darkroom.contact;
-        match view {
-            Some(print) => {
-                k.an = true;
-                k.print.an = print;
-                k.last_print = print;
-            }
-            None => {
-                k.an = false;
-            }
-        }
+    /// Open or close the paper comparison (paper × grade).
+    pub(crate) fn contact_view(&mut self, open: bool) {
+        self.darkroom.contact.an = open;
     }
 
-    /// K: open or close the contact print.
+    /// K: open or close the paper comparison.
     pub(crate) fn contact_view_toggle(&mut self) {
-        let view = (!self.darkroom.contact.an || !self.darkroom.contact.print.an).then_some(true);
-        self.contact_view(view);
+        let open = !self.darkroom.contact.an;
+        self.contact_view(open);
     }
 
-    /// Command "Create contact print …": from anywhere into the darkroom with the sheet open.
+    /// "Kontaktbogen …" (darkroom, menu, filmstrip): to the module Print with the template Kontaktbogen, the active
+    /// photo's darkroom film and paper for all photos of the print.
     pub(crate) fn open_contact_print(&mut self) {
-        if self.in_grid() {
-            self.to_single_image();
-        }
-        if !self.darkroom_active() {
-            self.enter_darkroom();
-        }
-        self.contact_view(Some(true));
+        let film = self.active_entry().and_then(|i| {
+            self.ensure_entry(i);
+            self.entries.get(i).map(|e| e.settings.film.clone())
+        });
+        self.open_print_room(film.filter(|f| f.is_active()), Some(print::template::CONTACT_SHEET_TEMPLATE));
     }
 
     /// Does the sheet or the recipe book cover the image area (then the photo info box stays away)?
@@ -261,10 +245,6 @@ impl App {
     /// Every frame: request rows when the settings have been idle briefly and something changed.
     pub(crate) fn darkroom_contact_update(&mut self, ctx: &egui::Context) {
         if !self.darkroom_active() || !self.darkroom.contact.an {
-            return;
-        }
-        if self.darkroom.contact.print.an {
-            self.darkroom_print_update(ctx);
             return;
         }
         let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
@@ -333,73 +313,43 @@ impl App {
             p.rect_filled(rect, 0.0, lr::IMAGE_BG());
             let margin = 14.0;
             // Header: title, progress, help, close
-            let header = Rect::from_min_size(rect.min + Vec2::new(margin, 8.0), Vec2::new(rect.width() - 2.0 * margin, 22.0));
+            let header = Rect::from_min_size(rect.min + Vec2::new(margin, 8.0), Vec2::new(rect.width() - 2.0 * margin, 24.0));
             let total = model.as_ref().map_or(0, |m| m.rows.iter().map(|z| z.fields.len()).sum::<usize>());
             let done = self.darkroom.contact.tex.len().min(total);
             let computing = model.is_ok() && (self.darkroom.contact.computing.is_some() || done < total || self.darkroom.contact.done.is_none());
-            let print_on = self.darkroom.contact.print.an;
+            // 1.7: the head is a surface of its own like the filter block of the library
+            let head_bg = Rect::from_min_max(rect.min + Vec2::new(lr::GAP, lr::GAP), Pos2::new(rect.right() - lr::GAP, header.top() + 26.0 + 4.0));
+            p.rect_filled(head_bg, lr::RADIUS_SURFACE, lr::PANEL());
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(header).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            child.label(egui::RichText::new(if print_on { crate::tr("KONTAKTABZUG") } else { crate::tr("PAPIERVERGLEICH") }).color(crate::lr::gray(0xe2)).strong());
-            help::info(&mut child, "dk-kontakt", if print_on { crate::tr("Kontaktabzug") } else { crate::tr("Papiervergleich") }, &help::DR_CONTACT);
-            if print_on {
-                // fixed place for the status; text changes, nothing moves
-                let a = &self.darkroom.contact.print;
-                let text = if a.computing() {
-                    crate::trf!("RECHNET {a}/{b}", a = a.done(), b = a.total())
-                } else if a.stale() {
-                    crate::tr("RECHNET …").to_string()
-                } else if a.missing() > 0 {
-                    crate::trf!("{n} Fotos fehlen", n = a.missing())
-                } else {
-                    String::new()
-                };
-                child.label(egui::RichText::new(text).color(lr::TEXT_DIM()));
-            } else if model.is_ok() && computing {
+            let g = lr::caps(child.painter(), crate::tr("PAPIERVERGLEICH"), lr::semibold(11.5), lr::TEXT_STRONG());
+            let (tr, _) = child.allocate_exact_size(Vec2::new(g.size().x, 24.0), egui::Sense::hover());
+            child.painter().galley(Pos2::new(tr.left(), tr.center().y - g.size().y / 2.0), g, lr::TEXT_STRONG());
+            child.add_space(6.0);
+            help::info(&mut child, "dk-kontakt", crate::tr("Papiervergleich"), &help::DR_CONTACT);
+            if model.is_ok() && computing {
                 child.label(egui::RichText::new(crate::trf!("RECHNET {done}/{total}", done = done, total = total)).color(lr::TEXT_DIM()));
             }
-            let mut export = false;
-            let mut print = false;
             let mut zoom = self.darkroom.contact.zoom.clamp(1.0, 4.0);
-            let zoom_controls = |ui: &mut egui::Ui, zoom: &mut f32| {
-                if ui.add_enabled(*zoom > 1.001, egui::Button::new(crate::tr("EINPASSEN")).frame(false)).clicked() {
-                    *zoom = 1.0;
-                }
-                let r = crate::lr::slider_add(ui, egui::Slider::new(zoom, 1.0..=4.0).show_value(false).step_by(0.05));
-                lr::hover_tip(ui, &r, crate::tr("Felder vergrößern (⌘ + Mausrad oder Zusammenziehen)"));
-                ui.label(egui::RichText::new(crate::tr("GRÖSSE")).color(lr::TEXT_DIM()));
-            };
-            let export_ready = self.darkroom.contact.print.complete();
+            let mut contact_sheet = false;
             child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(egui::Button::new(crate::tr("SCHLIESSEN")).frame(false)).clicked() {
+                let b = lr::secondary_button(ui, Some(lr::Icon::X), "Schließen");
+                lr::hover_tip(ui, &b, "Zurück zum Foto (Esc)");
+                if b.clicked() {
                     close = true;
                 }
                 ui.add_space(12.0);
-                if print_on {
-                    if ui.add_enabled(export_ready, egui::Button::new(crate::tr("EXPORTIEREN …")).frame(false)).clicked() {
-                        export = true;
-                    }
-                    ui.add_space(8.0);
-                    let r = ui.add(egui::Button::new(crate::tr("DRUCKEN …")).frame(false));
-                    lr::hover_tip(ui, &r, "Im Druckraum in voller Auflösung drucken (Filmstreifen-Vorlage)");
-                    if r.clicked() {
-                        print = true;
-                    }
-                } else {
-                    zoom_controls(ui, &mut zoom);
+                // laid out right to left: the size as grid symbol and slider (as in the library), "Einpassen" before it
+                crate::lr::size_slider(ui, &mut zoom, 1.0..=4.0, 110.0, &crate::tr("Felder vergrößern (⌘ + Mausrad oder Zusammenziehen)"));
+                ui.add_space(8.0);
+                let b = ui.add_enabled_ui(zoom > 1.001, |ui| lr::secondary_button(ui, None, "Einpassen")).inner;
+                if b.clicked() {
+                    zoom = 1.0;
                 }
+                ui.add_space(8.0);
+                let r = lr::secondary_button(ui, None, "Kontaktbogen …");
+                lr::hover_tip(ui, &r, "Kontaktbogen der ausgewählten Fotos mit diesem Film und Papier im Modul Drucken");
+                contact_sheet = r.clicked();
             });
-            if print_on {
-                // second line: what is on the sheet (left, shortened when narrow), size controls (right)
-                let line2 = Rect::from_min_size(header.min + Vec2::new(0.0, 22.0), Vec2::new(header.width(), 22.0));
-                let mut row = ui.new_child(egui::UiBuilder::new().max_rect(line2).layout(egui::Layout::right_to_left(egui::Align::Center)));
-                zoom_controls(&mut row, &mut zoom);
-                let info = self.darkroom_print_info(index);
-                let left = Rect::from_min_max(line2.min, Pos2::new(row.min_rect().left() - 10.0, line2.max.y));
-                if left.width() > 20.0 {
-                    let mut l = ui.new_child(egui::UiBuilder::new().max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center)));
-                    l.add(egui::Label::new(egui::RichText::new(info).color(lr::TEXT_DIM())).truncate());
-                }
-            }
             // Pinch or ⌘ + mouse wheel zooms when the mouse is over the sheet
             if ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p)) {
                 let factor = ctx.input(|i| i.zoom_delta());
@@ -408,17 +358,8 @@ impl App {
                 }
             }
             self.darkroom.contact.zoom = zoom;
-            if export {
-                self.darkroom_print_export(ctx);
-            }
-            if print {
-                let film = self.entries[index].settings.film.clone();
-                self.open_print_room(Some(film), Some(print::template::FILM_STRIP_TEMPLATE));
-                return;
-            }
-            if print_on {
-                let viewport = Rect::from_min_max(Pos2::new(rect.left() + margin, rect.top() + 58.0), Pos2::new(rect.right() - margin, rect.bottom() - margin));
-                self.darkroom_print_draw(ui, viewport, zoom);
+            if contact_sheet {
+                self.open_contact_print();
                 return;
             }
             let m = match &model {
@@ -432,7 +373,7 @@ impl App {
             let label_b = 112.0;
             let header_h = if m.columns > 1 { 18.0 } else { 0.0 };
             let gap = 8.0;
-            let viewport = Rect::from_min_max(Pos2::new(rect.left() + margin, rect.top() + 36.0), Pos2::new(rect.right() - margin, rect.bottom() - margin));
+            let viewport = Rect::from_min_max(Pos2::new(rect.left() + margin, rect.top() + 46.0), Pos2::new(rect.right() - margin, rect.bottom() - margin));
             let (nz, ns) = (m.rows.len() as f32, m.columns as f32);
             let cw1 = ((viewport.width() - label_b - gap * (ns - 1.0)) / ns).max(20.0);
             let ch1 = ((viewport.height() - header_h - gap * (nz - 1.0)) / nz).clamp(30.0, 340.0);
@@ -490,7 +431,7 @@ impl App {
             self.darkroom_contact_choose(index, z, sp);
         }
         if close {
-            self.contact_view(None);
+            self.contact_view(false);
         }
     }
 }
@@ -693,7 +634,7 @@ mod window_tests {
         frame(&mut a, vec![key_event(egui::Key::K)]);
         frame(&mut a, vec![press(egui::Key::K)]);
         assert!(a.darkroom.contact.an, "K opens the contact sheet");
-        a.contact_view(Some(false)); // the paper grid is checked here
+        a.contact_view(true); // the paper grid is checked here
         // wait until the cells are rendered
         let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
         loop {

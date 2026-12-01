@@ -32,7 +32,7 @@ impl Group {
 /// Fixed distance between groups.
 pub const GAP: f32 = 10.0;
 /// Width of the "MEHR" button.
-pub const MORE_W: f32 = 58.0;
+pub const MORE_W: f32 = 28.0;
 
 /// `fixed`: width of the groups that always stay (view, zoom, help, condition mark);
 /// `groups`: the others with their measured widths. Returns the groups that stay visible.

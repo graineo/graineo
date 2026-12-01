@@ -52,13 +52,16 @@ fn copy_to_second(db: &Db, backup: &Path) -> Result<(), String> {
     if !dir.is_dir() || dir == backup.parent().unwrap_or(Path::new("")) {
         return Ok(());
     }
-    let target = dir.join(backup.file_name().ok_or("kein Dateiname")?);
+    // the name carries this computer's tag: other computers backing up into the same folder keep theirs
+    let name = backup.file_name().ok_or("kein Dateiname")?.to_string_lossy().into_owned();
+    let tag = computer_tag();
+    let target = dir.join(name.replacen("library-", &format!("library-{tag}-"), 1));
     let tmp = dir.join(format!(".library-sicherung-{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     std::fs::copy(backup, &tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &target).map_err(|e| format!("{}: {e}", target.display()))?;
     drop_superseded(&target);
-    prune(&dir);
+    prune_own(&dir, Some(&tag));
     Ok(())
 }
 
@@ -78,10 +81,41 @@ pub fn today() -> String {
 /// files in the folder (e.g. a manually created `library-prior-0.36.0-….sqlite`) stay untouched and do not displace
 /// a daily backup.
 fn backup_date(name: &str) -> Option<&str> {
+    backup_parts(name).map(|(_, d)| d)
+}
+
+/// Computer and date of a daily backup: `library-DATE…` (no computer: the main target, or a second target written
+/// before 1.7) or `library-COMPUTER-DATE…` (second target, see [`computer_tag`]).
+fn backup_parts(name: &str) -> Option<(Option<&str>, &str)> {
     let rest = name.strip_prefix("library-")?;
     let rest = rest.strip_suffix(PACKED).or_else(|| rest.strip_suffix(".sqlite"))?;
-    let b = rest.as_bytes();
-    (b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })).then_some(rest)
+    let is_date = |d: &str| {
+        let b = d.as_bytes();
+        b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
+    };
+    if is_date(rest) {
+        return Some((None, rest));
+    }
+    let (host, date) = rest.split_at_checked(rest.len().checked_sub(10)?)?;
+    let host = host.strip_suffix('-')?;
+    (is_date(date) && !host.is_empty() && host.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())).then_some((Some(host), date))
+}
+
+/// Tag of this computer in the names of backups in the second target: several computers may back up into the same
+/// folder (the NAS), and each cleans up only its own. The host name's first part, lower case letters and digits only.
+pub fn computer_tag() -> String {
+    #[cfg(unix)]
+    let name = {
+        let mut buf = [0u8; 256];
+        // SAFETY: the buffer is large enough; gethostname NUL-terminates on success.
+        let ok = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) } == 0;
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        if ok { String::from_utf8_lossy(&buf[..end]).into_owned() } else { String::new() }
+    };
+    #[cfg(not(unix))]
+    let name = std::env::var("COMPUTERNAME").unwrap_or_default();
+    let tag: String = name.split('.').next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
+    if tag.is_empty() { "pc".into() } else { tag }
 }
 
 fn is_daily_backup(name: &str) -> bool {
@@ -102,8 +136,8 @@ pub fn list(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| is_daily_backup(&n.to_string_lossy()))).collect())
         .unwrap_or_default();
-    // "library-D.sqlite.zst" sorts after "library-D.sqlite": reversed, the packed one of a day comes first
-    v.sort();
+    // by date (names with a computer tag sort differently), of a day the packed one first; newest first
+    v.sort_by_key(|p| (date_of(p), is_packed(p), p.clone()));
     v.reverse();
     v
 }
@@ -261,7 +295,16 @@ fn monthly_backup(all: &[PathBuf]) -> Option<&PathBuf> {
 /// its rows (deleted file → new empty library, a mistaken mass removal) would otherwise push the last good backups out
 /// within [`KEEP`] days.
 fn prune(dir: &Path) {
-    let all = list(dir);
+    prune_own(dir, None)
+}
+
+/// [`prune`] limited to the backups of one computer (`Some(tag)`, second target): those of other computers and
+/// untagged ones (older versions; whose they are is unknown) stay.
+fn prune_own(dir: &Path, own: Option<&str>) {
+    let all: Vec<PathBuf> = list(dir)
+        .into_iter()
+        .filter(|p| own.is_none() || p.file_name().and_then(|n| backup_parts(&n.to_string_lossy()).map(|(h, _)| h.map(str::to_string))).flatten().as_deref() == own)
+        .collect();
     let newest = all.first().and_then(|p| image_count(p)).unwrap_or(0);
     let monthly = monthly_backup(&all).cloned();
     for old in all.into_iter().skip(KEEP) {
@@ -591,13 +634,29 @@ pub fn write_roots(db: &Db) -> Result<(), String> {
         "app": crate::APP,
         "version": 1,
         "lightroomCatalog": db.info("lightroom_catalog"),
-        "roots": s.iter().map(|r| json!({"path": r.path, "name": r.name, "origin": match r.origin.as_str() { "own" => "own", crate::apple_photos::ORIGIN => "apple-photos", _ => "lightroom" }})).collect::<Vec<_>>(),
+        // exclusions (removed folders and photos, partly added folders): a rebuild keeps them out again
+        "roots": s.iter().map(|r| {
+            let mut excluded: Vec<String> = crate::manage::exclusions(&db.conn, r.id).into_iter().collect();
+            excluded.sort();
+            // the photos of partly added folders (relative paths): a rebuild takes in exactly these there
+            let mut admitted: Vec<String> = excluded.iter().filter_map(|x| x.strip_suffix(crate::manage::PARTIAL)).flat_map(|rel| admitted_in(db, r.id, rel)).collect();
+            admitted.sort();
+            // the folders of the library: below a partly added or closed folder only these are taken in again
+            let folders: Vec<String> = db.conn.prepare("SELECT path FROM folder WHERE root = ?1 ORDER BY path").and_then(|mut st| st.query_map([r.id], |x| x.get::<_, String>(0)).map(|rows| rows.flatten().collect())).unwrap_or_default();
+            json!({"path": r.path, "name": r.name, "origin": match r.origin.as_str() { "own" => "own", crate::apple_photos::ORIGIN => "apple-photos", _ => "lightroom" }, "excluded": excluded, "admitted": admitted, "folders": folders})
+        }).collect::<Vec<_>>(),
     });
     let p = roots_file(&db.path);
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
     }
     crate::files::write_atomic(&p, serde_json::to_string_pretty(&v).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Photos of the library in folder `rel` ('' or 'a/b/') of root `root`, as paths relative to the root.
+fn admitted_in(db: &Db, root: i64, rel: &str) -> Vec<String> {
+    let Ok(mut st) = db.conn.prepare("SELECT d.name FROM file d JOIN folder o ON o.id = d.folder WHERE o.root = ?1 AND o.path = ?2") else { return Vec::new() };
+    st.query_map(rusqlite::params![root, rel], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().map(|n| format!("{rel}{n}")).collect()).unwrap_or_default()
 }
 
 /// Build a new library from the sources. Returns: report (JSON).
@@ -697,8 +756,48 @@ fn build(db: &Db, w: &serde_json::Value, default_catalog: Option<PathBuf>, progr
             }
         }
     }
-    progress("Abgleich mit den Begleitdateien …");
-    let a = crate::reconcile::reconcile(db, None, progress)?;
+    // exclusions of the previous library: removed folders and photos, and the markers of partly added folders, all before
+    // the first sync; that sync takes in exactly the photos those folders held (`admitted`), never files that turned up
+    // there later. A description written before `admitted` existed: the markers after the sync, as before (the sync
+    // then takes in every photo there that is not excluded one by one)
+    let with_admitted = w["roots"].as_array().into_iter().flatten().any(|r| r["admitted"].is_array());
+    let excluded = |markers: bool| -> Result<(), String> {
+        for r in w["roots"].as_array().into_iter().flatten() {
+            let Some(id) = r["path"].as_str().and_then(|p| db.root_to_path(Path::new(p)).filter(|s| s.path == p).map(|s| s.id)) else { continue };
+            for rel in r["excluded"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
+                if rel.ends_with(crate::manage::PARTIAL) == markers {
+                    db.conn.execute("INSERT OR IGNORE INTO excluded_path(root, rel, time) VALUES(?1, ?2, ?3)", rusqlite::params![id, rel, crate::now()]).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        Ok(())
+    };
+    excluded(false)?;
+    // the folders of own root folders as they were (without lifting exclusions): a partly added or closed folder takes
+    // in no new subfolder by itself, so its subfolders of the library must be known before the sync
+    for r in w["roots"].as_array().into_iter().flatten().filter(|r| r["origin"] == "own") {
+        let Some(id) = r["path"].as_str().and_then(|p| db.root_to_path(Path::new(p)).filter(|s| s.path == p).map(|s| s.id)) else { continue };
+        for rel in r["folders"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
+            db.conn.execute("INSERT INTO folder(root, path) SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM folder WHERE root = ?1 AND path = ?2)", rusqlite::params![id, rel]).map_err(|e| e.to_string())?;
+        }
+    }
+    let a = if with_admitted {
+        excluded(true)?;
+        let admit: std::collections::HashSet<String> = w["roots"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| Some((r["path"].as_str()?, r["admitted"].as_array()?)))
+            .flat_map(|(p, a)| a.iter().filter_map(|x| x.as_str()).map(move |rel| crate::nfc(&format!("{}/{rel}", p.trim_end_matches('/')))))
+            .collect();
+        progress("Abgleich mit den Begleitdateien …");
+        crate::reconcile::reconcile_admitting(db, None, &admit, progress)?
+    } else {
+        progress("Abgleich mit den Begleitdateien …");
+        let a = crate::reconcile::reconcile(db, None, progress)?;
+        excluded(true)?;
+        a
+    };
     report["sync"] = a.json();
     // every existing sidecar once (also those of the photos from the catalog): the edits come back from them
     progress("Begleitdateien lesen …");
@@ -1080,11 +1179,12 @@ mod tests {
             let (p, _) = create_backup(&db).unwrap();
             p
         };
-        let copy = nas.join(p.file_name().unwrap());
+        let copy = nas.join(p.file_name().unwrap().to_string_lossy().replacen("library-", &format!("library-{}-", computer_tag()), 1));
         assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(&p).unwrap());
-        // 4 daily backups on the NAS: the packed one of today, 03., 02. and the monthly one (01.)
+        // the untagged backups of older versions stay (whose they are is unknown); all are listed
         let l = list(&nas);
-        assert_eq!(l.len(), KEEP + MONTHLY, "{l:?}");
+        assert_eq!(l.len(), 4, "{l:?}");
+        assert_eq!(l[0], copy, "newest first");
         assert!(nas.join("notizen.txt").exists());
         assert_eq!(check_backup(&copy).unwrap().images, 1);
         assert_eq!(check_backup(&nas.join("library-2026-09-03.sqlite")).unwrap().images, 1);
@@ -1093,6 +1193,27 @@ mod tests {
         assert_eq!(apply_pending_restore(&lib).unwrap().unwrap().images, 1);
         assert_eq!(Db::open(&lib).unwrap().image_count(), 1);
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Two computers back up into the same second target: each cleans up only its own.
+    #[test]
+    fn second_target_prunes_only_own_backups() {
+        assert_eq!(backup_parts("library-macmini-2026-10-30.sqlite.zst"), Some((Some("macmini"), "2026-10-30")));
+        assert_eq!(backup_parts("library-2026-10-30.sqlite"), Some((None, "2026-10-30")));
+        assert_eq!(backup_parts("library-Mac-2026-10-30.sqlite"), None);
+        let d = std::env::temp_dir().join(format!("graineo-sicherung-zwei-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for day in 1..=9 {
+            for host in ["a", "b"] {
+                std::fs::write(d.join(format!("library-{host}-2026-10-0{day}{PACKED}")), b"x").unwrap();
+            }
+        }
+        prune_own(&d, Some("a"));
+        let count = |h: &str| list(&d).iter().filter(|p| p.to_string_lossy().contains(&format!("library-{h}-"))).count();
+        assert_eq!(count("a"), KEEP + MONTHLY);
+        assert_eq!(count("b"), 9, "the other computer's backups stay");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

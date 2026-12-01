@@ -53,7 +53,7 @@ pub(super) fn left(ui: &mut egui::Ui, imp: &mut Import, pick: &mut Picks) {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(crate::tr("Ordner")).color(lr::TEXT_DIM()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = ui.button(crate::tr("Wählen …"));
+                let r = lr::secondary_button(ui, None, "Wählen …");
                 lr::hover_tip(ui, &r, "Einen Ordner als Quelle wählen");
                 if r.clicked() {
                     pick.source = true;
@@ -139,15 +139,16 @@ pub(super) fn left(ui: &mut egui::Ui, imp: &mut Import, pick: &mut Picks) {
             }
         });
         let mut raw_only = imp.filter.raw_only;
-        let r = ui.add_enabled(o.pairs > 0 || raw_only, egui::Checkbox::new(&mut raw_only, crate::tr("RAW+JPG: nur RAW")));
+        let r = ui.add_enabled_ui(o.pairs > 0 || raw_only, |ui| lr::switch_text(ui, &mut raw_only, "RAW+JPG: nur RAW")).inner;
         lr::hover_tip(ui, &r, "Bei RAW und JPG derselben Aufnahme nur das RAW importieren; JPGs ohne RAW bleiben dabei");
         if raw_only != imp.filter.raw_only {
             imp.filter.raw_only = raw_only;
             library::settings::set("importRawOnly", serde_json::json!(raw_only));
         }
         ui.add_space(6.0);
-        ui.add_enabled(o.there > 0 || imp.show_existing, egui::Checkbox::new(&mut imp.show_existing, crate::tr("Schon importierte zeigen")));
-        ui.add_enabled(o.identical > 0 || imp.show_identical, egui::Checkbox::new(&mut imp.show_identical, crate::tr("Identische zeigen")));
+        // switches (1.7: the empty check boxes were almost invisible)
+        ui.add_enabled_ui(o.there > 0 || imp.show_existing, |ui| lr::switch_text(ui, &mut imp.show_existing, "Schon importierte zeigen"));
+        ui.add_enabled_ui(o.identical > 0 || imp.show_identical, |ui| lr::switch_text(ui, &mut imp.show_identical, "Identische zeigen"));
         });
     });
 }
@@ -208,6 +209,9 @@ pub(super) fn right(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, St
         });
         let copies = imp.mode != Mode::InPlace;
         lr::section_rule(ui);
+        // "Hinzufügen" from a folder: whether the folders take in new photos later, in the (empty) place of the target
+        // rows, so nothing moves when the mode changes
+        let spare = ui.cursor();
         // "Hinzufügen": the target rows would do nothing – their place stays, empty
         ui.scope(|ui| {
             if !copies {
@@ -216,7 +220,7 @@ pub(super) fn right(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, St
             ui.horizontal(|ui| {
                 heading(ui, "Ablegen in");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(crate::tr("Ändern …")).clicked() {
+                    if lr::secondary_button(ui, None, "Ändern …").clicked() {
                         pick.target = true;
                     }
                 });
@@ -227,14 +231,14 @@ pub(super) fn right(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, St
                 // a fixed line below the path: problem, or free space and what is needed
                 let need = imp.chosen_tally().bytes;
                 let line = if let (None, Some(p)) = (&imp.target, &imp.target_missing) {
-                    (crate::trf!("„{p}“ ist nicht erreichbar", p = p.display()), Color32::from_rgb(0xe0, 0xb0, 0x40))
+                    (crate::trf!("„{p}“ ist nicht erreichbar", p = p.display()), crate::lr::STATE_WARN())
                 } else if target_gone {
-                    (crate::tr("Zielordner gerade nicht erreichbar").to_string(), Color32::from_rgb(0xe0, 0xb0, 0x40))
+                    (crate::tr("Zielordner gerade nicht erreichbar").to_string(), crate::lr::STATE_WARN())
                 } else if let Some(z) = imp.target.clone() {
                     match free_space(imp, &z) {
                         // nothing chosen yet: no "needs 1 MB" (the size format shows at least 1 MB)
                         Some(f) if need == 0 => (crate::trf!("{a} frei", a = dialog::size(f)), lr::TEXT_DIM()),
-                        Some(f) if f < need => (crate::trf!("{a} frei · braucht {b} – zu wenig Platz", a = dialog::size(f), b = dialog::size(need)), Color32::from_rgb(0xe0, 0x5c, 0x50)),
+                        Some(f) if f < need => (crate::trf!("{a} frei · braucht {b} – zu wenig Platz", a = dialog::size(f), b = dialog::size(need)), crate::lr::STATE_ERROR()),
                         Some(f) => (crate::trf!("{a} frei · braucht {b}", a = dialog::size(f), b = dialog::size(need)), lr::TEXT_DIM()),
                         None => (crate::trf!("braucht {b}", b = dialog::size(need)), lr::TEXT_DIM()),
                     }
@@ -245,7 +249,7 @@ pub(super) fn right(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, St
             }
             lr::section_rule(ui);
             heading(ui, "Unterordner");
-            ui.checkbox(&mut imp.by_date, crate::tr("nach Aufnahmedatum (JJJJ/JJJJ-MM-TT)"));
+            lr::switch_text(ui, &mut imp.by_date, "nach Aufnahmedatum (JJJJ/JJJJ-MM-TT)");
             let example = imp.chosen().next().map(|ci| {
                 let k = &imp.cand[imp.cells[ci].members[0]];
                 let name = k.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -260,10 +264,10 @@ pub(super) fn right(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, St
             ui.horizontal(|ui| {
                 heading(ui, "Zweite Kopie");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(imp.backup.is_some(), egui::Button::new(crate::tr("Keine"))).clicked() {
+                    if ui.add_enabled_ui(imp.backup.is_some(), |ui| lr::secondary_button(ui, None, "Keine")).inner.clicked() {
                         imp.backup = None;
                     }
-                    if ui.button(crate::tr("Wählen …")).clicked() {
+                    if lr::secondary_button(ui, None, "Wählen …").clicked() {
                         pick.backup = true;
                     }
                 });
@@ -271,6 +275,19 @@ pub(super) fn right(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, St
             let t = imp.backup.as_ref().map(|p| p.display().to_string());
             lr::value_field(ui, t.as_deref(), "keine");
         });
+        if !copies && imp.kind == super::SourceKind::Folder {
+            let rect = egui::Rect::from_min_size(spare.min, egui::vec2(ui.available_width(), 40.0));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Min)));
+            // the switch and its label wrapped over two lines (the column is narrow); a click on the label switches too
+            lr::switch(&mut child, &mut imp.take_new);
+            child.add_space(6.0);
+            let l = child.add(egui::Label::new(egui::RichText::new(crate::tr("Später neue Fotos in diesen Ordnern aufnehmen")).color(lr::TEXT())).wrap().sense(egui::Sense::click()));
+            if l.clicked() {
+                imp.take_new = !imp.take_new;
+            }
+            let tip = "Aus: nur die jetzt gewählten Fotos kommen in die Bibliothek; Dateien, die später in diesen Ordnern landen, nicht. Umschalten im Ordner-Menü der Bibliothek.";
+            lr::hover_tip(&child, &l, tip);
+        }
         lr::section_rule(ui);
         apply_on_import(ui, imp, collections);
     });
@@ -282,9 +299,14 @@ fn apply_on_import(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, Str
     heading(ui, "Beim Import anwenden");
     let label_w = 86.0;
     let field_w = ui.available_width() - label_w - 10.0;
+    // labels in one left-aligned column (1.7: centred labels of different widths stood unevenly)
     let row = |ui: &mut egui::Ui, label: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
         ui.horizontal(|ui| {
-            ui.add_sized([label_w, 20.0], egui::Label::new(egui::RichText::new(crate::tr(label)).color(lr::TEXT_DIM())).halign(egui::Align::Min));
+            let (r, _) = ui.allocate_exact_size(egui::vec2(label_w, 20.0), egui::Sense::hover());
+            if !label.is_empty() {
+                let g = ui.painter().layout(crate::tr(label).to_string(), egui::TextStyle::Body.resolve(ui.style()), lr::TEXT_DIM(), label_w);
+                ui.painter().galley(egui::pos2(r.left(), r.center().y - g.size().y / 2.0), g, lr::TEXT_DIM());
+            }
             add(ui);
         });
     };
@@ -294,7 +316,7 @@ fn apply_on_import(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, Str
             Choice::New => crate::tr("Neue Sammlung …").to_string(),
             Choice::Existing(id) => collections.iter().find(|s| s.0 == id).map(|s| s.1.clone()).unwrap_or_default(),
         };
-        egui::ComboBox::from_id_salt("imp-sammlung").selected_text(name).width(field_w).height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+        crate::lr::combo("imp-sammlung").selected_text(name).width(field_w).height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
             crate::lr::list_menu(ui, "imp-sammlung", collections.len() + 2, |ui, f| {
                 if ui.selectable_value(&mut imp.collection, Choice::Nothing, crate::tr("Keine")).clicked()
                     || ui.selectable_value(&mut imp.collection, Choice::New, crate::tr("Neue Sammlung …")).clicked()
@@ -322,14 +344,14 @@ fn apply_on_import(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, Str
         });
     });
     row(ui, "", &mut |ui| {
-        ui.add_enabled(new, egui::Checkbox::new(&mut imp.under_imports, crate::tr("im Satz „Importe“")));
+        ui.add_enabled_ui(new, |ui| lr::switch_text(ui, &mut imp.under_imports, "im Satz „Importe“"));
     });
     row(ui, "Vorgabe", &mut |ui| {
         let r = apply::combo(ui, &mut imp.preset, field_w);
         lr::hover_tip(ui, &r, "Look oder Film-Rezept für die importierten RAWs");
     });
     row(ui, "", &mut |ui| {
-        ui.add_enabled(!imp.preset.is_empty(), egui::Checkbox::new(&mut imp.preset_jpeg, crate::tr("auch für JPEG und HEIC")));
+        ui.add_enabled_ui(!imp.preset.is_empty(), |ui| lr::switch_text(ui, &mut imp.preset_jpeg, "auch für JPEG und HEIC"));
     });
     row(ui, "Stichwörter", &mut |ui| {
         crate::lr::edit_field(ui, egui::TextEdit::singleline(&mut imp.keywords).hint_text(crate::tr("durch Komma getrennt")).desired_width(field_w));
@@ -338,7 +360,10 @@ fn apply_on_import(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, Str
         ui.spacing_mut().item_spacing.x = 2.0;
         for s in 1..=5u8 {
             let on = imp.stars >= s;
-            let r = ui.add(egui::Button::new(egui::RichText::new("★").color(if on { crate::lr::gray(0xe8) } else { crate::lr::gray(0x55) })).frame(false));
+            // Phosphor stars as in the library (1.7: were filled text glyphs)
+            let (rect, r) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+            let col = if on || r.hovered() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() };
+            lr::paint_icon(ui.painter(), egui::Rect::from_center_size(rect.center(), egui::vec2(15.0, 15.0)), lr::Icon::Star, col);
             lr::hover_tip(ui, &r, &crate::trf!("{n} Sterne", n = s));
             if r.clicked() {
                 imp.stars = if imp.stars == s { 0 } else { s };
@@ -349,8 +374,7 @@ fn apply_on_import(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, Str
         // the same rectangular cells as in the library; a click on the chosen one takes it off again
         let names = ["Etikett Rot", "Etikett Gelb", "Etikett Grün", "Etikett Blau", "Etikett Lila"];
         let cells: Vec<_> = (1..=5u8).map(|e| {
-            let c = library::label::COLORS[e as usize];
-            (lr::Cell::Color(Color32::from_rgb(c[0], c[1], c[2])), imp.label == e, names[e as usize - 1])
+            (lr::Cell::Color(lr::LABEL(e)), imp.label == e, names[e as usize - 1])
         }).collect();
         if let Some(i) = lr::cell_group_sized(ui, "imp-etikett", &cells, 26.0, 22.0).0 {
             let e = i as u8 + 1;
@@ -389,7 +413,9 @@ pub(super) fn cells_in_folder(imp: &Import, folder: &Path) -> Vec<usize> {
 /// starts unchecked) and where they go (inside a root folder, or the source becomes a new one). A click on a row (or
 /// ↑/↓) shows that folder's photos as thumbnails in the fixed area below the list – view only, nothing changes.
 pub(super) fn folders(ui: &mut egui::Ui, imp: &mut Import) {
-    heading(ui, "Hinzugefügt wird");
+    if imp.tree.is_none() {
+        heading(ui, "Hinzugefügt wird");
+    }
     let source = imp.source.clone().unwrap_or_default();
     let width = ui.available_width();
     // fixed split: list on top (about a third), photos of the chosen folder below, two lines at the bottom
@@ -409,63 +435,70 @@ pub(super) fn folders(ui: &mut egui::Ui, imp: &mut Import) {
         }
     }
     let rel_name = |p: &Path| p.strip_prefix(&source).ok().map(|r| r.display().to_string()).filter(|r| !r.is_empty()).unwrap_or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-    egui::Frame::new().fill(lr::PANEL_DARK()).inner_margin(egui::Margin::symmetric(4, 6)).show(ui, |ui| {
-        ui.set_min_size(egui::vec2(width - 8.0, list_h - 12.0));
-        ui.set_max_width(width - 8.0);
-        egui::ScrollArea::vertical().id_salt("import-ordner").auto_shrink([false, false]).max_height(list_h - 12.0).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if imp.folders.is_empty() {
-                small(ui, if imp.scanning { crate::tr("liest die Fotos …") } else { crate::tr("Keine Ordner mit Fotos.") }, lr::TEXT_DIM());
-            }
-            for (p, n, all_there) in imp.folders.clone() {
-                let focused = imp.folder_focus.as_ref() == Some(&p);
-                let on = imp.folders_on.get(&p).copied().unwrap_or(false);
-                let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), FOLDER_ROW_H), egui::Sense::click());
-                let check = egui::Rect::from_min_size(rect.left_center() + egui::vec2(6.0, -7.5), egui::vec2(15.0, 15.0));
-                let check_r = ui.interact(check.expand(3.0), ui.scope_id().with(("imp-ordner-haken", &p)), egui::Sense::click());
-                let painter = ui.painter();
-                if focused {
-                    painter.rect_filled(rect, 0.0, crate::lr::gray(0x3a));
-                } else if row.hovered() {
-                    painter.rect_filled(rect, 0.0, crate::lr::gray(0x26));
+    if imp.tree.is_some() {
+        super::tree_ui::show(ui, imp, list_h + 28.0);
+    } else {
+        egui::Frame::new().fill(lr::PANEL_DARK()).inner_margin(egui::Margin::symmetric(4, 6)).show(ui, |ui| {
+            ui.set_min_size(egui::vec2(width - 8.0, list_h - 12.0));
+            ui.set_max_width(width - 8.0);
+            egui::ScrollArea::vertical().id_salt("import-ordner").auto_shrink([false, false]).max_height(list_h - 12.0).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if imp.folders.is_empty() {
+                    small(ui, if imp.scanning { crate::tr("liest die Fotos …") } else { crate::tr("Keine Ordner mit Fotos.") }, lr::TEXT_DIM());
                 }
-                // check (light, not gold: gold is the main button only)
-                painter.rect_stroke(check, 0.0, egui::Stroke::new(1.0, crate::lr::gray(if check_r.hovered() { 0xe0 } else { 0xb0 })), egui::StrokeKind::Inside);
-                if on {
-                    painter.rect_filled(check.shrink(3.5), 0.0, crate::lr::gray(0xe8));
+                for (p, n, all_there) in imp.folders.clone() {
+                    let focused = imp.folder_focus.as_ref() == Some(&p);
+                    let on = imp.folders_on.get(&p).copied().unwrap_or(false);
+                    let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), FOLDER_ROW_H), egui::Sense::click());
+                    let check = egui::Rect::from_min_size(rect.left_center() + egui::vec2(6.0, -7.5), egui::vec2(15.0, 15.0));
+                    let check_r = ui.interact(check.expand(3.0), ui.scope_id().with(("imp-ordner-haken", &p)), egui::Sense::click());
+                    let painter = ui.painter();
+                    if focused {
+                        painter.rect_filled(rect, 0.0, crate::lr::gray(0x3a));
+                    } else if row.hovered() {
+                        painter.rect_filled(rect, 0.0, crate::lr::gray(0x26));
+                    }
+                    // check (light, not gold: gold is the main button only)
+                    painter.rect_stroke(check, 0.0, egui::Stroke::new(1.0, crate::lr::gray(if check_r.hovered() { 0xe0 } else { 0xb0 })), egui::StrokeKind::Inside);
+                    if on {
+                        painter.rect_filled(check.shrink(3.5), 0.0, crate::lr::gray(0xe8));
+                    }
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let count = painter.layout_no_wrap(dialog::count(n, crate::tr("Foto"), crate::tr("Fotos")), font.clone(), lr::TEXT_DIM());
+                    let mut right = rect.right() - 8.0 - count.size().x;
+                    painter.galley(egui::pos2(right, rect.center().y - count.size().y / 2.0), count, lr::TEXT_DIM());
+                    if all_there {
+                        let g = painter.layout_no_wrap(crate::tr("schon in der Bibliothek").to_string(), font.clone(), crate::lr::STATE_OK());
+                        right -= g.size().x + 10.0;
+                        painter.galley(egui::pos2(right, rect.center().y - g.size().y / 2.0), g, crate::lr::STATE_OK());
+                    }
+                    let color = if focused || row.hovered() { crate::lr::TEXT_STRONG() } else { lr::TEXT() };
+                    let name = painter.layout_no_wrap(rel_name(&p), font, color);
+                    let clip = egui::Rect::from_min_max(egui::pos2(check.right() + 8.0, rect.top()), egui::pos2(right - 10.0, rect.bottom()));
+                    painter.with_clip_rect(clip).galley(egui::pos2(clip.left(), rect.center().y - name.size().y / 2.0), name, color);
+                    if check_r.clicked() {
+                        imp.set_folder(&p, !on);
+                    } else if row.clicked() {
+                        imp.folder_focus = Some(p.clone());
+                    }
+                    if focused && moved {
+                        ui.scroll_to_rect(rect, None);
+                    }
                 }
-                let font = egui::TextStyle::Body.resolve(ui.style());
-                let count = painter.layout_no_wrap(dialog::count(n, crate::tr("Foto"), crate::tr("Fotos")), font.clone(), lr::TEXT_DIM());
-                let mut right = rect.right() - 8.0 - count.size().x;
-                painter.galley(egui::pos2(right, rect.center().y - count.size().y / 2.0), count, lr::TEXT_DIM());
-                if all_there {
-                    let g = painter.layout_no_wrap(crate::tr("schon in der Bibliothek").to_string(), font.clone(), Color32::from_rgb(0x8f, 0xc0, 0x8a));
-                    right -= g.size().x + 10.0;
-                    painter.galley(egui::pos2(right, rect.center().y - g.size().y / 2.0), g, Color32::from_rgb(0x8f, 0xc0, 0x8a));
-                }
-                let color = if focused || row.hovered() { crate::lr::TEXT_STRONG() } else { lr::TEXT() };
-                let name = painter.layout_no_wrap(rel_name(&p), font, color);
-                let clip = egui::Rect::from_min_max(egui::pos2(check.right() + 8.0, rect.top()), egui::pos2(right - 10.0, rect.bottom()));
-                painter.with_clip_rect(clip).galley(egui::pos2(clip.left(), rect.center().y - name.size().y / 2.0), name, color);
-                if check_r.clicked() {
-                    imp.set_folder(&p, !on);
-                } else if row.clicked() {
-                    imp.folder_focus = Some(p.clone());
-                }
-                if focused && moved {
-                    ui.scroll_to_rect(rect, None);
-                }
-            }
+            });
         });
-    });
+    }
     ui.add_space(4.0);
     peek(ui, imp, width, peek_h, &rel_name);
-    ui.add_space(4.0);
-    if imp.source_in_library {
-        small(ui, crate::tr("liegt in einem Ordner der Bibliothek"), lr::TEXT_DIM());
-    } else if imp.source.is_some() {
-        small(ui, crate::tr("Neuer Ordner in der Bibliothek:"), lr::TEXT_DIM());
-        small(ui, &source.display().to_string(), lr::TEXT());
+}
+
+/// The size control of the thumbnails (the library's own); the size is remembered at once.
+pub(super) fn size_control(ui: &mut egui::Ui, imp: &mut Import) {
+    let mut w = imp.cell_w;
+    lr::size_slider(ui, &mut w, 96.0..=220.0, 110.0, &crate::tr("Größe der Miniaturen"));
+    if (w - imp.cell_w).abs() > 0.01 {
+        imp.cell_w = w;
+        library::settings::set("importCellSize", serde_json::json!(w));
     }
 }
 
@@ -480,9 +513,13 @@ fn peek(ui: &mut egui::Ui, imp: &mut Import, width: f32, height: f32, rel_name: 
             Some(f) => crate::trf!("Inhalt von „{a}“ · {b}", a = rel_name(f), b = dialog::count(cells.len(), crate::tr("Foto"), crate::tr("Fotos"))),
             None => String::new(),
         };
-        ui.add(egui::Label::new(egui::RichText::new(t).small().color(lr::TEXT_DIM())).truncate());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            size_control(ui, imp);
+            ui.add(egui::Label::new(egui::RichText::new(t).small().color(lr::TEXT_DIM())).truncate());
+        });
     });
     let mut wanted: Vec<(PathBuf, String)> = Vec::new();
+    let mut clicked: Option<usize> = None;
     egui::Frame::new().fill(lr::PANEL_DARK()).inner_margin(egui::Margin::symmetric(4, 4)).show(ui, |ui| {
         let (w, h) = (width - 8.0, height - 8.0);
         ui.set_min_size(egui::vec2(w, h));
@@ -494,7 +531,7 @@ fn peek(ui: &mut egui::Ui, imp: &mut Import, width: f32, height: f32, rel_name: 
             });
             return;
         }
-        let columns = ((w - 10.0) / PEEK_CELL).floor().max(1.0) as usize;
+        let columns = ((w - 10.0) / imp.cell_w).floor().max(1.0) as usize;
         let cell_w = ((w - 10.0) / columns as f32).floor();
         let cell_h = (cell_w * 0.9).round();
         let rows = cells.len().div_ceil(columns);
@@ -510,32 +547,44 @@ fn peek(ui: &mut egui::Ui, imp: &mut Import, width: f32, height: f32, rel_name: 
                 for c in 0..columns {
                     let Some(&ci) = cells.get(r * columns + c) else { break };
                     let rect = egui::Rect::from_min_size(origin + egui::vec2(c as f32 * cell_w, r as f32 * cell_h), egui::vec2(cell_w, cell_h));
-                    wanted.push(peek_cell(ui, imp, ci, rect, on));
+                    let (w, click) = peek_cell(ui, imp, ci, rect, on);
+                    wanted.push(w);
+                    if click {
+                        clicked = Some(ci);
+                    }
                 }
             }
         });
     });
+    if let Some(ci) = clicked {
+        imp.toggle_in_place(ci);
+    }
     // the helpers take the newest request first: requested from the bottom up, the top left cell comes first
     for (p, f) in wanted.iter().rev() {
         imp.thumbs.request(p, f);
     }
 }
 
-/// One preview cell: thumbnail and name; photos already in the library (or of an unchecked folder) dimmed.
-fn peek_cell(ui: &egui::Ui, imp: &Import, ci: usize, rect: egui::Rect, folder_on: bool) -> (PathBuf, String) {
+/// One preview cell: thumbnail, name and the photo's check (a click on the cell checks or unchecks the photo, so
+/// "Hinzufügen" takes only the checked ones); photos already in the library, unchecked ones and those of an unchecked
+/// folder dimmed. Returns the thumbnail wanted and whether the cell was clicked.
+fn peek_cell(ui: &egui::Ui, imp: &Import, ci: usize, rect: egui::Rect, folder_on: bool) -> ((PathBuf, String), bool) {
     let c = &imp.cells[ci];
     let first = grid::picture_of(imp, c);
     let (path, format) = (imp.cand[first].path.clone(), imp.cand[first].format.clone());
     let there = imp.cell_duplicate(c);
+    let selectable = imp.selectable(ci);
+    let checked = folder_on && c.on && selectable;
+    let resp = ui.interact(rect, ui.scope_id().with(("imp-ordner-foto", ci)), if selectable { egui::Sense::click() } else { egui::Sense::hover() });
     let p = ui.painter();
     let inner = rect.shrink(3.0);
-    p.rect_filled(inner, 0.0, crate::lr::gray(0x1a));
+    p.rect_filled(inner, 0.0, crate::lr::gray(if resp.hovered() && selectable { 0x26 } else { 0x1a }));
     let image = egui::Rect::from_min_size(inner.min + egui::vec2(4.0, 4.0), egui::vec2(inner.width() - 8.0, inner.height() - 22.0));
     match imp.thumbs.tex.get(&path) {
         Some(t) => {
             let sz = t.size_vec2();
             let f = (image.width() / sz.x).min(image.height() / sz.y);
-            let tint = if there || !folder_on { Color32::from_gray(120) } else { Color32::WHITE };
+            let tint = if there || !checked { Color32::from_gray(120) } else { Color32::WHITE };
             p.image(t.id(), egui::Rect::from_center_size(image.center(), sz * f), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
         }
         None => {
@@ -546,7 +595,17 @@ fn peek_cell(ui: &egui::Ui, imp: &Import, ci: usize, rect: egui::Rect, folder_on
     let name = p.layout_no_wrap(grid::cell_name(imp, c), egui::FontId::proportional(10.0), color);
     let clip = egui::Rect::from_min_max(egui::pos2(inner.left() + 4.0, inner.bottom() - 17.0), egui::pos2(inner.right() - 4.0, inner.bottom()));
     p.with_clip_rect(clip).galley(egui::pos2(inner.left() + 5.0, inner.bottom() - 15.0), name, color);
-    (path, format)
+    // the photo's check at the top left (light, not gold: gold is the main button only), like the folders' checks
+    if selectable {
+        let check = egui::Rect::from_min_size(inner.min + egui::vec2(6.0, 6.0), egui::vec2(13.0, 13.0));
+        p.rect_filled(check, 0.0, crate::lr::gray(0x1a));
+        p.rect_stroke(check, 0.0, egui::Stroke::new(1.0, crate::lr::gray(if resp.hovered() { 0xe0 } else { 0xb0 })), egui::StrokeKind::Inside);
+        if checked {
+            p.rect_filled(check.shrink(3.0), 0.0, crate::lr::gray(0xe8));
+        }
+        crate::lr::hover_tip(ui, &resp, if checked { crate::tr("Wird hinzugefügt – Klick: auslassen") } else { crate::tr("Wird nicht hinzugefügt – Klick: hinzufügen") });
+    }
+    ((path, format), resp.clicked())
 }
 
 #[cfg(test)]

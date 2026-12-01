@@ -5,15 +5,25 @@
 //! mode in the image; a click on another tool applies and leaves them.
 
 use eframe::egui;
-use egui::Color32;
+
 
 use crate::workspace::ToolTab;
 use crate::{lr, App, Tab};
 
-/// Width of the rail.
-pub const WIDTH: f32 = 42.0;
+/// Width of the rail (a surface of its own, see [`lr::RAIL_W`]).
+pub const WIDTH: f32 = lr::RAIL_W;
+/// Height of the panel's header (inner top margin 6 + header row 28 + air 8) that the rail leaves empty beside it while
+/// the panel is open (the hairline between panel and rail runs the full height, 1.8 user).
+pub const HEAD_SKIP: f32 = 42.0;
 
 impl App {
+    /// Width of the tool panel left of the rail (without gaps): the library with its Info panel is a little narrower
+    /// than Develop with its editing panels ([`lr::INFO_W`], [`lr::EDIT_W`]); within one view the width stays, so
+    /// switching tools never moves the photo or the grid.
+    pub(crate) fn right_panel_width(&self) -> f32 {
+        if self.in_grid() { self.panel_now.info } else { self.panel_now.edit }
+    }
+
     /// Active tool: the open crop mode and the sensor view take precedence.
     pub(crate) fn tool_rail_active(&self) -> ToolTab {
         if self.crop_mode.is_some() {
@@ -103,12 +113,32 @@ impl App {
 
     /// The icon bar itself.
     pub(crate) fn tool_rail(&mut self, ui: &mut egui::Ui) {
+        // the active symbol shows as active only while its panel is open (the rail stays when it is closed)
+        let panel_open = self.show_right || self.peek[3];
         let active = self.tool_rail_active();
         let has_image = if self.in_people() { self.has_photo() } else { self.current.is_some() || self.active_entry().is_some() };
         let mut chosen: Option<ToolTab> = None;
         let compare_blocks = self.compare_in_develop();
         let blocked_tip = lr::with_shortcut("Erst den Vergleich beenden", "compare_open");
+        // 1.8 (user): beside the panel's header the rail holds only the panel's collapse button (a rail symbol, never
+        // blue: no tool); the tools start below the header, open or closed, so the button keeps its place
         ui.add_space(6.0);
+        let toggle = ui.vertical_centered(|ui| {
+            // a plain chevron as the filmstrip's (same size and weight), so it never reads as a tool
+            let (icon, tip) = if panel_open { (lr::Icon::CaretRight, "Leiste einklappen") } else { (lr::Icon::CaretLeft, "Leiste ausklappen") };
+            let r = lr::ghost_icon_button(ui, icon, lr::RAIL_BUTTON.y, lr::CHEVRON_GLYPH, false, true);
+            lr::tip_key(ui, &r, tip, "f8");
+            r.clicked()
+        }).inner;
+        if toggle {
+            if panel_open {
+                self.show_right = false;
+                self.peek[3] = false;
+            } else {
+                self.show_right = true;
+            }
+        }
+        ui.add_space((HEAD_SKIP - 6.0 - lr::RAIL_BUTTON.y).max(0.0));
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let (t_info, t_edit, t_crop) = (lr::with_shortcut("Info: Metadaten, Stichwörter, Bewertung", "tab_info"), lr::with_shortcut("Bearbeiten", "tab_edit"), lr::with_shortcut("Freistellen & Ausrichten", "crop"));
@@ -120,7 +150,7 @@ impl App {
             }
             let groups: [&[(ToolTab, lr::Icon, &str)]; 4] = [
                 &[(ToolTab::Info, lr::Icon::Info, t_info.as_str())],
-                &[(ToolTab::Edit, lr::Icon::Sliders, t_edit.as_str()), (ToolTab::FilmLook, lr::Icon::Film, crate::tr("Film & Look"))],
+                &[(ToolTab::Edit, lr::Icon::Sliders, t_edit.as_str()), (ToolTab::FilmLook, lr::Icon::Film, crate::tr("Look"))],
                 tools.as_slice(),
                 &[(ToolTab::Presets, lr::Icon::Sparkle, crate::tr("Vorgaben & Verlauf")), (ToolTab::Versions, lr::Icon::Stack, crate::tr("Versionen: virtuelle Kopien"))],
             ];
@@ -128,14 +158,19 @@ impl App {
                 if n > 0 {
                     ui.add_space(4.0);
                     let (r, _) = ui.allocate_exact_size(egui::vec2(24.0, 1.0), egui::Sense::hover());
-                    ui.painter().rect_filled(r, 0.0, crate::lr::gray(0x2c));
+                    ui.painter().rect_filled(r, 0.0, lr::RULE());
                     ui.add_space(4.0);
                 }
                 for (w, icon, tip) in g.iter() {
                     // the comparison draws in the centre: tools that draw into the image wait until it ends
                     let blocked = compare_blocks && matches!(w, ToolTab::Crop | ToolTab::Masks | ToolTab::Retouch | ToolTab::Merge);
                     let tip = if blocked { blocked_tip.as_str() } else { *tip };
-                    if lr::tool_rail_button(ui, *icon, active == *w, has_image && !blocked, tip) && !blocked {
+                    let on = active == *w && panel_open;
+                    let (clicked, rect) = lr::tool_rail_button_rect(ui, *icon, on, has_image && !blocked, tip);
+                    if on {
+                        self.rail_active_rect = Some(rect);
+                    }
+                    if clicked && !blocked {
                         chosen = Some(*w);
                     }
                 }
@@ -148,13 +183,24 @@ impl App {
             let t_sensor = lr::with_shortcut("Sensor-Ansicht", "sensor_field");
             let tip = if compare_blocks { blocked_tip.as_str() } else { t_sensor.as_str() };
             for (w, icon, tip, enabled) in [(ToolTab::Sensor, lr::Icon::Aperture, tip, has_image && !compare_blocks)] {
-                if lr::tool_rail_button(ui, icon, active == w, enabled, tip) && enabled {
+                let on = active == w && panel_open;
+                let (clicked, rect) = lr::tool_rail_button_rect(ui, icon, on, enabled, tip);
+                if on {
+                    self.rail_active_rect = Some(rect);
+                }
+                if clicked && enabled {
                     chosen = Some(w);
                 }
             }
         });
         if let Some(w) = chosen {
-            self.choose_tool(w);
+            // a panel tool clicked again closes its panel (as in the design); tools that are modes in the photo (crop,
+            // masks, retouch, sensor) keep their own behaviour
+            if w == active && panel_open && matches!(w, ToolTab::Info | ToolTab::Edit | ToolTab::FilmLook | ToolTab::Presets | ToolTab::Versions) {
+                self.show_right = false;
+            } else {
+                self.choose_tool(w);
+            }
         }
     }
 
@@ -163,8 +209,9 @@ impl App {
         let title = match w {
             ToolTab::Info => crate::tr("INFO"),
             ToolTab::Edit => crate::tr("BEARBEITEN"),
-            ToolTab::FilmLook => crate::tr("FILM & LOOK"),
-            ToolTab::Crop => crate::tr("FREISTELLEN & AUSRICHTEN"),
+            ToolTab::FilmLook => crate::tr("Look"),
+            // short: the tabs below name Freistellen/Ausrichten/Perspektive/Linien; the long title ran under the buttons
+            ToolTab::Crop => crate::tr("Freistellen"),
             ToolTab::Masks => crate::tr("MASKEN"),
             ToolTab::Retouch => crate::tr("RETUSCHE"),
             ToolTab::Presets => crate::tr("VORGABEN & VERLAUF"),
@@ -174,25 +221,60 @@ impl App {
         };
         // The former row "Auto · B&W · Reset" was removed: everything appeared twice –
         // "Auto" under Tone, color/black & white under Treatment, Reset at the bottom (⌥⇧⌘R).
+        // copy, paste, reset all (1.7: in the header, design) for the editing trays
+        let quick = self.current.is_some() && crate::edit_footer::shown_in(w) && self.tab != Tab::Sensor;
+        let quick_enabled = self.active_entry() == self.current.as_ref().map(|c| c.index);
         ui.horizontal(|ui| {
-            ui.set_height(24.0);
-            let g = lr::caps(ui.painter(), title, lr::semibold(11.5), crate::lr::gray(0xd8));
-            let (r, _) = ui.allocate_exact_size(egui::vec2(g.size().x, 24.0), egui::Sense::hover());
-            ui.painter().galley(egui::pos2(r.left(), r.center().y - g.size().y / 2.0), g, crate::lr::TEXT_STRONG());
-            if w == ToolTab::Crop {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| crate::help::info(ui, "freistellen-hilfe", "Freistellen & Ausrichten", &crate::help::CROP_ALIGN));
-            }
-            // comparing in Develop: the panel edits the focused field – its file and place, so no other photo is changed
-            if w != ToolTab::Info {
-                if let Some(t) = self.compare_panel_head() {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(t).small().color(lr::TEXT_DIM())).truncate());
-                    });
+            ui.set_height(28.0);
+            let row_left = ui.cursor().left();
+            let row_y = ui.cursor().top() + 14.0;
+            // the buttons first (right to left), the title then gets the room left of them and is cut with "…"
+            // (1.7: a long title such as "FREISTELLEN & AUSRICHTEN" ran under the buttons)
+            let buttons = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // 1.8 (user): the panel's collapse button sits at the top of the rail (tool_rail), no longer here
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if quick {
+                    self.edit_head_buttons(ui, quick_enabled);
                 }
-            }
-            // Bayer/X-Trans: one card for the whole tray (the X3F tray has its "?" in "View")
-            if w == ToolTab::Sensor && self.sensor_raw_active() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| crate::help::info(ui, "sensor-ansicht", "Sensor-Ansicht", &crate::help::SENSOR_BAR));
+                if w == ToolTab::Crop {
+                    crate::help::info(ui, "freistellen-hilfe", "Freistellen & Ausrichten", &crate::help::CROP_ALIGN);
+                }
+                // Bayer/X-Trans: one card for the whole tray (the X3F tray has its "?" in "View")
+                if w == ToolTab::Sensor && self.sensor_raw_active() {
+                    crate::help::info(ui, "sensor-ansicht", "Sensor-Ansicht", &crate::help::SENSOR_BAR);
+                } else if w == ToolTab::Sensor {
+                    // X3F: the card of the views (1.7: in the head, no longer alone in a row below "ANSICHT", R4)
+                    crate::help::info(ui, "sensor-ansichten", "Ansichten", &crate::help::SENSOR_VIEWS);
+                }
+                // Look: the card in the head instead of beside the search field (R4); while comparing, that of the comparison
+                if w == ToolTab::FilmLook {
+                    if self.look_compare.on {
+                        crate::help::info(ui, "look-compare-help", crate::tr("Looks vergleichen"), &crate::help::LOOK_COMPARE);
+                    } else {
+                        crate::help::info(ui, "film-look-browser-help", crate::tr("Look"), &crate::help::FILM_AND_LOOK);
+                    }
+                }
+                // masks: the card in the head instead of a second heading "MASKEN" below it (R4)
+                if w == ToolTab::Masks {
+                    crate::help::info(ui, "local_masks", "Masken", &crate::help::LOCAL_MASKS);
+                }
+                // comparing in Develop: the panel edits the focused field – its file and place, so no other photo is changed
+                if w != ToolTab::Info {
+                    if let Some(t) = self.compare_panel_head() {
+                        ui.add(egui::Label::new(egui::RichText::new(t).small().color(lr::TEXT_DIM())).truncate());
+                    }
+                }
+            });
+            let room = (buttons.response.rect.left() - 6.0 - row_left).max(0.0);
+            let mut job = egui::text::LayoutJob::default();
+            job.append(&title.to_uppercase(), 0.0, egui::TextFormat { font_id: lr::semibold(11.5), color: crate::lr::TEXT_STRONG(), extra_letter_spacing: 1.1, ..Default::default() });
+            job.wrap = egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+            let g = ui.painter().layout_job(job);
+            let tr = egui::Rect::from_min_size(egui::pos2(row_left, row_y - g.size().y / 2.0), g.size());
+            ui.painter().galley(tr.min, g, crate::lr::TEXT_STRONG());
+            let resp = ui.interact(tr, ui.scope_id().with("tool-title"), egui::Sense::hover());
+            if title.chars().count() > 0 && tr.width() + 1.0 >= room {
+                lr::hover_tip(ui, &resp, title);
             }
         });
     }
@@ -247,3 +329,4 @@ impl App {
         }
     }
 }
+

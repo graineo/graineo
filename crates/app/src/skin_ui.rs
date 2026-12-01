@@ -9,9 +9,10 @@ use crate::lr;
 /// Section title (also the key of its help card and of the copy/paste group).
 pub const TITLE: &str = "Hauttöne";
 
-pub fn section(ui: &mut egui::Ui, s: &mut Settings, d: &Settings) {
+/// `off`: the section's on/off switch (`Bypass::skin`).
+pub fn section(ui: &mut egui::Ui, s: &mut Settings, d: &Settings, off: &mut bool) {
     let changed = s.skin_hue != d.skin_hue || s.skin_sat != d.skin_sat;
-    let reset = lr::section_reset(ui, TITLE, false, changed, |ui| {
+    let reset = lr::section_switch(ui, TITLE, false, changed, off, |ui| {
         let mut h = s.skin_hue as f64;
         if lr::slider_gradient(
             ui,

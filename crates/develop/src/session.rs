@@ -20,8 +20,8 @@ pub struct Session {
     raw: std::sync::Arc<RawImage>,
     /// Full linear image without noise reduction (only for sensor views at 1:1)
     base: Option<Linear>,
-    /// Full linear image according to the noise settings
-    current: Option<(Option<(u8, u8)>, Linear)>,
+    /// Full linear image according to the noise settings and the lens profile correction
+    current: Option<(crate::OwnKey, Linear)>,
     fill_map: Option<Vec<f32>>,
     /// SPP working image (counts before the tone curve) per colour mode and noise sliders, shared: the lock is held
     /// only to swap the `Arc`, rendering takes a snapshot and runs without any session lock
@@ -39,6 +39,8 @@ pub struct SppBase {
     /// Colour mode and noise sliders the base was computed with
     pub key: crate::SppKey,
     pub counts: Linear,
+    /// The photo the base belongs to: [`Self::fits`] resolves its default lens rule like [`Settings::spp_key`]
+    path: PathBuf,
     fill_map: std::sync::OnceLock<Vec<f32>>,
     haze: std::sync::OnceLock<std::sync::Arc<crate::dehaze::HazeField>>,
     /// Tone equalizer analysis of the whole base for the last mask setting (smoothing, edge sharpness)
@@ -46,8 +48,8 @@ pub struct SppBase {
 }
 
 impl SppBase {
-    pub fn new(key: crate::SppKey, counts: Linear) -> Self {
-        Self { key, counts, fill_map: std::sync::OnceLock::new(), haze: std::sync::OnceLock::new(), toneq: std::sync::Mutex::new(None) }
+    pub fn new(key: crate::SppKey, counts: Linear, path: &Path) -> Self {
+        Self { key, counts, path: path.to_path_buf(), fill_map: std::sync::OnceLock::new(), haze: std::sync::OnceLock::new(), toneq: std::sync::Mutex::new(None) }
     }
 
     /// Tone equalizer mask of the whole base (computed once per mask setting; crops take their part of it). `None`
@@ -83,9 +85,10 @@ impl SppBase {
         cal.mode(self.key.mode.as_deref()).cam_to_srgb
     }
 
-    /// Does this base fit the settings (same colour mode and noise sliders)?
+    /// Does this base fit the settings (same colour mode, noise sliders and lens correction)? Compared with the key
+    /// the base is built with ([`Settings::spp_key`], default lens rules of the photo resolved).
     pub fn fits(&self, s: &Settings) -> bool {
-        self.key == s.spp_key_class(self.key.prepared)
+        self.key == s.spp_key_at(&self.path, self.key.prepared)
     }
 }
 
@@ -227,15 +230,20 @@ impl Session {
         self.base.get_or_insert_with(|| linearize(&self.raw, &self.cal))
     }
 
-    /// Full linear image matching the noise settings (computed on demand, ≈1 s).
+    /// Full linear image matching the noise settings and the lens profile correction (computed on demand, ≈1 s).
+    /// The lens profile (distortion, vignetting) acts here as on Sigma's base ([`crate::lens::correct_base`]), so the
+    /// own pipeline (Foveon detail off, previews, export) has the same geometry.
     pub fn linear(&mut self, s: &Settings) -> &Linear {
-        let key = s.denoise_key();
-        if self.current.as_ref().map(|c| c.0) != Some(key) {
+        let key = s.own_key(&self.path);
+        if self.current.as_ref().map(|c| &c.0) != Some(&key) {
             self.current = None;
             self.fill_map = None;
             let mut lin = linearize(&self.raw, &self.cal);
             if s.denoise {
                 denoise::denoise(&mut lin, &self.cal, DenoiseSliders::new(s.nr_luma, s.nr_chroma));
+            }
+            if let Some(g) = &key.lens {
+                lin = crate::lens::correct_base(&self.path, g, lin);
             }
             self.current = Some((key, lin));
         }
@@ -269,7 +277,7 @@ impl Session {
         }
         // GPU if compiled in and available (otherwise CPU automatically)
         let counts = crate::diskcache::working_key(&self.path, &key, true, &std::sync::atomic::AtomicBool::new(false))?;
-        let base = std::sync::Arc::new(SppBase::new(key, counts));
+        let base = std::sync::Arc::new(SppBase::new(key, counts, &self.path));
         self.install_spp_base(base.clone());
         Ok(base)
     }
@@ -277,7 +285,7 @@ impl Session {
     /// Insert a fully computed SPP base (computed outside any lock via
     /// [`crate::diskcache::working_key`]).
     pub fn install_spp(&self, key: crate::SppKey, counts: Linear) {
-        self.install_spp_base(std::sync::Arc::new(SppBase::new(key, counts)));
+        self.install_spp_base(std::sync::Arc::new(SppBase::new(key, counts, &self.path)));
     }
 
     /// Insert a shared base (lock held only for the swap; the key hash follows after the base is in place).
@@ -877,6 +885,21 @@ impl Preview {
         Self { lin, fill_map, factor, spp: None, rescue_rows: None }
     }
 
+    /// [`Self::developed`] for the photo at `path` with the settings in effect, including the lens profile correction
+    /// of Sigma's base ([`Settings::own_key`]): the fast preview, grid previews and the exact base then have the same
+    /// geometry (crop, masks and focus frame do not move when the base arrives).
+    pub fn developed_at(mut lin: Linear, factor: usize, cal: &Calibration, s: &Settings, path: &Path) -> Self {
+        let s = &*s.effective();
+        if s.denoise {
+            denoise::denoise_scaled(&mut lin, cal, DenoiseSliders::new(s.nr_luma, s.nr_chroma), factor);
+        }
+        if let Some(g) = s.lens_geo_key_at(path) {
+            lin = crate::lens::correct_base(path, &g, lin);
+        }
+        let fill_map = filllight::log_gain_map(&lin, cal);
+        Self { lin, fill_map, factor, spp: None, rescue_rows: None }
+    }
+
     /// Sensor preview without processing.
     pub fn plain(lin: Linear, factor: usize) -> Self {
         Self { lin, fill_map: Vec::new(), factor, spp: None, rescue_rows: None }
@@ -1112,11 +1135,36 @@ mod session_shared_tests {
         assert!(session.spp_snapshot().is_none());
     }
 
+    /// Audit 1.7 A1: a default lens rule for the camera (no own assignment): the installed base fits the settings it
+    /// was built for, and only those (the check resolves the rule with the photo's path like `spp_key`).
+    #[test]
+    fn base_fits_with_default_lens_rule() {
+        use lensprof::assign::Rule;
+        let path = Path::new("/nowhere/audit17-rule.X3F");
+        let model = "SIGMA AUDIT17 TESTCAM";
+        crate::lens::seed_foveon_lens(path, Some(crate::lens::FoveonLens { model: model.into(), lens: None, focal: None, aperture: None }));
+        let rule = Rule::CameraWithoutLens { maker: "SIGMA".into(), model: model.into(), profile: "lensfun:Audit17".into() };
+        lensprof::assign::set_rule(rule).unwrap();
+        let s = Settings::default();
+        let key = s.spp_key(path);
+        assert_eq!(key.lens.as_ref().and_then(|g| g.pin.as_deref()), Some("lensfun:Audit17"), "rule resolved");
+        let counts = Linear { mono: false, haze: None, toneq: None, width: 8, height: 8, data: vec![0.5; 8 * 8 * 3], detail: None };
+        let base = SppBase::new(key, counts, path);
+        assert!(base.fits(&s), "base built for the rule fits");
+        let mut off = s.clone();
+        off.raw.lens_image = Some(false);
+        assert!(!base.fits(&off), "profile switched off: another base");
+        let mut own = s.clone();
+        own.raw.lens_profile = Some("lensfun:Other".into());
+        assert!(!base.fits(&own), "own assignment wins over the rule");
+        let _ = lensprof::assign::remove_rule(&Rule::CameraWithoutLens { maker: "SIGMA".into(), model: model.into(), profile: String::new() });
+    }
+
     /// Fill Light map and dehaze analysis of a base are computed once (same address on the second call).
     #[test]
     fn fill_map_and_haze_computed_once() {
         let counts = Linear { mono: false, haze: None, toneq: None, width: 8, height: 8, data: vec![0.5; 8 * 8 * 3], detail: None };
-        let base = SppBase::new(Settings::default().spp_key_class(false), counts);
+        let base = SppBase::new(Settings::default().spp_key_class(false), counts, Path::new("/test.X3F"));
         assert_eq!(base.fill_map().as_ptr(), base.fill_map().as_ptr());
         assert!(Arc::ptr_eq(base.haze(), base.haze()));
     }

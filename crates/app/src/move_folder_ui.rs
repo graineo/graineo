@@ -371,7 +371,7 @@ impl MoveFolder {
                         crate::help::info(ui, "ordner-verschieben", crate::tr("Verschieben nach …"), &crate::help::MOVE_FOLDER);
                     });
                     ui.add_space(4.0);
-                    dialog::text(ui, &crate::trf!("Ziel: {a}", a = plan.target.display()));
+                    target_row(ui, &plan.target);
                     dialog::text(ui, crate::tr("Gleiches Laufwerk: Der Ordner wird nur umbenannt."));
                     if let Some(r) = job {
                         dialog::blocked(ui, crate::tr("Das Verschieben beginnt danach."), r);
@@ -385,7 +385,7 @@ impl MoveFolder {
                         crate::help::info(ui, "ordner-verschieben", crate::tr("Verschieben nach …"), &crate::help::MOVE_FOLDER);
                     });
                     ui.add_space(4.0);
-                    dialog::text(ui, &crate::trf!("Ziel: {a}", a = plan.target.display()));
+                    target_row(ui, &plan.target);
                     if plan.merge {
                         dialog::text(ui, crate::tr("Den Ordner gibt es dort schon. Die Dateien werden in die vorhandenen Ordner einsortiert; nichts wird überschrieben."));
                     } else if plan.same_volume {
@@ -529,7 +529,7 @@ impl MoveFolder {
             &title,
             dialog::WIDTH,
             |ui| {
-                dialog::text(ui, &crate::trf!("Ziel: {a}", a = plan.target.display()));
+                target_row(ui, &plan.target);
                 ui.add_space(4.0);
                 if cancelling {
                     dialog::progress(ui, None, crate::tr("Wird abgebrochen …"));
@@ -649,7 +649,7 @@ impl MoveFolder {
             &title,
             dialog::WIDTH,
             |ui| {
-                dialog::text(ui, &crate::trf!("Ziel: {a}", a = job.target.display()));
+                target_row(ui, &job.target);
                 ui.add_space(4.0);
                 if pausing {
                     dialog::progress(ui, None, crate::tr("Wird angehalten …"));
@@ -879,4 +879,13 @@ fn job_outcome(job: &Job) -> Done {
         rows,
         details,
     }
+}
+
+/// The target folder of a move as a path field ([`crate::lr::path_field`]) with its label, the full path as tooltip.
+fn target_row(ui: &mut egui::Ui, target: &std::path::Path) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(crate::tr("Ziel")).color(crate::lr::TEXT_DIM()));
+        let w = ui.available_width();
+        crate::lr::path_field(ui, Some(&target.display().to_string()), "", w);
+    });
 }

@@ -397,6 +397,98 @@ pub fn is_excluded(excluded: &HashSet<String>, rel: &str) -> bool {
     false
 }
 
+/// Marker of a partly added folder in `excluded_path`: the folder's relative path followed by this ('a/b/*', '*' for
+/// the root folder itself). Only some photos of such a folder were chosen ("Auswahl zur Bibliothek hinzufügen"); the
+/// sync then takes in **no new file directly in it**: neither the photos left out (they are also excluded one by one,
+/// so a rebuild knows them) nor files that turn up there later. Photos already in the library stay as they are, and
+/// subfolders follow their own rules. Adding the folder as a whole lifts the marker ([`lift_exclusions`] of the
+/// folder), adding further photos of it keeps it ([`crate::card_import`]). [`is_excluded`] never matches a marker.
+pub const PARTIAL: &str = "*";
+
+/// The marker row of folder `rel` ('' or 'a/b/').
+pub fn partial_marker(rel: &str) -> String {
+    format!("{rel}{PARTIAL}")
+}
+
+/// Marker of a folder that takes in no new subfolder by itself (a folder added with only some of its subfolders): new
+/// photos in it come in, a folder that turns up below it does not.
+pub const CLOSED: &str = "+";
+
+/// The excluded path that marks folder `rel` as closed (see [`CLOSED`]).
+pub fn closed_marker(rel: &str) -> String {
+    format!("{rel}{CLOSED}")
+}
+
+/// Does folder `rel` take in a new subfolder by itself? Not when partly added ([`PARTIAL`]) or closed ([`CLOSED`]).
+pub fn takes_new_subfolders(excluded: &HashSet<String>, rel: &str) -> bool {
+    excluded.is_empty() || !(excluded.contains(&partial_marker(rel)) || excluded.contains(&closed_marker(rel)))
+}
+
+/// "Neue Fotos automatisch aufnehmen" of folder `dir` (absolute) and every known folder below it. Off: each gets the
+/// markers [`PARTIAL`] and [`CLOSED`] ("fenced"): the photos in the library stay, a later sync takes in no new file
+/// and no new subfolder there and marks nothing missing. On: the markers go and the next sync takes in what is new.
+/// Photos excluded one by one stay excluded. Returns the number of folders changed; 0 when `dir` is in no root folder.
+pub fn set_takes_new(db: &Db, dir: &std::path::Path, on: bool) -> R<usize> {
+    let Some((root, rel)) = root_and_rel(db, dir) else { return Ok(0) };
+    let mut rels: Vec<String> = {
+        let mut st = db.conn.prepare("SELECT path FROM folder WHERE root = ?1 AND substr(path, 1, length(?2)) = ?2").map_err(f)?;
+        let v = st.query_map(params![root, &rel], |r| r.get::<_, String>(0)).map_err(f)?.collect::<rusqlite::Result<Vec<_>>>().map_err(f)?;
+        v
+    };
+    if !rels.contains(&rel) {
+        rels.push(rel.clone());
+    }
+    let tx = db.conn.unchecked_transaction().map_err(f)?;
+    let mut n = 0;
+    for r in &rels {
+        for m in [partial_marker(r), closed_marker(r)] {
+            n += if on {
+                tx.execute("DELETE FROM excluded_path WHERE root = ?1 AND rel = ?2", params![root, m]).map_err(f)?
+            } else {
+                tx.execute("INSERT OR IGNORE INTO excluded_path(root, rel, time) VALUES(?1, ?2, ?3)", params![root, m, crate::now()]).map_err(f)?
+            };
+        }
+    }
+    tx.commit().map_err(f)?;
+    Ok(n.min(rels.len()))
+}
+
+/// Does folder `dir` (absolute) take in new photos by itself (see [`set_takes_new`])? `None`: in no root folder.
+pub fn takes_new(db: &Db, dir: &std::path::Path) -> Option<bool> {
+    let (root, rel) = root_and_rel(db, dir)?;
+    let has = |m: String| db.conn.query_row("SELECT 1 FROM excluded_path WHERE root = ?1 AND rel = ?2", params![root, m], |_| Ok(())).is_ok();
+    Some(!has(partial_marker(&rel)))
+}
+
+/// Is folder `rel` ('' or 'a/b/') a partly added folder (see [`PARTIAL`])?
+pub fn is_partial(excluded: &HashSet<String>, rel: &str) -> bool {
+    !excluded.is_empty() && excluded.contains(&partial_marker(rel))
+}
+
+/// Is the folder `dir` (absolute) a partly added folder of the library (see [`PARTIAL`])?
+pub fn is_partial_dir(db: &Db, dir: &std::path::Path) -> bool {
+    let Some((root, rel)) = root_and_rel(db, dir) else { return false };
+    db.conn.query_row("SELECT 1 FROM excluded_path WHERE root = ?1 AND rel = ?2", params![root, partial_marker(&rel)], |_| Ok(())).is_ok()
+}
+
+/// Innermost root folder holding the folder `dir` (absolute): (root id, folder path relative to it, '' or 'a/b/').
+pub(crate) fn root_and_rel(db: &Db, dir: &std::path::Path) -> Option<(i64, String)> {
+    let abs = format!("{}/", crate::slash_path(dir.to_string_lossy().trim_end_matches(['/', '\\'])));
+    db.roots().ok()?.into_iter().filter_map(|r| abs.strip_prefix(crate::slash_path(&r.path).as_str()).map(|rel| (r.id, rel.to_string()))).min_by_key(|(_, rel)| rel.len())
+}
+
+/// A photo moved into folder `rel` by the user: lift the exclusion of the folder itself and of its parents (else the
+/// moved photo would vanish), but keep the marker of a partly added folder and the photos left out one by one.
+pub fn lift_folder_only(conn: &Connection, root: i64, rel: &str) -> R<usize> {
+    let mut n = 0;
+    let mut end = 0;
+    while let Some(i) = rel[end..].find('/') {
+        end += i + 1;
+        n += conn.execute("DELETE FROM excluded_path WHERE root = ?1 AND rel = ?2", params![root, &rel[..end]]).map_err(f)?;
+    }
+    Ok(n)
+}
+
 /// Explicit import or adding of a folder: lift exclusions of it, below it and above it (the user wants it back).
 pub fn lift_exclusions(conn: &Connection, root: i64, rel: &str) -> R<usize> {
     let mut n = conn.execute("DELETE FROM excluded_path WHERE root = ?1 AND (substr(rel, 1, length(?2)) = ?2)", params![root, rel]).map_err(f)?;

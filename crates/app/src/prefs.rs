@@ -356,6 +356,16 @@ pub fn open_section(name: &str) {
     open();
 }
 
+/// Open the settings at one row: the section `name` and the search for `row` (translated row name), so the row stands
+/// alone with its group; Esc in the search field shows the whole section again.
+pub fn open_row(name: &str, row: &str) {
+    if let Some(i) = SECTIONS.iter().position(|b| b.eq_ignore_ascii_case(name)) {
+        SECTION.store(i, Ordering::Relaxed);
+    }
+    *QUERY.lock().unwrap() = row.to_string();
+    open();
+}
+
 fn gb(bytes: u64) -> String {
     let v = bytes as f64 / 1e9;
     let s = if v >= 10.0 { format!("{v:.0}") } else if v >= 0.1 { format!("{v:.1}") } else { format!("{:.0} MB", bytes as f64 / 1e6) };
@@ -383,7 +393,8 @@ fn folder_size(p: &std::path::Path) -> u64 {
 
 /// Icon per section (own vector graphics, no third-party assets).
 fn symbol(p: &egui::Painter, r: egui::Rect, i: usize, c: Color32) {
-    let s = egui::Stroke::new(1.4, c);
+    // as thin as the Phosphor Light symbols of the rest of the app (was 1.4)
+    let s = egui::Stroke::new(1.0, c);
     let m = r.center();
     let w = r.width() * 0.36;
     match i {
@@ -506,10 +517,12 @@ fn show_window(ctx:&egui::Context,open:&mut bool,area:&mut usize) {
         ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(150));
         let _ = ui.allocate_rect(r, egui::Sense::click_and_drag());
     });
-    egui::Window::new(egui::RichText::new(i18n::text(Text::PrefsTitle)).font(lr::semibold(15.0)))
+    // 1.7: the title on the left as in the other dialogs (export, import, shortcuts), closing with ✕ on the right
+    let mut close = false;
+    egui::Window::new(i18n::text(Text::PrefsTitle))
         .id(egui::Id::unique("app-preferences"))
         .order(egui::Order::Foreground)
-        .open(open)
+        .title_bar(false)
         .collapsible(false)
         .resizable(false)
         .default_width(NAV_WIDTH + 12.0 + CONTENT_WIDTH)
@@ -518,6 +531,16 @@ fn show_window(ctx:&egui::Context,open:&mut bool,area:&mut usize) {
         .frame(egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin::symmetric(14, 10)).corner_radius(0.0))
         .show(ctx, |ui| {
             ui.set_width(NAV_WIDTH + 12.0 + CONTENT_WIDTH);
+            ui.horizontal(|ui| {
+                ui.set_height(28.0);
+                ui.label(egui::RichText::new(i18n::text(Text::PrefsTitle)).font(lr::semibold(15.0)).color(lr::TEXT_STRONG()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let b = lr::ghost_icon_button(ui, lr::Icon::X, 24.0, 14.0, false, true);
+                    lr::hover_tip(ui, &b, "Schließen (Esc)");
+                    close |= b.clicked();
+                });
+            });
+            ui.add_space(6.0);
             let height = (ctx.content_rect().height() - 110.0).clamp(380.0, 560.0);
             let mut chosen = *area;
             let mut kind = ui.horizontal_top(|ui| {
@@ -527,7 +550,7 @@ fn show_window(ctx:&egui::Context,open:&mut bool,area:&mut usize) {
                 let mut field = ui.new_child(egui::UiBuilder::new().id_salt("prefs-search-field").max_rect(column).layout(egui::Layout::top_down(egui::Align::Min)));
                 {
                     let mut q = QUERY.lock().unwrap();
-                    let resp = lr::search_field(&mut field, &mut q, "prefs", crate::tr("Einstellungen durchsuchen"), NAV_WIDTH);
+                    let resp = lr::search_field(&mut field, &mut q, "prefs", crate::tr("Suchen"), NAV_WIDTH);
                     lr::tip_key(&field, &resp, "Einstellungen durchsuchen", "prefs_search");
                     if FOCUS_SEARCH.swap(false, Ordering::Relaxed) {
                         resp.request_focus();
@@ -570,6 +593,8 @@ fn show_window(ctx:&egui::Context,open:&mut bool,area:&mut usize) {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(CONTENT_WIDTH, height), egui::Sense::hover());
                 ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)))
             }).inner;
+            // the zero spacing above only joins the two columns; the content keeps the app's gap between elements
+            kind.spacing_mut().item_spacing.x = lr::ITEM_GAP;
             *area=chosen;
             let query = QUERY.lock().unwrap().trim().to_string();
             if !query.is_empty() {
@@ -599,6 +624,9 @@ fn show_window(ctx:&egui::Context,open:&mut bool,area:&mut usize) {
                 lr::bounded(ui, |ui| section(ui, ctx, chosen))
             }));
         });
+    if close {
+        *open = false;
+    }
 }
 
 /// Content of one section (index into [`SECTIONS`]).
@@ -710,10 +738,12 @@ pub(crate) enum Signal {
 /// State value: dot + grey text (right-aligned).
 pub(crate) fn value(ui: &mut egui::Ui, text: &str, a: Signal) {
     ui.label(egui::RichText::new(crate::menu::i18n::tr_msg(text)).color(lr::TEXT_DIM()));
+    // the dot keeps its distance from the text (rows are right to left: it stands before it)
+    ui.add_space(2.0);
     let c = match a {
-        Signal::Green => Color32::from_rgb(0x4c, 0xc2, 0x6a),
-        Signal::Yellow => Color32::from_rgb(0xe0, 0xb0, 0x40),
-        Signal::Red => Color32::from_rgb(0xe0, 0x5c, 0x50),
+        Signal::Green => crate::lr::STATE_OK(),
+        Signal::Yellow => crate::lr::STATE_WARN(),
+        Signal::Red => crate::lr::STATE_ERROR(),
         Signal::Gray => crate::lr::gray(0x94),
     };
     let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
@@ -726,45 +756,18 @@ fn determining(ui: &mut egui::Ui) {
 
 /// Path field (shortened, read only) and "Choose …".
 fn path(ui: &mut egui::Ui, p: &str) -> bool {
-    let w = ui.button(crate::tr("Wählen …")).clicked();
+    let w = lr::secondary_button(ui, None, "Wählen …").clicked();
+    ui.add_space(lr::PATH_GAP);
     path_text(ui, p, 320.0);
     w
 }
 
-/// Read-only path, shortened in the middle ("/Users/…/graineo") so it fits `width` and the space left in
-/// the row; the full path is reached through "Show in Finder".
+/// Read-only path as a field ([`lr::path_field`]: shortened in the middle, "~" for the home folder, full path as
+/// tooltip), at most `width` wide.
 pub(super) fn path_text(ui: &mut egui::Ui, p: &str, width: f32) {
-    let width = width.min(ui.available_width()).max(24.0);
-    let font = egui::TextStyle::Small.resolve(ui.style());
-    let painter = ui.painter().clone();
-    let fits = |s: &str| painter.layout_no_wrap(s.to_string(), font.clone(), lr::TEXT_DIM()).size().x <= width - 2.0;
-    let shown = if fits(p) {
-        p.to_string()
-    } else {
-        let chars: Vec<char> = p.chars().collect();
-        let (mut lo, mut hi) = (0usize, chars.len());
-        while lo < hi {
-            let mid = (lo + hi).div_ceil(2);
-            if fits(&middle_ellipsis(&chars, mid)) {
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
-        }
-        middle_ellipsis(&chars, lo)
-    };
-    ui.add_sized([width, 20.0], egui::Label::new(egui::RichText::new(shown).monospace().small().color(lr::TEXT_DIM())).truncate());
+    lr::path_field(ui, Some(p), "", width);
 }
 
-/// `keep` characters of `chars` around "…": a little more of the end (the folder name) than of the start.
-fn middle_ellipsis(chars: &[char], keep: usize) -> String {
-    let head = keep * 2 / 5;
-    let tail = keep - head;
-    let mut s: String = chars[..head].iter().collect();
-    s.push('…');
-    s.extend(&chars[chars.len() - tail..]);
-    s
-}
 
 /// Actions right-aligned at the end of the group.
 fn actions(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
@@ -1025,7 +1028,7 @@ fn interface_section(ui: &mut egui::Ui, ctx: &egui::Context) {
         row(ui, i18n::text(Text::InterfaceScale), None, |ui| {
             let mut z = STEPS.iter().copied().min_by(|a, b| (a - ctx.zoom_factor()).abs().total_cmp(&(b - ctx.zoom_factor()).abs())).unwrap_or(1.0);
             let label = |v: f32| format!("{} %", (v * 100.0).round() as i32);
-            egui::ComboBox::from_id_salt("prefs-ui-scale").selected_text(label(z)).width(110.0).height(300.0).show_ui(ui, |ui| {
+            crate::lr::combo("prefs-ui-scale").selected_text(label(z)).width(110.0).height(300.0).show_ui(ui, |ui| {
                 for v in STEPS {
                     ui.selectable_value(&mut z, v, label(v));
                 }
@@ -1039,7 +1042,7 @@ fn interface_section(ui: &mut egui::Ui, ctx: &egui::Context) {
         row(ui, &crate::tr("Schrift"), None, |ui| {
             let mut sans = lr::sans_font();
             let name = |s: bool| if s { "IBM Plex Sans" } else { "IBM Plex Mono" };
-            egui::ComboBox::from_id_salt("prefs-ui-font").selected_text(name(sans)).width(150.0).show_ui(ui, |ui| {
+            crate::lr::combo("prefs-ui-font").selected_text(name(sans)).width(150.0).show_ui(ui, |ui| {
                 for v in [false, true] {
                     ui.selectable_value(&mut sans, v, name(v));
                 }
@@ -1050,7 +1053,7 @@ fn interface_section(ui: &mut egui::Ui, ctx: &egui::Context) {
         row(ui, &crate::tr("Kontrast"), None, |ui| {
             let mut hc = lr::high_contrast();
             let name = |h: bool| if h { crate::menu::i18n::german_or("Hoch", crate::tr("Hoch (Kontrast)")) } else { crate::tr("Standard") };
-            egui::ComboBox::from_id_salt("prefs-ui-contrast").selected_text(name(hc)).width(150.0).show_ui(ui, |ui| {
+            crate::lr::combo("prefs-ui-contrast").selected_text(name(hc)).width(150.0).show_ui(ui, |ui| {
                 for v in [false, true] {
                     ui.selectable_value(&mut hc, v, name(v));
                 }
@@ -1058,11 +1061,20 @@ fn interface_section(ui: &mut egui::Ui, ctx: &egui::Context) {
             save_readability(ctx, lr::sans_font(), hc);
         });
         separator(ui);
+        // the widths dragged at the grips of the side panels, back to the default without knowing the double click
+        row(ui, &crate::tr("Leistenbreiten"), Some(&crate::tr("Ziehen an der Kante zum Foto ändert die Breite einer Leiste")), |ui| {
+            let b = lr::secondary_button(ui, None, "Zurücksetzen");
+            lr::hover_tip(ui, &b, "Alle Leisten auf ihre Standardbreite");
+            if b.clicked() {
+                crate::panel_width::request_reset();
+            }
+        });
+        separator(ui);
         // info lines below the photos of the grid (cell_info.rs), default off
         row(ui, crate::tr("Infozeilen"), None, |ui| {
             let lines = crate::cell_info::lines();
             for i in [1usize, 0] {
-                egui::ComboBox::from_id_salt(("prefs-infozeile", i)).selected_text(lines[i].label()).width(150.0).height(300.0).show_ui(ui, |ui| {
+                crate::lr::combo(("prefs-infozeile", i)).selected_text(lines[i].label()).width(150.0).height(300.0).show_ui(ui, |ui| {
                     for f in crate::cell_info::Field::ALL {
                         if ui.selectable_label(lines[i] == f, f.label()).clicked() && lines[i] != f {
                             crate::cell_info::set(i, f);
@@ -1083,7 +1095,7 @@ fn library(ui: &mut egui::Ui) {
     // Lightroom: catalog, import and handover of the edits all happen in the dialog "Import from Lightroom"
     group(ui, crate::tr("Lightroom"), |ui| {
         row(ui, crate::tr("Katalog"), None, |ui| {
-            if ui.button(crate::tr("Aus Lightroom importieren …")).clicked() {
+            if lr::secondary_button(ui, None, "Aus Lightroom importieren …").clicked() {
                 OPEN.store(false, Ordering::Relaxed);
                 crate::library_ui::request_lightroom();
             }
@@ -1117,7 +1129,7 @@ fn library(ui: &mut egui::Ui) {
             row(ui, crate::tr("Abgleich"), Some(&crate::apple_photos_ui::message()), |ui| {
                 if crate::apple_photos_ui::running() {
                     ui.spinner();
-                } else if ui.button(crate::tr("Jetzt abgleichen")).clicked() {
+                } else if lr::secondary_button(ui, None, "Jetzt abgleichen").clicked() {
                     crate::apple_photos_ui::kick(ui.ctx());
                 }
             });
@@ -1201,7 +1213,7 @@ fn library(ui: &mut egui::Ui) {
                 "never" => crate::tr("nie"),
                 _ => crate::tr("nach der Sichtung"),
             };
-            egui::ComboBox::from_id_salt("prefs-serien-zuklappen").selected_text(name(&now)).width(170.0).show_ui(ui, |ui| {
+            crate::lr::combo("prefs-serien-zuklappen").selected_text(name(&now)).width(170.0).show_ui(ui, |ui| {
                 for k in ["reviewed", "always", "never"] {
                     if ui.selectable_label(now == k, name(k)).clicked() && now != k {
                         library::settings::set("stackCollapse", serde_json::json!(k));
@@ -1226,7 +1238,7 @@ fn library(ui: &mut egui::Ui) {
                 "none" => crate::tr("nichts"),
                 _ => crate::tr("ablehnen"),
             };
-            egui::ComboBox::from_id_salt("prefs-serien-rest").selected_text(name(&now)).width(170.0).show_ui(ui, |ui| {
+            crate::lr::combo("prefs-serien-rest").selected_text(name(&now)).width(170.0).show_ui(ui, |ui| {
                 for k in ["reject", "lower", "none"] {
                     if ui.selectable_label(now == k, name(k)).clicked() {
                         library::settings::set("stackRest", serde_json::json!(k));
@@ -1302,7 +1314,7 @@ fn library(ui: &mut egui::Ui) {
         row(ui, crate::tr("Wiederherstellen"), Some(crate::tr("Beim nächsten Start")), |ui| match &z {
             Some(z) => match &z.restore_pending {
                 Some(p) => {
-                    if ui.button(crate::tr("Nicht wiederherstellen")).clicked() {
+                    if lr::secondary_button(ui, None, "Nicht wiederherstellen").clicked() {
                         library::backup::cancel_restore(&library::db_path());
                         RESTORE_MESSAGE.lock().unwrap_or_else(|e| e.into_inner()).clear();
                         *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -1329,7 +1341,7 @@ fn library(ui: &mut egui::Ui) {
                             Ok(crate::tr("graineo startet neu …").to_string())
                         });
                     }
-                    egui::ComboBox::from_id_salt("prefs-wiederherstellen").selected_text(backup_name(&z.backup_list[choice].0, Some(z.backup_list[choice].1))).width(260.0).show_ui(ui, |ui| {
+                    crate::lr::combo("prefs-wiederherstellen").selected_text(backup_name(&z.backup_list[choice].0, Some(z.backup_list[choice].1))).width(260.0).show_ui(ui, |ui| {
                         for (i, (p, n)) in z.backup_list.iter().enumerate() {
                             ui.selectable_value(&mut choice, i, backup_name(p, Some(*n)));
                         }
@@ -1428,7 +1440,7 @@ fn developed_counter(cache: &Arc<library::preview::Cache>) -> Option<(usize, usi
 
 /// Hint in yellow (space warnings in the settings).
 fn hint_yellow(ui: &mut egui::Ui, text: &str) {
-    ui.add(egui::Label::new(egui::RichText::new(text).small().color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0xb0, 0x40)))).wrap());
+    ui.add(egui::Label::new(egui::RichText::new(text).small().color(crate::lr::STATE_WARN())).wrap());
 }
 
 /// Settings → Library → Previews: both levels, usage, regenerate.
@@ -1462,7 +1474,7 @@ fn previews_group(ui: &mut egui::Ui, z: &Option<State>) {
         separator(ui);
         let usage = cache.as_ref().map(|c| (c.usage(), c.paused()));
         row(ui, crate::tr("Belegt"), None, |ui| {
-            if ui.button(crate::system::show_label()).clicked() {
+            if lr::secondary_button(ui, None, crate::system::show_label()).clicked() {
                 crate::system::show(library::cache_folder());
             }
             match (usage, z) {
@@ -1501,11 +1513,11 @@ fn previews_group(ui: &mut egui::Ui, z: &Option<State>) {
         let unreachable = cache.as_ref().map_or(0, |c| c.unreachable_count());
         if REGENERATE_QUESTION.load(Ordering::SeqCst) {
             row(ui, crate::tr("Vorschauen neu erzeugen"), None, |ui| {
-                if ui.button(crate::tr("Neu erzeugen")).clicked() {
+                if lr::secondary_button(ui, None, "Neu erzeugen").clicked() {
                     REGENERATE_QUESTION.store(false, Ordering::SeqCst);
                     preview::request_regenerate();
                 }
-                if ui.button(crate::tr("Abbrechen")).clicked() {
+                if lr::secondary_button(ui, None, "Abbrechen").clicked() {
                     REGENERATE_QUESTION.store(false, Ordering::SeqCst);
                 }
             });
@@ -1568,7 +1580,7 @@ fn develop_section(ui: &mut egui::Ui) {
         separator(ui);
         row(ui, crate::tr("Beurteilungsrahmen"), Some(crate::tr("Rand um das Foto in Prozent der kürzeren Seite (Mittelgrau mit weißem Rahmen, Knopf unter dem Foto)")), |ui| {
             let mut w = crate::assessment::width();
-            egui::ComboBox::from_id_salt("prefs-assessment-width").selected_text(format!("{w} %")).width(80.0).show_ui(ui, |ui| {
+            crate::lr::combo("prefs-assessment-width").selected_text(format!("{w} %")).width(80.0).show_ui(ui, |ui| {
                 for x in crate::assessment::WIDTHS {
                     if ui.selectable_value(&mut w, x, format!("{x} %")).changed() {
                         crate::assessment::set_width(x);
@@ -1580,7 +1592,7 @@ fn develop_section(ui: &mut egui::Ui) {
         row_wide(ui, crate::tr("Farbproof beim Start"), |ui| {
             crate::help::info(ui, "prefs-farbproof", crate::tr("Farbproof"), &crate::help::PROOF);
             let mut start = crate::proof::start();
-            egui::ComboBox::from_id_salt("prefs-proof-start").selected_text(start.name()).width(150.0).show_ui(ui, |ui| {
+            crate::lr::combo("prefs-proof-start").selected_text(start.name()).width(150.0).show_ui(ui, |ui| {
                 for p in crate::proof::Proof::ALL {
                     if ui.selectable_value(&mut start, p, p.name()).changed() {
                         crate::proof::set_start(p);
@@ -1593,7 +1605,7 @@ fn develop_section(ui: &mut egui::Ui) {
     group(ui, crate::tr("Leistung"), |ui| {
         row(ui, crate::tr("Betriebsart"), Some(crate::tr("Sparsam wartet auf einem Foto etwas länger, bevor die genaue Ansicht gerechnet wird, rechnet nichts im Voraus und hält weniger Fotos im Speicher. Das Ergebnis bleibt gleich: Zoom, Rauschregler und Export rechnen sofort genau. Automatisch wählt nach den gemessenen Rechenzeiten dieses Rechners und rechnet bei Akku, Stromsparmodus, Wärme oder knappem Speicher vorübergehend sparsam")), |ui| {
             let mut c = crate::perf_mode::choice();
-            egui::ComboBox::from_id_salt("prefs-perf-mode").selected_text(c.name()).width(150.0).show_ui(ui, |ui| {
+            crate::lr::combo("prefs-perf-mode").selected_text(c.name()).width(150.0).show_ui(ui, |ui| {
                 for k in crate::perf_mode::Choice::ALL {
                     if ui.selectable_value(&mut c, k, k.name()).changed() {
                         crate::perf_mode::set_choice(k);
@@ -1604,15 +1616,24 @@ fn develop_section(ui: &mut egui::Ui) {
         let st = crate::perf_mode::status();
         let why = st.cause.text();
         row(ui, crate::tr("Rechnet jetzt"), Some(why.as_str()), |ui| {
-            if !st.factors.is_empty() && ui.button(crate::tr("Neu messen")).clicked() {
+            if !st.factors.is_empty() && lr::secondary_button(ui, None, "Neu messen").clicked() {
                 crate::perf_mode::reset_measurements();
             }
             value(ui, st.tier.name(), if st.tier == crate::perf_mode::Tier::Exact { Signal::Green } else { Signal::Yellow });
         });
         separator(ui);
+        // without graphics card (graphics_api): nothing computes on it this session, the switches below wait for the
+        // next start with another graphics interface
+        let software = crate::graphics_api::software_active();
         row(ui, crate::tr("Grafikkarte verwenden"), None, |ui| {
             crate::help::info(ui, "prefs-gpu", crate::tr("Grafikkarte"), &crate::help::GPU);
             ui.add_space(6.0);
+            if software {
+                let mut off = false;
+                let r = ui.add_enabled_ui(false, |ui| toggle(ui, &mut off)).response;
+                crate::lr::hover_tip(ui, &r, crate::tr("Gesperrt, solange graineo ohne Grafikkarte läuft (Grafikschnittstelle)"));
+                return;
+            }
             let mut an = gpu_setting();
             if toggle(ui, &mut an) {
                 // saves, applies and notes it in the start marker (a crash of the computer then counts, see gpu_guard)
@@ -1620,13 +1641,13 @@ fn develop_section(ui: &mut egui::Ui) {
             }
         });
         separator(ui);
-        if cfg!(windows) {
-            let auto = crate::graphics_api::current_backend().map_or(String::new(), |b| format!(" ({})", crate::trf!("jetzt {api}", api = crate::graphics_api::label(b))));
-            row(ui, crate::tr("Grafikschnittstelle"), None, |ui| {
+        if crate::graphics_api::offered() {
+            let auto = crate::graphics_api::current_backend().map_or(String::new(), |b| format!(" ({})", crate::trf!("jetzt {api}", api = crate::tr(crate::graphics_api::label_now(b)))));
+            row(ui, crate::tr("Grafikschnittstelle"), Some(crate::tr("Wirkt beim nächsten Start. Ohne Grafikkarte zeichnet und rechnet graineo nur auf dem Prozessor: langsamer, aber unabhängig vom Grafiktreiber")), |ui| {
                 let now = crate::graphics_api::setting();
                 let shown = format!("{}{}", crate::tr(crate::graphics_api::label(&now)), if now == "auto" { auto.as_str() } else { "" });
-                egui::ComboBox::from_id_salt("prefs-graphics-api").selected_text(shown).width(190.0).show_ui(ui, |ui| {
-                    for (key, name) in crate::graphics_api::CHOICES {
+                crate::lr::combo("prefs-graphics-api").selected_text(shown).width(230.0).show_ui(ui, |ui| {
+                    for &(key, name) in crate::graphics_api::choices() {
                         if ui.selectable_label(now == key, crate::tr(name)).clicked() && now != key {
                             crate::graphics_api::set(key);
                         }
@@ -1636,6 +1657,11 @@ fn develop_section(ui: &mut egui::Ui) {
             separator(ui);
         }
         row(ui, crate::tr("Grafikkarte"), None, |ui| {
+            if software {
+                let r = ui.add_enabled_ui(false, |ui| crate::lr::combo("prefs-gpu-adapter").selected_text(crate::tr("Keine (Software)")).width(190.0).show_ui(ui, |_| {})).response;
+                crate::lr::hover_tip(ui, &r, crate::tr("Gesperrt, solange graineo ohne Grafikkarte läuft (Grafikschnittstelle)"));
+                return;
+            }
             let saved = crate::gpu_adapter::saved();
             let cards = crate::gpu_adapter::cards();
             let keys: Vec<(String, u32, u32)> = cards.iter().map(|c| (c.choice.name.clone(), c.choice.vendor, c.choice.device)).collect();
@@ -1648,7 +1674,7 @@ fn develop_section(ui: &mut egui::Ui) {
                 None if saved.is_some() && cards.is_empty() => saved.as_ref().map_or(String::new(), |c| c.name.clone()),
                 None => format!("{}{}", crate::tr("Automatisch"), auto),
             };
-            egui::ComboBox::from_id_salt("prefs-gpu-adapter").selected_text(shown).width(190.0).show_ui(ui, |ui| {
+            crate::lr::combo("prefs-gpu-adapter").selected_text(shown).width(190.0).show_ui(ui, |ui| {
                 if ui.selectable_label(saved.is_none(), crate::tr("Automatisch")).clicked() && saved.is_some() {
                     crate::gpu_adapter::set(None);
                 }
@@ -1673,7 +1699,7 @@ fn develop_section(ui: &mut egui::Ui) {
         });
         separator(ui);
         row(ui, crate::tr("Leistungsbericht"), Some(crate::tr("Misst, wie schnell dieser Rechner Fotos öffnet und entwickelt, und schreibt eine Textdatei zum Einsenden")), |ui| {
-            if ui.button(crate::tr("Erstellen …")).clicked() {
+            if lr::secondary_button(ui, None, "Erstellen …").clicked() {
                 crate::perf_report::open();
             }
         });
@@ -1686,7 +1712,7 @@ fn develop_section(ui: &mut egui::Ui) {
                     develop::diskcache::clear();
                     *STATE.lock().unwrap() = None;
                 }
-                value(ui, &crate::trf!("{a} · {n} Bilder", a = gb(b), n = n), if paused { Signal::Yellow } else { Signal::Green });
+                value(ui, &crate::trf!("{a} · {n} Fotos", a = gb(b), n = n), if paused { Signal::Yellow } else { Signal::Green });
             }
             None => determining(ui),
         });
@@ -1713,7 +1739,7 @@ fn develop_section(ui: &mut egui::Ui) {
         });
     });
     group(ui, crate::tr("Andere Formate"), |ui| {
-        row(ui, crate::tr("Startwerte aus Lightroom"), Some(crate::tr("Für Bilder ohne eigene Einstellungen; aus den Begleitdateien, der Katalog wird nicht gebraucht")), |ui| {
+        row(ui, crate::tr("Startwerte aus Lightroom"), Some(crate::tr("Für Fotos ohne eigene Einstellungen; aus den Begleitdateien, der Katalog wird nicht gebraucht")), |ui| {
             let mut an = setting_bool("lightroomStartValues", true);
             if toggle(ui, &mut an) {
                 library::settings::set("lightroomStartValues", json!(an));
@@ -1801,7 +1827,7 @@ fn lenses_section(ui: &mut egui::Ui) {
     group(ui, crate::tr("Quellen (in dieser Reihenfolge)"), |ui| {
         row(ui, crate::tr("Eigene Profile"), None, |ui| match &z {
             Some(z) => {
-                if ui.button(crate::system::show_label()).clicked() {
+                if lr::secondary_button(ui, None, crate::system::show_label()).clicked() {
                     let p = library::data_dir().join("lens-profiles/own");
                     let _ = std::fs::create_dir_all(&p);
                     crate::system::open(&p);
@@ -1814,7 +1840,7 @@ fn lenses_section(ui: &mut egui::Ui) {
             for (path, name) in &z.own_list {
                 separator(ui);
                 row(ui, name, Some(crate::tr("Wirkt vor allen anderen Profilen; im Papierkorb wiederherstellbar")), |ui| {
-                    if ui.button(crate::tr("In den Papierkorb")).clicked() {
+                    if lr::secondary_button(ui, None, "In den Papierkorb").clicked() {
                         let _ = trash::delete(path);
                         state_new();
                     }
@@ -1823,7 +1849,7 @@ fn lenses_section(ui: &mut egui::Ui) {
         }
         separator(ui);
         row(ui, crate::tr("Objektiv vermessen"), None, |ui| {
-            if ui.button(crate::tr("Assistent …")).clicked() {
+            if lr::secondary_button(ui, None, "Assistent …").clicked() {
                 OPEN.store(false, Ordering::Relaxed);
                 crate::lens_wizard::open();
             }
@@ -1831,7 +1857,7 @@ fn lenses_section(ui: &mut egui::Ui) {
         separator(ui);
         row(ui, crate::tr("Adobe (LCP)"), Some(crate::tr("Aus einem selbst installierten Adobe DNG Converter, nur gelesen")), |ui| match &z {
             Some(z) => {
-                if ui.button(crate::tr("DNG Converter …")).clicked() {
+                if lr::secondary_button(ui, None, "DNG Converter …").clicked() {
                     crate::system::open("https://helpx.adobe.com/camera-raw/using/adobe-dng-converter.html");
                 }
                 value(ui, if z.adobe.is_some() { "gefunden" } else { crate::tr("nicht gefunden") }, if z.adobe.is_some() { Signal::Green } else { Signal::Yellow });
@@ -1935,7 +1961,7 @@ fn lensfun_rows(ui: &mut egui::Ui) {
         }
     });
     if !message.is_empty() {
-        ui.label(egui::RichText::new(&message).small().color(if failed { Color32::from_rgb(0xe0, 0x5c, 0x50) } else { lr::TEXT_DIM() }));
+        ui.label(egui::RichText::new(&message).small().color(if failed { crate::lr::STATE_ERROR() } else { lr::TEXT_DIM() }));
     }
 }
 
@@ -2022,7 +2048,7 @@ fn non_commercial_dialog(ctx: &egui::Context) {
             ui.hyperlink_to(crate::tr("Lizenztext lesen"), t.url);
             crate::dialog::hint(ui, &crate::trf!("Das Modell wird nicht von graineo bereitgestellt, sondern auf deinen Wunsch von der Originalquelle geladen ({s}). Alle Funktionen gibt es auch mit dem freien Modell.", s = library::module::source_label(d)));
             ui.add_space(4.0);
-            ui.checkbox(&mut ticked, crate::tr("Ich nutze graineo mit diesem Modell ausschließlich nicht-kommerziell"));
+            crate::lr::checkbox(ui, &mut ticked, crate::tr("Ich nutze graineo mit diesem Modell ausschließlich nicht-kommerziell"));
         },
         crate::dialog::Buttons::confirm(crate::tr("Laden"), was),
     );
@@ -2198,7 +2224,7 @@ fn model_row_body(ui: &mut egui::Ui, ctx: &egui::Context, d: &'static library::m
                 Status::Missing => (crate::tr("Installieren"), !busy && other.is_none()),
             }
         };
-        let b = ui.add_enabled(enabled, egui::Button::new(label).min_size(egui::vec2(MODEL_BUTTON_W, 0.0)));
+        let b = ui.add_enabled_ui(enabled, |ui| lr::secondary_button_min(ui, None, label, MODEL_BUTTON_W)).inner;
         if b.clicked() {
             if busy {
                 if let Some(a) = &own {
@@ -2247,11 +2273,11 @@ fn model_row_body(ui: &mut egui::Ui, ctx: &egui::Context, d: &'static library::m
                 Some(p) => crate::trf!("Gesperrt, solange {w} läuft ({p} %)", w = work_name(&o.what), p = (p * 100.0).floor() as u32),
                 None => crate::trf!("Gesperrt, solange {w} läuft", w = work_name(&o.what)),
             };
-            ui.add(dim(t, crate::lr::ui_accent(Color32::from_rgb(0xe0, 0xb0, 0x40))));
+            ui.add(dim(t, crate::lr::STATE_WARN()));
         } else if let Some(t) = library::module::non_commercial(d) {
             // visibly marked: only for non-commercial use, licence and link
             let note = crate::trf!("Nur für nicht-kommerzielle Nutzung · {l}", l = t.name);
-            let r = ui.add(dim(note, crate::lr::ui_accent(Color32::from_rgb(0xe0, 0xb0, 0x40))));
+            let r = ui.add(dim(note, crate::lr::STATE_WARN()));
             let confirmed = library::module::confirmation(d).is_some();
             lr::hover_tip(ui, &r, &crate::trf!("{p}. Lizenz: {l} · Quelle: {r} · nicht von graineo bereitgestellt{c}", p = crate::tr(d.purpose), l = d.license, r = library::module::source_label(d), c = if confirmed { crate::tr(" · nicht-kommerzielle Nutzung bestätigt").to_string() } else { String::new() }));
             ui.hyperlink_to(egui::RichText::new(crate::tr("Lizenz")).small(), t.url);
@@ -2280,15 +2306,15 @@ fn storage_section(ui: &mut egui::Ui) {
         let st = crate::stack::snapshot();
         row(ui, crate::tr("Alle Vorschauen neu rechnen"), Some(crate::tr("Rechnet die Vorschauen von JPEG-, HEIC-, TIFF- und PNG-Originalen, die in Lightroom bearbeitet wurden, mit graineos eigener Entwicklung statt der unbearbeiteten Datei, damit beim Bearbeiten kein Sprung entsteht. Läuft im Hintergrund und setzt nach einem Anhalten fort. Selbst bearbeitete Fotos bleiben unberührt.")), |ui| {
             if st.running {
-                if ui.button(crate::tr("Anhalten")).clicked() {
+                if lr::secondary_button(ui, None, "Anhalten").clicked() {
                     crate::stack::cancel();
                 }
             } else {
-                if ui.button(crate::tr("Von vorn")).clicked() {
+                if lr::secondary_button(ui, None, "Von vorn").clicked() {
                     crate::stack::start(true);
                 }
                 let resume = st.before_done > 0 || st.done > 0;
-                if ui.button(if resume { crate::tr("Fortsetzen") } else { crate::tr("Starten") }).clicked() {
+                if lr::secondary_button(ui, None, if resume { "Fortsetzen" } else { "Starten" }).clicked() {
                     crate::stack::start(false);
                 }
             }
@@ -2325,22 +2351,26 @@ fn storage_section(ui: &mut egui::Ui) {
         }
         group(ui, crate::tr("Papierkorb auf Netzlaufwerken"), |ui| {
             row(ui, crate::tr("Ordner"), Some(crate::tr("Dorthin wandert, was du auf einem Netzlaufwerk löschst (dort gibt es keinen Papierkorb). Relativ zum Stammordner des Laufwerks oder ein Ordner auf demselben Laufwerk.")), |ui| {
-                if ui.small_button(crate::tr("Standard")).clicked() {
+                if lr::secondary_button(ui, None, "Standard").clicked() {
                     library::network_trash::set(library::network_trash::STANDARD);
                     *NET_BIN.lock().unwrap() = None;
                 }
+                ui.add_space(lr::PATH_GAP);
                 let mut t = library::network_trash::setting();
                 if crate::lr::edit_field(ui, egui::TextEdit::singleline(&mut t).desired_width(260.0)).changed() {
                     library::network_trash::set(&t);
                     *NET_BIN.lock().unwrap() = None;
                 }
             });
+            if library::network_trash::setting_refused(&library::network_trash::setting()) {
+                ui.label(egui::RichText::new(crate::tr("Dieser Ordner wird nicht verwendet: Ein Papierkorb innerhalb des Stammordners muss mit einem Punkt beginnen (z. B. .papierkorb) und darf nicht über den Stammordner hinausführen. graineo nutzt stattdessen den Standardordner .graineo/Papierkorb.")).color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0x6c, 0x5a))));
+            }
             separator(ui);
             let (n, bytes) = bin.as_ref().map_or((0, 0), |v| v.iter().fold((0, 0), |a, (_, n, b)| (a.0 + n, a.1 + b)));
             row(ui, crate::tr("Inhalt"), None, |ui| match &bin {
                 None => determining(ui),
                 Some(_) if NET_BIN_QUESTION.load(Ordering::SeqCst) => {
-                    if ui.button(crate::tr("Abbrechen")).clicked() {
+                    if lr::secondary_button(ui, None, "Abbrechen").clicked() {
                         NET_BIN_QUESTION.store(false, Ordering::SeqCst);
                     }
                     if ui.add(egui::Button::new(egui::RichText::new(crate::tr("Endgültig leeren")).color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0x6c, 0x5a))))).clicked() {
@@ -2350,12 +2380,13 @@ fn storage_section(ui: &mut egui::Ui) {
                     value(ui, &crate::trf!("{a} Dateien · {b} – wirklich endgültig löschen?", a = n, b = gb(bytes)), Signal::Red);
                 }
                 Some(_) => {
-                    if ui.add_enabled(n > 0, egui::Button::new(crate::tr("Leeren …"))).clicked() {
+                    if ui.add_enabled_ui(n > 0, |ui| lr::secondary_button(ui, None, "Leeren …")).inner.clicked() {
                         NET_BIN_QUESTION.store(true, Ordering::SeqCst);
                     }
-                    if ui.add_enabled(n > 0, egui::Button::new(crate::tr("Alle zurücklegen"))).clicked() {
+                    if ui.add_enabled_ui(n > 0, |ui| lr::secondary_button(ui, None, "Alle zurücklegen")).inner.clicked() {
                         net_bin_action(false);
                     }
+                    ui.add_space(lr::PATH_GAP);
                     value(ui, &crate::trf!("{a} Dateien · {b}", a = n, b = gb(bytes)), Signal::Gray);
                 }
             });

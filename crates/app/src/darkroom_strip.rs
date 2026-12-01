@@ -174,7 +174,7 @@ impl App {
 
     /// Every frame: request fields when the settings have been idle briefly and something changed.
     pub(crate) fn darkroom_strip_update(&mut self, ctx: &egui::Context) {
-        if !self.darkroom_active() || self.darkroom.image_only || self.darkroom.right_closed {
+        if !self.darkroom_active() || self.darkroom.image_only || (self.darkroom.right_closed || self.darkroom.tool != crate::darkroom_panel::Tool::Print) && !crate::panel_zones::in_zone("darkroom-print", "abzug") && crate::section_dock::layout("darkroom-print").floating("abzug").is_none() {
             return;
         }
         let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
@@ -215,6 +215,10 @@ impl App {
 
     /// Test strip in the left part of the bottom panel.
     pub(crate) fn darkroom_strip_draw(&mut self, ui: &mut egui::Ui, index: usize) {
+        // without a film the column says so once at its top (darkroom_right)
+        if !self.entries[index].settings.film.is_active() {
+            return;
+        }
         lr::subheading(ui, "Probestreifen");
         let Some(pi) = self.darkroom_strip_paper(index) else {
             let text = crate::darkroom::no_paper_text(&self.entries[index].settings.film);
@@ -224,20 +228,16 @@ impl App {
         let (grade, multi) = (pi.grade.clone(), pi.multi);
         let has_grade = grade.len() > 1;
         let kind = self.darkroom.probe.kind;
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             let mut a = kind;
-            let mut opt: Vec<(Kind, &str)> = vec![(Kind::Brightness, crate::tr("Helligkeit")),(Kind::Preflash,"Vorbelichtung")];
+            let mut opt: Vec<(Kind, &str)> = vec![(Kind::Brightness, "Helligkeit"), (Kind::Preflash, "Vorbelichtung")];
             if has_grade {
                 opt.push((Kind::Grad, "Papiergrad"));
             }
             if pi.list.len() > 1 {
-                opt.push((Kind::Paper, crate::tr("Papier")));
+                opt.push((Kind::Paper, "Papier"));
             }
-            for (k, name) in &opt {
-                if ui.selectable_label(a == *k, crate::tr(name)).clicked() {
-                    a = *k;
-                }
-            }
+            lr::segmented_pad(ui, &mut a, &opt, 6.0);
             self.darkroom.probe.kind = a;
         });
         let kind = self.darkroom.probe.kind;

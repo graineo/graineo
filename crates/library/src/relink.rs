@@ -31,6 +31,20 @@ fn f(e: rusqlite::Error) -> String {
 /// Modification times within this many seconds count as equal (FAT/exFAT and some network drives round to 2 s).
 const MTIME_TOLERANCE: i64 = 2;
 
+/// Does `p` exist with exactly this spelling? On a case-insensitive volume (APFS, NTFS) `Urlaub` still "exists" after
+/// it was renamed to `urlaub`; the folder entry of the parent tells the truth.
+pub fn exists_exact(p: &Path) -> bool {
+    if !p.exists() {
+        return false;
+    }
+    let (Some(parent), Some(name)) = (p.parent(), p.file_name()) else { return true };
+    let want = crate::nfc(&name.to_string_lossy());
+    match std::fs::read_dir(parent) {
+        Ok(rd) => rd.flatten().any(|e| crate::nfc(&e.file_name().to_string_lossy()) == want),
+        Err(_) => true,
+    }
+}
+
 /// Volume root of a path: `/Volumes/<name>` on macOS, the drive (`C:\`) on Windows; `None`: the startup volume.
 pub fn volume_root(p: &Path) -> Option<PathBuf> {
     let mut c = p.components();
@@ -122,6 +136,9 @@ pub struct Plan {
     pub changes: Vec<crate::relocate::Change>,
     /// new name of the root folder (it carried the old folder name)
     pub rename_root: Option<String>,
+    /// folders the sync already took in at the target as new (untouched, see
+    /// [`crate::move_folder::sync_only_target`]): they and their entries go, the known entries take their place
+    pub replace: Vec<i64>,
 }
 
 impl Plan {
@@ -213,7 +230,7 @@ pub fn plan(db: &Db, folder: i64, target: &Path) -> Result<Plan, String> {
         return Err("Die Bibliothek von Apple Fotos lässt sich nicht als Ordner verknüpfen".into());
     }
     let old = PathBuf::from(format!("{root_path}{rel}").trim_end_matches('/'));
-    if old.exists() {
+    if exists_exact(&old) {
         return Err(format!("{} gibt es noch – der Ordner fehlt nicht", old.display()));
     }
     if !volume_present(&old) {
@@ -230,7 +247,9 @@ pub fn plan(db: &Db, folder: i64, target: &Path) -> Result<Plan, String> {
     if list.is_empty() {
         return Err("Die Bibliothek kennt in diesem Ordner keine Fotos – nichts zu verknüpfen".into());
     }
-    let changes = crate::move_folder::library_changes(db, root, &rel, &root_path, &root_name, &origin, &old, target, &name).map_err(|e| format!("{e}. Der gewählte Ordner ist schon in der Bibliothek – bitte dort die Einträge prüfen oder einen anderen Ordner wählen."))?;
+    let already = |e: String| format!("{e}. Der gewählte Ordner ist schon in der Bibliothek – bitte dort die Einträge prüfen oder einen anderen Ordner wählen.");
+    let replace = crate::move_folder::sync_only_target(db, target, root, &rel).map_err(already)?.unwrap_or_default();
+    let changes = crate::move_folder::library_changes_with(db, root, &rel, &root_path, &root_name, &origin, &old, target, &name, !replace.is_empty()).map_err(already)?;
     let disk = walk(target)?;
     let mut known: HashSet<String> = HashSet::new();
     let photos: Vec<Photo> = list
@@ -260,6 +279,7 @@ pub fn plan(db: &Db, folder: i64, target: &Path) -> Result<Plan, String> {
         photos,
         extra,
         changes,
+        replace,
     };
     if p.found() == 0 {
         return Err(format!(
@@ -294,6 +314,18 @@ pub fn execute(db: &Db, plan: &Plan, cache: Option<&Cache>) -> Result<Outcome, S
         return Err("Die Bibliothek hat sich inzwischen geändert – bitte noch einmal suchen".into());
     }
     let name = plan.target.file_name().map(|n| crate::nfc(&n.to_string_lossy())).ok_or("Ordner ohne Namen")?;
+    let replace = crate::move_folder::sync_only_target(db, &plan.target, root, &rel)?.unwrap_or_default();
+    if replace != plan.replace {
+        return Err("Die Bibliothek hat sich inzwischen geändert – bitte noch einmal suchen".into());
+    }
+    // the entries the sync made at the target go first (rows, images by cascade, folder states so the next sync looks
+    // at the folders again); the known entries with their edits take their place
+    if !replace.is_empty() {
+        let ids = serde_json::to_string(&replace).map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM folder_scan WHERE EXISTS (SELECT 1 FROM folder o WHERE o.id IN (SELECT value FROM json_each(?1)) AND o.root = folder_scan.root AND o.path = folder_scan.rel)", [&ids]).map_err(f)?;
+        tx.execute("DELETE FROM file WHERE folder IN (SELECT value FROM json_each(?1))", [&ids]).map_err(f)?;
+        tx.execute("DELETE FROM folder WHERE id IN (SELECT value FROM json_each(?1))", [&ids]).map_err(f)?;
+    }
     let changes = crate::move_folder::library_changes(db, root, &rel, &root_path, &root_name, &origin, &old, &plan.target, &name)?;
     if changes != plan.changes {
         return Err("Die Bibliothek hat sich inzwischen geändert – bitte noch einmal suchen".into());

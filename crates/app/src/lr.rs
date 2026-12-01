@@ -197,7 +197,380 @@ pub fn overlay(a: u8) -> Color32 {
     if theme() == Theme::Light { Color32::from_black_alpha(a) } else { Color32::from_white_alpha(a) }
 }
 
-/// Text color on an interface surface instead of plain white/black.
+
+// ---------------------------------------------------------------------------------------------------------------
+// Design tokens of the 1.7 interface ("floating surfaces"): every bar is a rounded surface in [`PANEL`] on the
+// window ground [`IMAGE_BG`], [`GAP`] apart. Dark and Medium take the values of the design table exactly; Light is
+// derived from the dark value along the lightness ladder of the light theme (the former light values), unless a
+// light value is given. Corrections where a table value missed the contrast rules are noted at the token.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Corner radius of a surface (bars, panels, cards, floating fields).
+pub const RADIUS_SURFACE: f32 = 6.0;
+/// Corner radius inside a surface (buttons, hover fills, fields, menus, photos in cards).
+pub const RADIUS_INNER: f32 = 3.0;
+/// Rounding of every layer of a grid tile (series ground, hover, selection, active frame, stack plates), so they
+/// close exactly on each other.
+pub const RADIUS_TILE: f32 = 6.0;
+/// Gap between two surfaces and between a surface and the window edge.
+pub const GAP: f32 = 6.0;
+/// Height of the top bar (no surface of its own, lies on [`IMAGE_BG`]).
+pub const HEADER_H: f32 = 40.0;
+/// Height of the toolbar below the photo and of the bottom bar of the library.
+pub const TOOLBAR_H: f32 = 36.0;
+/// Heights of the two rows of the library's filter block.
+pub const FILTER_ROW1_H: f32 = 40.0;
+pub const FILTER_ROW2_H: f32 = 36.0;
+/// Button of the tool rail (1.8: 7 pt of air to the hairline on its left and to the outer edge, [`RAIL_W`]).
+pub const RAIL_BUTTON: egui::Vec2 = egui::vec2(34.0, 34.0);
+/// Icon button in the bars; the import/export buttons of the top bar are a little larger.
+pub const ICON_BUTTON: f32 = 28.0;
+pub const HEADER_ICON_BUTTON: f32 = 32.0;
+/// Height of a slider row and of a section header.
+pub const SLIDER_ROW_H: f32 = 36.0;
+pub const SECTION_HEAD_H: f32 = 32.0;
+/// Vertical grid of the Edit tray and the tool trays (user, 30.11.2026: denser; click areas stay):
+/// height of a one-line control row (selection field, segment choice, the look row).
+pub const CONTROL_H: f32 = 26.0;
+/// Space between two controls of a section (the panels' `item_spacing.y`).
+pub const ROW_GAP: f32 = 5.0;
+/// Extra space from a section header to its first control (on top of [`ROW_GAP`]).
+pub const SECTION_BODY_TOP: f32 = 0.0;
+/// Space after the last control of a section, before the next section's header.
+pub const SECTION_BODY_BOTTOM: f32 = 8.0;
+/// Width of a floating field (detached section).
+pub const FLOAT_W: f32 = 280.0;
+/// Widths of the left panel, the tool rail, the Edit panel and the Info panel.
+pub const LEFT_W: f32 = 264.0;
+pub const RAIL_W: f32 = 48.0;
+/// Glyph size of the panel chevrons (collapse/expand the left and right panel and the filmstrip): one size for all.
+pub const CHEVRON_GLYPH: f32 = 14.0;
+pub const EDIT_W: f32 = 320.0;
+pub const INFO_W: f32 = 300.0;
+/// Opacity of a floating surface in the design table: the panel colour at 68 % (see [`panel_float_alpha`]).
+pub const PANEL_FLOAT_ALPHA: f32 = 0.68;
+/// Backdrop blur of floating surfaces in the design (px). egui cannot blur what lies below a shape, so the app
+/// keeps the value only as the reference for [`PANEL_FLOAT`] (its opacity alone carries the legibility, see
+/// contrast_tests).
+pub const FLOAT_BLUR: f32 = 14.0;
+
+/// Frame of a surface (bar or panel of the 1.7 layout): [`PANEL`], rounded by [`RADIUS_SURFACE`]; `outer` holds the
+/// gaps this surface owns towards its neighbours ([`GAP`]), `inner` the padding of its content.
+pub fn surface(outer: egui::Margin, inner: egui::Margin) -> egui::Frame {
+    egui::Frame::new().fill(PANEL()).corner_radius(RADIUS_SURFACE as u8).outer_margin(outer).inner_margin(inner)
+}
+
+/// Round the corners of a picture drawn into `rect` by `radius`: the four corners outside the quarter circles are
+/// painted over in `ground` (egui clips only to rectangles). The zoomed photo (1.7, design) gets [`RADIUS_SURFACE`].
+pub fn paint_corner_masks(painter: &egui::Painter, rect: egui::Rect, radius: f32, ground: Color32) {
+    paint_corner_masks_each(painter, rect, radius, [ground; 4]);
+}
+
+/// [`paint_corner_masks`] with a colour per corner (top left, top right, bottom right, bottom left): the photo of a
+/// collapsed stack has the front plate behind its top right corner.
+pub fn paint_corner_masks_each(painter: &egui::Painter, rect: egui::Rect, radius: f32, grounds: [Color32; 4]) {
+    let r = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    if r < 0.5 {
+        return;
+    }
+    let n = 8;
+    for (corner, center, a0, ground) in [
+        (rect.left_top(), rect.left_top() + egui::vec2(r, r), std::f32::consts::PI),
+        (rect.right_top(), rect.right_top() + egui::vec2(-r, r), 1.5 * std::f32::consts::PI),
+        (rect.right_bottom(), rect.right_bottom() + egui::vec2(-r, -r), 0.0),
+        (rect.left_bottom(), rect.left_bottom() + egui::vec2(r, -r), 0.5 * std::f32::consts::PI),
+    ]
+    .into_iter()
+    .zip(grounds)
+    .map(|((a, b, c), g)| (a, b, c, g))
+    {
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(corner, ground);
+        for k in 0..=n {
+            let a = a0 + std::f32::consts::FRAC_PI_2 * k as f32 / n as f32;
+            mesh.colored_vertex(center + egui::vec2(a.cos(), a.sin()) * r, ground);
+        }
+        for k in 1..=n as u32 {
+            mesh.add_triangle(0, k, k + 1);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+/// Frame of a dialog window (1.7): [`WINDOW`] ground, a hairline, the radius of a surface.
+pub fn window_frame(inner: impl Into<egui::Margin>) -> egui::Frame {
+    egui::Frame::new().fill(WINDOW()).stroke(Stroke::new(1.0, RULE())).corner_radius(RADIUS_SURFACE as u8).inner_margin(inner)
+}
+
+/// [`GAP`] as an egui margin value.
+pub const GAP_I: i8 = GAP as i8;
+
+/// Paint the window ground ([`IMAGE_BG`]) behind everything: the gaps between the surfaces and the top bar show it.
+pub fn paint_window_ground(ctx: &egui::Context) {
+    ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.content_rect(), 0.0, IMAGE_BG());
+}
+
+/// Color of a design token: `0xRRGGBB` for Dark and Medium (design table), Light given or derived from the dark value
+/// ([`ui_rgb`], the ladder of the light theme).
+fn token(dark: u32, medium: u32, light: Option<u32>) -> Color32 {
+    let c = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+    match theme() {
+        Theme::Dark => c(dark),
+        Theme::Medium => c(medium),
+        Theme::Light => light.map(c).unwrap_or_else(|| {
+            let d = c(dark);
+            ui_rgb(d.r(), d.g(), d.b())
+        }),
+    }
+}
+
+/// Ground of the window around all surfaces, and around the photo (`--image-bg`). Light: one step darker than the
+/// panels (a neutral mid grey around the photo; the panels lie on it like in the dark themes).
+#[allow(non_snake_case)]
+pub fn IMAGE_BG() -> Color32 {
+    token(0x0c0c0d, 0x3a3b3d, Some(0xb5b6b8))
+}
+/// Surface of every bar and panel (`--panel`).
+#[allow(non_snake_case)]
+pub fn PANEL() -> Color32 {
+    token(0x1a1b1e, 0x4a4b4e, None)
+}
+/// Ground of windows, menus and dialogs (`--window`).
+#[allow(non_snake_case)]
+pub fn WINDOW() -> Color32 {
+    token(0x26272a, 0x55565a, None)
+}
+/// Fill of a control under the pointer (`--hover-fill`). Light: one step lighter than the ladder value (#a9aaac), so
+/// category labels (4.5:1) and dimmed text (3:1) stay legible on a hovered row.
+#[allow(non_snake_case)]
+pub fn HOVER_FILL() -> Color32 {
+    token(0x303134, 0x5e5f63, Some(0xadaeb0))
+}
+/// Soft shadow under a lifted element (a section header being dragged); black, a little stronger on dark grounds.
+#[allow(non_snake_case)]
+pub fn SHADOW() -> Color32 {
+    if theme() == Theme::Light { Color32::from_black_alpha(55) } else { Color32::from_black_alpha(110) }
+}
+/// Fill of a switched-on icon button (active rail tool, active overlay) (`--icon-btn-on`).
+#[allow(non_snake_case)]
+pub fn ICON_BTN_ON() -> Color32 {
+    token(0x3a3b3f, 0x66686b, None)
+}
+/// Fill of the chosen part of a segmented control (`--seg-active`). Medium: #6c6e71 of the table gave primary text
+/// on it 4.29:1, one step darker (#686a6d) gives 4.55:1. Light: the fill of a switched-on button.
+#[allow(non_snake_case)]
+pub fn SEG_ACTIVE() -> Color32 {
+    match theme() {
+        Theme::Light => ICON_BTN_ON(),
+        _ => token(0x55565a, 0x686a6d, None),
+    }
+}
+/// Hairlines (category and subheading rules, separators) (`--rule`). A quiet separator, not needed to identify a
+/// control, so not held to 3:1 (contrast_tests checks that it stays visible).
+#[allow(non_snake_case)]
+#[inline]
+pub fn RULE() -> Color32 {
+    token(0x2c2d30, 0x5e6063, None)
+}
+/// Grouped controls (variant C): a surface set off from the panel, no frame (`--group-fill`).
+#[allow(non_snake_case)]
+#[inline]
+pub fn GROUP_FILL() -> Color32 {
+    token(0x222326, 0x424346, None)
+}
+/// Frame of a secondary button (`--btn2-frame`), the same tone as the frame of fields ([`FIELD_STROKE`]).
+#[allow(non_snake_case)]
+pub fn BTN2_FRAME() -> Color32 {
+    FIELD_STROKE()
+}
+/// Track of the sliders of the panels (`--slider-rail`). Dark: #666666 of the table gave 2.997:1 on the panel, #676767
+/// reaches 3:1 (the frame of fields uses the same tone).
+#[allow(non_snake_case)]
+pub fn SLIDER_RAIL() -> Color32 {
+    match (theme(), high_contrast()) {
+        (Theme::Light, _) | (_, true) => SLIDER_TRACK(),
+        _ => token(0x676767, 0x9a9c9f, None),
+    }
+}
+/// Fill of a slider from its default to its value (`--slider-fill`).
+#[allow(non_snake_case)]
+pub fn SLIDER_FILL() -> Color32 {
+    token(0xb0b0b0, 0xd0d0d0, None)
+}
+/// Knob of a slider (`--slider-knob`).
+#[allow(non_snake_case)]
+pub fn SLIDER_KNOB() -> Color32 {
+    token(0xe0e0e0, 0xf4f4f4, None)
+}
+/// Shade over everything but the photo while the lights are dimmed (L, first step) (`--lights-dim`), and when they
+/// are off (`--lights-off`): black in every theme.
+#[allow(non_snake_case)]
+pub fn LIGHTS_DIM() -> Color32 {
+    Color32::from_black_alpha(184)
+}
+#[allow(non_snake_case)]
+pub fn LIGHTS_OFF() -> Color32 {
+    Color32::BLACK
+}
+/// Opacity of [`PANEL_FLOAT`]: the 68 % of the design where that keeps primary text ([`TEXT`]) on the field at
+/// 4.5:1 over a white and a black photo, otherwise the least opacity that does. The design's blur cannot help over a
+/// plain bright photo: at 68 % TEXT reached only 4.2:1 (Dark) and 3.0:1 (Medium) over white, so the field is made
+/// just dense enough (about 73 % Dark, 83 % Medium; contrast_tests).
+pub fn panel_float_alpha() -> f32 {
+    let p = PANEL();
+    let text = TEXT();
+    let over = |a: f32, photo: f32| {
+        let m = |c: u8| (c as f32 * a + photo * (1.0 - a)).round() as u8;
+        Color32::from_rgb(m(p.r()), m(p.g()), m(p.b()))
+    };
+    (0..=32)
+        .map(|k| PANEL_FLOAT_ALPHA + (1.0 - PANEL_FLOAT_ALPHA) * k as f32 / 32.0)
+        .find(|&a| wcag_ratio(text, over(a, 255.0)) >= 4.55 && wcag_ratio(text, over(a, 0.0)) >= 4.55)
+        .unwrap_or(1.0)
+}
+
+/// WCAG 2.2 contrast ratio of two opaque colours.
+pub fn wcag_ratio(a: Color32, b: Color32) -> f64 {
+    let lum = |c: Color32| {
+        let ch = |v: u8| {
+            let c = v as f64 / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// Floating surface (detached section, info bar on the photo, badges): the panel at [`panel_float_alpha`]
+/// (`--panel-float`).
+#[allow(non_snake_case)]
+pub fn PANEL_FLOAT() -> Color32 {
+    let p = PANEL();
+    Color32::from_rgba_unmultiplied(p.r(), p.g(), p.b(), (panel_float_alpha() * 255.0).round() as u8)
+}
+
+/// Color label `l` (1 red, 2 yellow, 3 green, 4 blue, 5 purple; 0 = none) as the interface draws it (`--label-*`):
+/// a graphical object, ≥ 3:1 on the panel of every theme (contrast_tests). Medium: red, blue and purple of the table
+/// stayed below 3:1 on the panel, they are lightened just enough (#e06060 → #e57878, #6a94dc → #7098dd,
+/// #a678d4 → #af86d8). Light: darker tones of the same hues.
+#[allow(non_snake_case)]
+pub fn LABEL(l: u8) -> Color32 {
+    match l {
+        1 => token(0xc84a4a, 0xe57878, Some(0xa83232)),
+        2 => token(0xc9a83a, 0xdcbc4c, Some(0x7f6410)),
+        3 => token(0x4c9a58, 0x5cb068, Some(0x2e7438)),
+        4 => token(0x4a78c2, 0x7098dd, Some(0x2e5aa8)),
+        5 => token(0x8c5cba, 0xaf86d8, Some(0x74449e)),
+        _ => token(0x606060, 0x9a9c9f, None),
+    }
+}
+
+/// Ground tones of expanded series and stacks in the grid (neighbouring groups alternate; `--series-1/2`), behind the
+/// cards. Dark: the values of the app before 1.7; Medium: the design table; Light: the same hues a step darker than
+/// the window ground, so the group stays visible around its cards.
+#[allow(non_snake_case)]
+pub fn SERIES_TONES() -> [Color32; 2] {
+    [token(0x1c2a3c, 0x3e4656, Some(0x97a3b6)), token(0x2a2a40, 0x463f56, Some(0xa49cb8))]
+}
+
+/// Fill of the active (clicked) grid tile: a little below [`ICON_BTN_ON`] towards the selection fill
+/// ([`HOVER_FILL`]), quieter, still apart from it (contrast_tests).
+#[allow(non_snake_case)]
+pub fn TILE_ACTIVE() -> Color32 {
+    mix(ICON_BTN_ON(), HOVER_FILL(), 0.35)
+}
+/// Number in the header of a grid tile at rest: between [`TEXT_DIM`] and [`DIMMED`], ≥ 3:1 on the grid ground
+/// and the series tones (contrast_tests); the name at rest uses [`TEXT_DIM`].
+#[allow(non_snake_case)]
+pub fn TILE_HEAD() -> Color32 {
+    mix(TEXT_DIM(), DIMMED(), 0.3)
+}
+/// Frame of the active grid tile: a little below [`DIMMED`], ≥ 3:1 on [`TILE_ACTIVE`] (contrast_tests).
+#[allow(non_snake_case)]
+pub fn TILE_ACTIVE_RING() -> Color32 {
+    // Medium and Light: DIMMED stayed below 3:1 on the active fill and the series tones there, TEXT_DIM reaches it
+    if theme() == Theme::Dark { mix(DIMMED(), TILE_ACTIVE(), 0.12) } else { TEXT_DIM() }
+}
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+/// Plates behind a collapsed stack or series in the grid and the strips (two filled surfaces offset to the top right,
+/// a pile of prints): the front plate is a graphical object, ≥ 3:1 on the card ground (PANEL) in every theme and
+/// still visible on a hovered or selected card (contrast_tests).
+#[allow(non_snake_case)]
+pub fn STACK_PLATE() -> Color32 {
+    if high_contrast() { gray(0x8a) } else { gray(0x6c) }
+}
+/// The rear plate: [`STACK_PLATE`] half mixed with the ground it lies on.
+pub fn stack_plate_back(ground: Color32) -> Color32 {
+    let f = STACK_PLATE();
+    let m = |a: u8, b: u8| ((a as u16 + b as u16) / 2) as u8;
+    Color32::from_rgb(m(f.r(), ground.r()), m(f.g(), ground.g()), m(f.b(), ground.b()))
+}
+
+/// Offset of the front stack plate (the rear one lies twice as far) for a photo in `area`: 3 pt at a 150 pt photo,
+/// scaled and kept between 2 and 4 pt, whole points.
+pub fn stack_plate_offset(area: egui::Rect) -> f32 {
+    (area.width().max(area.height()) / 50.0).clamp(2.0, 4.0).round()
+}
+
+/// Paint the two stack plates behind the photo `photo` (already drawn, room made by the caller): copies of the photo's
+/// shape (same size and rounding [`RADIUS_INNER`]) offset to the top right, only their parts outside the photo
+/// painted. `ground` is the colour under the tile, `d` the offset ([`stack_plate_offset`] of the image area).
+pub fn stack_plates(p: &egui::Painter, photo: egui::Rect, ground: Color32, d: f32) {
+    let clip = p.clip_rect();
+    let above = egui::Rect::from_min_max(egui::pos2(photo.left(), photo.top() - 2.0 * d), egui::pos2(photo.right() + 2.0 * d, photo.top()));
+    let right = egui::Rect::from_min_max(egui::pos2(photo.right(), photo.top()), egui::pos2(photo.right() + 2.0 * d, photo.bottom()));
+    for area in [above, right] {
+        let q = p.with_clip_rect(area.intersect(clip));
+        q.rect_filled(photo.translate(egui::vec2(2.0 * d, -2.0 * d)), RADIUS_INNER, stack_plate_back(ground));
+        q.rect_filled(photo.translate(egui::vec2(d, -d)), RADIUS_INNER, STACK_PLATE());
+    }
+}
+
+/// State marks of a grid card: the file is missing (`STATE_MISSING`) or its volume is not connected
+/// (`STATE_OFFLINE`); graphical objects, ≥ 3:1 on the card in every theme (contrast_tests).
+#[allow(non_snake_case)]
+pub fn STATE_MISSING() -> Color32 {
+    token(0xdc6e5a, 0xf08a78, Some(0xa83a28))
+}
+#[allow(non_snake_case)]
+pub fn STATE_OFFLINE() -> Color32 {
+    token(0xc8a05a, 0xe0bc78, Some(0x7f5e18))
+}
+
+/// States in interface text (1.7, tokens instead of fixed colours): fine / attention / error, e.g. the verdict of a
+/// dialog, a pair or duplicate "safe"/"probable", "not reachable", "too little space". Text ≥ 4.5:1 on the panel and on
+/// the window ground in every theme (contrast_tests).
+#[allow(non_snake_case)]
+pub fn STATE_OK() -> Color32 {
+    token(0x4cc26a, 0x9be8ab, Some(0x0f4a1f))
+}
+#[allow(non_snake_case)]
+pub fn STATE_WARN() -> Color32 {
+    token(0xe0b040, 0xf2d27a, Some(0x553c00))
+}
+#[allow(non_snake_case)]
+pub fn STATE_ERROR() -> Color32 {
+    token(0xe8705f, 0xffbcb0, Some(0x7d1f14))
+}
+/// Calm warning tone of a lasting state that is not an error but worth knowing (the top bar mark "Ohne Grafikkarte"):
+/// a muted amber, clearly more orange than [`GOLD`] (hue 26° against 42°) so it never reads as a main button or a
+/// selection mark. Symbol ≥ 3:1 on the top bar's ground and on a hovered button in every theme (contrast_tests).
+#[allow(non_snake_case)]
+pub fn CAUTION() -> Color32 {
+    token(0xd8874a, 0xf4b984, Some(0x6e3a18))
+}
+/// Ground of a dangerous button in a dialog ("Endgültig löschen"), framed in [`STATE_ERROR`], text [`TEXT_STRONG`].
+#[allow(non_snake_case)]
+pub fn DANGER_FILL() -> Color32 {
+    token(0x5a2220, 0x6e3330, Some(0xf0c8c2))
+}
+
+/// Text color on an interface surface instead of plain white/black (`--text-strong`).
 #[allow(non_snake_case)]
 #[inline]
 pub fn TEXT_STRONG() -> Color32 {
@@ -205,13 +578,20 @@ pub fn TEXT_STRONG() -> Color32 {
 }
 
 /// Accent color for colored interface text (warnings, states) that must stay legible on light ground:
-/// on the light theme the tone is darkened, hue kept.
+/// on the light theme the tone is darkened, on Medium lightened, hue kept (text ≥ 4.5:1, contrast_tests).
 pub fn ui_accent(c: Color32) -> Color32 {
-    if theme() != Theme::Light {
-        return c;
+    match theme() {
+        Theme::Dark => c,
+        // 1.7: on the mid-grey surfaces of Medium the tone is lightened (60 % toward white), hue kept
+        Theme::Medium => {
+            let k = |x: u8| (x as f32 + (255.0 - x as f32) * 0.6).round() as u8;
+            Color32::from_rgba_unmultiplied(k(c.r()), k(c.g()), k(c.b()), c.a())
+        }
+        Theme::Light => {
+            let k = |x: u8| (x as f32 * 0.36) as u8;
+            Color32::from_rgba_unmultiplied(k(c.r()), k(c.g()), k(c.b()), c.a())
+        }
     }
-    let k = |x: u8| (x as f32 * 0.62) as u8;
-    Color32::from_rgba_unmultiplied(k(c.r()), k(c.g()), k(c.b()), c.a())
 }
 
 /// Gold of a pressed / hovered main button.
@@ -233,22 +613,8 @@ pub fn ON_GOLD() -> Color32 {
 
 #[allow(non_snake_case)]
 #[inline]
-pub fn PANEL() -> Color32 {
-    ui_rgb(0x17, 0x18, 0x1a)
-}
-#[allow(non_snake_case)]
-#[inline]
 pub fn PANEL_DARK() -> Color32 {
     ui_rgb(0x0f, 0x10, 0x11)
-}
-/// Surroundings of the photo (develop centre, light table, compare, loupe, darkroom): the same color as the
-/// app's ground ([`PANEL`]) in every theme and contrast mode, so the photo lies on the interface itself instead of
-/// on a separate grey. Exceptions keep their own grounds: fullscreen (F) black, assessment frame (⇧B) its neutral
-/// mid grey, slideshow its setting; lights out (L) dims in this color.
-#[allow(non_snake_case)]
-#[inline]
-pub fn IMAGE_BG() -> Color32 {
-    PANEL()
 }
 /// Ground of the measuring displays (histogram, parade/waveform, vectorscope): one step darker than the panel of the
 /// theme, so the displays sit in the panel instead of standing out as black boxes. Dark: as before.
@@ -326,6 +692,25 @@ pub fn info_box_text() -> (Color32, Color32, Color32) {
     }
 }
 
+/// Ground of a small label chip on the photo (pane names of the comparison, angle while straightening, state
+/// labels): the ground of the image info box, a little denser when `hot` (hovered, open menu). Same look as the info
+/// box in every theme; its text is [`photo_chip_text`].
+pub fn photo_chip_fill(hot: bool) -> Color32 {
+    let f = info_box_fill();
+    if !hot {
+        return f;
+    }
+    let a = (f.a() as u16 + 35).min(250) as u8;
+    let u = f.to_srgba_unmultiplied();
+    if theme() == Theme::Dark { Color32::from_black_alpha(a) } else { Color32::from_rgba_unmultiplied(u[0], u[1], u[2], a) }
+}
+
+/// Text of a label chip on the photo ([`photo_chip_fill`]): the main text colour of the image info box
+/// (≥ 4.5:1 over a black and a white photo through the chip, contrast_tests).
+pub fn photo_chip_text() -> Color32 {
+    info_box_text().0
+}
+
 /// Bars of the mini tone equalizer on the photo (tone_eq_ui.rs), on [`info_box_fill`]: (zones, the zone under the
 /// pointer). Both ≥ 3:1 over a black and a white photo through the box, and apart from each other (contrast_tests).
 pub fn teq_bars() -> (Color32, Color32) {
@@ -370,12 +755,12 @@ pub fn scope_pixel(t: Theme, light: [f32; 3]) -> Color32 {
 #[allow(non_snake_case)]
 #[inline]
 pub fn TEXT() -> Color32 {
-    gray(if high_contrast() { 0xf2 } else { 0xd0 })
+    if high_contrast() { gray(0xf2) } else { token(0xcfcfcf, 0xebebeb, None) }
 }
 #[allow(non_snake_case)]
 #[inline]
 pub fn TEXT_DIM() -> Color32 {
-    gray(if high_contrast() { 0xd6 } else { 0xa6 })
+    if high_contrast() { gray(0xd6) } else { token(0xa6a6a6, 0xd8d8d8, None) }
 }
 /// Slider names: brighter than TEXT_DIM() so the panels read less grey in grey.
 #[allow(non_snake_case)]
@@ -387,6 +772,38 @@ pub fn CATEGORY_LABEL() -> Color32 {
 #[inline]
 pub fn SLIDER_LABEL() -> Color32 {
     gray(if high_contrast() { 0xe8 } else { 0xc4 })
+}
+/// Names and values of sliders and field rows at rest (1.7 "Leiste Schrift und Regler"): dimmed like secondary text,
+/// yet ≥ 4.5:1 on every ground, as the name is the only label of its control (contrast_tests).
+#[allow(non_snake_case)]
+#[inline]
+pub fn SLIDER_NAME() -> Color32 {
+    gray(if high_contrast() { 0xe4 } else { 0xbc })
+}
+/// Names and values of an adjusted slider: a little brighter than at rest, below [`TEXT_STRONG`] (hover, drag).
+#[allow(non_snake_case)]
+#[inline]
+pub fn SLIDER_NAME_CHANGED() -> Color32 {
+    TEXT()
+}
+
+thread_local! {
+    /// Set while the body of a floating field is drawn: its translucent ground over the photo leaves no room for the
+    /// dimmed rest colour (contrast_tests), so names and values there rest in [`SLIDER_NAME_CHANGED`].
+    static ON_PHOTO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Colour of a slider name or value: dimmed at rest, a little brighter when adjusted, bright on hover and drag.
+pub fn slider_text_color(enabled: bool, hot: bool, changed: bool) -> Color32 {
+    if !enabled {
+        DIMMED()
+    } else if hot {
+        TEXT_STRONG()
+    } else if changed || ON_PHOTO.with(|f| f.get()) {
+        SLIDER_NAME_CHANGED()
+    } else {
+        SLIDER_NAME()
+    }
 }
 /// Subheadings inside sections: dimmer than TEXT_DIM (≥ 3:1 on every ground, contrast_tests), so they
 /// separate from the slider names below them.
@@ -400,7 +817,29 @@ pub fn SUBHEAD_LABEL() -> Color32 {
 #[allow(non_snake_case)]
 #[inline]
 pub fn DIMMED() -> Color32 {
-    gray(if high_contrast() { 0xc0 } else { 0x8c })
+    if high_contrast() { gray(0xc0) } else { token(0x8c8c8c, 0xb3b3b3, None) }
+}
+/// Grip mark of the panel widths and the filmstrip height when hovered (`panel_width.rs`): clearly below [`TEXT`],
+/// at least 3:1 on the gap (IMAGE_BG) in every theme (contrast_tests).
+#[allow(non_snake_case)]
+pub fn GRIP_MARK() -> Color32 {
+    DIMMED()
+}
+/// Ground of a filmstrip cell under the pointer that is not selected: fainter than [`HOVER_FILL`] (the selection), so
+/// hovering never reads as selecting.
+#[allow(non_snake_case)]
+pub fn STRIP_HOVER() -> Color32 {
+    gray(0x25)
+}
+/// Thin ring of a selected (not active) filmstrip cell, on [`HOVER_FILL`].
+#[allow(non_snake_case)]
+pub fn STRIP_PICKED_RING() -> Color32 {
+    gray(0xa0)
+}
+/// [`GRIP_MARK`] while dragging: a little brighter.
+#[allow(non_snake_case)]
+pub fn GRIP_MARK_ACTIVE() -> Color32 {
+    TEXT_DIM()
 }
 /// Veil over a panel area that is out of use (library sections while a folder is viewed): PANEL with the
 /// strongest opacity that keeps [`DIMMED`] text below it at ≥ 3:1, so every text under the veil stays
@@ -438,12 +877,6 @@ pub fn DIM_OPACITY() -> f32 {
 pub fn dimmed(c: Color32) -> Color32 {
     c.gamma_multiply(DIM_OPACITY())
 }
-/// Hairlines (category and subheading rules).
-#[allow(non_snake_case)]
-#[inline]
-pub fn RULE() -> Color32 {
-    gray(0x3a)
-}
 /// Extra vertical space per slider row.
 pub const SLIDER_AIR: f32 = 4.0;
 /// Right text edge of every slider value (number, step name, range): this far inside the row's right edge, which is
@@ -461,17 +894,11 @@ fn value_edge(_x: f32) {
     #[cfg(test)]
     VALUE_EDGES.with(|v| v.borrow_mut().push(_x));
 }
-/// Grouped controls (variant C): a slightly lighter surface, no frame.
-#[allow(non_snake_case)]
-#[inline]
-pub fn GROUP_FILL() -> Color32 {
-    gray(0x23)
-}
 /// Active choice: lighter surface with a fine light line at the bottom.
 #[allow(non_snake_case)]
 #[inline]
 pub fn ACTIVE_FILL() -> Color32 {
-    gray(0x3d)
+    ICON_BTN_ON()
 }
 #[allow(non_snake_case)]
 #[inline]
@@ -484,18 +911,39 @@ pub fn ACTIVE_MARK() -> Color32 {
 pub fn BUTTON_FILL() -> Color32 {
     gray(0x2b)
 }
+/// Ground of every input and path field (1.7 polish): an inset well, darker than panel and window in the dark
+/// themes and lighter in the light one, so a field never looks like a button (buttons are a raised [`BUTTON_FILL`]).
+/// Text, placeholder and frame on it are checked in `contrast_tests`.
 #[allow(non_snake_case)]
-#[inline]
 pub fn FIELD_FILL() -> Color32 {
-    gray(0x0f)
+    token(0x111214, 0x3c3d40, None)
+}
+/// Frame of an input field (1.7): the field lies on [`WINDOW`] and keeps a visible frame also while empty and
+/// unfocused, ≥ 3:1 against the panel and against a dialog's window ground (the field must read as a field
+/// there too, where its own ground is invisible). A step lighter than [`FIELD_STROKE`], which only reaches 3:1 on
+/// the panel.
+#[allow(non_snake_case)]
+pub fn FIELD_FRAME() -> Color32 {
+    match (theme(), high_contrast()) {
+        (Theme::Dark, hc) => Color32::from_gray(if hc { 0x84 } else { 0x72 }),
+        (Theme::Medium, hc) => if hc { Color32::from_gray(0xc4) } else { Color32::from_rgb(0xa8, 0xaa, 0xad) },
+        (Theme::Light, hc) => Color32::from_gray(if hc { 0x4c } else { 0x60 }),
+    }
+}
+/// Frame of an input field while it has the focus: clearly lighter (dark themes) or darker (light) than
+/// [`FIELD_FRAME`].
+#[allow(non_snake_case)]
+pub fn FIELD_FOCUS() -> Color32 {
+    TEXT_DIM()
 }
 #[allow(non_snake_case)]
 #[inline]
 pub fn FIELD_STROKE() -> Color32 {
     // frames of controls: at least 3:1 against the panel on Medium and Light (WCAG 1.4.11)
     match (theme(), high_contrast()) {
-        (Theme::Dark, hc) => Color32::from_gray(if hc { 0x78 } else { 0x64 }),
-        (Theme::Medium, hc) => Color32::from_gray(if hc { 0xba } else { 0xa2 }),
+        // `--field-stroke`: dark #666666 of the table gave 2.997:1 on the panel, #676767 reaches 3:1
+        (Theme::Dark, hc) => if hc { Color32::from_gray(0x78) } else { Color32::from_gray(0x67) },
+        (Theme::Medium, hc) => if hc { Color32::from_gray(0xba) } else { Color32::from_rgb(0x9a, 0x9c, 0x9f) },
         (Theme::Light, hc) => Color32::from_gray(if hc { 0x50 } else { 0x70 }),
     }
 }
@@ -647,8 +1095,19 @@ pub fn sans(size: f32) -> egui::FontId {
 
 /// Base size of the interface (IBM Plex Mono, 11.5 pt).
 pub const UI_SIZE: f32 = 11.5;
+/// Small text of the design (1.7): labels, chips of the filter block.
+pub const SMALL_SIZE: f32 = 10.5;
 
 /// Capitals with letter spacing (section headers, groups), as on a measuring instrument.
+/// Shown title of a section: one German word with two meanings gets the meaning of the section in other languages
+/// ("Verlauf" is the edit history here, the gradient in the masks).
+pub fn section_title(title: &str) -> &str {
+    match title {
+        "Verlauf" => crate::menu::i18n::german_or("Verlauf", crate::tr("Verlauf (Bearbeitungsschritte)")),
+        _ => title,
+    }
+}
+
 pub fn caps(painter: &egui::Painter, text: &str, font: egui::FontId, color: Color32) -> std::sync::Arc<egui::Galley> {
     caps_spaced(painter, text, font, color, 1.1)
 }
@@ -659,26 +1118,32 @@ pub fn caps_spaced(painter: &egui::Painter, text: &str, font: egui::FontId, colo
     painter.layout_job(job)
 }
 
-/// Slider name in capitals (slightly spaced), left-aligned and vertically centred at `at`; returns: text rect.
-fn label_caps(painter: &egui::Painter, at: egui::Pos2, text: &str, color: Color32) -> egui::Rect {
-    let g = caps_spaced(painter, text, egui::FontId::proportional(UI_SIZE), color, 0.5);
+/// Galley of a control name (slider, field row, switch of a panel) in normal writing (1.7: section titles and
+/// subheadings stay in capitals, the names of the controls below them do not).
+fn name_galley(painter: &egui::Painter, text: &str, color: Color32) -> std::sync::Arc<egui::Galley> {
+    painter.layout_no_wrap(crate::tr(text).to_string(), egui::FontId::proportional(UI_SIZE), color)
+}
+
+/// Control name, left-aligned and vertically centred at `at`; returns: text rect.
+fn label_name(painter: &egui::Painter, at: egui::Pos2, text: &str, color: Color32) -> egui::Rect {
+    let g = name_galley(painter, text, color);
     let r = egui::Align2::LEFT_CENTER.anchor_size(at, g.size());
     painter.galley(r.min, g, color);
     r
 }
 
-/// Width of a slider name as [`slider`] paints it (capitals, spaced).
+/// Width of a slider name as [`slider`] paints it.
 pub fn slider_name_width(painter: &egui::Painter, label: &str) -> f32 {
-    caps_spaced(painter, label, egui::FontId::proportional(UI_SIZE), TEXT(), 0.5).size().x
+    name_galley(painter, label, TEXT()).size().x
 }
 
 /// Cell of a switch in the name line of a slider that starts at `row_top` (left edge `left`): right after the name
 /// and the place of its "?" (kept free also while the "?" is hidden, so nothing moves on hover), clear of the value
 /// field at the right end; as high as the name line (17 pt below [`SLIDER_AIR`] / 2).
 pub fn slider_switch_cell(painter: &egui::Painter, left: f32, row_top: f32, label: &str, help: bool) -> egui::Rect {
-    let x = left + slider_name_width(painter, label) + if help { 10.0 + 7.0 + 4.0 } else { 4.0 };
+    let x = left + slider_name_width(painter, label) + if help { 10.0 + 7.0 + ITEM_GAP } else { ITEM_GAP };
     // as high as the name line (17 pt), so the cell never reaches into the track below
-    egui::Rect::from_min_size(egui::pos2(x, row_top + SLIDER_AIR / 2.0), egui::vec2(SWITCH_CELL.x, 17.0))
+    egui::Rect::from_min_size(egui::pos2(x, row_top), egui::vec2(SWITCH_CELL.x, 17.0))
 }
 
 pub fn apply_theme(ctx: &egui::Context) {
@@ -692,7 +1157,7 @@ pub fn apply_theme(ctx: &egui::Context) {
         v.hyperlink_color = BLUE_TEXT();
     }
     v.panel_fill = PANEL();
-    v.window_fill = ui_rgb(0x1e, 0x1f, 0x22);
+    v.window_fill = WINDOW();
     v.extreme_bg_color = PANEL_DARK();
     v.faint_bg_color = ui_rgb(0x1c, 0x1d, 0x1f);
     v.override_text_color = Some(TEXT());
@@ -714,21 +1179,22 @@ pub fn apply_theme(ctx: &egui::Context) {
     }
     // disabled widgets fade by the same strength as switched-off sections: their text (DIMMED) stays ≥ 3:1
     v.disabled_alpha = DIM_OPACITY();
-    // input fields darker than the surroundings with a fine frame
+    // input fields on the window ground with a fine frame (1.7, see `text_field`)
     v.text_edit_bg_color = Some(FIELD_FILL());
     // Mac convention: arrow cursor on controls (hand only on the web); brightening shows clickability
     v.interact_cursor = None;
-    v.widgets.hovered.bg_fill = gray(0x36);
-    v.widgets.hovered.weak_bg_fill = gray(0x36);
+    v.widgets.hovered.bg_fill = HOVER_FILL();
+    v.widgets.hovered.weak_bg_fill = HOVER_FILL();
     v.widgets.active.bg_fill = ACTIVE_FILL();
     v.widgets.active.weak_bg_fill = ACTIVE_FILL();
     v.slider_trailing_fill = false;
-    // square throughout: buttons, fields, menus, switches, windows and tooltips
+    // 1.7: controls, fields and menus with the inner radius, windows and dialogs with the radius of a surface
+    // (switches stay square, they are painted by `switch`)
     for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-        w.corner_radius = egui::CornerRadius::ZERO;
+        w.corner_radius = egui::CornerRadius::same(RADIUS_INNER as u8);
     }
-    v.window_corner_radius = egui::CornerRadius::ZERO;
-    v.menu_corner_radius = egui::CornerRadius::ZERO;
+    v.window_corner_radius = egui::CornerRadius::same(RADIUS_SURFACE as u8);
+    v.menu_corner_radius = egui::CornerRadius::same(RADIUS_INNER as u8);
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
         s.spacing.slider_rail_height = 2.0;
@@ -736,7 +1202,7 @@ pub fn apply_theme(ctx: &egui::Context) {
         s.spacing.scroll = egui::style::ScrollStyle::solid();
         s.spacing.scroll.bar_inner_margin = 2.0;
         s.spacing.scroll.bar_outer_margin = 2.0;
-        s.spacing.item_spacing = egui::vec2(6.0, 5.0);
+        s.spacing.item_spacing = egui::vec2(ITEM_GAP, ROW_GAP);
         s.spacing.interact_size.y = 18.0;
         // narrow, calm scroll bar that doesn't light up on hover
         // floating: takes no space (otherwise panels whose content depends on the
@@ -877,12 +1343,13 @@ pub fn hue_range(ui: &mut egui::Ui, label: &str, value: &mut [f32; 2], default: 
     let before = *value;
     let enabled = ui.is_enabled();
     // a little air between the sliders (the row is taller, the slider itself sits at the top)
-    let (outer, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 31.0 + SLIDER_AIR), egui::Sense::hover());
-    let row = egui::Rect::from_min_size(outer.min + egui::vec2(0.0, SLIDER_AIR / 2.0), egui::vec2(outer.width(), 31.0));
+    // the same row height as every slider (name line 17 pt, track below)
+    let (outer, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), SLIDER_ROW_H), egui::Sense::hover());
+    let row = egui::Rect::from_min_size(outer.min + egui::vec2(0.0, (SLIDER_ROW_H - 31.0) / 2.0), egui::vec2(outer.width(), 31.0));
     let pad = 7.0;
     let label_rect = egui::Rect::from_min_size(row.min, egui::vec2(row.width() - 64.0, 17.0));
     let value_rect = egui::Rect::from_min_max(egui::pos2(row.right() - 60.0, row.top()), egui::pos2(row.right(), row.top() + 17.0));
-    let track_rect = egui::Rect::from_min_max(egui::pos2(row.left() + pad, row.top() + 17.0), egui::pos2(row.right() - pad, row.bottom()));
+    let track_rect = egui::Rect::from_min_max(egui::pos2(row.left() + pad, row.top() + 18.0), egui::pos2(row.right() - pad, row.bottom()));
     let id = ui.scope_id().with(("lr-hue-range", label));
     let name = ui.interact(label_rect, id.with("name"), egui::Sense::click());
     let track = ui.interact(track_rect.expand2(egui::vec2(pad, 0.0)), id.with("track"), egui::Sense::click_and_drag());
@@ -916,19 +1383,11 @@ pub fn hue_range(ui: &mut egui::Ui, label: &str, value: &mut [f32; 2], default: 
     let hot = enabled && (ui.rect_contains_pointer(row) || track.dragged());
     let painter = ui.painter();
     let changed = *value != default;
-    let name_color = if !enabled {
-        DIMMED()
-    } else if hot {
-        TEXT_STRONG()
-    } else if changed {
-        gray(0xe6)
-    } else {
-        SLIDER_LABEL()
-    };
-    let name_text = label_caps(painter, label_rect.left_center(), label, name_color);
+    let color = slider_text_color(enabled, hot, changed);
+    let name_text = label_name(painter, label_rect.left_center(), label, color);
     let text = format!("{:.0} / {:.0}", value[0], value[1]);
     value_edge(value_rect.right() - VALUE_RIGHT_INSET);
-    painter.text(value_rect.right_center() - egui::vec2(VALUE_RIGHT_INSET, 0.0), egui::Align2::RIGHT_CENTER, text, egui::TextStyle::Body.resolve(ui.style()), if changed && enabled { TEXT_STRONG() } else { TEXT_DIM() });
+    painter.text(value_rect.right_center() - egui::vec2(VALUE_RIGHT_INSET, 0.0), egui::Align2::RIGHT_CENTER, text, egui::TextStyle::Body.resolve(ui.style()), color);
 
     // Track with gradient, darkened outside the range
     let y = track_rect.center().y;
@@ -988,10 +1447,10 @@ fn slider_full(
     let before = *value;
     let (lo, hi) = (*range.start(), *range.end());
     let enabled = ui.is_enabled();
-    // a little air between the sliders (the row is taller, the slider itself sits in the middle)
-    let (outer, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 31.0 + SLIDER_AIR), egui::Sense::hover());
-    let row = egui::Rect::from_min_size(outer.min + egui::vec2(0.0, SLIDER_AIR / 2.0), egui::vec2(outer.width(), 31.0));
-    let pad = 7.0;
+    // 1.7 (design): a row of 36 pt – name and value in the first 17 pt, the track 18 … 34 pt below its top
+    let (outer, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), SLIDER_ROW_H), egui::Sense::hover());
+    let row = egui::Rect::from_min_size(outer.min, egui::vec2(outer.width(), 34.0));
+    let pad = 1.0;
     // the name may start right of the row (`inset`, text edge of a tool tray); track and value keep their place
     let mut label_rect = egui::Rect::from_min_size(row.min + egui::vec2(inset, 0.0), egui::vec2(row.width() - 64.0 - inset, 17.0));
     if let Some(end) = NAME_END.with(|c| c.take()) {
@@ -1042,33 +1501,19 @@ fn slider_full(
     let painter = ui.painter();
     let changed = (*value - default).abs() > step * 0.05;
 
-    // Name: double-click resets; changed sliders slightly brighter
-    let name_color = if !enabled {
-        DIMMED()
-    } else if hot {
-        TEXT_STRONG()
-    } else if changed {
-        gray(0xe6)
-    } else {
-        SLIDER_LABEL()
-    };
-    let name_text = label_caps(painter, label_rect.left_center(), label, name_color);
+    // Name and value: dimmed at rest, changed sliders slightly brighter, bright on hover and drag; double-click on
+    // the name resets
+    let text_color = slider_text_color(enabled, hot, changed);
+    let name_text = label_name(painter, label_rect.left_center(), label, text_color);
 
-    // Track: hairline with a fine tick scale (every 5 %), centre mark on two-sided sliders,
-    // optionally as a gradient; the fill runs from the default value to the value.
-    let y = track_rect.center().y;
+    // Track (design): a hairline in [`SLIDER_RAIL`] (2 pt as a gradient), the centre mark on two-sided sliders, the
+    // fill in [`SLIDER_FILL`] from the default value to the value
+    let y = track_rect.top() + 7.5;
     let rail = egui::Rect::from_min_max(egui::pos2(track_rect.left(), y - 0.5), egui::pos2(track_rect.right(), y + 0.5));
     let dim = if enabled { 1.0 } else { 0.55 };
-    for i in 0..=20 {
-        let tx = track_rect.left() + track_rect.width() * i as f32 / 20.0;
-        let major = i % 5 == 0;
-        let (t0, t1) = if major { (y + 3.0, y + 6.0) } else { (y + 3.0, y + 4.5) };
-        let c = gray(if major { 0x66 } else { 0x4a }).gamma_multiply(dim);
-        painter.line_segment([egui::pos2(tx, t0), egui::pos2(tx, t1)], Stroke::new(1.0, c));
-    }
     match grad {
         Some([a, b]) => {
-            let rail = rail.expand2(egui::vec2(0.0, 0.75));
+            let rail = rail.expand2(egui::vec2(0.0, 0.5));
             let mut mesh = egui::Mesh::default();
             let (ca, cb) = (a.gamma_multiply(dim), b.gamma_multiply(dim));
             mesh.colored_vertex(rail.left_top(), ca);
@@ -1080,32 +1525,32 @@ fn slider_full(
             painter.add(egui::Shape::mesh(mesh));
         }
         None => {
-            painter.rect_filled(rail, 0.0, if hot { gray(0x5a) } else { gray(0x46) });
+            painter.rect_filled(rail, 0.0, SLIDER_RAIL().gamma_multiply(dim));
         }
     }
     let x0 = x_of(default);
     let x = x_of(*value);
+    // Centre mark on two-sided sliders (1 × 8 pt)
+    if lo < default && default < hi && grad.is_none() {
+        painter.line_segment([egui::pos2(x0, y - 4.0), egui::pos2(x0, y + 4.0)], Stroke::new(1.0, SLIDER_RAIL().gamma_multiply(dim)));
+    }
     if changed && grad.is_none() {
-        let fill = if enabled { if hot { gray(0xe0) } else { gray(0xb0) } } else { gray(0x5c) };
-        painter.rect_filled(egui::Rect::from_min_max(egui::pos2(x0.min(x), y - 1.0), egui::pos2(x0.max(x), y + 1.0)), 0.0, fill);
+        let fill = if enabled { if hot { TEXT_STRONG() } else { SLIDER_FILL() } } else { gray(0x5c) };
+        painter.rect_filled(egui::Rect::from_min_max(egui::pos2(x0.min(x), y - 0.5), egui::pos2(x0.max(x), y + 0.5)), 0.0, fill);
     }
-    // Centre mark on two-sided sliders
-    if lo < default && default < hi {
-        painter.line_segment([egui::pos2(x0, y - 4.5), egui::pos2(x0, y + 6.0)], Stroke::new(1.0, gray(0x80).gamma_multiply(dim)));
-    }
-    // Knob: narrow vertical line, wider on hover, with a halo while dragging
+    // Knob: 2 × 12 pt with a dark rim (design), wider on hover, with a halo while dragging
     let (kw, kh) = if active { (3.0, 15.0) } else if knob_hot { (3.0, 14.0) } else { (2.0, 12.0) };
     let center = egui::pos2(x, y);
     if active {
         painter.rect_filled(egui::Rect::from_center_size(center, egui::vec2(11.0, 19.0)), 0.0, overlay(22));
     }
-    painter.rect_filled(egui::Rect::from_center_size(center + egui::vec2(0.0, 0.5), egui::vec2(kw + 2.0, kh + 2.0)), 0.0, Color32::from_black_alpha(140));
+    painter.rect_filled(egui::Rect::from_center_size(center, egui::vec2(kw + 2.0, kh + 2.0)), 0.0, Color32::from_black_alpha(140));
     let knob = if !enabled {
         gray(0x66)
     } else if knob_hot {
         TEXT_STRONG()
     } else {
-        gray(0xd8)
+        SLIDER_KNOB()
     };
     painter.rect_filled(egui::Rect::from_center_size(center, egui::vec2(kw, kh)), 0.0, knob);
     if knob_hot {
@@ -1115,6 +1560,8 @@ fn slider_full(
     // Value: frameless, shown as a field on hover; sign on two-sided sliders
     let dec = decimals(step);
     let signed = lo < 0.0;
+    // exposure always with two decimals (design), every other slider without them on whole values
+    let exposure = label == "Belichtung";
     // the field is as wide as its text and ends so that the text ends at VALUE_RIGHT_INSET (a field as wide as
     // value_rect centres its text: "2,0" stood further left than "0,00"); its hover fill is just as wide
     const FIELD_PAD: f32 = 4.0;
@@ -1122,7 +1569,7 @@ fn slider_full(
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
     {
         let v = child.visuals_mut();
-        v.override_text_color = Some(if changed && enabled { TEXT_STRONG() } else { TEXT_DIM() });
+        v.override_text_color = Some(text_color);
         v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         v.widgets.inactive.bg_fill = Color32::TRANSPARENT;
         v.widgets.inactive.bg_stroke = Stroke::NONE;
@@ -1146,11 +1593,7 @@ fn slider_full(
             // decimal separator of the language (comma in German, French, Spanish); typed values accept both
             .custom_formatter(move |v, _| {
                 use crate::menu::i18n::DeComma;
-                if signed && v.abs() >= 0.5 * 10f64.powi(-(dec as i32)) {
-                    format!("{v:+.dec$}").de_comma()
-                } else {
-                    format!("{:.dec$}", v.abs()).de_comma()
-                }
+                slider_value_text(v, dec, signed, exposure).de_comma()
             })
             .custom_parser(|t| t.trim().replace('−', "-").replace(',', ".").parse::<f64>().ok()),
     );
@@ -1179,7 +1622,7 @@ fn slider_full(
 const SLIDER_CONTROLS: &str = "Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein · ↑/↓ über dem Regler";
 
 /// Operation of the header of an edit section (shown in its "?" card): switch, reset, group headings, context menu.
-const SECTION_CONTROLS: &str = "Schalter im Kopf: Abschnitt vorübergehend abschalten (Werte bleiben), wieder einschalten · ↺: Abschnitt auf Standard zurücksetzen · Gruppenüberschrift: Doppelklick oder ⌥-Klick setzt die Gruppe zurück · Rechtsklick auf den Kopf: kopieren, einfügen, zurücksetzen";
+const SECTION_CONTROLS: &str = "Schalter im Kopf: Abschnitt vorübergehend abschalten (Werte bleiben), wieder einschalten · ⋯ im Kopf oder Rechtsklick: anheften, herauslösen, kopieren, einfügen, zurücksetzen · Doppelklick auf den Kopf setzt den Abschnitt zurück · Gruppenüberschrift: Doppelklick oder ⌥-Klick setzt die Gruppe zurück";
 
 /// Help for the slider name: if there is a help card ([`crate::help`]), it appears when
 /// hovering over the name, or immediately over the "?", which only shows up right behind the name
@@ -1209,7 +1652,7 @@ pub const SUBHEAD_SIZE: f32 = 10.0;
 /// Letter spacing of subheadings (wider than slider names, so they read as headings).
 const SUBHEAD_SPACING: f32 = 1.5;
 /// Space above a subheading that follows other content (the first one under a section header gets none).
-pub const SUBHEAD_GAP: f32 = 16.0;
+pub const SUBHEAD_GAP: f32 = 10.0;
 /// Row height of a subheading.
 pub const SUBHEAD_HEIGHT: f32 = 16.0;
 
@@ -1266,6 +1709,53 @@ pub fn subheading_help<R>(ui: &mut egui::Ui, text: &str, hint: &str, add: impl F
     (reset, out)
 }
 
+/// Body of a folded subgroup ([`subheading_fold`], [`fold_summary`], the lens "Feineinstellung"): indented so its
+/// controls stand flush with the first letter of the title (the caret alone stands out at the left); the right edge
+/// stays the common one, the controls get narrower by the indent.
+pub fn fold_body(ui: &mut egui::Ui, indent: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let top = ui.cursor().top();
+    let max = ui.max_rect();
+    let rect = egui::Rect::from_min_max(egui::pos2(max.left() + indent, top), egui::pos2(max.right(), max.bottom().max(top)));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)), add);
+}
+
+/// Indent of a folded subgroup's title and body: the caret column plus 2 pt.
+pub const FOLD_INDENT: f32 = SUBHEAD_HEIGHT + 2.0;
+
+/// Collapsible subheading over a block of fine controls (closed at first, the state is kept per heading while the app
+/// runs): a caret before the heading text; a click on the text or the caret opens/closes, ⌥-click or double-click
+/// resets the group as with [`subheading`]. `add` draws the block only while open. Returns: reset requested?
+pub fn subheading_fold(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::Ui)) -> bool {
+    remember_section(text);
+    subheading_gap(ui);
+    let id = ui.scope_id().with(("subheading-fold", text));
+    // test hook (own data folder only): `GRAINEO_OPEN_SECTIONS="Feineinstellung,…"` opens it at first sight
+    let first = crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_OPEN_SECTIONS").is_ok_and(|v| v.split(',').any(|t| t.trim() == text));
+    let mut open: bool = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(first);
+    let alt = ui.input(|i| i.modifiers.alt);
+    let shown = if alt { crate::trf!("{text} zurücksetzen", text = crate::tr(text)) } else { text.to_string() };
+    let color = if alt { ACCENT() } else { SUBHEAD_LABEL() };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), SUBHEAD_HEIGHT), egui::Sense::hover());
+    let caret = egui::Rect::from_min_size(rect.left_top(), egui::vec2(SUBHEAD_HEIGHT, SUBHEAD_HEIGHT));
+    let line = rect.with_min_x(rect.left() + FOLD_INDENT);
+    subheading_paint(ui.painter(), line, &shown, color);
+    let tw = caps_spaced(ui.painter(), &shown, egui::FontId::proportional(SUBHEAD_SIZE), color, SUBHEAD_SPACING).size().x;
+    let hit = rect.with_max_x((line.left() + tw).min(rect.right()));
+    let r = ui.interact(hit, id.with("hit"), egui::Sense::click());
+    paint_icon(ui.painter(), caret.shrink(3.0), if open { Icon::CaretDown } else { Icon::CaretRight }, if r.hovered() { TEXT_STRONG() } else { color });
+    let reset = r.double_clicked() || (alt && r.clicked());
+    if r.clicked() && !alt {
+        open = !open;
+        ui.ctx().data_mut(|d| d.insert_temp(id, open));
+    }
+    hover_tip(ui, &r, if open { "Zuklappen" } else { "Aufklappen" });
+    if open {
+        ui.add_space(2.0);
+        fold_body(ui, FOLD_INDENT, add);
+    }
+    reset
+}
+
 /// [`subheading_with`], also returning the rect of the heading text.
 fn subheading_core<R>(ui: &mut egui::Ui, text: &str, right: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> (bool, R, egui::Rect) {
     remember_section(text);
@@ -1295,6 +1785,30 @@ fn subheading_core<R>(ui: &mut egui::Ui, text: &str, right: f32, add: impl FnOnc
     (r.double_clicked() || (alt && r.clicked()), out, text_rect)
 }
 
+/// Shown value of a slider (point as decimal separator): `dec` decimals as the step needs them, a whole value without
+/// them ("0", "+25", "5244" as in the design; "0,35" stays), except for exposure (`fixed`), which always has them;
+/// a sign on two-sided sliders. Typing and dragging are unchanged, only the display.
+pub fn slider_value_text(v: f64, dec: usize, signed: bool, fixed: bool) -> String {
+    let scale = 10f64.powi(dec as i32);
+    let whole = !fixed && ((v * scale).round() / scale).fract() == 0.0;
+    let dec = if whole { 0 } else { dec };
+    if signed && v.abs() >= 0.5 * 10f64.powi(-(dec as i32)) {
+        format!("{v:+.dec$}")
+    } else {
+        format!("{:.dec$}", v.abs())
+    }
+}
+
+/// A [`egui::DragValue`] with the decimal separator of the language (comma in German, French, Spanish); typed
+/// values accept comma and point.
+pub fn localized(dv: egui::DragValue<'_>) -> egui::DragValue<'_> {
+    dv.custom_formatter(|v, decimals| {
+        use crate::menu::i18n::DeComma;
+        egui::emath::format_with_decimals_in_range(v, decimals).de_comma()
+    })
+    .custom_parser(|t| t.trim().replace('\u{2212}', "-").replace(',', ".").parse::<f64>().ok())
+}
+
 fn decimals(step: f64) -> usize {
     if step >= 1.0 {
         0
@@ -1319,7 +1833,7 @@ pub fn segmented_pad<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, opt
 
 /// Like [`segmented_pad`] with a tooltip per segment (`tips[i]`, German text, empty = none).
 pub fn segmented_tips<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str], pad: f32) -> bool {
-    segmented_fill(ui, value, options, tips, pad, ACTIVE_FILL())
+    segmented_fill(ui, value, options, tips, pad, SEG_ACTIVE())
 }
 
 /// Like [`segmented`], the chosen segment filled in [`BLUE`]: for a choice that decides what happens (import mode,
@@ -1330,14 +1844,14 @@ pub fn segmented_blue<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, op
 
 fn segmented_fill<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str], pad: f32, active_fill: Color32) -> bool {
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let h = 20.0;
-    let widths: Vec<f32> = options
-        .iter()
-        .map(|(_, l)| ui.painter().layout_no_wrap(crate::tr(l).to_string(), font.clone(), TEXT()).size().x + 2.0 * pad)
-        .collect();
+    let h = CONTROL_H;
+    let text_w: Vec<f32> = options.iter().map(|(_, l)| ui.painter().layout_no_wrap(crate::tr(l).to_string(), font.clone(), TEXT()).size().x).collect();
+    // never wider than the visible panel (a wider row widened the layout of the whole section and pushed the values
+    // of the sliders below out of sight): first less padding, then narrower segments with "…" (full name as tooltip)
+    let widths = segment_widths(&text_w, pad, visible_width(ui));
     let (rect, _) = ui.allocate_exact_size(egui::vec2(widths.iter().sum(), h), egui::Sense::hover());
     let painter = ui.painter().clone();
-    painter.rect_filled(rect, 0.0, BUTTON_FILL());
+    seg_frame(&painter, rect);
     let base = ui.scope_id().with(options.first().map(|o| o.1).unwrap_or_default());
     let mut x = rect.left();
     let mut changed = false;
@@ -1350,19 +1864,109 @@ fn segmented_fill<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, option
             changed = true;
         }
         let active = *value == *v;
-        if active {
-            painter.rect_filled(seg, 0.0, if ui.is_enabled() { active_fill } else { active_fill.gamma_multiply(0.5) });
-        } else if resp.hovered() {
-            painter.rect_filled(seg, 0.0, gray(0x33));
-        }
+        let fill = if ui.is_enabled() { active_fill } else { active_fill.gamma_multiply(0.5) };
+        seg_ground(&painter, seg, active, resp.hovered(), fill);
+        let short = text_w[i] > w - 4.0;
         if let Some(tip) = tips.get(i).filter(|t| !t.is_empty()) {
             hover_tip(ui, &resp, crate::tr(tip));
+        } else if short {
+            hover_tip(ui, &resp, crate::tr(label));
         }
         let color = if active { if active_fill == BLUE() { ON_BLUE() } else { TEXT_STRONG() } } else if resp.hovered() { TEXT() } else { TEXT_DIM() };
-        let galley = painter.layout_no_wrap(crate::tr(label).to_string(), font.clone(), color);
-        painter.galley(seg.center() - galley.size() / 2.0, galley, color);
+        let galley = if short {
+            let mut job = egui::text::LayoutJob::simple_singleline(crate::tr(label).to_string(), font.clone(), color);
+            job.wrap = egui::text::TextWrapping { max_width: (w - 4.0).max(6.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+            painter.layout_job(job)
+        } else {
+            painter.layout_no_wrap(crate::tr(label).to_string(), font.clone(), color)
+        };
+        painter.with_clip_rect(seg.shrink(1.0)).galley(seg.center() - galley.size() / 2.0, galley, color);
     }
     changed
+}
+
+/// Frame of every segmented choice of the app (as Color | Black & White): dark ground, one fine continuous frame.
+/// Segments inside never get a divider; the chosen one shows by its fill ([`seg_ground`]).
+pub fn seg_frame(painter: &egui::Painter, rect: egui::Rect) {
+    painter.rect_filled(rect, 0.0, PANEL_DARK());
+    painter.rect_stroke(rect, 0.0, Stroke::new(1.0, gray(0x4a)), egui::StrokeKind::Inside);
+}
+
+/// Ground of one segment inside a [`seg_frame`]: the chosen one filled with `active_fill` (normally [`SEG_ACTIVE`]),
+/// a hovered one with [`HOVER_FILL`], 2 pt inside the frame.
+pub fn seg_ground(painter: &egui::Painter, seg: egui::Rect, active: bool, hovered: bool, active_fill: Color32) {
+    if active {
+        painter.rect_filled(seg.shrink(2.0), 0.0, active_fill);
+    } else if hovered {
+        painter.rect_filled(seg.shrink(2.0), 0.0, HOVER_FILL());
+    }
+}
+
+/// Size of thumbnails (bottom bar of the library, import): grid symbol and a thin track with a narrow knob, laid out
+/// right to left (track, then the symbol in front of it). A click or drag sets the value; the wheel does nothing.
+pub fn size_slider(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, width: f32, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::click_and_drag());
+    let (lo, hi) = (*range.start(), *range.end());
+    if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked() || resp.drag_started()) {
+        let t = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        *value = lo + t * (hi - lo);
+    }
+    let painter = ui.painter();
+    let y = rect.center().y;
+    painter.hline(rect.x_range(), y, egui::Stroke::new(1.0, SLIDER_RAIL()));
+    let x = rect.left() + ((*value - lo) / (hi - lo)).clamp(0.0, 1.0) * rect.width();
+    let hot = resp.hovered() || resp.dragged();
+    let (kw, kh) = if hot { (3.0, 14.0) } else { (2.0, 12.0) };
+    painter.rect_filled(egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(kw + 2.0, kh + 2.0)), 0.0, Color32::from_black_alpha(140));
+    painter.rect_filled(egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(kw, kh)), 0.0, if hot { TEXT_STRONG() } else { SLIDER_KNOB() });
+    hover_tip(ui, &resp, tip);
+    ui.add_space(8.0);
+    let (icon, _) = ui.allocate_exact_size(egui::vec2(14.0, 24.0), egui::Sense::hover());
+    paint_icon(ui.painter(), egui::Rect::from_center_size(icon.center(), egui::vec2(12.0, 12.0)), Icon::SquaresFour, TEXT_DIM());
+    resp
+}
+
+/// Soft edges of a scrolled list or panel (1.7): `ground` fading out over 8 pt at the top edge of `rect` while
+/// content is hidden above (`top`), at the bottom edge while content is hidden below (`bottom`), so a half row does
+/// not end hard at an edge.
+pub fn scroll_fades(painter: &egui::Painter, rect: egui::Rect, ground: Color32, top: bool, bottom: bool) {
+    const H: usize = 8;
+    for i in 0..H {
+        let c = ground.gamma_multiply(1.0 - (i as f32 + 0.5) / H as f32);
+        if top {
+            painter.rect_filled(egui::Rect::from_min_size(egui::pos2(rect.left(), rect.top() + i as f32), egui::vec2(rect.width(), 1.0)), 0.0, c);
+        }
+        if bottom {
+            painter.rect_filled(egui::Rect::from_min_size(egui::pos2(rect.left(), rect.bottom() - 1.0 - i as f32), egui::vec2(rect.width(), 1.0)), 0.0, c);
+        }
+    }
+}
+
+/// [`scroll_fades`] for a side panel's scroll area (1.7, every panel the same): the panel ground fades in at the top
+/// while content is hidden above and at the bottom while content is hidden below, so no half-cut row ends at the edge.
+pub fn panel_scroll_fades<R>(ui: &egui::Ui, out: &egui::scroll_area::ScrollAreaOutput<R>) {
+    let y = out.state.offset().y;
+    let view = out.inner_rect.height();
+    let content = out.content_size.y;
+    scroll_fades(&ui.painter_at(out.inner_rect), out.inner_rect, PANEL(), y > 0.5, y + view < content - 0.5);
+}
+
+/// Widths of the segments of a [`segmented`] row (pure, tested): text plus `pad` on both sides; if that is wider than
+/// `room`, the padding shrinks to 4, then the segments shrink in proportion (their labels end in "…").
+fn segment_widths(text_w: &[f32], pad: f32, room: f32) -> Vec<f32> {
+    let n = text_w.len().max(1) as f32;
+    let text: f32 = text_w.iter().sum();
+    let full = text + 2.0 * pad * n;
+    if full <= room {
+        return text_w.iter().map(|t| t + 2.0 * pad).collect();
+    }
+    let p = ((room - text) / (2.0 * n)).clamp(4.0, pad);
+    let widths: Vec<f32> = text_w.iter().map(|t| t + 2.0 * p).collect();
+    let sum: f32 = widths.iter().sum();
+    if sum <= room {
+        return widths;
+    }
+    widths.iter().map(|w| (w * room / sum).floor()).collect()
 }
 
 /// Content of a tool tray without its own section header (the header of the right panel already names it).
@@ -1410,13 +2014,29 @@ pub fn main_button_min(ui: &mut egui::Ui, text: &str, active: bool, min_width: f
 /// with the one main button of a window. `icon`: a symbol before the text (e.g. [`Icon::X`] for closing). Arrow
 /// pointer (no hand). The caller adds the tooltip (`hover_tip` / `tip_key`).
 pub fn secondary_button(ui: &mut egui::Ui, icon: Option<Icon>, text: &str) -> egui::Response {
+    secondary_button_min(ui, icon, text, 0.0)
+}
+
+/// [`secondary_button`] at least `min_w` wide (the content centred).
+pub fn secondary_button_min(ui: &mut egui::Ui, icon: Option<Icon>, text: &str, min_w: f32) -> egui::Response {
+    secondary_button_sized(ui, icon, text, min_w, 24.0)
+}
+
+/// [`secondary_button_min`] with its own height (e.g. [`CONTROL_H`] in a panel row). Disabled (`ui.is_enabled()`
+/// false): the frame stays, symbol and text greyed, no hover.
+pub fn secondary_button_sized(ui: &mut egui::Ui, icon: Option<Icon>, text: &str, min_w: f32, h: f32) -> egui::Response {
     let text = crate::tr(text);
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, TEXT());
     let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
-    let size = egui::vec2(galley.size().x + 20.0 + icon_w, 24.0);
+    let content = galley.size().x + 20.0 + icon_w;
+    let size = egui::vec2(content.max(min_w), h);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    let (fill, frame) = if resp.is_pointer_button_down_on() {
+    let enabled = ui.is_enabled();
+    let fg = if enabled { TEXT() } else { DIMMED() };
+    let (fill, frame) = if !enabled {
+        (gray(0x26), gray(0x5a))
+    } else if resp.is_pointer_button_down_on() {
         (gray(0x44), gray(0x9a))
     } else if resp.hovered() {
         (gray(0x3a), gray(0x8a))
@@ -1429,39 +2049,57 @@ pub fn secondary_button(ui: &mut egui::Ui, icon: Option<Icon>, text: &str) -> eg
     if resp.has_focus() {
         painter.rect_stroke(rect, 0.0, Stroke::new(1.5, TEXT_STRONG()), egui::StrokeKind::Inside);
     }
-    let mut x = rect.left() + 10.0;
+    let mut x = rect.left() + 10.0 + (size.x - content) / 2.0;
     if let Some(i) = icon {
-        paint_icon(painter, egui::Rect::from_center_size(egui::pos2(x + 6.0, rect.center().y), egui::vec2(12.0, 12.0)), i, TEXT());
+        paint_icon(painter, egui::Rect::from_center_size(egui::pos2(x + 6.0, rect.center().y), egui::vec2(12.0, 12.0)), i, fg);
         x += icon_w;
     }
-    painter.galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, TEXT());
+    painter.galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, fg);
     resp
 }
 
-/// Button of the tool rail on the right edge: icon 36 × 34, light fill when active, no frame.
+/// Button of the tool rail on the right edge: icon 36 × 34, blue fill when active, no frame.
 /// `available = false`: greyed out. Returns: clicked.
 pub fn tool_rail_button(ui: &mut egui::Ui, icon: Icon, on: bool, available: bool, tip: &str) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(36.0, 34.0), if available { egui::Sense::click() } else { egui::Sense::hover() });
+    tool_rail_button_rect(ui, icon, on, available, tip).0
+}
+
+/// [`tool_rail_button`], also returning the button's rectangle (the active one).
+pub fn tool_rail_button_rect(ui: &mut egui::Ui, icon: Icon, on: bool, available: bool, tip: &str) -> (bool, egui::Rect) {
+    let (rect, resp) = ui.allocate_exact_size(RAIL_BUTTON, if available { egui::Sense::click() } else { egui::Sense::hover() });
+    // 1.8: the active tool as a filled blue surface, its symbol in the text colour on blue (≥ 3:1, contrast_tests)
     let (fill, fg) = if on {
-        (gray(0x3a), TEXT_STRONG())
+        (BLUE(), ON_BLUE())
     } else if resp.hovered() && available {
-        (gray(0x26), gray(0xe8))
+        (HOVER_FILL(), TEXT_STRONG())
     } else {
-        (Color32::TRANSPARENT, if available { gray(0xa4) } else { gray(0x56) })
+        (Color32::TRANSPARENT, if available { TEXT_DIM() } else { dimmed(DIMMED()) })
     };
     let painter = ui.painter();
-    painter.rect_filled(rect.shrink2(egui::vec2(2.0, 1.0)), 0.0, fill);
+    painter.rect_filled(rect, RADIUS_INNER, fill);
     paint_icon(painter, egui::Rect::from_center_size(rect.center(), egui::vec2(20.0, 20.0)), icon, fg);
     if resp.has_focus() {
-        painter.rect_stroke(rect.shrink2(egui::vec2(2.0, 1.0)), 0.0, Stroke::new(1.5, ACCENT()), egui::StrokeKind::Inside);
+        painter.rect_stroke(rect, RADIUS_INNER, Stroke::new(1.5, ACCENT()), egui::StrokeKind::Inside);
     }
     hover_tip(ui, &resp, tip);
-    resp.clicked() && available
+    (resp.clicked() && available, rect)
+}
+
+/// The hairline between a tool rail and the panel it belongs to (1.8: one surface): [`RULE`], 1 pt, just left of
+/// `rail` over its full height.
+pub fn rail_seam(painter: &egui::Painter, rail: egui::Rect) {
+    // just outside the rail, so its symbols keep the same air to the line and to the outer edge
+    painter.rect_filled(egui::Rect::from_min_max(egui::pos2(rail.left() - 1.0, rail.top()), egui::pos2(rail.left(), rail.bottom())), 0.0, RULE());
 }
 
 /// Category header in the edit panel ("Light & Color", "Details" …): a band across the width,
 /// followed by the sections of the category.
 pub fn category(ui: &mut egui::Ui, text: &str) {
+    // concept B (1.7): in a tray whose sections the user pins and re-sorts, fixed category bands would group them
+    // wrongly; the design shows none
+    if crate::section_dock::in_scope() {
+        return;
+    }
     // Separator instead of a box: small dimmed title in capitals, a thin line to the edge on the right
     ui.add_space(14.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), egui::Sense::hover());
@@ -1538,21 +2176,56 @@ pub fn middle_ellipsis_font(painter: &egui::Painter, text: &str, font: &egui::Fo
 /// the middle, the full text as tooltip. `None`: the empty state, dimmed (e.g. "Noch nichts gewählt").
 pub fn value_field(ui: &mut egui::Ui, value: Option<&str>, empty: &str) -> egui::Response {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 22.0), egui::Sense::hover());
+    path_field(ui, value, empty, w)
+}
+
+/// A path shown read only (1.7 polish, one building block for every folder or file path): an inset field
+/// ([`FIELD_FILL`], frame [`FIELD_FRAME`], [`CONTROL_H`] high, inner padding), the path in monospace with the home
+/// folder as "~", shortened in the middle to `width`; the full path is the tooltip. Buttons that belong to it
+/// ("Im Finder zeigen", "Ändern …") are [`secondary_button`]s placed by the caller at least [`PATH_GAP`] apart.
+pub fn path_field(ui: &mut egui::Ui, value: Option<&str>, empty: &str, width: f32) -> egui::Response {
+    let w = width.min(ui.available_width()).max(40.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, CONTROL_H), egui::Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, 0.0, gray(0x26));
-    p.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, FIELD_STROKE()), egui::StrokeKind::Inside);
-    let font = egui::FontId::proportional(UI_SIZE - 0.5);
+    p.rect(rect, RADIUS_INNER, FIELD_FILL(), egui::Stroke::new(1.0, FIELD_FRAME()), egui::StrokeKind::Inside);
+    let font = egui::FontId::monospace(UI_SIZE - 1.0);
     let (text, color) = match value {
-        Some(v) => (middle_ellipsis_font(p, v, &font, rect.width() - 14.0), gray(0xe6)),
-        None => (crate::tr(empty).to_string(), gray(0x80)),
+        Some(v) => (middle_ellipsis_font(p, &home_tilde(v), &font, rect.width() - 16.0), TEXT()),
+        None => (crate::tr(empty).to_string(), TEXT_DIM()),
     };
     let g = p.layout_no_wrap(text, font, color);
-    p.galley(egui::pos2(rect.left() + 7.0, rect.center().y - g.size().y / 2.0), g, color);
+    p.galley(egui::pos2(rect.left() + 8.0, rect.center().y - g.size().y / 2.0), g, color);
     if let Some(v) = value {
         hover_tip(ui, &resp, v);
     }
     resp
+}
+
+/// egui's checkbox with a visible box in every theme: its frame [`FIELD_FRAME`] (≥ 3:1 on panel and window, see
+/// `contrast_tests`), the box on the field ground. The global style keeps buttons frameless, which left unticked boxes
+/// almost invisible in the light theme.
+pub fn checkbox(ui: &mut egui::Ui, checked: &mut bool, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.scope(|ui| {
+        let v = ui.visuals_mut();
+        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+            w.bg_stroke = Stroke::new(1.0, FIELD_FRAME());
+            w.bg_fill = FIELD_FILL();
+        }
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, FIELD_FOCUS());
+        ui.checkbox(checked, text)
+    })
+    .inner
+}
+
+/// Gap between a [`path_field`] and its buttons.
+pub const PATH_GAP: f32 = 8.0;
+
+/// "/Users/<name>/…" as "~/…" (only for showing; the tooltip keeps the full path).
+pub fn home_tilde(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() && h != "/" && (path == h || path.starts_with(&format!("{h}/"))) => format!("~{}", &path[h.len()..]),
+        _ => path.to_string(),
+    }
 }
 
 /// Start of a section in a dialog column: more air above, a thin rule, then the content (headings follow).
@@ -1589,6 +2262,8 @@ fn start_ellipsis(ui: &egui::Ui, text: &str, width: f32) -> String {
 const KV_GAP: f32 = 10.0;
 /// The label column of [`kv_row`] takes at most this share of the width.
 const KV_KEY_SHARE: f32 = 0.4;
+/// …and at least this much (design 1.7: 96).
+const KV_KEY_MIN: f32 = 96.0;
 
 /// Width of the label column of the rows in `ui`: the longest label of the group – remembered from
 /// the last frame, together with the labels of this frame so far – at most [`KV_KEY_SHARE`] of the width.
@@ -1601,8 +2276,8 @@ fn kv_key_column(ui: &egui::Ui, key_w: f32, width: f32) -> f32 {
     cur.max(prev).min(width * KV_KEY_SHARE).ceil()
 }
 
-/// A metadata row: the label right-aligned and dimmed in a column as wide as the longest label of the
-/// group, the value left-aligned after a fixed gap – one clear axis. Paths are shortened at the start, other long
+/// A metadata row: the label left-aligned in small spaced capitals, dimmed, in a column as wide as the longest label of
+/// the group (at least 96, design 1.7), the value left-aligned after a fixed gap – one clear axis. Paths are shortened at the start, other long
 /// values in the middle; values made of parts ("1/50 s · f/2,8 · ISO 400") wrap at their separators instead. The full
 /// text as tooltip only where something is cut, plus "Kopieren" in the context menu.
 /// Returns the value response, so callers can attach an action to it.
@@ -1616,8 +2291,10 @@ pub fn kv_row_tip(ui: &mut egui::Ui, key: &str, value: &str, clickable: bool, ti
     // never past the visible edge of the panel (its clip can end before the available width)
     let width = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left()).max(0.0);
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let key_w = ui.painter().layout_no_wrap(key.to_owned(), font.clone(), TEXT_DIM()).size().x;
-    let key_col = kv_key_column(ui, key_w, width);
+    // 1.7 (design): the label in small spaced capitals, left-aligned in a column at least 96 wide
+    let key_galley = caps(ui.painter(), key, egui::FontId::proportional(SMALL_SIZE), TEXT_DIM());
+    let key_w = key_galley.size().x;
+    let key_col = kv_key_column(ui, key_w, width).max(KV_KEY_MIN.min(width * KV_KEY_SHARE)).floor();
     let value_width = (width - key_col - KV_GAP).max(0.0);
     let path = value.contains('/') && !value.contains(" · ") || value.contains('\\');
     let file_name = clickable || key == crate::tr("Dateiname");
@@ -1637,7 +2314,9 @@ pub fn kv_row_tip(ui: &mut egui::Ui, key: &str, value: &str, clickable: bool, ti
         for part in display.split(" · ") {
             let last = lines.last_mut().expect("one line");
             let candidate = if last.is_empty() { part.to_string() } else { format!("{last} · {part}") };
-            if last.is_empty() || fits_width(ui, &candidate, value_width) {
+            // the line must still fit with the " ·" it may get at its end (1.7 correction 3: otherwise the text layout
+            // broke that dot onto a line of its own)
+            if last.is_empty() || fits_width(ui, &format!("{candidate} ·"), value_width) {
                 *last = candidate;
             } else {
                 last.push_str(" ·");
@@ -1653,11 +2332,8 @@ pub fn kv_row_tip(ui: &mut egui::Ui, key: &str, value: &str, clickable: bool, ti
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::hover());
     let key_rect = egui::Rect::from_min_size(rect.min, egui::vec2(key_col, 20.0));
     let value_rect = egui::Rect::from_min_max(egui::pos2(rect.left() + key_col + KV_GAP, rect.top()), rect.max);
-    let key_response = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(key_rect).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-            ui.add(egui::Label::new(egui::RichText::new(key).color(TEXT_DIM())).truncate().selectable(false))
-        })
-        .inner;
+    let key_response = ui.interact(key_rect, ui.scope_id().with(("kv-key", key)), egui::Sense::hover());
+    ui.painter().with_clip_rect(key_rect.intersect(ui.clip_rect())).galley(egui::pos2(key_rect.left(), key_rect.center().y - key_galley.size().y / 2.0), key_galley, TEXT_DIM());
     if key_w > key_col + 0.5 {
         hover_tip(ui, &key_response, key);
     }
@@ -1752,27 +2428,60 @@ pub fn switch(ui: &mut egui::Ui, on: &mut bool) -> bool {
     response.clicked()
 }
 
-/// [`switch`] followed by a label in capitals like the slider names (the label is clickable as well), for a real
-/// on/off setting in a sidebar. Returns the response of switch and label; `clicked()` = toggled.
+/// [`switch`] followed by a label written and coloured like the slider names (the label is clickable as well), for a
+/// real on/off setting in a sidebar. Never wider than the
+/// visible panel: a longer label ends in "…" and shows in full as tooltip (1.7 correction 3; it was cut hard).
+/// Returns the response of switch and label; `clicked()` = toggled.
 pub fn switch_label(ui: &mut egui::Ui, on: &mut bool, label: &str) -> egui::Response {
+    switch_with(ui, on, label, true)
+}
+
+/// [`switch_label`] with the label in [`TEXT`], for dialogs (export, import).
+pub fn switch_text(ui: &mut egui::Ui, on: &mut bool, label: &str) -> egui::Response {
+    switch_with(ui, on, label, false)
+}
+
+/// `panel`: a switch of a sidebar, its label coloured like the slider names; otherwise a dialog row in [`TEXT`].
+fn switch_with(ui: &mut egui::Ui, on: &mut bool, label: &str, panel: bool) -> egui::Response {
     let font = egui::FontId::proportional(UI_SIZE);
-    let w = caps_spaced(ui.painter(), label, font, TEXT(), 0.5).size().x;
+    let text = crate::tr(label).to_string();
+    let spacing = 0.0;
+    let job = |col: Color32, max: f32| {
+        let mut j = egui::text::LayoutJob::default();
+        j.append(&text, 0.0, egui::TextFormat { font_id: font.clone(), color: col, extra_letter_spacing: spacing, ..Default::default() });
+        j.wrap = egui::text::TextWrapping { max_width: max, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        j
+    };
+    let natural = ui.painter().layout_job(job(TEXT(), f32::INFINITY)).size().x;
+    let room = (visible_width(ui) - SWITCH_SIZE.x - 8.0).max(20.0);
+    let w = natural.min(room);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(SWITCH_SIZE.x + 8.0 + w, SWITCH_CELL.y), egui::Sense::click());
     if resp.clicked() { *on = !*on; }
     let t = ui.ctx().animate_bool(resp.id, *on);
     let en = ui.is_enabled();
     let sw = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - SWITCH_SIZE.y / 2.0), SWITCH_SIZE);
     switch_paint(ui.painter(), sw, t, resp.hovered(), en);
-    let col = if !en { TEXT_DIM() } else if resp.hovered() { TEXT_STRONG() } else { SLIDER_LABEL() };
-    label_caps(ui.painter(), egui::pos2(sw.right() + 8.0, rect.center().y), label, col);
+    let col = if !en { TEXT_DIM() } else if resp.hovered() { TEXT_STRONG() } else if panel { SLIDER_NAME() } else { TEXT() };
+    let g = ui.painter().layout_job(job(col, w + 0.5));
+    ui.painter().galley(egui::pos2(sw.right() + 8.0, rect.center().y - g.size().y / 2.0), g, col);
+    if natural > room + 0.5 {
+        hover_tip(ui, &resp, &text);
+    }
     resp
 }
 
 /// Label left of a control (same width as the slider names).
 pub fn field_label(ui: &mut egui::Ui, text: &str) {
+    field_label_w(ui, text, 96.0);
+}
+
+/// [`field_label`] with its own width: a block whose longest label is wider than 96 keeps one value column.
+pub fn field_label_w(ui: &mut egui::Ui, text: &str, width: f32) {
     // left-aligned like the slider names, fixed width for a clean column
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(96.0, 20.0), egui::Sense::hover());
-    label_caps(ui.painter(), rect.left_center(), text, gray(0xa4));
+    // a longer label widens its column instead of running under the control next to it
+    let at = ui.cursor().min;
+    let r = label_name(ui.painter(), egui::pos2(at.x, at.y + 10.0), text, if ui.is_enabled() { SLIDER_NAME() } else { DIMMED() });
+    ui.allocate_exact_size(egui::vec2(width.max(r.width() + 10.0), 20.0), egui::Sense::hover());
 }
 
 /// Clickable text (link): underlined on hover in `color`, normal arrow pointer. Not selectable: egui shows the
@@ -1822,11 +2531,6 @@ pub fn bounded<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R 
 }
 
 /// Section header with a disclosure triangle; clicking the title expands/collapses.
-/// Storage slots in the egui context: requested section action (title, 1 = copy, 2 = paste)
-/// and title of the copied section (for "Paste").
-pub const SECTION_ACTION: &str = "lr-section-action";
-pub const SECTION_CLIP: &str = "lr-section-clip";
-
 pub fn section<R>(ui: &mut egui::Ui, title: &str, open: bool, add: impl FnOnce(&mut egui::Ui) -> R) {
     section_reset(ui, title, open, false, add);
 }
@@ -1865,33 +2569,173 @@ pub fn section_local<R>(ui: &mut egui::Ui, salt: &str, title: &str, open: bool, 
     section_full(ui, title, open, changed, None, Some(salt), add)
 }
 
+thread_local! {
+    /// Text button requested for the header of the next section drawn with this title: (title, label, tooltip).
+    static HEAD_ACTION: std::cell::RefCell<Option<(String, &'static str, String, Option<crate::hist_block::Auto>)>> = const { std::cell::RefCell::new(None) };
+    /// Title of the section whose header button was clicked in this frame.
+    static HEAD_ACTION_CLICKED: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
+}
+
+/// Ask for a small text button `label` in the header of the section `title` drawn next (in the panel or a zone, not in
+/// a floating field, whose header has no room). Call right before the section; [`head_action_clicked`] after it.
+pub fn head_action(title: &str, label: &'static str, tip: &str) {
+    HEAD_ACTION.with(|a| *a.borrow_mut() = Some((title.to_string(), label, tip.to_string(), None)));
+}
+
+/// A compact automatic button in the header of section `title` (user, 30.11.2026): the symbol of `auto` as in the auto
+/// row under the histogram and "Auto" (only the symbol when the header is narrow), as high as the switch; tooltip
+/// `tip` with the shortcut of `auto`. Read back with [`head_action_clicked`].
+pub fn head_auto(title: &str, auto: crate::hist_block::Auto, tip: &str) {
+    let tip = with_shortcut(&crate::tr(tip), auto.shortcut());
+    HEAD_ACTION.with(|a| *a.borrow_mut() = Some((title.to_string(), "Auto", tip, Some(auto))));
+}
+
+thread_local! {
+    /// Own entries for the menu ⋯ of the section drawn next with this title: (title, labels).
+    static HEAD_EXTRA: std::cell::RefCell<Option<(String, Vec<&'static str>)>> = const { std::cell::RefCell::new(None) };
+    /// (title, index) of an own menu entry chosen in this frame.
+    static HEAD_EXTRA_CLICKED: std::cell::RefCell<Option<(String, usize)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Own entries (`labels`, translation keys) at the top of the menu ⋯ of the section `title` drawn next (e.g. "Drucker …"
+/// of the section Seite in Print). Call right before the section; [`head_menu_extra_clicked`] after it.
+pub fn head_menu_extra(title: &str, labels: &[&'static str]) {
+    HEAD_EXTRA.with(|a| *a.borrow_mut() = Some((title.to_string(), labels.to_vec())));
+}
+
+/// The own menu entry of section `title` chosen in this frame (its index in the labels), once.
+pub fn head_menu_extra_clicked(title: &str) -> Option<usize> {
+    HEAD_EXTRA.with(|a| a.borrow_mut().take_if(|a| a.0 == title));
+    HEAD_EXTRA_CLICKED.with(|c| {
+        let mut c = c.borrow_mut();
+        match c.take() {
+            Some((t, i)) if t == title => Some(i),
+            other => {
+                *c = other;
+                None
+            }
+        }
+    })
+}
+
+/// Was the header button of section `title` clicked (once per click)?
+pub fn head_action_clicked(title: &str) -> bool {
+    HEAD_ACTION.with(|a| a.borrow_mut().take_if(|a| a.0 == title));
+    HEAD_ACTION_CLICKED.with(|c| {
+        let t = c.take();
+        if t.as_deref() == Some(title) {
+            true
+        } else {
+            c.set(t);
+            false
+        }
+    })
+}
+
+/// A collapsible "Feineinstellung" (`text`) inside a section, closed by default (state per `id_salt` while the app
+/// runs): caret and title; closed, `summary` stands dimmed at the right end of the row and a dot marks values that
+/// differ from the standard (`changed`). `add` draws the block only while open.
+pub fn fold_summary(ui: &mut egui::Ui, id_salt: &str, text: &str, summary: &str, changed: bool, add: impl FnOnce(&mut egui::Ui)) {
+    subheading_gap(ui);
+    let id = ui.scope_id().with(("fold-summary", id_salt));
+    let first = crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_OPEN_SECTIONS").is_ok_and(|v| v.split(',').any(|t| t.trim() == text || t.trim() == id_salt));
+    let mut open: bool = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(first);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), SUBHEAD_HEIGHT), egui::Sense::hover());
+    let r = ui.interact(rect, id.with("hit"), egui::Sense::click());
+    let color = if r.hovered() { TEXT() } else { SUBHEAD_LABEL() };
+    let caret = egui::Rect::from_min_size(rect.left_top(), egui::vec2(SUBHEAD_HEIGHT, SUBHEAD_HEIGHT));
+    paint_icon(ui.painter(), caret.shrink(3.0), if open { Icon::CaretDown } else { Icon::CaretRight }, if r.hovered() { TEXT_STRONG() } else { color });
+    let g = caps_spaced(ui.painter(), crate::tr(text), egui::FontId::proportional(SUBHEAD_SIZE), color, SUBHEAD_SPACING);
+    let tx = rect.left() + FOLD_INDENT;
+    let gw = g.size().x;
+    ui.painter().galley(egui::pos2(tx, rect.center().y - g.size().y / 2.0), g, color);
+    let mut right = rect.right();
+    if changed {
+        ui.painter().circle_filled(egui::pos2(right - 4.0, rect.center().y), 3.0, ACCENT());
+        right -= 14.0;
+    }
+    if !open && !summary.is_empty() {
+        let left = tx + gw + 10.0;
+        let clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(egui::pos2(left, rect.top()), egui::pos2(right, rect.bottom())));
+        clip.text(egui::pos2(right, rect.center().y), egui::Align2::RIGHT_CENTER, summary, egui::FontId::proportional(SUBHEAD_SIZE + 1.0), TEXT_DIM());
+    }
+    hover_tip(ui, &r, if open { "Zuklappen" } else { "Aufklappen" });
+    if r.clicked() {
+        open = !open;
+        ui.ctx().data_mut(|d| d.insert_temp(id, open));
+    }
+    if open {
+        ui.add_space(2.0);
+        fold_body(ui, FOLD_INDENT, add);
+    }
+}
+
 /// Like [`section_reset`], additionally with a small toggle in the header: temporarily
 /// disable the section without losing the sliders (`off` = disabled).
 pub fn section_switch<R>(ui: &mut egui::Ui, title: &str, open: bool, changed: bool, off: &mut bool, add: impl FnOnce(&mut egui::Ui) -> R) -> bool {
     section_full(ui, title, open, changed, Some(off), None, add)
 }
 
-/// Arrow (rotates when expanding) and title of a section header; returns the title position and width.
-/// Also used by the header that sticks to the top of a scrolling list (`sticky`), so both look alike.
-fn section_head_paint(painter: &egui::Painter, rect: egui::Rect, title: &str, openness: f32, hovered: bool, reserve: f32, off: bool) -> (egui::Pos2, f32) {
-    let c = egui::pos2(rect.left() + 10.0, rect.center().y);
-    let a = openness * std::f32::consts::FRAC_PI_2;
-    let rot = |p: egui::Vec2| c + egui::vec2(p.x * a.cos() - p.y * a.sin(), p.x * a.sin() + p.y * a.cos());
-    let arrow = vec![rot(egui::vec2(-2.5, -4.0)), rot(egui::vec2(3.5, 0.0)), rot(egui::vec2(-2.5, 4.0))];
-    let arrow_color = if hovered { gray(0xe8) } else { gray(0x9a) };
-    painter.add(egui::Shape::convex_polygon(arrow, arrow_color, Stroke::NONE));
-    // switched off: the title dimmed (see also the mark "AUS" after it, [`section_off_mark`])
-    let title_color = if hovered { TEXT_STRONG() } else if off { DIMMED() } else { gray(0xe2) };
-    let galley = caps(painter, title, semibold(UI_SIZE), title_color);
-    let title_pos = egui::pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0);
-    // `reserve`: room kept free at the right for the header cells (reset, switch); the title is clipped before it
-    let title_w = galley.size().x.min((rect.right() - title_pos.x - reserve).max(0.0));
-    painter.with_clip_rect(rect.with_max_x((rect.right() - reserve).max(rect.left()))).galley(title_pos, galley, title_color);
-    (title_pos, title_w)
+/// Lead of a section header (1.7, concept B): the grip of a pinned section, then the column of the caret (empty
+/// for a pinned one, it is always open), then the title. Returns the x of the title.
+const HEAD_LEAD: f32 = 16.0;
+/// Air above the rule over a section header.
+const SECTION_RULE_AIR: f32 = 10.0;
+
+thread_local!(static ZONE_FIRST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Is the section about to be drawn the first of its column (no rule above it)? In a zone: set by
+/// [`section_in_zone`]; in a tray: its slot is the tray's top; elsewhere: no section was drawn in this `ui` yet this
+/// frame.
+fn first_section(ui: &egui::Ui, zone: bool) -> bool {
+    if zone {
+        return ZONE_FIRST.with(|f| f.get());
+    }
+    if let Some(top) = crate::section_dock::at_tray_top(ui.cursor().top()) {
+        return top;
+    }
+    let key = ui.id().with("lr-prev-section");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let before = ui.ctx().data(|d| d.get_temp::<u64>(key)) == Some(frame);
+    ui.ctx().data_mut(|d| d.insert_temp(key, frame));
+    !before
 }
 
-/// Does a section header show its on/off switch? Only sections that can be switched off (`off` Some), when something
-/// is adjusted – and always while the section is off, so it can never stay off without a visible way back.
+/// A cell for an icon button in a section header (reset, switch, detach, pin).
+const HEAD_CELL: f32 = 24.0;
+
+/// Caret and title of a section header (design: caret 11 pt [`TEXT_DIM`], title in spaced capitals, [`TEXT_STRONG`] when
+/// open or hovered); returns the title position and width. `lead`: x of the caret column. Also used by the header that
+/// sticks to the top of a scrolling list (`sticky`), so both look alike.
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
+fn section_head_paint(painter: &egui::Painter, rect: egui::Rect, title: &str, open: bool, _caret: bool, lead: f32, hovered: bool, reserve: f32, off: bool) -> (egui::Pos2, f32, bool) {
+    // 1.7 (user, 30.11.2026): no caret – the title stands flush with the content below it and shows the state itself:
+    // open in TEXT_STRONG, closed in TEXT_DIM (TEXT under the pointer); switched off dimmed (see also the mark "AUS"
+    // after it, [`section_off_mark`])
+    let title_color = if off { DIMMED() } else if open { TEXT_STRONG() } else if hovered { TEXT() } else { TEXT_DIM() };
+    let mut galley = caps(painter, section_title(title), semibold(UI_SIZE), title_color);
+    let title_pos = egui::pos2(lead, rect.center().y - galley.size().y / 2.0);
+    // `reserve`: room kept free at the right for the header cells; a longer title ends in "…" before it (the full
+    // title is the tooltip, see the callers)
+    let room = (rect.right() - title_pos.x - reserve).max(0.0);
+    let cut = galley.size().x > room + 0.5;
+    if cut {
+        let mut job = egui::text::LayoutJob::default();
+        job.append(&crate::tr(section_title(title)).to_uppercase(), 0.0, egui::TextFormat { font_id: semibold(UI_SIZE), color: title_color, extra_letter_spacing: 1.1, ..Default::default() });
+        job.wrap = egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        galley = painter.layout_job(job);
+    }
+    let title_w = galley.size().x.min(room);
+    painter.with_clip_rect(rect.with_max_x((rect.right() - reserve).max(rect.left()))).galley(title_pos, galley, title_color);
+    (title_pos, title_w, cut)
+}
+
+/// Dot after the title: something in the section is adjusted ([`TEXT`], grey when switched off).
+fn section_dot(painter: &egui::Painter, x: f32, cy: f32, off: bool) {
+    painter.circle_filled(egui::pos2(x + 2.5, cy), 2.5, if off { gray(0x70) } else { TEXT() });
+}
+
 /// Mark "AUS" after the title of a switched-off section (small spaced capitals like a subheading), left edge at `x`.
 /// `ping` 0..1: brief highlight after a control of the switched-off body was operated. Returns its width.
 fn section_off_mark(painter: &egui::Painter, x: f32, cy: f32, ping: f32) -> f32 {
@@ -1905,156 +2749,602 @@ fn section_off_mark(painter: &egui::Painter, x: f32, cy: f32, ping: f32) -> f32 
     r.width()
 }
 
-fn section_switch_shown(changed: bool, off: Option<bool>) -> bool {
-    off.is_some_and(|o| changed || o)
+/// How a section header shows its on/off switch (user, 30.11.2026).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SwitchLook {
+    /// untouched and on: always faint ([`SWITCH_FAINT`]), no hover, not clickable, no tooltip (switching it off would
+    /// change nothing)
+    Faint,
+    /// something differs from neutral or the section is off: fully visible
+    Full,
 }
 
-fn section_full<R>(ui: &mut egui::Ui, title: &str, open: bool, changed: bool, mut off: Option<&mut bool>, local: Option<&str>, add: impl FnOnce(&mut egui::Ui) -> R) -> bool {
+/// Opacity of a faint section switch ([`SwitchLook::Faint`]).
+const SWITCH_FAINT: f32 = 0.35;
+
+/// The switch of a section header: none for a section without one (`off` None), full when something differs from
+/// neutral (`changed`) or it is switched off, faint otherwise.
+fn section_switch_look(changed: bool, off: Option<bool>) -> Option<SwitchLook> {
+    off.map(|o| if o || changed { SwitchLook::Full } else { SwitchLook::Faint })
+}
+
+/// An icon button of a section header (24 × 24): [`TEXT_DIM`], on hover [`ICON_BTN_ON`] and [`TEXT_STRONG`]; `on`
+/// keeps it light (a pinned section's pin).
+fn head_button(ui: &egui::Ui, rect: egui::Rect, id: egui::Id, icon: Icon, on: bool, tip: &str) -> egui::Response {
+    let r = ui.interact(rect, id, egui::Sense::click());
+    let lit = on || r.hovered() || r.is_pointer_button_down_on();
+    head_button_paint(ui.painter(), rect, icon, lit);
+    hover_tip(ui, &r, tip);
+    r
+}
+
+/// Test hook (own data folder only): `GRAINEO_SECTION_MENU="row:<title>"` / `"switch:<title>"` shows that header
+/// (row or switch) as under the pointer (screenshots without mouse control).
+fn test_head_hover(title: &str, what: &str) -> bool {
+    crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_SECTION_MENU").is_ok_and(|v| v.strip_prefix(what).and_then(|r| r.strip_prefix(':')) == Some(title))
+}
+
+/// Look of a header button ([`DRAWN_ICON_BUTTON`]): [`TEXT_DIM`]; `lit` (under the pointer, its menu open) on a rounded
+/// [`HOVER_FILL`] in [`TEXT`]. The menu symbol ⋮ is drawn as three dots as heavy as the Phosphor strokes.
+pub fn head_button_paint(p: &egui::Painter, rect: egui::Rect, icon: Icon, lit: bool) {
+    if lit {
+        p.rect_filled(rect, RADIUS_INNER, HOVER_FILL());
+    }
+    let fg = if lit { TEXT() } else { TEXT_DIM() };
+    if icon == Icon::DotsThreeVertical {
+        for dy in [-5.0, 0.0, 5.0] {
+            p.circle_filled(rect.center() + egui::vec2(0.0, dy), 1.4, fg);
+        }
+    } else {
+        paint_icon(p, egui::Rect::from_center_size(rect.center(), egui::vec2(14.0, 14.0)), icon, fg);
+    }
+}
+
+/// Narrowest section header that still shows its buttons (menu ⋮, switch).
+const HEAD_BUTTONS_MIN_W: f32 = 120.0;
+
+fn section_full<R>(ui: &mut egui::Ui, title: &str, open: bool, changed: bool, off: Option<&mut bool>, local: Option<&str>, add: impl FnOnce(&mut egui::Ui) -> R) -> bool {
+    use crate::section_dock::Placement;
+    match crate::section_dock::place(ui, title, local.is_some()) {
+        Placement::Plain => section_in_panel(ui, title, open, changed, off, local, None, false, add),
+        Placement::Docked { key, pinned } => {
+            let r = section_in_panel(ui, title, open, changed, off, local, Some((key, pinned)), false, add);
+            crate::section_dock::leave();
+            r
+        }
+        Placement::Zone { key, side, zone } => {
+            let r = section_in_zone(ui, title, &key, side, zone, open, changed, off, add);
+            crate::section_dock::leave();
+            r
+        }
+        Placement::Floating { key, collapsed } => {
+            let r = section_floating(ui, title, &key, collapsed, changed, off, add);
+            crate::section_dock::leave();
+            r
+        }
+        Placement::Skip => false,
+    }
+}
+
+/// Commands of a section header's menu ⋯ (the same menu opens with a right click on the header).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HeadCmd {
+    Pin,
+    Detach,
+    Redock,
+    Reset,
+    Help,
+    Layout,
+}
+
+/// What a section's menu offers.
+#[derive(Clone, Copy, Default)]
+struct HeadMenu {
+    /// docked in a tray: `Some(pinned)` (pin / unpin, detach)
+    dock: Option<bool>,
+    /// a floating field: "Zurück in die Leiste"
+    floating: bool,
+    /// an Edit section (`paste.rs`): it carries the menu ⋯ even outside the trays
+    paste: bool,
+    /// reset possible (something is adjusted)
+    changed: bool,
+    /// a help card exists
+    help: bool,
+    /// a section that can move into zones: "Standardanordnung der Leisten"
+    layout: bool,
+    /// a reset entry at all (a section with values)
+    resettable: bool,
+}
+
+impl HeadMenu {
+    fn any(&self) -> bool {
+        self.dock.is_some() || self.floating || self.paste || self.help || self.layout || self.resettable
+    }
+}
+
+/// The entries of a section's menu ⋯, frequent first, resetting (destructive) after the layout entries.
+fn head_menu_items(ui: &mut egui::Ui, m: HeadMenu, extra: &[&'static str], chosen: &mut Option<usize>) -> Option<HeadCmd> {
+    let mut cmd = None;
+    let mut sep = false;
+    for (i, label) in extra.iter().enumerate() {
+        if ui.button(crate::tr(label)).clicked() {
+            *chosen = Some(i);
+            ui.close();
+        }
+        sep = true;
+    }
+    if let Some(pinned) = m.dock {
+        if sep {
+            ui.separator();
+        }
+        if menu_item_icon(ui, if pinned { Icon::PushPinSlash } else { Icon::PushPin }, crate::tr(if pinned { "Lösen" } else { "Anheften" }), true) {
+            cmd = Some(HeadCmd::Pin);
+        }
+        if menu_item_icon(ui, Icon::ArrowSquareOut, crate::tr("Als Feld herauslösen"), true) {
+            cmd = Some(HeadCmd::Detach);
+        }
+        sep = true;
+    }
+    if m.floating {
+        if menu_item_icon(ui, Icon::ArrowSquareIn, crate::tr("Zurück in die Leiste"), true) {
+            cmd = Some(HeadCmd::Redock);
+        }
+        sep = true;
+    }
+    if m.resettable {
+        if sep {
+            ui.separator();
+        }
+        if menu_item_icon(ui, Icon::ArrowCounterClockwise, crate::tr("Zurücksetzen"), m.changed) {
+            cmd = Some(HeadCmd::Reset);
+        }
+        sep = true;
+    }
+    if m.help || m.layout {
+        if sep {
+            ui.separator();
+        }
+        if m.help && menu_item_icon(ui, Icon::Question, crate::tr("Hilfe zu diesem Abschnitt"), true) {
+            cmd = Some(HeadCmd::Help);
+        }
+        if m.layout && menu_item_icon(ui, Icon::SquaresFour, crate::tr("Standardanordnung der Leisten"), true) {
+            cmd = Some(HeadCmd::Layout);
+        }
+    }
+    if cmd.is_some() {
+        ui.close();
+    }
+    cmd
+}
+
+/// The button ⋯ of a section header (24 × 24, [`TEXT_DIM`], [`HOVER_FILL`] under the pointer and while its menu is open)
+/// with its menu, and the same menu on a right click on the header (`head`). Returns the command chosen.
+fn head_menu(ui: &egui::Ui, rect: egui::Rect, id: egui::Id, head: &egui::Response, title: &str, m: HeadMenu) -> (Option<HeadCmd>, egui::Response) {
+    let r = ui.interact(rect, id, egui::Sense::click());
+    // Test hook (own data folder only): `GRAINEO_SECTION_MENU="<title>[@<s>]"` opens this section's menu ⋯ once after
+    // <s> seconds (default 6), `"hover:<title>"` shows the menu button lit as under the pointer (screenshots)
+    let test = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_SECTION_MENU").ok());
+    let test_hover = test.as_deref().is_some_and(|v| v.strip_prefix("hover:") == Some(title));
+    if let Some(v) = test.as_deref().filter(|v| !v.starts_with("hover:")) {
+        let (name, at) = v.split_once('@').map_or((v, 6.0), |(n, s)| (n, s.parse().unwrap_or(6.0)));
+        let done = egui::Id::unique(("section-menu-test", title));
+        if name == title && ui.input(|i| i.time) >= at && !ui.ctx().data(|d| d.get_temp::<bool>(done).unwrap_or(false)) {
+            ui.ctx().data_mut(|d| d.insert_temp(done, true));
+            egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&r));
+        } else if name == title {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r));
+    head_button_paint(ui.painter(), rect, Icon::DotsThreeVertical, r.hovered() || open || test_hover);
+    hover_tip(ui, &r, crate::tr("Weitere Aktionen"));
+    let mut cmd = None;
+    let extra = HEAD_EXTRA.with(|a| a.borrow().as_ref().filter(|a| a.0 == title).map(|a| a.1.clone())).unwrap_or_default();
+    let mut chosen = None;
+    if let Some(c) = egui::Popup::menu(&r).show(|ui| head_menu_items(ui, m, &extra, &mut chosen)).and_then(|i| i.inner) {
+        cmd = Some(c);
+    }
+    if let Some(c) = egui::Popup::context_menu(head).show(|ui| head_menu_items(ui, m, &extra, &mut chosen)).and_then(|i| i.inner) {
+        cmd = Some(c);
+    }
+    if let Some(i) = chosen {
+        HEAD_EXTRA_CLICKED.with(|c| *c.borrow_mut() = Some((title.to_string(), i)));
+    }
+    if let Some(c) = cmd {
+        if c == HeadCmd::Layout {
+            crate::panel_zones::reset();
+        }
+    }
+    (cmd, r)
+}
+
+
+/// A section moved into a zone of a side panel (`panel_zones`): drawn by its tray's code as always, but into its slot
+/// of the zone – below the zone's sections above it, shifted by the zone's own scroll offset, clipped to the zone – on
+/// the layer of the panels. Header and body are the same as in the tray (no pin, no detach button there: the grip
+/// moves it on).
+#[allow(clippy::too_many_arguments)]
+fn section_in_zone<R>(ui: &mut egui::Ui, title: &str, key: &str, side: crate::panel_zones::Side, zone: usize, open: bool, changed: bool, off: Option<&mut bool>, add: impl FnOnce(&mut egui::Ui) -> R) -> bool {
+    use crate::panel_zones as zones;
+    let panel = crate::section_dock::panel().unwrap_or_default();
+    let item = zones::item(&panel, key);
+    let Some(f) = zones::frame(side, zone) else { return false };
+    let top = zones::slot_top(side, zone, &item) + zones::slot_shift(ui.ctx(), side, zone, &item);
+    // as wide as inside a scroll area: the band of the zone's own scroll bar stays free
+    let rect = egui::Rect::from_min_max(egui::pos2(f.inner.left(), top), egui::pos2(f.inner.right() - SCROLL_BAND, top.max(f.inner.bottom()) + 4000.0));
+    let builder = egui::UiBuilder::new().layer_id(f.layer).max_rect(rect).style(ui.style().clone()).layout(egui::Layout::top_down(egui::Align::Min));
+    let mut zui = egui::Ui::new(ui.ctx().clone(), egui::Id::new(("zone-section", item.as_str())), builder);
+    zui.set_clip_rect(f.inner.intersect(ui.ctx().content_rect()));
+    // a tray drawn invisibly (another tool active) still gives usable controls here; a disabled tray (another photo
+    // loading) disabled ones
+    if !crate::section_dock::scope_enabled() || (!ui.is_enabled() && !crate::section_dock::fields_only_active()) {
+        zui.disable();
+    }
+    // asked for at the collapsed panel's symbol: open
+    if zones::revealing(&item) {
+        let id = zui.make_persistent_id(("lr-section", title));
+        let mut s = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
+        s.set_open(true);
+        s.store(ui.ctx());
+    }
+    // test hook: start collapsed
+    if zones::test_closed(&item) {
+        let id = zui.make_persistent_id(("lr-section", title));
+        if egui::collapsing_header::CollapsingState::load(ui.ctx(), id).is_none() {
+            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false).store(ui.ctx());
+        }
+    }
+    let spacing = zui.spacing().item_spacing.y;
+    ZONE_FIRST.with(|f| f.set(zones::is_first(side, zone, &item)));
+    // no sticky header here: each section of a zone is drawn on its own, a header could not be pushed away by the next
+    let reset = crate::sticky::without(&mut zui, |zui| section_in_panel(zui, title, open, changed, off, None, Some((key.to_string(), false)), true, add));
+    let drawn = egui::Rect::from_min_max(egui::pos2(rect.left(), top), egui::pos2(rect.right(), zui.min_rect().bottom().max(top)));
+    zones::drawn(&item, title, drawn, spacing);
+    reset
+}
+
+/// The header of a moved section whose tray is not drawn right now (no photo open, or the section does not exist for
+/// this photo): only its title, dimmed, so the zone keeps its order and height.
+pub fn section_placeholder(painter: &egui::Painter, rect: egui::Rect, title: &str) {
+    section_head_paint(painter, rect, title, false, true, rect.left(), false, 0.0, true);
+}
+
+/// Brief highlight of the mark "AUS" after a control of a switched-off body was operated: its strength now.
+fn off_ping(ui: &egui::Ui, ping_id: egui::Id, is_off: bool) -> f32 {
+    if !is_off {
+        return 0.0;
+    }
+    let now = ui.input(|i| i.time);
+    let t: f64 = ui.ctx().data(|d| d.get_temp(ping_id)).unwrap_or(f64::NEG_INFINITY);
+    let k = (1.0 - (now - t) / 1.2).clamp(0.0, 1.0) as f32;
+    if k > 0.0 {
+        ui.ctx().request_repaint();
+    }
+    k
+}
+
+/// Remember that a control of a switched-off body was operated (the mark "AUS" lights up).
+fn off_ping_note(ui: &egui::Ui, ping_id: egui::Id, body: egui::Rect) {
+    let hit = ui.input(|i| i.pointer.any_pressed() || i.pointer.is_decidedly_dragging() || i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::ArrowDown));
+    if hit && ui.rect_contains_pointer(body) {
+        let now = ui.input(|i| i.time);
+        ui.ctx().data_mut(|d| d.insert_temp(ping_id, now));
+    }
+}
+
+/// A section in its panel. `dock`: its key and whether it is pinned, inside a tray of concept B (pin, detach and – when
+/// pinned – the grip in the header; a pinned section is always open). `zone`: drawn in a zone of a side panel
+/// (`panel_zones`; no pin or detach button there). A section that can be moved into zones gets a grip in its caret's
+/// cell while its header is hovered (click: open/close as before, drag: move it).
+#[allow(clippy::too_many_arguments)]
+fn section_in_panel<R>(ui: &mut egui::Ui, title: &str, open: bool, changed: bool, mut off: Option<&mut bool>, local: Option<&str>, dock: Option<(String, bool)>, zone: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> bool {
     // Test hook (own data folder only): `GRAINEO_OPEN_SECTIONS="Aufnahmedetails,…"` opens these sections at first sight
     let open = open || crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_OPEN_SECTIONS").is_ok_and(|v| v.split(',').any(|t| t.trim() == title || local == Some(t.trim())));
     let id = match local {
         Some(salt) => egui::Id::unique(("lr-section-local", salt)),
         None => ui.make_persistent_id(("lr-section", title)),
     };
-    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open);
-    let mut reset = false;
-    // Header row across the full width: click expands/collapses, hover highlights
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
-    let reset_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 12.0, rect.center().y), egui::vec2(22.0, 22.0));
-    let reset_resp = changed.then(|| ui.interact(reset_rect, id.with("reset"), egui::Sense::click()));
-    // Toggle left of the reset icon: its own cell as high as the reset icon, 2 pt apart, so hover and click never
-    // reach the neighbour. A switched-off section always shows its switch, even with nothing adjusted (after
-    // "reset" or with all sliders back at neutral): otherwise it stays off without any visible way back.
-    let switch_cell = egui::Rect::from_min_size(egui::pos2(reset_rect.left() - 2.0 - SWITCH_CELL.x, rect.center().y - SWITCH_CELL.y / 2.0), SWITCH_CELL);
-    let switch_resp = section_switch_shown(changed, off.as_deref().copied()).then(|| ui.interact(switch_cell, id.with("switch"), egui::Sense::click()));
-    let reset_only = reset_resp.as_ref().is_some_and(|r| r.hovered());
-    let switch_hovered = switch_resp.as_ref().is_some_and(|r| r.hovered());
-    // pointer on one of the header cells: the row itself is not hovered then
-    let reset_hovered = reset_only || switch_hovered;
-    if let (Some(r), Some(o)) = (&switch_resp, off.as_deref_mut()) {
-        if r.clicked() {
-            *o = !*o;
-        }
+    let pinned = dock.as_ref().is_some_and(|d| d.1);
+    let panel = crate::section_dock::panel().unwrap_or_default();
+    // open or closed as the user left it in the last session (ui_memory.rs), else the section's default
+    let memory_key = match local {
+        Some(salt) => format!("local/{salt}"),
+        None => format!("{}/{}", if panel.is_empty() { "panel" } else { panel.as_str() }, crate::section_dock::key_of(title)),
+    };
+    let mut state = match egui::collapsing_header::CollapsingState::load(ui.ctx(), id) {
+        Some(s) => s,
+        None => egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, crate::ui_memory::section_open(&memory_key).unwrap_or(open)),
+    };
+    if pinned {
+        state.set_open(true);
     }
+    let mut reset = false;
+    // a fine rule over every section header but the first (user, 30.11.2026), across the content's width, with some
+    // air above it; no ground for the header
+    if local.is_none() && dock.is_some() && !first_section(ui, zone) {
+        let y = ui.cursor().top() + SECTION_RULE_AIR;
+        let x = ui.cursor().left();
+        ui.painter().hline(x..=x + ui.available_width(), y.round() + 0.5, egui::Stroke::new(1.0, RULE()));
+        ui.add_space(SECTION_RULE_AIR + 1.0);
+    }
+    // Header row across the full width (32 pt): click expands/collapses
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), SECTION_HEAD_H), if dock.is_some() && local.is_none() { egui::Sense::click_and_drag() } else { egui::Sense::click() });
+    let cy = rect.center().y;
+    // cells from the right: pin, detach (concept B), reset (only when changed), switch (when it can be off)
+    let mut right = rect.right();
+    let mut cell = |w: f32| {
+        right -= w;
+        egui::Rect::from_min_size(egui::pos2(right, cy - HEAD_CELL / 2.0), egui::vec2(w, HEAD_CELL))
+    };
+    // 1.7 (user, 30.11.2026): right only the menu ⋯ and the switch; pin, detach, reset, copy, paste, help and the
+    // layout are entries of the menu (and of the right-click menu)
+    let movable = !pinned && local.is_none() && crate::panel_zones::movable(&panel);
+    let help_card = local.is_none().then(|| crate::help::for_section(title)).flatten();
+    let menu = HeadMenu {
+        dock: (dock.is_some() && !zone).then_some(pinned),
+        floating: false,
+        paste: local.is_none() && crate::paste::for_section(title).is_some(),
+        changed,
+        help: help_card.is_some(),
+        layout: (movable || zone) && dock.is_some(),
+        resettable: local.is_none() || changed,
+    };
+    // the menu ⋯ belongs to the sections of the tool trays (docked, in a zone, or with copy and paste); other panels'
+    // sections (library, info) keep their own header buttons and the "?" after the title
+    // a panel too narrow for its title (collapsed, or sliding shut): no header buttons, they would stand alone at
+    // its edge
+    let room_for_buttons = rect.width() >= HEAD_BUTTONS_MIN_W;
+    let with_menu = (dock.is_some() || zone || menu.paste) && room_for_buttons;
+    let menu_rect = with_menu.then(|| {
+        let c = cell(DRAWN_ICON_BUTTON.x);
+        egui::Rect::from_center_size(c.center(), DRAWN_ICON_BUTTON)
+    });
+    // untouched and on: the switch is drawn faint (still clickable), full when hovered, adjusted or off
+    let switch_look = section_switch_look(changed, off.as_deref().copied()).filter(|_| room_for_buttons);
+    let switch_cell = switch_look.map(|_| {
+        let c = cell(SWITCH_CELL.x + 2.0);
+        egui::Rect::from_min_size(egui::pos2(c.left(), cy - SWITCH_CELL.y / 2.0), SWITCH_CELL)
+    });
+    // a small text button of the section (e.g. "Automatisch" of Tone), left of the other cells
+    let action = HEAD_ACTION.with(|a| a.borrow_mut().take()).filter(|a| a.0 == title);
+    let action_cell = action.as_ref().map(|(_, label, _, auto)| {
+        let text_w = ui.painter().layout_no_wrap(crate::tr(label).to_string(), egui::FontId::proportional(SUBHEAD_SIZE + 1.0), TEXT()).size().x;
+        let w = match auto {
+            // symbol (12) + gap + text; only the symbol when the header is narrow (title keeps ≥ 120 pt)
+            Some(_) if rect.width() - 3.0 * HEAD_CELL - SWITCH_CELL.x - (text_w + 30.0) < 100.0 => 22.0,
+            Some(_) => text_w + 28.0,
+            None => text_w + 14.0,
+        };
+        let c = cell(w + 4.0);
+        let h = if auto.is_some() { SWITCH_CELL.y } else { 18.0 };
+        egui::Rect::from_min_size(egui::pos2(c.left(), cy - h / 2.0), egui::vec2(w, h))
+    });
+    let reserve = rect.right() - right + 4.0;
     // Test hook (own data folder only): `GRAINEO_SECTIONS_OFF="Effekte,…"` keeps these sections switched off
-    // (screenshots of the dimmed body)
     if let Some(o) = off.as_deref_mut() {
         if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_SECTIONS_OFF").is_ok_and(|v| v.split(',').any(|t| t.trim() == title)) {
             *o = true;
         }
     }
     let is_off = off.as_deref().copied().unwrap_or(false);
-    // a click on the copy of this header that sticks to the top of the list counts like a click on it
-    if (resp.clicked() && !reset_hovered) || crate::sticky::take_click(ui, id) {
-        state.toggle(ui);
-    }
-    // Context menu: reset, copy, paste section (only this section)
-    if local.is_none() && crate::paste::for_section(title).is_some() {
-        let clip: Option<String> = ui.ctx().data(|d| d.get_temp(egui::Id::unique(SECTION_CLIP)));
-        let action = egui::Id::unique(SECTION_ACTION);
-        resp.context_menu(|ui| {
-            // frequent first, resetting (destructive) last
-            if menu_item(ui, crate::tr("Abschnitt kopieren"), "", true) {
-                ui.ctx().data_mut(|d| d.insert_temp(action, (title.to_string(), 1u8)));
+    let hovered_head = ui.rect_contains_pointer(rect) || test_head_hover(title, "row");
+    let painter = ui.painter().clone();
+    // the whole header gets a ground on hover (design), a little wider than the content on the left
+    let ground = rect.with_min_x(rect.left() - 4.0);
+    let sorting = dock.as_ref().is_some_and(|(k, _)| crate::section_dock::is_sorting(&panel, k));
+    // hovering the row fills nothing (user, 30.11.2026): the title brightens, each button of the header keeps its own
+    // hover fill
+    let mut buttons_hovered = false;
+    let mut switch_resp = None;
+    // a faint switch (untouched, on) is only drawn: switching it off would change nothing
+    if let Some(c) = switch_cell.filter(|_| switch_look == Some(SwitchLook::Full)) {
+        let r = ui.interact(c, id.with("switch"), egui::Sense::click());
+        if r.clicked() {
+            if let Some(o) = off.as_deref_mut() {
+                *o = !*o;
             }
-            let can = clip.as_deref() == Some(title);
-            if menu_item(ui, crate::tr("Abschnitt einfügen"), "", can) {
-                ui.ctx().data_mut(|d| d.insert_temp(action, (title.to_string(), 2u8)));
-            }
-            ui.separator();
-            if menu_item(ui, crate::tr("Abschnitt zurücksetzen"), "", changed) {
-                reset = true;
-            }
-        });
-    }
-    let painter = ui.painter();
-    if resp.hovered() && !reset_hovered {
-        painter.rect_filled(rect, 0.0, gray(0x22));
-    }
-    // Arrow, rotates when expanding
-    let openness = state.openness(ui.ctx());
-    // a control of the switched-off body was just operated: the mark "AUS" lights up briefly (no layout change)
-    let ping_id = id.with("off-ping");
-    let now = ui.input(|i| i.time);
-    let ping = if is_off {
-        let t: f64 = ui.ctx().data(|d| d.get_temp(ping_id)).unwrap_or(f64::NEG_INFINITY);
-        let k = (1.0 - (now - t) / 1.2).clamp(0.0, 1.0) as f32;
-        if k > 0.0 {
-            ui.ctx().request_repaint();
         }
-        k
+        buttons_hovered |= r.hovered();
+        switch_resp = Some(r);
+    }
+    let is_off = off.as_deref().copied().unwrap_or(is_off);
+    if let (Some(r), Some((_, label, tip, Some(auto)))) = (action_cell, &action) {
+        // compact, quiet like the header's other buttons: no frame, the hover fill under the pointer
+        let b = ui.interact(r, id.with("head-action"), egui::Sense::click());
+        let p = ui.painter();
+        if b.hovered() {
+            p.rect_filled(r, RADIUS_INNER, HOVER_FILL());
+        }
+        let ink = if b.hovered() { TEXT_STRONG() } else { TEXT_DIM() };
+        let sym = egui::Rect::from_center_size(egui::pos2(r.left() + 11.0, r.center().y), egui::vec2(12.0, 12.0));
+        crate::hist_block::paint_auto(p, sym, *auto, ink);
+        if r.width() > 24.0 {
+            p.text(egui::pos2(sym.right() + 5.0, r.center().y), egui::Align2::LEFT_CENTER, crate::tr(label), egui::FontId::proportional(SUBHEAD_SIZE + 1.0), ink);
+        }
+        hover_tip(ui, &b, tip);
+        buttons_hovered |= b.hovered();
+        if b.clicked() {
+            HEAD_ACTION_CLICKED.with(|c| c.set(Some(title.to_string())));
+        }
+    } else if let (Some(r), Some((_, label, tip, None))) = (action_cell, &action) {
+        let b = ui.interact(r, id.with("head-action"), egui::Sense::click());
+        let p = ui.painter();
+        // a secondary button (`secondary_button`), small
+        let (fill, frame) = if b.hovered() { (gray(0x3a), gray(0x8a)) } else { (gray(0x26), gray(0x5a)) };
+        p.rect_filled(r, 0.0, fill);
+        p.rect_stroke(r, 0.0, Stroke::new(1.0, frame), egui::StrokeKind::Inside);
+        p.text(r.center(), egui::Align2::CENTER_CENTER, crate::tr(label), egui::FontId::proportional(SUBHEAD_SIZE + 1.0), if b.hovered() { TEXT_STRONG() } else { TEXT() });
+        if !tip.is_empty() {
+            hover_tip(ui, &b, tip);
+        }
+        buttons_hovered |= b.hovered();
+        if b.clicked() {
+            HEAD_ACTION_CLICKED.with(|c| c.set(Some(title.to_string())));
+        }
+    }
+    if let Some(r) = menu_rect {
+        let (cmd, b) = head_menu(ui, r, id.with("menu"), &resp, title, menu);
+        buttons_hovered |= b.hovered();
+        match (cmd, &dock) {
+            (Some(HeadCmd::Reset), _) => reset = true,
+            (Some(HeadCmd::Help), _) => crate::help::open_card(ui.ctx(), id.with("hilfe")),
+            (Some(HeadCmd::Pin), Some((key, _))) => {
+                let key = key.clone();
+                crate::section_dock::change(&panel, |l| l.toggle_pin(&key));
+            }
+            (Some(HeadCmd::Detach), Some((key, _))) => {
+                let key = key.clone();
+                crate::section_dock::change(&panel, |l| l.detach(&key));
+            }
+            _ => {}
+        }
+        if let Some(card) = help_card {
+            let edit_section = crate::paste::for_section(title).is_some();
+            crate::help::card_at(ui, r, id.with("hilfe"), title, card, if edit_section { SECTION_CONTROLS } else { "" });
+        }
+    }
+    // a double click on the header resets the section (its two clicks open and close it again)
+    if resp.double_clicked() && !buttons_hovered && local.is_none() && changed {
+        reset = true;
+    }
+    // 1.7 (user, 30.11.2026): no grip; the whole header is what is dragged (pinned sections re-sort, others move into
+    // zones). A short click opens/closes it; held and moved more than `HEAD_DRAG_THRESHOLD` it is dragged, so a click
+    // never moves it and a small tremble starts nothing. Switch, ⋯ and "Auto" keep their own clicks.
+    // a tool's own groups (masks) keep their title over their indented body
+    let lead = rect.left() + if local.is_some() { HEAD_LEAD } else { 0.0 };
+    let draggable = dock.is_some() && local.is_none() && (pinned || movable);
+    let mut head_click = false;
+    if let (true, Some((key, _))) = (draggable, &dock) {
+        use crate::section_dock::{head_step, DragPhase, HeadGesture, HeadPress};
+        let press_id = id.with("head-press");
+        let over = hovered_head && !buttons_hovered;
+        let pressed = over && ui.input(|i| i.pointer.primary_pressed());
+        let st: Option<HeadPress> = ui.ctx().data(|d| d.get_temp(press_id));
+        let (st, g) = head_step(st, pressed, ui.input(|i| i.pointer.primary_down()), ui.ctx().pointer_latest_pos());
+        ui.ctx().data_mut(|d| match st {
+            Some(s) => {
+                d.insert_temp(press_id, s);
+            }
+            None => d.remove::<HeadPress>(press_id),
+        });
+        let phase = match g {
+            HeadGesture::DragStart => DragPhase::Start(st.map_or(rect.min, |s| s.at)),
+            HeadGesture::Dragging => DragPhase::Move,
+            HeadGesture::DragEnd => DragPhase::End,
+            HeadGesture::Toggle => {
+                head_click = true;
+                DragPhase::Idle { hovered: over }
+            }
+            HeadGesture::None => DragPhase::Idle { hovered: over },
+        };
+        crate::section_dock::sort_drag(ui.ctx(), &panel, key, phase, rect, title);
+    }
+    // a click on the copy of this header that sticks to the top of the list counts like a click on it
+    let clicked = if draggable { head_click } else { resp.clicked() && !buttons_hovered };
+    if !pinned && (clicked || crate::sticky::take_click(ui, id)) {
+        state.toggle(ui);
+        crate::ui_memory::set_section_open(&memory_key, state.is_open());
+    }
+    let openness = state.openness(ui.ctx());
+    let ping_id = id.with("off-ping");
+    let ping = off_ping(ui, ping_id, is_off);
+    let head_hot = hovered_head && !buttons_hovered;
+    // the section being dragged leaves a calm gap in its place (its lifted copy follows the pointer); the same while
+    // the copy let go glides into its place
+    let settling = dock.as_ref().is_some_and(|(k, _)| crate::section_dock::settle_paint(ui.ctx(), &panel, k, rect));
+    let gap = sorting || settling;
+    if gap {
+        painter.rect_filled(ground, RADIUS_INNER, gray(0x1c));
+    }
+    let mut title_painter = painter.clone();
+    if gap {
+        title_painter.multiply_opacity(if settling { 0.0 } else { 0.35 });
+    }
+    let (title_pos, title_w, cut) = section_head_paint(&title_painter, rect, title, openness > 0.5, !pinned, lead, head_hot && !gap, reserve + if changed { 13.0 } else { 0.0 }, is_off || gap);
+    // over the title: the whole one when it is shortened; how to use the header when it can be dragged
+    let tip = if cut {
+        Some(crate::tr(section_title(title)).to_uppercase())
+    } else if draggable && !gap {
+        Some(crate::tr(if pinned { "Ziehen: verschieben" } else { "Klicken: auf/zu · Ziehen: verschieben" }).to_string())
     } else {
-        0.0
+        None
     };
-    let reserve = if off.is_some() { 28.0 + SWITCH_CELL.x + 2.0 } else { 28.0 };
-    let (title_pos, title_w) = section_head_paint(painter, rect, title, openness, resp.hovered() && !reset_hovered, reserve, is_off);
+    if let Some(tip) = tip {
+        let t = ui.interact(egui::Rect::from_min_size(egui::pos2(title_pos.x, rect.top()), egui::vec2(title_w, rect.height())), id.with("title-tip"), egui::Sense::hover());
+        hover_tip(ui, &t, &tip);
+    }
     // after the title: change dot, then the mark "AUS" when switched off, then (on hover) the "?"
-    let mut after = title_pos.x + title_w + if changed { 16.0 } else { 8.0 };
+    let mut after = title_pos.x + title_w + 8.0;
+    if changed {
+        section_dot(&painter, after, cy, is_off);
+        after += 13.0;
+    }
     if is_off && after + 30.0 < rect.right() - reserve {
-        after += section_off_mark(painter, after, rect.center().y, ping) + 6.0;
+        after += section_off_mark(&painter, after, cy, ping) + 6.0;
+    }
+    if let (false, Some(card)) = (with_menu, help_card) {
+        let q = egui::pos2(after + 6.0, cy);
+        if q.x + 10.0 < rect.right() - reserve {
+            crate::help::question_mark(ui, q, id.with("hilfe"), hovered_head, title, "", card, "");
+        }
     }
     {
-        // the header sticks to the top of a long list (`sticky`): same look, without reset and switch
+        // the header sticks to the top of a long list (`sticky`): same look, without the header cells
         let owned = title.to_string();
+        let caret = !pinned;
+        let lead_dx = lead - rect.left();
+        let open_now = openness > 0.5;
         crate::sticky::register(crate::sticky::RANK_SECTION, id, rect, move |p, bar, hovered| {
-            if hovered {
-                p.rect_filled(bar, 0.0, gray(0x22));
-            }
-            let (pos, w) = section_head_paint(p, bar, &owned, openness, hovered, 28.0, is_off);
+            let (pos, w, _) = section_head_paint(p, bar, &owned, open_now, caret, bar.left() + lead_dx, hovered, 28.0 + if changed { 13.0 } else { 0.0 }, is_off);
             if changed {
-                p.circle_filled(egui::pos2(pos.x + w + 8.0, bar.center().y), 2.5, if is_off { gray(0x70) } else { ACCENT() });
+                section_dot(p, pos.x + w + 8.0, bar.center().y, is_off);
             }
             if is_off {
-                section_off_mark(p, pos.x + w + if changed { 16.0 } else { 8.0 }, bar.center().y, 0.0);
+                section_off_mark(p, pos.x + w + if changed { 21.0 } else { 8.0 }, bar.center().y, 0.0);
             }
         });
     }
-    // Help for the section: "?" after the title (and change dot), only while hovering the header
-    let edit_section = local.is_none() && crate::paste::for_section(title).is_some();
-    // only sections with a card of their own: a general card about section headers said no more than the tooltips
-    if let Some(card) = local.is_none().then(|| crate::help::for_section(title)).flatten() {
-        let q = egui::pos2(if is_off { after + 8.0 } else { title_pos.x + title_w + 22.0 }, rect.center().y);
-        crate::help::question_mark(ui, q, id.with("hilfe"), ui.rect_contains_pointer(rect), title, "", card, if edit_section { SECTION_CONTROLS } else { "" });
+    if let (None, Some(c)) = (&switch_resp, switch_cell) {
+        let mut sp = painter.clone();
+        sp.multiply_opacity(SWITCH_FAINT);
+        switch_paint(&sp, egui::Rect::from_center_size(c.center(), SWITCH_SIZE), 1.0, false, true);
     }
-    if let Some(r) = &switch_resp {
-        // the same switch as everywhere: light = active, dark = disabled
-        switch_paint(painter, egui::Rect::from_center_size(switch_cell.center(), SWITCH_SIZE), if is_off { 0.0 } else { 1.0 }, r.hovered(), true);
-    }
-    if changed {
-        // subtle dot: something in this section is adjusted (grey when disabled)
-        painter.circle_filled(egui::pos2(title_pos.x + title_w + 8.0, rect.center().y), 2.5, if is_off { gray(0x70) } else { ACCENT() });
-        let hov = reset_only;
-        painter.text(reset_rect.center(), egui::Align2::CENTER_CENTER, "↺", egui::FontId::proportional(14.0), if hov { TEXT_STRONG() } else { TEXT_DIM() });
-        if let Some(r) = reset_resp {
-            hover_tip(ui, &r, crate::tr("Abschnitt zurücksetzen"));
-            if r.clicked() {
-                reset = true;
-            }
+    if let (Some(r), Some(c)) = (&switch_resp, switch_cell) {
+        // the same switch as everywhere: light = active, dark = disabled; under the pointer its own hover fill
+        let hot = r.hovered() || test_head_hover(title, "switch");
+        if hot {
+            painter.rect_filled(c.expand2(egui::vec2(3.0, 3.0)), RADIUS_INNER, HOVER_FILL());
         }
-    }
-    if let Some(r) = &switch_resp {
+        switch_paint(&painter, egui::Rect::from_center_size(c.center(), SWITCH_SIZE), if is_off { 0.0 } else { 1.0 }, hot, true);
         hover_tip(ui, r, if is_off { crate::tr("Abschnitt einschalten") } else { crate::tr("Abschnitt vorübergehend ausschalten") });
     }
+    let dim = sorting;
     let body = state.show_body_unindented(ui, |ui| {
-        ui.add_space(2.0);
+        ui.add_space(SECTION_BODY_TOP);
         crate::sticky::enter();
-        ui.indent(id.with("body"), |ui| {
-            ui.spacing_mut().indent = 6.0;
-            if is_off {
-                // disabled: sliders stay usable but look visibly dimmed
-                ui.multiply_opacity(DIM_OPACITY());
-            }
-            bounded(ui, |ui| { add(ui); });
-        });
+        if is_off || dim {
+            // disabled: sliders stay usable but look visibly dimmed
+            ui.multiply_opacity(if dim { 0.4 } else { DIM_OPACITY() });
+        }
+        // the Edit sections (design): controls at the caret's edge; a tool's own groups (masks): under their title
+        if local.is_some() {
+            ui.spacing_mut().indent = HEAD_LEAD - TEXT_INSET;
+            ui.indent(id.with("body"), |ui| {
+                bounded(ui, |ui| {
+                    add(ui);
+                });
+            });
+        } else {
+            bounded(ui, |ui| {
+                add(ui);
+            });
+        }
         crate::sticky::leave();
-        ui.add_space(6.0);
+        ui.add_space(SECTION_BODY_BOTTOM);
     });
     if is_off {
         if let Some(b) = body {
-            let hit = ui.input(|i| i.pointer.any_pressed() || i.pointer.is_decidedly_dragging() || i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::ArrowDown));
-            if hit && ui.rect_contains_pointer(b.response.rect) {
-                ui.ctx().data_mut(|d| d.insert_temp(ping_id, now));
-            }
+            off_ping_note(ui, ping_id, b.response.rect);
         }
     }
     state.store(ui.ctx());
@@ -2064,10 +3354,183 @@ fn section_full<R>(ui: &mut egui::Ui, title: &str, open: bool, changed: bool, mu
             *o = false;
         }
     }
-    // fine separator line between sections
-    let y = ui.cursor().top() + 1.0;
-    ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], Stroke::new(1.0, gray(0x27)));
-    ui.add_space(3.0);
+    reset
+}
+
+/// A detached section as a floating field (as wide as the panel, [`PANEL_FLOAT`] over the blurred photo, radius
+/// [`RADIUS_SURFACE`]): header with title, change dot, switch, reset, "back into the panel" and collapse; moved by its
+/// header (`section_dock`). The section's controls are the same code as in the panel, drawn here instead.
+#[allow(clippy::too_many_arguments)]
+fn section_floating<R>(ui: &mut egui::Ui, title: &str, key: &str, collapsed: bool, changed: bool, mut off: Option<&mut bool>, add: impl FnOnce(&mut egui::Ui) -> R) -> bool {
+    use crate::section_dock as dock;
+    let panel = dock::panel().unwrap_or_default();
+    let (Some(pos), Some(g)) = (dock::field_place(&panel, key), dock::geometry()) else { return false };
+    // a field of a tray drawn invisibly (another tool active, `section_dock::fields_only`) stays usable
+    let enabled = (ui.is_enabled() || dock::fields_only_active()) && dock::scope_enabled();
+    let id = egui::Id::new(("float-field", panel.as_str(), key));
+    let mut reset = false;
+    let mut redock = false;
+    let mut toggle = false;
+    // as wide as the panel: the controls get the same room as there (never cut off)
+    let fw = g.anchors.w;
+    // the room down to the window's lower edge; the body is as high as its content, or the height set at its lower
+    // edge (`section_dock::body_height`)
+    let room = (g.bounds.bottom() - pos.y - dock::FLOAT_HEAD_H - 10.0).max(dock::MIN_BODY);
+    let (body_h, full_h) = dock::body_height(&panel, key, room);
+    // the body keeps the panel's spacing between rows (the header row is laid out without)
+    let body_spacing = ui.spacing().item_spacing.y;
+    let ping_id = id.with("off-ping");
+    // lights dimmed or off: the field fades out (150 ms) and takes no clicks; place and state stay
+    let gone = crate::panel_buttons::lights_off_fade(ui.ctx(), id);
+    let area = egui::Area::new(id).order(egui::Order::Middle).fixed_pos(pos).constrain(false).movable(false).interactable(gone < 0.01).show(ui.ctx(), |ui| {
+        if !enabled {
+            ui.disable();
+        }
+        if gone > 0.0 {
+            ui.set_opacity(1.0 - gone);
+        }
+        let slot = crate::float_backdrop::reserve(ui.painter());
+        ui.set_width(fw);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let (head, head_resp) = ui.allocate_exact_size(egui::vec2(fw, dock::FLOAT_HEAD_H), egui::Sense::click_and_drag());
+        let cy = head.center().y;
+        let mut right = head.right() - 6.0;
+        let mut cell = |w: f32| {
+            right -= w;
+            egui::Rect::from_min_size(egui::pos2(right, cy - HEAD_CELL / 2.0), egui::vec2(w, HEAD_CELL))
+        };
+        let collapse_rect = cell(HEAD_CELL);
+        let menu_rect = cell(HEAD_CELL);
+        let switch_look = section_switch_look(changed, off.as_deref().copied());
+        let switch_cell = switch_look.map(|_| {
+            let c = cell(SWITCH_CELL.x + 2.0);
+            egui::Rect::from_min_size(egui::pos2(c.left(), cy - SWITCH_CELL.y / 2.0), SWITCH_CELL)
+        });
+        let reserve = head.right() - right + 4.0;
+        let c = head_button(ui, collapse_rect, id.with("collapse"), if collapsed { Icon::CaretRight } else { Icon::CaretDown }, false, if collapsed { crate::tr("Ausklappen") } else { crate::tr("Einklappen") });
+        toggle = c.clicked();
+        let help_card = crate::help::for_section(title);
+        let menu = HeadMenu {
+            dock: None,
+            floating: true,
+            paste: crate::paste::for_section(title).is_some(),
+            changed,
+            help: help_card.is_some(),
+            layout: crate::panel_zones::movable(&panel),
+            resettable: true,
+        };
+        let (cmd, r) = head_menu(ui, menu_rect, id.with("menu"), &head_resp, title, menu);
+        match cmd {
+            Some(HeadCmd::Redock) => redock = true,
+            Some(HeadCmd::Reset) => reset = true,
+            Some(HeadCmd::Help) => crate::help::open_card(ui.ctx(), id.with("hilfe")),
+            _ => {}
+        }
+        if let Some(card) = help_card {
+            crate::help::card_at(ui, menu_rect, id.with("hilfe"), title, card, SECTION_CONTROLS);
+        }
+        if head_resp.double_clicked() && changed {
+            reset = true;
+        }
+        let mut busy = c.hovered() || r.hovered();
+        if let (Some(sc), Some(SwitchLook::Faint)) = (switch_cell, switch_look) {
+            // untouched and on: only drawn, faint (switching it off would change nothing)
+            let mut sp = ui.painter().clone();
+            sp.multiply_opacity(SWITCH_FAINT);
+            switch_paint(&sp, egui::Rect::from_center_size(sc.center(), SWITCH_SIZE), 1.0, false, true);
+        } else if let Some(sc) = switch_cell {
+            let s = ui.interact(sc, id.with("switch"), egui::Sense::click());
+            if s.clicked() {
+                if let Some(o) = off.as_deref_mut() {
+                    *o = !*o;
+                }
+            }
+            let is_off = off.as_deref().copied().unwrap_or(false);
+            switch_paint(ui.painter(), egui::Rect::from_center_size(sc.center(), SWITCH_SIZE), if is_off { 0.0 } else { 1.0 }, s.hovered(), true);
+            hover_tip(ui, &s, if is_off { crate::tr("Abschnitt einschalten") } else { crate::tr("Abschnitt vorübergehend ausschalten") });
+            busy |= s.hovered();
+        }
+        let is_off = off.as_deref().copied().unwrap_or(false);
+        if head_resp.hovered() && !busy {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        dock::field_drag(ui.ctx(), &panel, key, &head_resp, pos);
+        let p = ui.painter();
+        let col = if is_off { DIMMED() } else { TEXT_STRONG() };
+        let galley = caps(p, section_title(title), semibold(UI_SIZE), col);
+        let tp = egui::pos2(head.left() + 8.0, cy - galley.size().y / 2.0);
+        let tw = galley.size().x.min((head.right() - tp.x - reserve).max(0.0));
+        p.with_clip_rect(head.with_max_x(head.right() - reserve)).galley(tp, galley, col);
+        let mut after = tp.x + tw + 6.0;
+        if changed {
+            section_dot(p, after, cy, is_off);
+            after += 11.0;
+        }
+        if is_off && after + 30.0 < head.right() - reserve {
+            section_off_mark(p, after, cy, off_ping(ui, ping_id, true));
+        }
+        if !collapsed {
+            // the panel's inner margins (8 pt): the body is exactly as wide as the section in the panel
+            let inner = egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 12 }).show(ui, |ui| {
+                ui.set_width(fw - 16.0);
+                ui.spacing_mut().item_spacing.y = body_spacing;
+                // floating scroll bar: it never takes width from the content, so content that sizes itself by the
+                // width (the curve, the colour wheels) cannot swing between "bar shown" and "bar hidden" each frame
+                // the band for the bar is always kept free on the right instead of only while the bar is shown
+                ui.spacing_mut().scroll.floating_allocated_width = 0.0;
+                let out = egui::ScrollArea::vertical().id_salt(("float-body", key)).max_height(body_h).min_scrolled_height(body_h).auto_shrink([false, true]).show(ui, |ui| {
+                    crate::sticky::enter();
+                    ui.set_max_width((ui.available_width() - SCROLL_BAND).max(0.0));
+                    if is_off {
+                        ui.multiply_opacity(DIM_OPACITY());
+                    }
+                    let was = ON_PHOTO.with(|f| f.replace(true));
+                    bounded(ui, |ui| {
+                        add(ui);
+                    });
+                    ON_PHOTO.with(|f| f.set(was));
+                    crate::sticky::leave();
+                });
+                dock::body_measured(&panel, key, out.content_size.y);
+                // Test hook (own data folder only): `GRAINEO_PANEL_HEIGHT=1` prints a floating field's content size
+                // every frame (stable layout: the same numbers frame after frame)
+                if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var_os("GRAINEO_PANEL_HEIGHT").is_some() {
+                    eprintln!("field-size {key} {:.1} {:.1} pass {}", out.content_size.x, out.content_size.y, ui.ctx().cumulative_pass_nr());
+                }
+            });
+            if is_off {
+                off_ping_note(ui, ping_id, inner.response.rect);
+            }
+            dock::resize_edge(ui, &panel, key, ui.min_rect(), body_h, full_h);
+        }
+        slot
+    });
+    let rect = area.response.rect;
+    // test hook `GRAINEO_PANEL_HEIGHT=1` (own data folder): a floating field's height whenever it changes
+    if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var_os("GRAINEO_PANEL_HEIGHT").is_some() {
+        let hid = id.with("reported-height");
+        if ui.ctx().data(|d| d.get_temp::<f32>(hid)).is_none_or(|h| (h - rect.height()).abs() > 0.5) {
+            ui.ctx().data_mut(|d| d.insert_temp(hid, rect.height()));
+            eprintln!("panel-height float:{key} {:.0}", rect.height());
+        }
+    }
+    crate::float_backdrop::place_faded(area.inner, rect, RADIUS_SURFACE, 1.0 - gone);
+    dock::field_drawn(&panel, key, rect);
+    if toggle {
+        dock::change(&panel, |l| {
+            if let Some(f) = l.floating.iter_mut().find(|f| f.section == key) {
+                f.collapsed = !f.collapsed;
+            }
+        });
+    }
+    if redock {
+        dock::change(&panel, |l| l.redock(key));
+    }
+    if reset {
+        if let Some(o) = off.as_deref_mut() {
+            *o = false;
+        }
+    }
     reset
 }
 
@@ -2082,13 +3545,6 @@ pub enum HistRegion {
 }
 
 impl HistRegion {
-    pub fn label(self) -> &'static str {
-        match self {
-            HistRegion::Shadows => "Tiefen",
-            HistRegion::Exposure => "Belichtung",
-            HistRegion::Highlights => "Lichter",
-        }
-    }
     /// Change of the slider value (shadows, exposure, highlights) for a drag by `dx` (fraction of the width).
     /// All three areas alike: to the right = positive value = brighter.
     pub fn slider_delta(self, dx: f64) -> f64 {
@@ -2114,10 +3570,15 @@ pub struct HistResponse {
     pub drag: Option<(HistRegion, f32)>,
     /// Double click outside the clipping triangles (next size of the display)
     pub double_clicked: bool,
+    /// Pointer over the display: its position as a tone value 0–1 (histogram: along the SDR part; parade and
+    /// waveform: height); shown by `hist_readout`
+    pub hover: Option<f32>,
+    /// Histogram: the SDR part, where tone values 0–255 lie from left to right (marks of `hist_readout`)
+    pub marks: Option<egui::Rect>,
 }
 
 /// Height of the histogram (and of the other displays at the top of the Edit panel).
-pub const HISTOGRAM_H: f32 = 110.0;
+pub const HISTOGRAM_H: f32 = 96.0;
 
 pub fn histogram(ui: &mut egui::Ui, h: &[Vec<u32>; 3], show_clipping: bool) -> HistResponse {
     histogram_h(ui, h, show_clipping, HISTOGRAM_H, None)
@@ -2236,7 +3697,6 @@ fn histogram_h_inner(ui: &mut egui::Ui, h: &[Vec<u32>; 3], show_clipping: bool, 
         let (a, b) = r.span();
         let band = egui::Rect::from_x_y_ranges(rect.left() + rect.width() * a..=rect.left() + rect.width() * b, rect.y_range());
         painter.rect_filled(band, 0.0, overlay(10));
-        painter.text(rect.left_bottom() + egui::vec2(6.0, -4.0), egui::Align2::LEFT_BOTTOM, r.label(), egui::TextStyle::Small.resolve(ui.style()), TEXT());
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         if resp.dragged() {
             out.drag = Some((r, resp.drag_delta().x / rect.width()));
@@ -2247,6 +3707,8 @@ fn histogram_h_inner(ui: &mut egui::Ui, h: &[Vec<u32>; 3], show_clipping: bool, 
     crate::help::question_mark(ui, full.right_bottom() + egui::vec2(-10.0, -10.0), resp.id.with("hilfe"), hovered, "Histogramm", "", &crate::help::HISTOGRAM, "");
     out.toggle_clipping = clicked;
     out.double_clicked = resp.double_clicked() && !resp.interact_pointer_pos().is_some_and(corner);
+    out.hover = resp.hover_pos().filter(|p| p.x <= rect.right()).map(|p| (p.x - rect.left()) / rect.width());
+    out.marks = Some(rect);
     out
 }
 
@@ -2354,11 +3816,24 @@ pub fn scope_view(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, scope: S
 /// Like [`scope_view`], with selectable height and optionally a percent scale on the left (0 … 100 %).
 /// Returns: double clicked (next size of the display).
 pub fn scope_view_h(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, scope: Scope, height: f32, scale: bool) -> bool {
-    scope_view_h_inner(ui, tex, scope, height, scale)
+    scope_view_h_inner(ui, tex, scope, height, scale, false).double_clicked
 }
 
-fn scope_view_h_inner(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, scope: Scope, height: f32, scale: bool) -> bool {
-    let (outer, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::click());
+/// [`scope_view_h`] whose height can be dragged like the histogram ([`histogram_h`]): the band under the pointer –
+/// shadows at the bottom, exposure in the middle, highlights at the top – is lit, dragging upwards brightens it.
+/// Returns the double click and the drag (points as a fraction of the width, like the histogram; upwards positive).
+pub fn scope_view_drag(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, scope: Scope, height: f32, scale: bool) -> HistResponse {
+    scope_view_h_inner(ui, tex, scope, height, scale, true)
+}
+
+/// Area of a waveform or parade at height `v` (0 = bottom/black … 1 = top/white): the spans of the histogram, upright.
+pub fn scope_region(v: f32) -> HistRegion {
+    [HistRegion::Shadows, HistRegion::Exposure, HistRegion::Highlights].into_iter().find(|r| v < r.span().1).unwrap_or(HistRegion::Highlights)
+}
+
+fn scope_view_h_inner(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, scope: Scope, height: f32, scale: bool, drag: bool) -> HistResponse {
+    let sense = if drag { egui::Sense::click_and_drag() } else { egui::Sense::click() };
+    let (outer, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
     let rect = if scale { egui::Rect::from_min_max(outer.min + egui::vec2(34.0, 6.0), outer.max - egui::vec2(0.0, 6.0)) } else { outer };
     if scale {
         let p = ui.painter();
@@ -2390,8 +3865,35 @@ fn scope_view_h_inner(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, scop
         Scope::RgbWaveform => ("RGB-Waveform", &crate::help::SCOPE_RGB_WAVE),
         _ => ("Waveform", &crate::help::SCOPE_WAVE),
     };
+    let mut out = HistResponse { double_clicked: resp.double_clicked(), ..Default::default() };
+    if drag {
+        // as the histogram: the band under the pointer is lit; while dragging, the start band stays active
+        let region_id = resp.id.with("region");
+        let at = |p: egui::Pos2| scope_region(((rect.bottom() - p.y) / rect.height()).clamp(0.0, 1.0));
+        if resp.drag_started() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                ui.data_mut(|d| d.insert_temp(region_id, at(p) as u8));
+            }
+        }
+        let region = if resp.dragged() {
+            ui.data(|d| d.get_temp::<u8>(region_id)).map(|r| [HistRegion::Shadows, HistRegion::Exposure, HistRegion::Highlights][r as usize])
+        } else {
+            resp.hover_pos().filter(|p| rect.contains(*p)).map(at)
+        };
+        if let Some(r) = region {
+            let (a, b) = r.span();
+            let band = egui::Rect::from_x_y_ranges(rect.x_range(), rect.bottom() - rect.height() * b..=rect.bottom() - rect.height() * a);
+            painter.rect_filled(band, 0.0, overlay(10));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            if resp.dragged() {
+                // per point as in the histogram (fraction of the width), so both displays react alike
+                out.drag = Some((r, -resp.drag_delta().y / rect.width()));
+            }
+        }
+    }
+    out.hover = resp.hover_pos().filter(|p| rect.contains(*p)).map(|p| (rect.bottom() - p.y) / rect.height());
     crate::help::question_mark(ui, outer.right_top() + egui::vec2(-10.0, 10.0), resp.id.with("hilfe"), resp.hovered(), title, "", card, "");
-    resp.double_clicked()
+    out
 }
 
 /// Color wheel for color grading: angle = hue, distance from the centre = saturation.
@@ -2403,6 +3905,7 @@ pub fn color_wheel(ui: &mut egui::Ui, label: &str, value: &mut [f32; 2], size: f
         // fixed ID per wheel (see tone_curve)
         let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
         let resp = ui.interact(rect, egui::Id::unique(("lr-color-wheel", label)), egui::Sense::click_and_drag());
+        wheel_test(ui, label, value);
         let c = rect.center();
         let r = size * 0.5 - 3.0;
         let hsv = |h: f32, s: f32| {
@@ -2440,11 +3943,55 @@ pub fn color_wheel(ui: &mut egui::Ui, label: &str, value: &mut [f32; 2], size: f
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
-        let txt = if value[1] > 0.0 { format!("{label}  {:.0}° · {:.0} %", value[0], value[1] * 100.0) } else { label.to_string() };
-        ui.vertical_centered(|ui| ui.label(egui::RichText::new(txt).small().color(if value[1] > 0.0 { TEXT() } else { TEXT_DIM() })));
+        // the three wheels of colour grading: own keys ("Schatten" alone is the white-balance preset "Shade")
+        let shown = match label {
+            "Schatten" => crate::menu::i18n::german_or(label, crate::tr("Schatten (Color Grading)")),
+            "Mitte" => crate::menu::i18n::german_or(label, crate::tr("Mitte (Color Grading)")),
+            "Lichter" => crate::menu::i18n::german_or(label, crate::tr("Lichter (Color Grading)")),
+            _ => crate::tr(label),
+        };
+        // one line of fixed height, never wrapped (a wrapping label changed the height while turning the wheel, and a
+        // floating field swung between "scroll bar shown" and "hidden", user 30.11.2026): the name while neutral,
+        // compactly the value once set (the name stays in the tooltip)
+        let txt = if value[1] > 0.0 { format!("{:.0}° · {:.0} %", value[0], value[1] * 100.0) } else { shown.to_string() };
+        let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), WHEEL_LABEL_H), egui::Sense::hover());
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        ui.painter().with_clip_rect(line).text(line.center(), egui::Align2::CENTER_CENTER, txt, font, if value[1] > 0.0 { TEXT() } else { TEXT_DIM() });
+        if value[1] > 0.0 {
+            hover_tip(ui, &resp, &shown);
+        }
     });
     *value != before
 }
+
+/// Test hook (own data folder only): `GRAINEO_WHEEL_TEST="<label>=<hue>,<sat>@<s>;…"` sets the wheel `label` to that
+/// value once per step, s seconds after start, as a drag would (layout checks while the value changes).
+fn wheel_test(ui: &egui::Ui, label: &str, value: &mut [f32; 2]) {
+    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        return;
+    }
+    let Ok(spec) = crate::env::var("GRAINEO_WHEEL_TEST") else { return };
+    let now = ui.input(|i| i.time);
+    for (n, step) in spec.split(';').enumerate() {
+        let Some((name, rest)) = step.split_once('=') else { continue };
+        let Some((v, at)) = rest.split_once('@') else { continue };
+        let Some((h, sat)) = v.split_once(',') else { continue };
+        let (Ok(h), Ok(sat), Ok(at)) = (h.parse::<f32>(), sat.parse::<f32>(), at.parse::<f64>()) else { continue };
+        if name != label {
+            continue;
+        }
+        let done = egui::Id::unique(("wheel-test", label, n));
+        if now >= at && !ui.ctx().data(|d| d.get_temp::<bool>(done).unwrap_or(false)) {
+            ui.ctx().data_mut(|d| d.insert_temp(done, true));
+            *value = [h, sat.clamp(0.0, 1.0)];
+        } else if now < at {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+/// Height of the one-line label under a colour wheel.
+pub const WHEEL_LABEL_H: f32 = 14.0;
 
 /// Light subsection (e.g. preset folder): small arrow, semibold title, count.
 pub fn subsection<R>(ui: &mut egui::Ui, title: &str, count: usize, open: bool, add: impl FnOnce(&mut egui::Ui) -> R) {
@@ -2456,15 +4003,13 @@ pub fn subsection<R>(ui: &mut egui::Ui, title: &str, count: usize, open: bool, a
     }
     let painter = ui.painter();
     if resp.hovered() {
-        painter.rect_filled(rect, 0.0, gray(0x22));
+        painter.rect_filled(rect, RADIUS_INNER, HOVER_FILL());
     }
     let openness = state.openness(ui.ctx());
-    let c = egui::pos2(rect.left() + 9.0, rect.center().y);
-    let a = openness * std::f32::consts::FRAC_PI_2;
-    let rot = |p: egui::Vec2| c + egui::vec2(p.x * a.cos() - p.y * a.sin(), p.x * a.sin() + p.y * a.cos());
-    let arrow = vec![rot(egui::vec2(-2.0, -3.2)), rot(egui::vec2(2.8, 0.0)), rot(egui::vec2(-2.0, 3.2))];
-    painter.add(egui::Shape::convex_polygon(arrow, if resp.hovered() { gray(0xe0) } else { gray(0x8a) }, Stroke::NONE));
-    let color = if resp.hovered() { TEXT_STRONG() } else { gray(0xd0) };
+    // the Phosphor caret of the section headers (1.7; was a filled triangle)
+    let c = egui::Rect::from_center_size(egui::pos2(rect.left() + 9.0, rect.center().y), egui::vec2(11.0, 11.0));
+    paint_icon(painter, c, if openness > 0.5 { Icon::CaretDown } else { Icon::CaretRight }, if resp.hovered() { TEXT_STRONG() } else { TEXT_DIM() });
+    let color = if resp.hovered() { TEXT_STRONG() } else { TEXT() };
     painter.text(egui::pos2(rect.left() + 20.0, rect.center().y), egui::Align2::LEFT_CENTER, crate::tr(title), semibold(12.5), color);
     painter.text(egui::pos2(rect.right() - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, count.to_string(), egui::TextStyle::Small.resolve(ui.style()), TEXT_DIM());
     state.show_body_unindented(ui, |ui| {
@@ -2495,14 +4040,18 @@ fn CURVE_COLORS() -> [Color32; 4] {
 pub fn tone_curve(ui: &mut egui::Ui, curve: &mut develop::ToneCurve, channel: usize, hist: Option<&[Vec<u32>; 3]>) -> bool {
     use develop::curve::{is_identity, Spline};
     let before = curve.clone();
-    let size = ui.available_width().min(280.0).max(120.0);
+    // as wide as the other controls of the panel (1.7 correction 3: capped at 280 it ended 12 pt short of them), up to
+    // 400 in a widened panel
+    let size = visible_width(ui).min(400.0).max(120.0);
     // fixed ID: the section header above gets additional controls on a change –
     // an automatic ID would then change and abort the drag
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     let resp = ui.interact(rect, egui::Id::unique("lr-tone-curve"), egui::Sense::click_and_drag());
     let painter = ui.painter_at(rect.expand(6.0));
-    let to_screen = |p: [f32; 2]| egui::pos2(rect.left() + p[0] * rect.width(), rect.bottom() - p[1] * rect.height());
-    let from_screen = |q: egui::Pos2| [((q.x - rect.left()) / rect.width()).clamp(0.0, 1.0), ((rect.bottom() - q.y) / rect.height()).clamp(0.0, 1.0)];
+    // the curve's points stay 5 pt inside the field (the end points' circles stood over its edge)
+    let area = rect.shrink(5.0);
+    let to_screen = |p: [f32; 2]| egui::pos2(area.left() + p[0] * area.width(), area.bottom() - p[1] * area.height());
+    let from_screen = |q: egui::Pos2| [((q.x - area.left()) / area.width()).clamp(0.0, 1.0), ((area.bottom() - q.y) / area.height()).clamp(0.0, 1.0)];
     let color = CURVE_COLORS()[channel.min(3)];
 
     // Background, histogram, grid
@@ -2530,7 +4079,7 @@ pub fn tone_curve(ui: &mut egui::Ui, curve: &mut develop::ToneCurve, channel: us
         painter.vline(rect.left() + t * rect.width(), rect.y_range(), grid);
         painter.hline(rect.x_range(), rect.top() + t * rect.height(), grid);
     }
-    painter.line_segment([rect.left_bottom(), rect.right_top()], Stroke::new(1.0, gray(0x44)));
+    painter.line_segment([area.left_bottom(), area.right_top()], Stroke::new(1.0, gray(0x44)));
     painter.rect_stroke(rect, 0.0, Stroke::new(1.0, gray(0x4a)), egui::StrokeKind::Inside);
 
     // Interaction: pressing selects the nearest point or sets a new one on the curve
@@ -2675,7 +4224,8 @@ pub fn tone_curve(ui: &mut egui::Ui, curve: &mut develop::ToneCurve, channel: us
         let x = from_screen(q)[0];
         (crate::trf!("Eingabe {a}  ·  Ausgabe {b}", a = format!("{:.0}", x * 255.0), b = format!("{:.0}", develop::curve::eval(&work, x) * 255.0)), false)
     } else {
-        ("Klicken: Punkt · Ziehen · Doppelklick entfernt".to_string(), false)
+        // short enough for the narrowest panel and a floating field; the rest is on the "?" card
+        ("Klick: Punkt · Doppelklick: löschen".to_string(), false)
     };
     ui.allocate_ui_with_layout(egui::vec2(size, 16.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.add(egui::Label::new(egui::RichText::new(crate::tr(&text)).small().color(if bright { TEXT() } else { TEXT_DIM() })).truncate());
@@ -2686,6 +4236,16 @@ pub fn tone_curve(ui: &mut egui::Ui, curve: &mut develop::ToneCurve, channel: us
 /// Icons from the free Phosphor Icons set (weight "Light", MIT license, embedded).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Icon {
+    /// Phosphor "sidebar-simple" mirrored pair and caret: collapse buttons of the 1.7 panels
+    CollapseLeft,
+    CollapseRight,
+    CollapseDown,
+    /// Phosphor "columns" (side panels switch of the top bar)
+    SidePanels,
+    /// Phosphor "lightbulb" (lights switch of the top bar)
+    Lightbulb,
+    /// Phosphor "graphics-card" (top bar mark while graineo runs without the graphics card, struck through there)
+    GraphicsCard,
     Camera,
     Auto,
     Sun,
@@ -2774,6 +4334,7 @@ pub enum Icon {
     Eye,
     EyeSlash,
     DotsThree,
+    DotsThreeVertical,
     Plus,
     Intersect,
     /// Masks tray: kinds of new masks
@@ -2794,6 +4355,22 @@ pub enum Icon {
     CaretLeft,
     Play,
     Pause,
+    /// 1.7: the info bar in the photo (more / fewer rows), the open folder (folder, "?")
+    CaretDown,
+    CaretUp,
+    CaretRight,
+    Folder,
+    Question,
+    /// 1.7 Edit panel: paste settings, grip of a pinned section, detach / put back a section
+    Clipboard,
+    DotsSixVertical,
+    ArrowSquareOut,
+    ArrowSquareIn,
+    /// Phosphor "push-pin-slash" and "arrow-counter-clockwise": menu entries of the section headers
+    PushPinSlash,
+    ArrowCounterClockwise,
+    /// Phosphor "dots-nine": film grain (the grain loupe's card in the darkroom toolbar)
+    DotsNine,
 }
 
 impl Icon {
@@ -2821,6 +4398,12 @@ impl Icon {
             Icon::Perspective => '\u{ebe6}',
             Icon::Mask => '\u{e602}',
             Icon::Sparkle => '\u{e6a2}',
+            Icon::SidePanels => '\u{e546}',
+            Icon::CollapseLeft => '\u{ec24}',
+            Icon::CollapseRight => '\u{eab6}',
+            Icon::CollapseDown => '\u{e136}',
+            Icon::Lightbulb => '\u{e2dc}',
+            Icon::GraphicsCard => '\u{e612}',
             Icon::CornersOut => '\u{e1d0}',
             Icon::CopySimple => '\u{e1cc}',
             Icon::SquaresFour => '\u{e464}',
@@ -2877,6 +4460,8 @@ impl Icon {
             Icon::Eye => '\u{e220}',
             Icon::EyeSlash => '\u{e224}',
             Icon::DotsThree => '\u{e1fe}',
+            Icon::DotsNine => '\u{e1fc}',
+            Icon::DotsThreeVertical => '\u{e208}',
             Icon::Plus => '\u{e3d4}',
             Icon::Intersect => '\u{e2d2}',
             Icon::UserFocus => '\u{e6fc}',
@@ -2893,6 +4478,17 @@ impl Icon {
             Icon::CaretLeft => '\u{e138}',
             Icon::Play => '\u{e3d0}',
             Icon::Pause => '\u{e39e}',
+            Icon::CaretDown => '\u{e136}',
+            Icon::CaretUp => '\u{e13c}',
+            Icon::CaretRight => '\u{e13a}',
+            Icon::Folder => '\u{e24a}',
+            Icon::Question => '\u{e3e8}',
+            Icon::Clipboard => '\u{e198}',
+            Icon::DotsSixVertical => '\u{e1fc}',
+            Icon::ArrowSquareOut => '\u{e5de}',
+            Icon::ArrowSquareIn => '\u{e5dc}',
+            Icon::PushPinSlash => '\u{e3e4}',
+            Icon::ArrowCounterClockwise => '\u{e038}',
         }
     }
 }
@@ -2933,6 +4529,18 @@ pub fn paint_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: 
     painter.text(rect.center(), egui::Align2::CENTER_CENTER, icon.glyph(), icon_font(rect.height().max(10.0)), color);
 }
 
+/// A combo box with the Phosphor caret ([`combo_icon`]) instead of egui's triangle (1.7: same symbols everywhere).
+pub fn combo<'a>(id_salt: impl std::hash::Hash + std::fmt::Debug) -> egui::ComboBox<'a> {
+    egui::ComboBox::from_id_salt(id_salt).icon(combo_icon)
+}
+
+/// The caret of a combo box: Phosphor caret down (up while open), dimmed text colour, strong when hovered.
+pub fn combo_icon(ui: &egui::Ui, rect: egui::Rect, visuals: &egui::style::WidgetVisuals, open: bool) {
+    let colour = if visuals.fg_stroke.color == ui.visuals().widgets.hovered.fg_stroke.color || open { TEXT_STRONG() } else { TEXT_DIM() };
+    let r = egui::Rect::from_center_size(rect.center(), egui::vec2(11.0, 11.0));
+    paint_icon(ui.painter(), r, if open { Icon::CaretUp } else { Icon::CaretDown }, colour);
+}
+
 /// Grid of icon buttons with capital labels below (e.g. white balance presets).
 /// Fixed column count so nothing jumps. Returns: clicked entry.
 pub fn icon_grid(ui: &mut egui::Ui, id: &str, items: &[(Icon, &str, &str)], selected: Option<usize>, cols: usize) -> Option<usize> {
@@ -2960,8 +4568,17 @@ pub fn icon_grid(ui: &mut egui::Ui, id: &str, items: &[(Icon, &str, &str)], sele
         painter.rect_stroke(cell, 0.0, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
         let color = if on { TEXT_STRONG() } else if resp.hovered() { gray(0xe0) } else { gray(0x9a) };
         paint_icon(painter, egui::Rect::from_center_size(cell.center_top() + egui::vec2(0.0, 14.0), egui::vec2(17.0, 17.0)), *icon, color);
-        let g = caps_spaced(painter, label, egui::FontId::proportional(10.0), color, 0.6);
-        painter.galley(egui::pos2(cell.center().x - g.size().x / 2.0, cell.bottom() - 4.0 - g.size().y), g, color);
+        // the label keeps a margin inside its tile: closer letters, then a smaller size where the tile is narrow
+        // ("PERSPEKTIVE" filled the tile edge to edge)
+        let room = cell_w - 8.0;
+        let mut g = caps_spaced(painter, label, egui::FontId::proportional(10.0), color, 0.6);
+        for (size, spacing) in [(10.0, 0.0), (9.0, 0.0)] {
+            if g.size().x <= room {
+                break;
+            }
+            g = caps_spaced(painter, label, egui::FontId::proportional(size), color, spacing);
+        }
+        painter.with_clip_rect(cell.shrink(2.0)).galley(egui::pos2(cell.center().x - g.size().x / 2.0, cell.bottom() - 4.0 - g.size().y), g, color);
         if resp.clicked() {
             clicked = Some(i);
         }
@@ -3001,12 +4618,13 @@ pub fn color_chips(ui: &mut egui::Ui, id: &str, items: &[(Color32, &str)], selec
 /// "Edited" badge (pencil on a dark field) at the lower right corner `corner`; with `film` also a filmstrip icon to its left.
 pub fn edit_badge_film(painter: &egui::Painter, corner: egui::Pos2, film: bool) {
     let r = egui::Rect::from_min_max(corner - egui::vec2(17.0, 17.0), corner - egui::vec2(3.0, 3.0));
+    // on a fixed dark plaque the symbol stays light in every theme (gray() turned dark in Light)
     painter.rect_filled(r, 0.0, Color32::from_black_alpha(170));
-    paint_icon(painter, r.shrink(1.5), Icon::Pencil, gray(0xe8));
+    paint_icon(painter, r.shrink(1.5), Icon::Pencil, Color32::from_gray(0xe8));
     if film {
         let f = r.translate(egui::vec2(-16.0, 0.0));
         painter.rect_filled(f, 0.0, Color32::from_black_alpha(170));
-        paint_icon(painter, f.shrink(1.5), Icon::Film, gray(0xe8));
+        paint_icon(painter, f.shrink(1.5), Icon::Film, Color32::from_gray(0xe8));
     }
 }
 
@@ -3085,21 +4703,16 @@ pub fn aspect_grid(ui: &mut egui::Ui, items: &[(Option<f32>, &str)], selected: O
 
 /// Two small icon buttons landscape/portrait (lying and standing rectangle). Returns: toggled?
 pub fn orientation_toggle(ui: &mut egui::Ui, landscape: &mut bool) -> bool {
-    let (h, w) = (20.0, 24.0);
+    let (h, w) = (CONTROL_H, 24.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(2.0 * w, h), egui::Sense::hover());
     let painter = ui.painter().clone();
-    painter.rect_filled(rect, 0.0, PANEL_DARK());
-    painter.rect_stroke(rect, 0.0, Stroke::new(1.0, gray(0x4a)), egui::StrokeKind::Inside);
+    seg_frame(&painter, rect);
     let mut changed = false;
     for (i, (value, tip)) in [(true, "Querformat (X)"), (false, "Hochformat (X)")].into_iter().enumerate() {
         let seg = egui::Rect::from_min_size(rect.min + egui::vec2(i as f32 * w, 0.0), egui::vec2(w, h));
         let resp = ui.interact(seg, ui.scope_id().with(("lr-orientation", i)), egui::Sense::click());
         let active = *landscape == value;
-        if active {
-            painter.rect_filled(seg.shrink(2.0), 0.0, gray(0x62));
-        } else if resp.hovered() {
-            painter.rect_filled(seg.shrink(2.0), 0.0, gray(0x3c));
-        }
+        seg_ground(&painter, seg, active, resp.hovered(), SEG_ACTIVE());
         let color = if active { TEXT_STRONG() } else if resp.hovered() { TEXT() } else { TEXT_DIM() };
         let size = if value { egui::vec2(13.0, 9.0) } else { egui::vec2(9.0, 13.0) };
         painter.rect_stroke(egui::Rect::from_center_size(seg.center(), size), 0.0, Stroke::new(1.2, color), egui::StrokeKind::Middle);
@@ -3209,7 +4822,7 @@ pub fn tile_grid(ui: &mut egui::Ui, id: &str, tiles: &[Tile], selected: Option<u
         let img = egui::Rect::from_min_size(cell.min, egui::vec2(cell_w, img_h));
         out.rects.push((i, img));
         out.cells.push((i, cell));
-        let star_rect = egui::Rect::from_center_size(img.right_top() + egui::vec2(-11.0, 11.0), egui::vec2(18.0, 18.0));
+        let star_rect = egui::Rect::from_center_size(img.right_top() + egui::vec2(-10.0, 10.0), egui::vec2(16.0, 16.0));
         let star = t.star.map(|_| ui.interact(star_rect, ui.scope_id().with((id, i, "stern")), egui::Sense::click()));
         let resp = ui.interact(cell, ui.scope_id().with((id, i)), egui::Sense::click());
         if hide {
@@ -3228,16 +4841,27 @@ pub fn tile_grid(ui: &mut egui::Ui, id: &str, tiles: &[Tile], selected: Option<u
         } else {
             painter.text(img.center(), egui::Align2::CENTER_CENTER, if available { "…" } else { crate::tr("Nicht verfügbar") }, egui::FontId::proportional(if available { 12.0 } else { 8.5 }), TEXT_DIM());
         }
-        let hot = resp.hovered() || star_hovered;
+        let hot = resp.hovered() || star_hovered || test_hover(id, i);
         if on {
             painter.rect_stroke(img, 0.0, Stroke::new(2.0, gray(0xf0)), egui::StrokeKind::Inside);
         } else if hot {
             painter.rect_stroke(img, 0.0, Stroke::new(1.0, gray(0x80)), egui::StrokeKind::Inside);
         }
         if let Some(fav) = t.star.filter(|&f| f || hot) {
-            painter.circle_filled(star_rect.center(), 9.0, Color32::from_black_alpha(150));
-            let col = if fav { Color32::from_rgb(0xf0, 0xc8, 0x50) } else if star_hovered { TEXT_STRONG() } else { gray(0xb0) };
-            painter.text(star_rect.center(), egui::Align2::CENTER_CENTER, if fav { "★" } else { "☆" }, egui::FontId::proportional(12.0), col);
+            // favourite star on the photo: a small dark plaque with a light outline star (gold and filled when set);
+            // fixed colours, because it lies on the photo (gray() turns dark in the light theme)
+            let c = star_rect.center();
+            painter.circle_filled(c, 7.5, Color32::from_black_alpha(if star_hovered { 200 } else { 140 }));
+            if fav {
+                paint_star_filled(painter, c, 5.2, Color32::from_rgb(0xf0, 0xc8, 0x50));
+            } else {
+                let col = Color32::from_gray(if star_hovered { 0xff } else { 0xd0 });
+                paint_icon(painter, egui::Rect::from_center_size(c - egui::vec2(0.0, 0.5), egui::vec2(11.0, 11.0)), Icon::Star, col);
+            }
+        }
+        if let Some(s) = &star {
+            let fav = t.star == Some(true);
+            hover_tip(ui, s, crate::tr(if fav { "Aus den Favoriten entfernen" } else { "Zu den Favoriten" }));
         }
         let color = if !available { gray(0x7a) } else if on { TEXT_STRONG() } else if hot { gray(0xe8) } else { gray(0xb4) };
         let g = painter.layout_job(name_job(t.name, color));
@@ -3261,6 +4885,37 @@ pub fn tile_grid(ui: &mut egui::Ui, id: &str, tiles: &[Tile], selected: Option<u
         }
     }
     out
+}
+
+/// Filled five-pointed star (`r` = outer radius) as one triangle fan, so no seams appear between its parts.
+pub fn paint_star_filled(painter: &egui::Painter, c: egui::Pos2, r: f32, color: Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(c, color);
+    for k in 0..10 {
+        let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
+        let rr = if k % 2 == 0 { r } else { r * 0.42 };
+        mesh.colored_vertex(c + egui::vec2(a.cos(), a.sin()) * rr, color);
+    }
+    for k in 0..10u32 {
+        mesh.add_triangle(0, 1 + k, 1 + (k + 1) % 10);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Test hook `GRAINEO_TILE_HOVER="<grid id prefix>:<index>"` (only with `GRAINEO_DATA_DIR`): the tile is drawn as hovered
+/// in every grid whose id starts with the prefix,
+/// for screenshots of the hover state without mouse control (e.g. `film-looks:0`; the grid ids are the `id` of
+/// [`tile_grid`]).
+fn test_hover(id: &str, i: usize) -> bool {
+    static SPEC: std::sync::OnceLock<Option<(String, usize)>> = std::sync::OnceLock::new();
+    SPEC.get_or_init(|| {
+        crate::env::var_os("GRAINEO_DATA_DIR")?;
+        let v = crate::env::var("GRAINEO_TILE_HOVER").ok()?;
+        let (g, n) = v.rsplit_once(':')?;
+        Some((g.to_string(), n.trim().parse().ok()?))
+    })
+    .as_ref()
+    .is_some_and(|(g, n)| id.starts_with(g.as_str()) && *n == i)
 }
 
 /// Toggle button with icon and short label (toolbars): clearly filled when active.
@@ -3315,6 +4970,18 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, on: bool) -> bool {
     icon_button_hint(ui, icon, on, &tip)
 }
 
+/// The "more" cell of a tool bar (groups that did not fit): the three-dots symbol in a bar cell, with a hint.
+/// Returns the response so the caller can attach its popup menu.
+pub fn more_button(ui: &mut egui::Ui) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(BAR_CELL, BAR_H), egui::Sense::click());
+    if resp.hovered() || resp.is_pointer_button_down_on() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp)) {
+        ui.painter().rect_filled(rect, 5.0, HOVER_FILL());
+    }
+    paint_icon(ui.painter(), egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0)), Icon::DotsThree, TEXT());
+    hover_tip(ui, &resp, crate::tr("Weitere Werkzeuge"));
+    resp
+}
+
 /// Hint text (translated) with the keyboard shortcut from the central table in brackets, e.g. "Als Auswahl markieren (P)".
 pub fn with_shortcut(tip: &str, shortcut: &str) -> String {
     let k = if shortcut.is_empty() { String::new() } else { crate::shortcuts::display(shortcut) };
@@ -3352,6 +5019,10 @@ pub fn icon_button_sized(ui: &mut egui::Ui, icon: Icon, on: bool, tip: &str, siz
     }
     resp.clicked() && enabled
 }
+
+/// Gap between elements of a row (1.7 polish): at least the least gap between a text and a control that
+/// `GRAINEO_UI_OVERLAP=tight` checks (ui_overlap.rs `GAP_TEXT`), so nothing glues to its neighbour.
+pub const ITEM_GAP: f32 = 8.0;
 
 /// Height of the fields in the filter bar (search field, groups, selection): one shared grid.
 pub const BAR_H: f32 = 28.0;
@@ -3462,6 +5133,136 @@ pub fn cell_group_enabled(ui: &mut egui::Ui, salt: &str, cells: &[(Cell, bool, &
         }
         if !tip.is_empty() {
             hover_tip(ui, &resp, tip);
+        }
+        if on && resp.clicked() {
+            click = Some(i);
+        }
+    }
+    (click, rect)
+}
+
+/// Padding of a [`seg_cells`] group around its cells.
+pub const SEG_PAD: f32 = 2.0;
+
+/// Width of a [`seg_cells`] group with cells of `widths`.
+pub const fn seg_cells_width(widths: &[f32]) -> f32 {
+    let mut w = 2.0 * SEG_PAD;
+    let mut i = 0;
+    while i < widths.len() {
+        w += widths[i];
+        i += 1;
+    }
+    w
+}
+
+/// Group of cells of the 1.7 filter block and the Info panel (design): framed like every segmented choice
+/// ([`seg_frame`]) with [`SEG_PAD`] around the cells, the chosen ones on [`SEG_ACTIVE`] (colour cells: the swatch ringed in
+/// [`TEXT_STRONG`] instead); symbols [`TEXT_DIM`] or their own colour, chosen and hovered [`TEXT_STRONG`]. `h` is the
+/// group's height. Returns the clicked cell.
+pub fn seg_cells(ui: &mut egui::Ui, salt: &str, cells: &[(Cell, bool, &str)], widths: &[f32], h: f32) -> Option<usize> {
+    let w = seg_cells_width(&widths[..cells.len().min(widths.len())]);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+    seg_frame(ui.painter(), rect);
+    let mut click = None;
+    let mut x = rect.left() + SEG_PAD;
+    for (i, (cell, active, tip)) in cells.iter().enumerate() {
+        let cw = widths.get(i).copied().unwrap_or(24.0);
+        let r = egui::Rect::from_min_size(egui::pos2(x, rect.top() + SEG_PAD), egui::vec2(cw, h - 2.0 * SEG_PAD));
+        x += cw;
+        let resp = ui.interact(r, ui.id().with((salt, i)), egui::Sense::click());
+        let hot = resp.hovered();
+        let painter = ui.painter();
+        if *active && !matches!(cell, Cell::Color(_)) {
+            painter.rect_filled(r, 0.0, SEG_ACTIVE());
+        } else if hot && !matches!(cell, Cell::Color(_)) {
+            painter.rect_filled(r, 0.0, HOVER_FILL());
+        }
+        let fg = |own: Color32| if *active || hot { TEXT_STRONG() } else { own };
+        match cell {
+            Cell::Symbol(icon, c) => paint_icon(painter, egui::Rect::from_center_size(r.center(), egui::vec2(15.0, 15.0)), *icon, fg(*c)),
+            Cell::Flag(f) => paint_flag(painter, r.center(), 15.0, *f, *active, fg(TEXT_DIM())),
+            Cell::Text(t, size_pt, c) => {
+                painter.text(r.center(), egui::Align2::CENTER_CENTER, *t, egui::FontId::proportional(*size_pt), fg(*c));
+            }
+            Cell::Color(c) => {
+                let swatch = egui::Rect::from_center_size(r.center(), egui::vec2(12.0, 12.0));
+                painter.rect_filled(swatch, 2.0, *c);
+                if *active {
+                    painter.rect_stroke(swatch, 2.0, Stroke::new(1.0, TEXT_STRONG()), egui::StrokeKind::Outside);
+                } else if hot {
+                    painter.rect_stroke(swatch, 2.0, Stroke::new(1.0, TEXT_DIM()), egui::StrokeKind::Outside);
+                }
+            }
+        }
+        if !tip.is_empty() {
+            hover_tip(ui, &resp, tip);
+        }
+        if resp.clicked() {
+            click = Some(i);
+        }
+    }
+    click
+}
+
+/// Side of a cell in the 1.7 toolbar below the photo (and other bars of that kind).
+pub const BAR_CELL: f32 = 28.0;
+/// Gap between two cells of a [`bar_cells`] group.
+pub const BAR_CELL_GAP: f32 = 2.0;
+
+/// Width of a [`bar_cells`] group of `n` cells, each `cell_w` wide.
+pub fn bar_cells_width(n: usize, cell_w: f32) -> f32 {
+    n as f32 * cell_w + n.saturating_sub(1) as f32 * BAR_CELL_GAP
+}
+
+/// How a [`bar_cells`] group shows its active cells.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CellOn {
+    /// a choice (view, flag, fit): the cell is filled with [`ICON_BTN_ON`]
+    Fill,
+    /// an overlay switched on: a short 2 pt bar below the symbol in [`TEXT_STRONG`], no fill (as in the design)
+    Mark,
+}
+
+/// Group of borderless cells of the 1.7 toolbar: `cell_w` × [`BAR_CELL`], [`BAR_CELL_GAP`] apart, no frame; hover
+/// [`HOVER_FILL`], symbols in [`TEXT_DIM`] (active and hovered [`TEXT_STRONG`]). `enabled[i] == false` greys cell `i`
+/// (its tooltip, which should say why, still shows). Returns the clicked cell and the group's rectangle.
+pub fn bar_cells(ui: &mut egui::Ui, salt: &str, cells: &[(Cell, bool, &str)], enabled: &[bool], cell_w: f32, style: CellOn) -> (Option<usize>, egui::Rect) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(bar_cells_width(cells.len(), cell_w), BAR_CELL), egui::Sense::hover());
+    let mut click = None;
+    for (i, (cell, active, tip)) in cells.iter().enumerate() {
+        let on = enabled.get(i).copied().unwrap_or(true);
+        let r = egui::Rect::from_min_size(rect.min + egui::vec2((cell_w + BAR_CELL_GAP) * i as f32, 0.0), egui::vec2(cell_w, BAR_CELL));
+        let resp = ui.interact(r, ui.scope_id().with((salt, i)), if on { egui::Sense::click() } else { egui::Sense::hover() });
+        let active = *active && on;
+        let hot = on && resp.hovered();
+        let fill = if hot { HOVER_FILL() } else if active && style == CellOn::Fill && !matches!(cell, Cell::Color(_)) { ICON_BTN_ON() } else { Color32::TRANSPARENT };
+        let painter = ui.painter();
+        painter.rect_filled(r, RADIUS_INNER, fill);
+        let fg = if !on { dimmed(DIMMED()) } else if active || hot { TEXT_STRONG() } else { TEXT_DIM() };
+        match cell {
+            // a colour other than TEXT marks a symbol that cannot act now (kept from the former groups)
+            Cell::Symbol(icon, c) => paint_icon(painter, egui::Rect::from_center_size(r.center(), egui::vec2(16.0, 16.0)), *icon, if *c != TEXT() && !active && !hot { *c } else { fg }),
+            Cell::Flag(f) => paint_flag(painter, r.center(), 16.0, *f, active, fg),
+            Cell::Text(t, size_pt, c) => {
+                painter.text(r.center(), egui::Align2::CENTER_CENTER, *t, egui::FontId::proportional(*size_pt), if on { *c } else { dimmed(DIMMED()) });
+            }
+            Cell::Color(c) => {
+                let swatch = egui::Rect::from_center_size(r.center(), egui::vec2(12.0, 12.0));
+                painter.rect_filled(swatch, 0.0, *c);
+                if active {
+                    painter.rect_stroke(swatch.expand(3.0), 0.0, egui::Stroke::new(1.5, TEXT_STRONG()), egui::StrokeKind::Outside);
+                }
+            }
+        }
+        if active && style == CellOn::Mark {
+            let m = egui::Rect::from_min_max(egui::pos2(r.left() + 11.0, r.bottom() - 5.0), egui::pos2(r.right() - 11.0, r.bottom() - 3.0));
+            painter.rect_filled(m, 0.0, TEXT_STRONG());
+        }
+        if resp.has_focus() {
+            painter.rect_stroke(r, RADIUS_INNER, Stroke::new(1.5, ACCENT()), egui::StrokeKind::Inside);
+        }
+        if !tip.is_empty() {
+            hover_tip(ui, &resp, crate::tr(tip));
         }
         if on && resp.clicked() {
             click = Some(i);
@@ -3652,6 +5453,61 @@ pub fn bar_pad(ui: &mut egui::Ui, entries: &[BarEntry], accent: Color32, pad: f3
     clicked
 }
 
+/// Module tabs of the 1.7 top bar (Library · Develop · Darkroom), centred on `centre_x` in the bar `bar`: capitals
+/// spaced by 1.1 px, the active one in [`TEXT_STRONG`] with a 2 px gold line 8 px above the lower edge, no fill.
+/// Returns the clicked entry and the rectangle the tabs take.
+pub fn module_tabs(ui: &mut egui::Ui, bar: egui::Rect, centre_x: f32, entries: &[BarEntry], accent: Color32) -> (Option<usize>, egui::Rect) {
+    const PAD: f32 = 12.0;
+    let font = egui::FontId::proportional(UI_SIZE);
+    let painter = ui.painter().clone();
+    let widths: Vec<f32> = entries.iter().map(|e| caps_spaced(&painter, e.text, font.clone(), TEXT_STRONG(), 1.1).size().x + 2.0 * PAD).collect();
+    let total: f32 = widths.iter().sum();
+    let mut x = (centre_x - total / 2.0).round();
+    let area = egui::Rect::from_min_size(egui::pos2(x, bar.top()), egui::vec2(total, bar.height()));
+    let mut clicked = None;
+    for (i, (e, w)) in entries.iter().zip(&widths).enumerate() {
+        let r = egui::Rect::from_min_size(egui::pos2(x, bar.top()), egui::vec2(*w, bar.height()));
+        x += w;
+        let sense = if e.enabled { egui::Sense::click() } else { egui::Sense::hover() };
+        let resp = ui.interact(r, ui.scope_id().with(("module-tab", i)), sense);
+        let hover = resp.hovered() && e.enabled;
+        let color = if e.active { TEXT_STRONG() } else if !e.enabled { dimmed(DIMMED()) } else if hover { TEXT() } else { TEXT_DIM() };
+        let g = caps_spaced(&painter, e.text, font.clone(), color, 1.1);
+        // letter spacing also follows the last letter: centre the visible letters
+        painter.galley(egui::pos2(r.center().x - (g.size().x - 1.1) / 2.0, r.center().y - g.size().y / 2.0), g, color);
+        if e.active {
+            let line = egui::Rect::from_min_max(egui::pos2(r.left() + PAD, r.bottom() - 10.0), egui::pos2(r.right() - PAD, r.bottom() - 8.0));
+            painter.rect_filled(line, 0.0, accent);
+        }
+        if resp.has_focus() {
+            painter.rect_stroke(r.shrink(4.0), RADIUS_INNER, Stroke::new(1.5, ACCENT()), egui::StrokeKind::Inside);
+        }
+        if !e.hover_tip.is_empty() {
+            hover_tip(ui, &resp, e.hover_tip);
+        }
+        if resp.clicked() {
+            clicked = Some(i);
+        }
+    }
+    (clicked, area)
+}
+
+/// Borderless icon button of the 1.7 bars (`size` × `size`, Phosphor glyph of `glyph_size`): [`TEXT_DIM`], on hover
+/// [`HOVER_FILL`] and [`TEXT_STRONG`], switched on [`ICON_BTN_ON`]; disabled dimmed (still hovered for its tooltip).
+pub fn ghost_icon_button(ui: &mut egui::Ui, icon: Icon, size: f32, glyph_size: f32, on: bool, enabled: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let hover = resp.hovered() && enabled;
+    let fill = if hover { HOVER_FILL() } else if on { ICON_BTN_ON() } else { Color32::TRANSPARENT };
+    let fg = if !enabled { dimmed(DIMMED()) } else if on || hover { TEXT_STRONG() } else { TEXT_DIM() };
+    let p = ui.painter();
+    p.rect_filled(rect, RADIUS_INNER, fill);
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, icon.glyph(), icon_font(glyph_size), fg);
+    if resp.has_focus() {
+        p.rect_stroke(rect, RADIUS_INNER, Stroke::new(1.5, ACCENT()), egui::StrokeKind::Inside);
+    }
+    resp
+}
+
 /// Height of a [`steps`] control: label row and track as with [`slider`], plus one small line for the step names.
 pub const STEPS_H: f32 = 44.0;
 
@@ -3710,18 +5566,10 @@ pub fn steps<T: PartialEq + Clone>(ui: &mut egui::Ui, label: &str, value: &mut T
     let painter = ui.painter();
 
     // Name and chosen step, coloured as with the sliders
-    let name_color = if !enabled {
-        DIMMED()
-    } else if hot {
-        TEXT_STRONG()
-    } else if changed {
-        gray(0xe0)
-    } else {
-        gray(0xa4)
-    };
-    let name_text = label_caps(painter, label_rect.left_center(), label, name_color);
+    let name_color = slider_text_color(enabled, hot, changed);
+    let name_text = label_name(painter, label_rect.left_center(), label, name_color);
     if let Some(i) = sel {
-        let c = if !enabled { DIMMED() } else if changed { TEXT_STRONG() } else { TEXT_DIM() };
+        let c = name_color;
         value_edge(value_rect.right() - VALUE_RIGHT_INSET);
         painter.text(value_rect.right_center() - egui::vec2(VALUE_RIGHT_INSET, 0.0), egui::Align2::RIGHT_CENTER, crate::tr(options[i].1), egui::FontId::proportional(UI_SIZE), c);
     }
@@ -3772,8 +5620,8 @@ fn label_above(ui: &mut egui::Ui, label: &str) -> (egui::Rect, egui::Rect, egui:
         return (at, at, ui.scope_id().with(("lr-choice", label)));
     }
     let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 17.0), egui::Sense::hover());
-    let color = if ui.is_enabled() { gray(0xa4) } else { DIMMED() };
-    let text = label_caps(ui.painter(), row.left_center(), label, color);
+    let color = if ui.is_enabled() { SLIDER_NAME() } else { DIMMED() };
+    let text = label_name(ui.painter(), row.left_center(), label, color);
     (row, text, ui.scope_id().with(("lr-choice", label)))
 }
 
@@ -3788,6 +5636,15 @@ pub fn choice<T: PartialEq + Clone>(ui: &mut egui::Ui, label: &str, value: &mut 
         crate::help::question_mark(ui, egui::pos2(text.right() + 10.0, text.center().y), id.with("hilfe"), hot, label, hint, card, "");
     }
     ui.add_space(4.0);
+    changed
+}
+
+/// Like [`choice`], with a short tooltip on the name row (what the choice affects).
+pub fn choice_tip<T: PartialEq + Clone>(ui: &mut egui::Ui, label: &str, value: &mut T, options: &[(T, &str)], hint: &str, tip: &str) -> bool {
+    let (top, w) = (ui.cursor().min, ui.available_width());
+    let changed = choice(ui, label, value, options, hint);
+    let r = ui.interact(egui::Rect::from_min_size(top, egui::vec2(w, 17.0)), ui.scope_id().with(("lr-choice-tip", label)), egui::Sense::hover());
+    hover_tip(ui, &r, tip);
     changed
 }
 
@@ -3828,10 +5685,15 @@ fn segmented_full_rect<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, o
     segmented_full_tips(ui, value, options, &[])
 }
 
+/// [`segmented_full`] with a tooltip per segment (`tips[i]`, German text, empty = none).
+pub fn segmented_full_with_tips<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str]) -> bool {
+    segmented_full_tips(ui, value, options, tips).0
+}
+
 /// [`segmented_full_rect`] with a tooltip per segment (`tips[i]`, German text, empty = none).
 fn segmented_full_tips<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str]) -> (bool, egui::Rect) {
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let h = 20.0;
+    let h = CONTROL_H;
     let w = ui.available_width();
     let natural: Vec<f32> = options.iter().map(|(_, l)| ui.painter().layout_no_wrap(crate::tr(l).to_string(), font.clone(), TEXT()).size().x + 8.0).collect();
     let sum: f32 = natural.iter().sum();
@@ -3843,8 +5705,7 @@ fn segmented_full_tips<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, o
     };
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
     let painter = ui.painter().clone();
-    painter.rect_filled(rect, 0.0, PANEL_DARK());
-    painter.rect_stroke(rect, 0.0, Stroke::new(1.0, gray(0x4a)), egui::StrokeKind::Inside);
+    seg_frame(&painter, rect);
     let base = ui.scope_id().with(("lr-segmented-full", options.first().map(|o| o.1).unwrap_or_default()));
     let mut x = rect.left();
     let mut changed = false;
@@ -3860,14 +5721,8 @@ fn segmented_full_tips<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, o
             changed = true;
         }
         let active = *value == *v;
-        if active {
-            painter.rect_filled(seg.shrink(2.0), 0.0, gray(0x62));
-        } else if resp.hovered() {
-            painter.rect_filled(seg.shrink(2.0), 0.0, gray(0x3c));
-        }
-        if i > 0 && !active {
-            painter.vline(seg.left(), seg.y_range().shrink(4.0), Stroke::new(1.0, gray(0x40)));
-        }
+        seg_ground(&painter, seg, active, resp.hovered(), SEG_ACTIVE());
+        // no divider between the segments (user, 30.11.2026): the chosen one stands out by its fill alone
         let color = if active { TEXT_STRONG() } else if resp.hovered() { TEXT() } else { TEXT_DIM() };
         let galley = painter.layout_no_wrap(crate::tr(label).to_string(), font.clone(), color);
         painter.with_clip_rect(seg.shrink(1.0)).galley(seg.center() - galley.size() / 2.0, galley, color);
@@ -3918,7 +5773,7 @@ pub fn icon_select(
         let r = ui
             .allocate_ui_with_layout(egui::vec2(combo_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.set_max_width(combo_w);
-                egui::ComboBox::from_id_salt(("lr-icon-select", id)).selected_text(icon_text(icon, name)).width(combo_w).truncate().height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+                crate::lr::combo(("lr-icon-select", id)).selected_text(icon_text(icon, name)).width(combo_w).truncate().height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
                     list_menu(ui, ("lr-icon-select", id), items.len(), |ui, f| {
                         for (i, (icon, text)) in items.iter().enumerate().filter(|(_, (_, t))| f.shows(crate::tr(t))) {
                             if ui.selectable_label(selected == Some(i), icon_text(*icon, crate::tr(text))).clicked() || f.take_enter() {
@@ -3941,6 +5796,22 @@ pub fn icon_select(
 
 #[cfg(test)]
 mod tests {
+    /// Slider values: whole values without decimals (design: "0", "5244"), fractions as the step needs them,
+    /// exposure always with two decimals.
+    #[test]
+    fn slider_values_whole_without_decimals() {
+        use super::slider_value_text as t;
+        assert_eq!(t(0.0, 2, true, false), "0");
+        assert_eq!(t(1.0, 2, true, false), "+1");
+        assert_eq!(t(-0.35, 2, true, false), "-0.35");
+        assert_eq!(t(0.5, 2, true, false), "+0.50");
+        assert_eq!(t(5244.0, 0, false, false), "5244");
+        assert_eq!(t(0.0, 2, true, true), "0.00");
+        assert_eq!(t(0.3, 2, true, true), "+0.30");
+        // a value that rounds to a whole number at the shown precision counts as whole
+        assert_eq!(t(0.999, 2, false, false), "1");
+    }
+
     use super::*;
 
     /// Dragging the histogram to the right makes the image brighter in all three areas (positive slider value).
@@ -4223,7 +6094,7 @@ mod tests {
 
         /// A point on the track at fraction `f` (0 … 1).
         fn track(&self, f: f32) -> egui::Pos2 {
-            egui::pos2(self.row.left() + 7.0 + (self.row.width() - 14.0) * f, self.row.top() + 24.0)
+            egui::pos2(self.row.left() + 1.0 + (self.row.width() - 2.0) * f, self.row.top() + 25.0)
         }
 
         fn name(&self) -> egui::Pos2 {
@@ -4322,6 +6193,8 @@ pub enum DrawnIcon {
     Enlarger,
     /// Comparison in fields: two frames side by side
     TwoFields,
+    /// A 3D LUT: a cube in a plain isometric outline
+    Cube,
 }
 
 /// Paints `icon` into `rect` (square, thin lines like Phosphor Light).
@@ -4346,6 +6219,14 @@ pub fn paint_drawn_icon(painter: &egui::Painter, rect: egui::Rect, icon: DrawnIc
             painter.rect_stroke(egui::Rect::from_min_max(p(1.0, 3.0), p(7.3, 13.0)), 1.0 * k, line, egui::StrokeKind::Middle);
             painter.rect_stroke(egui::Rect::from_min_max(p(8.7, 3.0), p(15.0, 13.0)), 1.0 * k, line, egui::StrokeKind::Middle);
         }
+        DrawnIcon::Cube => {
+            // hexagon outline, the three edges meeting at the front corner
+            let (top, ur, lr_, bottom, ll, ul, c) = (p(8.0, 1.0), p(14.0, 4.5), p(14.0, 11.5), p(8.0, 15.0), p(2.0, 11.5), p(2.0, 4.5), p(8.0, 8.0));
+            painter.add(egui::Shape::closed_line(vec![top, ur, lr_, bottom, ll, ul], line));
+            painter.line_segment([ul, c], line);
+            painter.line_segment([ur, c], line);
+            painter.line_segment([c, bottom], line);
+        }
     }
 }
 
@@ -4356,8 +6237,16 @@ pub const DRAWN_ICON_BUTTON: egui::Vec2 = egui::vec2(26.0, 24.0);
 /// with a vector symbol. Placed at a fixed `rect` (e.g. inside a row already allocated) without
 /// moving the layout cursor; size [`DRAWN_ICON_BUTTON`].
 pub fn drawn_icon_button_at(ui: &mut egui::Ui, rect: egui::Rect, salt: &str, icon: DrawnIcon, on: bool, tip: &str) -> bool {
-    let resp = ui.interact(rect, ui.scope_id().with(("lr-drawn-icon", salt)), egui::Sense::click());
     let enabled = ui.is_enabled();
+    drawn_icon_button_tip(ui, rect, salt, icon, on, enabled, if enabled { tip } else { "" })
+}
+
+/// [`drawn_icon_button_at`] that can be locked on its own (`enabled` false: dimmed, no click) and still shows its
+/// tooltip then – the tooltip of a locked button says why it is locked.
+#[allow(clippy::too_many_arguments)]
+pub fn drawn_icon_button_tip(ui: &mut egui::Ui, rect: egui::Rect, salt: &str, icon: DrawnIcon, on: bool, enabled: bool, tip: &str) -> bool {
+    let enabled = enabled && ui.is_enabled();
+    let resp = ui.interact(rect, ui.scope_id().with(("lr-drawn-icon", salt)), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let painter = ui.painter();
     let (fill, fg) = if on {
         (gray(0x38), TEXT_STRONG())
@@ -4371,7 +6260,7 @@ pub fn drawn_icon_button_at(ui: &mut egui::Ui, rect: egui::Rect, salt: &str, ico
         painter.rect_stroke(rect, 0.0, egui::Stroke::new(if resp.has_focus() { 1.5 } else { 1.0 }, ACCENT()), egui::StrokeKind::Inside);
     }
     paint_drawn_icon(painter, egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0)), icon, fg);
-    if !tip.is_empty() && enabled {
+    if !tip.is_empty() {
         hover_tip(ui, &resp, tip);
     }
     resp.clicked() && enabled
@@ -4385,6 +6274,21 @@ pub fn menu_item(ui: &mut egui::Ui, text: &str, shortcut: &str, enabled: bool) -
         b = b.shortcut_text(egui::RichText::new(shortcut).color(TEXT_DIM()));
     }
     let clicked = ui.add_enabled(enabled, b).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+/// [`menu_item`] with a small Phosphor icon before the text ([`TEXT_DIM`], one size and indent for all entries of a
+/// menu). A disabled entry is dimmed together with its icon. Closes the menu when clicked. Returns: clicked.
+pub fn menu_item_icon(ui: &mut egui::Ui, icon: Icon, text: &str, enabled: bool) -> bool {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::default();
+    job.append(&icon.glyph().to_string(), 0.0, egui::TextFormat { font_id: icon_font(font.size + 1.0), color: TEXT_DIM(), valign: egui::Align::Center, ..Default::default() });
+    // PLACEHOLDER: the text takes the button's own colour (hover, disabled)
+    job.append(text, 8.0, egui::TextFormat { font_id: font, color: Color32::PLACEHOLDER, valign: egui::Align::Center, ..Default::default() });
+    let clicked = ui.add_enabled(enabled, egui::Button::new(job)).clicked();
     if clicked {
         ui.close();
     }
@@ -4467,16 +6371,39 @@ pub fn menu_item_why(ui: &mut egui::Ui, text: &str, shortcut: &str, enabled: boo
     clicked
 }
 
-/// Input field (text or number) like the search field: dark surface [`FIELD_FILL()`] with a 1 px frame
-/// [`FIELD_STROKE()`], lighter while it has the focus. Buttons stay frameless (surface only).
+/// Input field (text or number) in the calm field style of the design (1.7): ground [`WINDOW()`], radius
+/// [`RADIUS_INNER`], a 1 px frame [`FIELD_FRAME()`] that stays visible while the field is empty (it must read as a
+/// field), [`FIELD_FOCUS()`] while it has the focus. Buttons stay frameless (surface only).
 pub fn text_field(ui: &mut egui::Ui, widget: impl egui::Widget) -> egui::Response {
     let r = ui
         .scope(|ui| {
             // number fields (DragValue) are drawn like buttons: give them the field surface too
-            let w = &mut ui.visuals_mut().widgets.inactive;
-            w.bg_fill = FIELD_FILL();
-            w.weak_bg_fill = FIELD_FILL();
+            field_visuals(ui);
             ui.add(widget)
+        })
+        .inner;
+    field_outline(ui, &r);
+    r
+}
+
+/// The field look for egui widgets drawn inside `ui`: number fields (DragValue, drawn like buttons) and text edits get
+/// the inset [`FIELD_FILL`] ground, also while hovered or dragged.
+fn field_visuals(ui: &mut egui::Ui) {
+    let v = ui.visuals_mut();
+    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+        w.bg_fill = FIELD_FILL();
+        w.weak_bg_fill = FIELD_FILL();
+    }
+    v.text_edit_bg_color = Some(FIELD_FILL());
+}
+
+/// [`text_field`] with a fixed size (`ui.add_sized`), e.g. the millimetre fields of Print.
+pub fn text_field_sized(ui: &mut egui::Ui, size: impl Into<egui::Vec2>, widget: impl egui::Widget) -> egui::Response {
+    let size = size.into();
+    let r = ui
+        .scope(|ui| {
+            field_visuals(ui);
+            ui.add_sized(size, widget)
         })
         .inner;
     field_outline(ui, &r);
@@ -4488,21 +6415,51 @@ pub fn edit_field(ui: &mut egui::Ui, widget: egui::TextEdit<'_>) -> egui::Respon
     text_field(ui, widget.margin(egui::vec2(4.0, 5.0)))
 }
 
-/// The 1 px frame of an input field around `r` (focus lighter).
+/// An input field in the style of the design (1.7): ground [`WINDOW`], radius [`RADIUS_INNER`], frame
+/// [`FIELD_STROKE`] only while it has the focus or holds text (like the library's search field). `height` 20 for the
+/// small fields of the metadata columns. `framed`: no ground, always the frame (the design's field "Stichwort
+/// hinzufügen", 28 high).
+pub fn quiet_field(ui: &mut egui::Ui, text: &mut String, id: egui::Id, hint: &str, width: f32, height: f32, font_size: f32, framed: bool) -> egui::Response {
+    let (frame, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let focus = ui.memory(|m| m.has_focus(id));
+    let stroke = if focus { egui::Stroke::new(1.0, FIELD_FOCUS()) } else if framed || !text.is_empty() { egui::Stroke::new(1.0, FIELD_STROKE()) } else { egui::Stroke::NONE };
+    ui.painter().rect(frame, RADIUS_INNER, if framed { Color32::TRANSPARENT } else { FIELD_FILL() }, stroke, egui::StrokeKind::Inside);
+    let input = frame.shrink2(egui::vec2(6.0, 1.0));
+    ui.put(
+        input,
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .font(egui::FontId::proportional(font_size))
+            .text_color(TEXT_STRONG())
+            .vertical_align(egui::Align::Center)
+            .hint_text(egui::RichText::new(hint).color(TEXT_DIM()))
+            .desired_width(input.width()),
+    )
+}
+
+/// The 1 px frame of an input field around `r` ([`FIELD_FRAME`], [`FIELD_FOCUS`] while focused).
 pub fn field_outline(ui: &egui::Ui, r: &egui::Response) {
     if ui.is_rect_visible(r.rect) {
-        let colour = if r.has_focus() { gray(0x9a) } else { FIELD_STROKE() };
-        ui.painter().rect_stroke(r.rect, 0.0, egui::Stroke::new(1.0, colour), egui::StrokeKind::Inside);
+        let colour = if r.has_focus() { FIELD_FOCUS() } else { FIELD_FRAME() };
+        ui.painter().rect_stroke(r.rect, RADIUS_INNER, egui::Stroke::new(1.0, colour), egui::StrokeKind::Inside);
     }
 }
 
 /// Search field in the style of the library's: frame [`BAR_H`] high, magnifier inside on the left,
 /// × to clear on the right once there is text. Returns the response of the text input.
 pub fn search_field(ui: &mut egui::Ui, text: &mut String, salt: &str, hint: &str, width: f32) -> egui::Response {
+    search_field_h(ui, text, salt, hint, width, BAR_H)
+}
+
+/// [`search_field`] of height `height` (in a panel: as high as its other controls, 24).
+pub fn search_field_h(ui: &mut egui::Ui, text: &mut String, salt: &str, hint: &str, width: f32, height: f32) -> egui::Response {
     let id = ui.scope_id().with(("lr-search", salt));
-    let (frame, _) = ui.allocate_exact_size(egui::vec2(width, BAR_H), egui::Sense::hover());
+    let (frame, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let focus = ui.memory(|m| m.has_focus(id));
-    ui.painter().rect(frame, 0.0, FIELD_FILL(), egui::Stroke::new(1.0, if focus { gray(0x9a) } else { FIELD_STROKE() }), egui::StrokeKind::Inside);
+    // the library's search (design): window ground, frame only with text or focus; the magnifier marks the field
+    let stroke = if focus { egui::Stroke::new(1.0, FIELD_FOCUS()) } else if !text.is_empty() { egui::Stroke::new(1.0, FIELD_STROKE()) } else { egui::Stroke::NONE };
+    ui.painter().rect(frame, RADIUS_INNER, FIELD_FILL(), stroke, egui::StrokeKind::Inside);
     let loupe = egui::pos2(frame.left() + 14.0, frame.center().y - 1.0);
     let lf = egui::Stroke::new(1.4, if focus { TEXT() } else { TEXT_DIM() });
     ui.painter().circle_stroke(loupe, 4.5, lf);
@@ -4654,11 +6611,114 @@ mod contrast_tests {
             for hc in [false, true] {
                 THEME.store(t, std::sync::atomic::Ordering::Relaxed);
                 HIGH_CONTRAST.store(hc, std::sync::atomic::Ordering::Relaxed);
-                let grounds = [("PANEL", PANEL()), ("PANEL_DARK", PANEL_DARK()), ("GROUP_FILL", GROUP_FILL()), ("BUTTON_FILL", BUTTON_FILL()), ("WINDOW", ui_rgb(0x1e, 0x1f, 0x22)), ("IMAGE_BG", IMAGE_BG())];
+                let grounds = [("PANEL", PANEL()), ("PANEL_DARK", PANEL_DARK()), ("GROUP_FILL", GROUP_FILL()), ("BUTTON_FILL", BUTTON_FILL()), ("WINDOW", WINDOW()), ("IMAGE_BG", IMAGE_BG()), ("HOVER_FILL", HOVER_FILL())];
                 let mut checks: Vec<(String, f64, f64)> = Vec::new();
-                // the photo lies on the app ground itself
-                assert_eq!(IMAGE_BG(), PANEL(), "IMAGE_BG must equal PANEL ({tn}, hc={hc})");
-                for (n, c, min) in [("TEXT", TEXT(), 4.5), ("TEXT_STRONG", TEXT_STRONG(), 4.5), ("SLIDER_LABEL", SLIDER_LABEL(), 4.5), ("CATEGORY_LABEL", CATEGORY_LABEL(), 4.5), ("TEXT_DIM", TEXT_DIM(), 3.0), ("SUBHEAD_LABEL", SUBHEAD_LABEL(), 3.0), ("DIMMED", DIMMED(), 3.0)] {
+                // 1.7: the surfaces stand apart from the window ground (the top bar, the gaps)
+                checks.push(("PANEL / IMAGE_BG".into(), ratio(PANEL(), IMAGE_BG()), 1.1));
+                // primary text and symbols on the chosen segment
+                for (n, c, min) in [("TEXT", TEXT(), 4.5), ("TEXT_STRONG", TEXT_STRONG(), 4.5)] {
+                    checks.push((format!("{n} / SEG_ACTIVE"), ratio(c, SEG_ACTIVE()), min));
+                }
+                // 1.7 section headers (concept B): icon buttons hovered (light icon on ICON_BTN_ON), the dimmed icons
+                // and the caret on a hovered header (HOVER_FILL)
+                checks.push(("TEXT_STRONG / ICON_BTN_ON".into(), ratio(TEXT_STRONG(), ICON_BTN_ON()), 3.0));
+                checks.push(("TEXT_DIM / HOVER_FILL (icons)".into(), ratio(TEXT_DIM(), HOVER_FILL()), 3.0));
+                // hairlines: a quiet separator (not held to 3:1), but visible on the panel and on the window
+                checks.push(("RULE / PANEL".into(), ratio(RULE(), PANEL()).min(ratio(RULE(), WINDOW())), 1.05));
+                // sliders of the panels: track, fill and knob on the panel
+                for (n, c) in [("SLIDER_RAIL", SLIDER_RAIL()), ("SLIDER_FILL", SLIDER_FILL()), ("SLIDER_KNOB", SLIDER_KNOB())] {
+                    checks.push((format!("{n} / PANEL"), ratio(c, PANEL()), 3.0));
+                }
+                // colour labels (cards, filter row, info panel): graphical objects on the panel
+                for l in 1..=5u8 {
+                    checks.push((format!("LABEL_{l} / PANEL"), ratio(LABEL(l), PANEL()), 3.0));
+                }
+                // grid cards (1.7): state marks, name, number and stars on the card, hovered and selected
+                // (the state marks sit on a small disc in PANEL, so they are checked on it alone; empty stars of a
+                // selected card take TEXT_DIM instead of DIMMED)
+                checks.push(("STATE_MISSING / PANEL".into(), ratio(STATE_MISSING(), PANEL()), 3.0));
+                checks.push(("STATE_OFFLINE / PANEL".into(), ratio(STATE_OFFLINE(), PANEL()), 3.0));
+                // state texts (verdicts, warnings) on the panel and in dialogs
+                // coloured interface texts through `ui_accent` (warnings, notes) on the panel and in dialogs
+                for v in [0xe06c5a_u32, 0xe0786f, 0xe08c70, 0xe0b040, 0xe0c070, 0xe0c24a, 0xe8be78] {
+                    let c = ui_accent(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8));
+                    checks.push((format!("ui_accent({v:06x}) / PANEL+WINDOW (text)"), ratio(c, PANEL()).min(ratio(c, WINDOW())), 4.5));
+                }
+                // top bar mark "Ohne Grafikkarte": the symbol on the top bar's ground (IMAGE_BG), hovered (HOVER_FILL) and
+                // with its card open (ICON_BTN_ON); the same symbol in the card on the window ground
+                checks.push(("CAUTION / IMAGE_BG+HOVER_FILL+ICON_BTN_ON (symbol)".into(), ratio(CAUTION(), IMAGE_BG()).min(ratio(CAUTION(), HOVER_FILL())).min(ratio(CAUTION(), ICON_BTN_ON())), 3.0));
+                checks.push(("CAUTION / WINDOW (symbol in the card)".into(), ratio(CAUTION(), WINDOW()), 3.0));
+                checks.push(("TEXT_STRONG / DANGER_FILL".into(), ratio(TEXT_STRONG(), DANGER_FILL()), 4.5));
+                checks.push(("STATE_ERROR / DANGER_FILL (frame)".into(), ratio(STATE_ERROR(), DANGER_FILL()), 1.5));
+                for (n, c) in [("STATE_OK", STATE_OK()), ("STATE_WARN", STATE_WARN()), ("STATE_ERROR", STATE_ERROR())] {
+                    checks.push((format!("{n} / PANEL+WINDOW (text)"), ratio(c, PANEL()).min(ratio(c, WINDOW())), 4.5));
+                }
+                for (bg_name, bg) in [("PANEL", PANEL()), ("HOVER_FILL", HOVER_FILL()), ("ICON_BTN_ON", ICON_BTN_ON())] {
+                    checks.push((format!("TEXT / {bg_name} (card)"), ratio(TEXT(), bg), 4.5));
+                    checks.push((format!("TEXT_DIM / {bg_name} (card)"), ratio(TEXT_DIM(), bg), 3.0));
+                }
+                // stack plates: the front plate ≥ 3:1 on the card, still apart from a hovered/selected card and a
+                // series ground; the rear plate a visible surface on each of them
+                // active grid tile (quieter than ICON_BTN_ON): its frame ≥ 3:1 on its fill and on the window ground, its
+                // fill apart from the selection fill (HOVER_FILL) and the ground
+                checks.push(("TILE_ACTIVE_RING / TILE_ACTIVE".into(), ratio(TILE_ACTIVE_RING(), TILE_ACTIVE()), 3.0));
+                checks.push(("TILE_ACTIVE_RING / IMAGE_BG (ring)".into(), ratio(TILE_ACTIVE_RING(), IMAGE_BG()), 3.0));
+                checks.push(("TILE_ACTIVE / HOVER_FILL".into(), ratio(TILE_ACTIVE(), HOVER_FILL()), 1.03));
+                checks.push(("TILE_ACTIVE / IMAGE_BG".into(), ratio(TILE_ACTIVE(), IMAGE_BG()), 1.1));
+                checks.push(("TEXT / TILE_ACTIVE (card)".into(), ratio(TEXT(), TILE_ACTIVE()), 4.5));
+                checks.push(("DIMMED / TILE_ACTIVE (card)".into(), ratio(TEXT_DIM(), TILE_ACTIVE()), 3.0));
+                // grid tile header at rest (number TILE_HEAD, name TEXT_DIM) on the plain ground and the series tones
+                for (n, bg) in [("IMAGE_BG".to_string(), IMAGE_BG())].into_iter().chain(SERIES_TONES().into_iter().map(|t| (format!("series {t:?}"), t))) {
+                    checks.push((format!("TILE_HEAD / {n} (tile header)"), ratio(TILE_HEAD(), bg), 3.0));
+                    checks.push((format!("TEXT_DIM / {n} (tile name)"), ratio(TEXT_DIM(), bg), 3.0));
+                }
+                for t in SERIES_TONES() {
+                    checks.push((format!("TILE_ACTIVE_RING / series tile {t:?}"), ratio(TILE_ACTIVE_RING(), t), 3.0));
+                }
+                checks.push(("STACK_PLATE / PANEL".into(), ratio(STACK_PLATE(), PANEL()), 3.0));
+                for (n, g) in [("PANEL", PANEL()), ("HOVER_FILL", HOVER_FILL()), ("ICON_BTN_ON", ICON_BTN_ON()), ("SERIES_1", SERIES_TONES()[0]), ("SERIES_2", SERIES_TONES()[1])] {
+                    checks.push((format!("STACK_PLATE / {n} (hovered, selected, group)"), ratio(STACK_PLATE(), g), 1.5));
+                    checks.push((format!("stack_plate_back / {n}"), ratio(stack_plate_back(g), g), 1.3));
+                }
+                checks.push(("DIMMED / PANEL (card stars)".into(), ratio(DIMMED(), PANEL()), 3.0));
+                // filmstrip cells: three steps (active on ICON_BTN_ON with TEXT_STRONG ring, selected on HOVER_FILL with
+                // a thin ring, hovered fainter than selected), each apart from the strip's panel and from each other
+                checks.push(("TEXT_STRONG / ICON_BTN_ON (strip ring)".into(), ratio(TEXT_STRONG(), ICON_BTN_ON()), 3.0));
+                checks.push(("STRIP_PICKED_RING / HOVER_FILL+PANEL".into(), ratio(STRIP_PICKED_RING(), HOVER_FILL()).min(ratio(STRIP_PICKED_RING(), PANEL())), 3.0));
+                checks.push(("HOVER_FILL / PANEL (strip selected)".into(), ratio(HOVER_FILL(), PANEL()), 1.1));
+                checks.push(("STRIP_HOVER / PANEL".into(), ratio(STRIP_HOVER(), PANEL()), 1.03));
+                checks.push(("HOVER_FILL / STRIP_HOVER".into(), ratio(HOVER_FILL(), STRIP_HOVER()), 1.05));
+                // grip mark of panel widths and filmstrip height on the gap (window ground) and on the panels beside it
+                for (n, c) in [("GRIP_MARK", GRIP_MARK()), ("GRIP_MARK_ACTIVE", GRIP_MARK_ACTIVE())] {
+                    checks.push((format!("{n} / IMAGE_BG+PANEL (grip)"), ratio(c, IMAGE_BG()).min(ratio(c, PANEL())), 3.0));
+                }
+                checks.push(("DIMMED / HOVER_FILL (card stars)".into(), ratio(DIMMED(), HOVER_FILL()), 3.0));
+                // chips and groups of the filter block: text on the window ground, chosen cells
+                checks.push(("TEXT / WINDOW (chip)".into(), ratio(TEXT(), WINDOW()), 4.5));
+                checks.push(("TEXT_DIM / WINDOW (filter cells)".into(), ratio(TEXT_DIM(), WINDOW()), 3.0));
+                checks.push(("TEXT_STRONG / SEG_ACTIVE".into(), ratio(TEXT_STRONG(), SEG_ACTIVE()), 4.5));
+                // full-width segments ("Farbe | Schwarzweiß", orientation): the chosen part on SEG_ACTIVE (it was a fixed
+                // grey, 3.8:1 in Light, 1.7 correction 3), the hovered one on HOVER_FILL
+                checks.push(("TEXT / HOVER_FILL (segment)".into(), ratio(TEXT(), HOVER_FILL()), 4.5));
+                // badges on photos: text through the floating surface
+                checks.push(("PANEL / TEXT_STRONG (filter badge)".into(), ratio(PANEL(), TEXT_STRONG()), 4.5));
+                {
+                    // floating surfaces (info bar on the photo, detached sections): text through the field over a
+                    // black and a white photo
+                    // (Color32 keeps premultiplied channels: blend the unmultiplied colour)
+                    let [fr, fg, fb, fa] = PANEL_FLOAT().to_srgba_unmultiplied();
+                    let a = fa as f64 / 255.0;
+                    let over = |photo: f64| {
+                        let m = |c: u8| (c as f64 * a + photo * (1.0 - a)).round() as u8;
+                        Color32::from_rgb(m(fr), m(fg), m(fb))
+                    };
+                    // slider names and values of a floating field rest in SLIDER_NAME_CHANGED (`ON_PHOTO`)
+                    for (n, c) in [("TEXT", TEXT()), ("TEXT_STRONG", TEXT_STRONG()), ("SLIDER_NAME_CHANGED", SLIDER_NAME_CHANGED())] {
+                        checks.push((format!("{n} / PANEL_FLOAT+photo"), ratio(c, over(0.0)).min(ratio(c, over(255.0))), 4.5));
+                    }
+                    assert!(a >= PANEL_FLOAT_ALPHA as f64 - 0.01, "the floating field is never thinner than the design");
+                }
+                for (n, c, min) in [("TEXT", TEXT(), 4.5), ("TEXT_STRONG", TEXT_STRONG(), 4.5), ("SLIDER_LABEL", SLIDER_LABEL(), 4.5), ("SLIDER_NAME", SLIDER_NAME(), 4.5), ("SLIDER_NAME_CHANGED", SLIDER_NAME_CHANGED(), 4.5), ("CATEGORY_LABEL", CATEGORY_LABEL(), 4.5), ("TEXT_DIM", TEXT_DIM(), 3.0), ("SUBHEAD_LABEL", SUBHEAD_LABEL(), 3.0), ("DIMMED", DIMMED(), 3.0)] {
                     let (gn, w) = grounds.iter().map(|(gn, g)| (*gn, ratio(c, *g))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
                     checks.push((format!("{n} / {gn}"), w, min));
                 }
@@ -4669,6 +6729,33 @@ mod contrast_tests {
                 for (gn, g) in grounds.iter().filter(|(gn, _)| *gn != "IMAGE_BG") {
                     checks.push((format!("SLIDER_TRACK / {gn}"), ratio(SLIDER_TRACK(), *g), 3.0));
                 }
+                // input fields (1.7): frame visible on the panel and on a dialog's window ground, focus apart from it,
+                // text and placeholder on the field's ground
+                checks.push(("FIELD_FRAME / PANEL+WINDOW+GROUP_FILL".into(), ratio(FIELD_FRAME(), PANEL()).min(ratio(FIELD_FRAME(), WINDOW())).min(ratio(FIELD_FRAME(), GROUP_FILL())), 3.0));
+                checks.push(("FIELD_FOCUS / PANEL+WINDOW".into(), ratio(FIELD_FOCUS(), PANEL()).min(ratio(FIELD_FOCUS(), WINDOW())), 3.0));
+                checks.push(("FIELD_FOCUS / FIELD_FRAME".into(), ratio(FIELD_FOCUS(), FIELD_FRAME()), 1.4));
+                checks.push(("TEXT_STRONG / WINDOW (field)".into(), ratio(TEXT_STRONG(), WINDOW()), 4.5));
+                // the inset field ground (FIELD_FILL): text, placeholder and frame on it
+                checks.push(("TEXT / FIELD_FILL".into(), ratio(TEXT(), FIELD_FILL()), 4.5));
+                checks.push(("TEXT_STRONG / FIELD_FILL".into(), ratio(TEXT_STRONG(), FIELD_FILL()), 4.5));
+                checks.push(("TEXT_DIM / FIELD_FILL (placeholder)".into(), ratio(TEXT_DIM(), FIELD_FILL()), 3.0));
+                checks.push(("FIELD_FRAME / FIELD_FILL".into(), ratio(FIELD_FRAME(), FIELD_FILL()), 3.0));
+                // metadata columns of the filter block (1.7 correction 2): a selected row on SEG_ACTIVE (name strong,
+                // count TEXT), a hovered one on HOVER_FILL; the search field on PANEL; dimmed values on the column
+                checks.push(("TEXT_STRONG / SEG_ACTIVE (row)".into(), ratio(TEXT_STRONG(), SEG_ACTIVE()), 4.5));
+                checks.push(("TEXT / SEG_ACTIVE (row count)".into(), ratio(TEXT(), SEG_ACTIVE()), 4.5));
+                checks.push(("TEXT_STRONG / HOVER_FILL (row)".into(), ratio(TEXT_STRONG(), HOVER_FILL()), 4.5));
+                checks.push(("TEXT_DIM / HOVER_FILL (row count)".into(), ratio(TEXT_DIM(), HOVER_FILL()), 3.0));
+                checks.push(("TEXT_DIM / PANEL (column search)".into(), ratio(TEXT_DIM(), PANEL()), 3.0));
+                checks.push(("DIMMED / GROUP_FILL (row without hits)".into(), ratio(DIMMED(), GROUP_FILL()), 3.0));
+                // plain grid cells (no card surface): name and empty stars on the grid's ground and on the fills of
+                // hover, selection and the active photo; the active photo's frame against its fill
+                for (gn, g) in [("IMAGE_BG", IMAGE_BG()), ("PANEL", PANEL()), ("HOVER_FILL", HOVER_FILL()), ("ICON_BTN_ON", ICON_BTN_ON())] {
+                    checks.push((format!("TEXT / {gn} (grid cell)"), ratio(TEXT(), g), 4.5));
+                    checks.push((format!("TEXT_DIM / {gn} (grid cell)"), ratio(TEXT_DIM(), g), 3.0));
+                }
+                checks.push(("DIMMED / IMAGE_BG+PANEL (grid cell stars)".into(), ratio(DIMMED(), IMAGE_BG()).min(ratio(DIMMED(), PANEL())), 3.0));
+                checks.push(("DIMMED / ICON_BTN_ON (active cell frame)".into(), ratio(DIMMED(), ICON_BTN_ON()), 1.8));
                 for (n, c) in [("FIELD_STROKE", FIELD_STROKE()), ("ACCENT", ACCENT()), ("ACTIVE_MARK", ACTIVE_MARK()), ("GOLD", GOLD()), ("BLUE", BLUE())] {
                     let w = ratio(c, PANEL()).min(ratio(c, PANEL_DARK()));
                     checks.push((format!("{n} / PANEL"), w, 3.0));
@@ -4704,6 +6791,9 @@ mod contrast_tests {
                 checks.push(("BLUE_TEXT / PANEL".into(), ratio(BLUE_TEXT(), PANEL()), 4.5));
                 checks.push(("ON_GOLD / GOLD".into(), ratio(ON_GOLD(), GOLD()), 4.5));
                 checks.push(("ON_BLUE / BLUE".into(), ratio(ON_BLUE(), BLUE()), 4.5));
+                // 1.8: active tool of the rail (symbol on the blue surface, the surface on the panel)
+                checks.push(("rail symbol ON_BLUE / BLUE".into(), ratio(ON_BLUE(), BLUE()), 3.0));
+                checks.push(("rail BLUE / PANEL".into(), ratio(BLUE(), PANEL()), 3.0));
                 {
                     // image info box on the photo (every theme): text against the box composited over a black and a
                     // white photo
@@ -4716,6 +6806,30 @@ mod contrast_tests {
                     let (main, name, notice) = info_box_text();
                     for (n, c) in [("INFO_TEXT", main), ("INFO_NAME", name), ("INFO_NOTICE", notice)] {
                         checks.push((format!("{n} / INFO_BOX+photo"), ratio(c, over(0.0)).min(ratio(c, over(255.0))), 4.5));
+                    }
+                }
+                for hot in [false, true] {
+                    // label chips on the photo (pane names of the comparisons, angle labels, state labels)
+                    let fill = photo_chip_fill(hot);
+                    let u = fill.to_srgba_unmultiplied();
+                    let a = u[3] as f64 / 255.0;
+                    let over = |photo: f64| {
+                        let m = |c: u8| (c as f64 * a + photo * (1.0 - a)).round() as u8;
+                        Color32::from_rgb(m(u[0]), m(u[1]), m(u[2]))
+                    };
+                    let c = photo_chip_text();
+                    let n = if hot { "PHOTO_CHIP_TEXT / PHOTO_CHIP_HOT+photo" } else { "PHOTO_CHIP_TEXT / PHOTO_CHIP+photo" };
+                    checks.push((n.into(), ratio(c, over(0.0)).min(ratio(c, over(255.0))), 4.5));
+                    if !hot {
+                        // info bar of the filmstrip (strip_marks.rs): its symbols on every cell ground
+                        for (bright, name) in [(false, "STRIP_BAR"), (true, "STRIP_BAR_BRIGHT")] {
+                            let c = crate::strip_marks::bar_color(bright);
+                            for (g, gn) in [(PANEL(), "PANEL"), (crate::strip_cell_fill(false, false, true), "STRIP_HOVER"), (crate::strip_cell_fill(false, true, false), "STRIP_PICKED"), (crate::strip_cell_fill(true, false, false), "STRIP_ACTIVE")] {
+                                if bright || gn == "PANEL" {
+                                    checks.push((format!("{name} / {gn}"), ratio(c, g), 3.0));
+                                }
+                            }
+                        }
                     }
                 }
                 {
@@ -4735,6 +6849,23 @@ mod contrast_tests {
                 // measuring displays: curves, clipping marks and labels against their ground
                 for (k, c) in HIST_CHANNELS().into_iter().enumerate() {
                     checks.push((format!("HIST_{} / SCOPE_BG", ["R", "G", "B"][k]), ratio(c, SCOPE_BG()), 3.0));
+                }
+                {
+                    // readout box of the display (hist_readout.rs): info box text over the display ground, the
+                    // channel dots ≥ 3:1 as graphics
+                    let fill = info_box_fill();
+                    let u = fill.to_srgba_unmultiplied();
+                    let a = u[3] as f64 / 255.0;
+                    let over = |g: Color32| {
+                        let m = |c: u8, b: u8| (c as f64 * a + b as f64 * (1.0 - a)).round() as u8;
+                        Color32::from_rgb(m(u[0], g.r()), m(u[1], g.g()), m(u[2], g.b()))
+                    };
+                    for (gn, g) in [("SCOPE_BG", SCOPE_BG()), ("IMAGE_BG", IMAGE_BG())] {
+                        checks.push((format!("HIST_READOUT_TEXT / INFO_BOX+{gn}"), ratio(info_box_text().0, over(g)), 4.5));
+                        for (k, c) in HIST_CHANNELS().into_iter().enumerate() {
+                            checks.push((format!("HIST_READOUT_DOT_{} / INFO_BOX+{gn}", ["R", "G", "B"][k]), ratio(c, over(g)), 3.0));
+                        }
+                    }
                 }
                 checks.push(("CLIP_LIT / SCOPE_BG".into(), ratio(clip_triangle(true), SCOPE_BG()), 3.0));
                 checks.push(("HIST_SDR_WHITE / SCOPE_BG".into(), ratio(HIST_SDR_WHITE(), SCOPE_BG()), 3.0));
@@ -4778,17 +6909,18 @@ mod contrast_tests {
 
 #[cfg(test)]
 mod section_switch_tests {
-    use super::section_switch_shown;
+    use super::{section_switch_look, SwitchLook};
 
-    /// A switched-off section keeps its switch even with every slider at neutral (after "reset"): before 1.5.7 the
-    /// switch vanished, the section stayed off and no slider changed the photo any more.
+    /// User, 30.11.2026: the switch of a section header has three states. Untouched and on: faint and inactive (no
+    /// hover, not clickable); something adjusted: full; switched off: full, also with every slider at neutral (before 1.5.7 the
+    /// switch vanished after "reset", the section stayed off and no slider changed the photo any more).
     #[test]
-    fn off_section_always_shows_switch() {
-        assert!(section_switch_shown(false, Some(true)));
-        assert!(section_switch_shown(true, Some(true)));
-        assert!(section_switch_shown(true, Some(false)));
-        assert!(!section_switch_shown(false, Some(false)));
-        assert!(!section_switch_shown(true, None));
+    fn switch_faint_full_and_off() {
+        assert_eq!(section_switch_look(false, Some(false)), Some(SwitchLook::Faint));
+        assert_eq!(section_switch_look(true, Some(false)), Some(SwitchLook::Full));
+        assert_eq!(section_switch_look(false, Some(true)), Some(SwitchLook::Full));
+        assert_eq!(section_switch_look(true, Some(true)), Some(SwitchLook::Full));
+        assert_eq!(section_switch_look(true, None), None);
     }
 }
 
@@ -4826,5 +6958,20 @@ mod value_edge_tests {
         for e in &edges {
             assert!((e - edges[0]).abs() < 0.5, "value edges differ: {edges:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod segment_tests {
+    use super::segment_widths;
+
+    #[test]
+    fn segments_never_exceed_the_room() {
+        let t = [30.0, 40.0, 50.0];
+        assert_eq!(segment_widths(&t, 10.0, 500.0), vec![50.0, 60.0, 70.0], "room enough: as before");
+        let w = segment_widths(&t, 10.0, 150.0);
+        assert!(w.iter().sum::<f32>() <= 150.0 && w[0] >= 30.0, "less padding first: {w:?}");
+        let w = segment_widths(&t, 10.0, 90.0);
+        assert!(w.iter().sum::<f32>() <= 90.0, "then narrower: {w:?}");
     }
 }

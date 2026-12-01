@@ -691,6 +691,9 @@ pub fn tr_msg(de: &str) -> std::borrow::Cow<'_, str> {
     if de.contains(raw::DAMAGED) {
         return std::borrow::Cow::Owned(tr_msg_depth("Datei beschädigt oder unvollständig", 0).into_owned());
     }
+    if de.contains(raw::UNSUPPORTED_FORMAT) {
+        return std::borrow::Cow::Owned(tr_msg_depth("Format wird noch nicht unterstützt", 0).into_owned());
+    }
     match friendly(de) {
         std::borrow::Cow::Borrowed(_) => tr_msg_depth(de, 0),
         std::borrow::Cow::Owned(s) => std::borrow::Cow::Owned(tr_msg_depth(&s, 0).into_owned()),

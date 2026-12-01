@@ -357,7 +357,9 @@ fn target_folder(db: &Db, dir: &Path) -> Result<(i64, i64, String), String> {
     let s = db.root_to_path(dir).ok_or_else(|| format!("{} liegt in keinem Stammordner der Bibliothek", dir.display()))?;
     let abs = format!("{}/", crate::nfc(dir.to_string_lossy().trim_end_matches('/')));
     let rel = abs.strip_prefix(&s.path).unwrap_or("").to_string();
-    let id = db.create_folder(s.id, &rel, None).map_err(f)?;
+    // exclusions of the folder and its parents are lifted only when the move is carried out ([`apply_tx`]): planning
+    // alone must change nothing that matters, the user may still cancel
+    let id = db.ensure_folder(s.id, &rel).map_err(f)?;
     Ok((id, s.id, rel))
 }
 
@@ -493,6 +495,12 @@ fn subtree(tx: &rusqlite::Transaction, from_root: &str, from: &str, to_root: &st
         params![a, from, b, to],
     )
     .map_err(f)?;
+    // exclusions (photos left out, the marker of a partly added folder) travel with the folders
+    tx.execute(
+        "UPDATE OR IGNORE excluded_path SET root=?3, rel = ?4 || substr(rel, length(?2) + 1) WHERE root=?1 AND substr(rel, 1, length(?2)) = ?2 AND length(rel) > length(?2)",
+        params![a, from, b, to],
+    )
+    .map_err(f)?;
     Ok(())
 }
 
@@ -540,10 +548,20 @@ pub(crate) fn apply_tx(tx: &rusqlite::Transaction, a: &[Change], reverse: bool) 
             Change::File(id, ao, old_name, no, nn) => {
                 let (o, n) = if reverse { (ao, old_name) } else { (no, nn) };
                 tx.execute("UPDATE file SET folder=?2, name=?3 WHERE id=?1", params![id, o, crate::nfc(n)]).map_err(f)?;
+                if !reverse && ao != no {
+                    // the target folder and its parents become visible (a partly added folder keeps its marker and
+                    // exclusions); done here and not when planning, so a cancelled move leaves them as they were
+                    let place: Option<(i64, String)> = tx.query_row("SELECT root, path FROM folder WHERE id = ?1", [no], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(f)?;
+                    if let Some((root, path)) = place {
+                        crate::manage::lift_folder_only(tx, root, &path)?;
+                    }
+                }
             }
             Change::Folder(root, old, new) => {
                 let (from, by_key) = if reverse { (new, old) } else { (old, new) };
                 tx.execute("UPDATE folder SET path = ?3 || substr(path, length(?2) + 1) WHERE root=?1 AND substr(path, 1, length(?2)) = ?2", params![root, from, by_key]).map_err(f)?;
+                // exclusions inside the folder (photos left out, the marker of a partly added folder) move with it
+                tx.execute("UPDATE OR IGNORE excluded_path SET rel = ?3 || substr(rel, length(?2) + 1) WHERE root=?1 AND substr(rel, 1, length(?2)) = ?2 AND length(rel) > length(?2)", params![root, from, by_key]).map_err(f)?;
             }
             Change::RootPath(id, old, new) => {
                 let p = if reverse { old } else { new };
@@ -843,6 +861,26 @@ mod tests {
         assert_eq!(std::fs::read(f.join("a.jpg")).unwrap(), b"A");
         assert!(!f.join("neu/a.jpg").exists());
         assert_eq!(u.db.file_path(id), Some(f.join("a.jpg")));
+    }
+
+    /// An excluded target folder is lifted only when the move is carried out; planning alone changes nothing.
+    #[test]
+    fn exclusion_lifted_only_on_execute() {
+        let u = env();
+        let f = u.dir.join("fotos");
+        std::fs::create_dir_all(f.join("neu")).unwrap();
+        std::fs::write(f.join("a.jpg"), b"A").unwrap();
+        let root = u.db.create_root(&format!("{}/", crate::nfc(&f.to_string_lossy())), "fotos", "own", None).unwrap();
+        let folder = u.db.create_folder(root, "", None).unwrap();
+        u.db.conn.execute("INSERT INTO file(folder, name, format) VALUES(?1, 'a.jpg', 'JPG')", [folder]).unwrap();
+        let id = u.db.conn.last_insert_rowid();
+        u.db.conn.execute("INSERT INTO excluded_path(root, rel, time) VALUES(?1, 'neu/', 1)", [root]).unwrap();
+        let excluded = || u.db.conn.query_row("SELECT count(*) FROM excluded_path WHERE root = ?1 AND rel = 'neu/'", [root], |r| r.get::<_, i64>(0)).unwrap();
+        let mut v = plan_files(&u.db, &[id], &f.join("neu"), None).unwrap();
+        assert_eq!(excluded(), 1, "planning keeps the exclusion");
+        execute_step(&u.db, &mut v).unwrap();
+        assert_eq!(excluded(), 0, "carried out: the target folder is visible");
+        assert_eq!(u.db.file_path(id), Some(f.join("neu/a.jpg")));
     }
 
     #[test]

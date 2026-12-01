@@ -86,10 +86,8 @@ pub(super) fn show(ui: &mut egui::Ui, imp: &mut Import, height: f32) {
         };
         ui.label(egui::RichText::new(range.to_uppercase()).font(lr::semibold(11.0)).color(crate::lr::gray(0x9a)));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let mut w = imp.cell_w;
-            let r = crate::lr::slider_add_sized(ui, [90.0, 18.0], egui::Slider::new(&mut w, 96.0..=220.0).show_value(false));
-            lr::hover_tip(ui, &r, "Größe der Miniaturen");
-            imp.cell_w = w;
+            // the same size control as in the bottom bar of the library (1.7: was a plain egui slider)
+            super::side::size_control(ui, imp);
         });
     });
     let width = ui.available_width();
@@ -286,12 +284,12 @@ fn paint_cell(ui: &mut egui::Ui, imp: &mut Import, ci: usize, rect: egui::Rect, 
     if selectable {
         let check = egui::Rect::from_min_size(inner.min + egui::vec2(6.0, 6.0), egui::vec2(15.0, 15.0));
         p.rect_filled(check, 0.0, Color32::from_black_alpha(150));
-        p.rect_stroke(check, 0.0, egui::Stroke::new(1.0, crate::lr::gray(0xb0)), egui::StrokeKind::Inside);
+        p.rect_stroke(check, 0.0, egui::Stroke::new(1.0, Color32::from_gray(0xb0)), egui::StrokeKind::Inside);
         if on {
-            p.rect_filled(check.shrink(3.5), 0.0, crate::lr::gray(0xe8));
+            p.rect_filled(check.shrink(3.5), 0.0, Color32::from_gray(0xe8));
         }
     }
-    // marks top right
+    // marks top right, on a fixed dark plaque on the photo: fixed light tones in every theme
     let mark = if partly {
         Some((crate::tr("RAW in der Bibliothek"), Color32::from_rgb(0x8f, 0xc0, 0x8a)))
     } else if duplicate {
@@ -355,7 +353,7 @@ pub(super) fn big_view(ui: &mut egui::Ui, imp: &mut Import) {
             }
             if imp.selectable(ci) {
                 let mut on = imp.cells[ci].on;
-                let r = ui.checkbox(&mut on, crate::tr("importieren"));
+                let r = crate::lr::checkbox(ui, &mut on, crate::tr("importieren"));
                 lr::hover_tip(ui, &r, &format!("{} · {}", lr::with_shortcut("Anwählen", "pick"), lr::with_shortcut("Abwählen", "reject")));
                 imp.cells[ci].on = on;
             }

@@ -281,7 +281,7 @@ impl Default for Options {
 
 /// Tone curve of the standard development (tuned on reference previews).
 pub fn default_tone() -> Sigmoid {
-    Sigmoid { contrast: 1.8, skew: 0.0, white: 1.0, black: 0.000152, hue: 0.2, saturation: 1.0 }
+    Sigmoid { contrast: 1.8, skew: 0.0, white: 1.0, black: 0.000152, hue: 0.2, saturation: 1.0, primaries: None }
 }
 
 /// Base exposure in EV, relative to "white point = 1": the linear signal is raised by this much before the
@@ -447,6 +447,7 @@ pub(crate) struct Prepared {
     noise_estimated: bool,
     clipped_frac: usize,
     highlights: bool,
+    mode: crate::highlights::Mode,
     wb: [f32; 3],
 }
 
@@ -678,10 +679,11 @@ impl RawFile {
     fn prepared(&self, highlights: bool, noise_model: bool, timings: &mut Vec<(&'static str, Duration)>) -> Result<Arc<Prepared>> {
         let i = &self.info;
         let wb = i.wb.unwrap_or([1.0; 3]);
+        let mode = self.highlight_mode();
         let use_cache = std::env::var("GRAINEO_RAW_PREP_CACHE").as_deref() != Ok("0");
         if use_cache {
             if let Some(p) = self.prepared.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                if p.highlights == highlights && p.wb == wb && (p.noise_estimated || !noise_model) {
+                if p.highlights == highlights && p.mode == mode && p.wb == wb && (p.noise_estimated || !noise_model) {
                     return Ok(p.clone());
                 }
             }
@@ -707,14 +709,24 @@ impl RawFile {
         }
         let mut clipped_frac = 0;
         if highlights {
-            clipped_frac = crate::highlights::opposed(&mut norm, w, h, wb, &color_at);
+            clipped_frac = crate::highlights::reconstruct(&mut norm, w, h, wb, mode, i.sensor == Sensor::Bayer, &color_at);
             timings.push(("Lichter", t.elapsed()));
         }
-        let p = Arc::new(Prepared { norm: Arc::new(norm), pat, noise, noise_estimated: noise_model, clipped_frac, highlights, wb });
+        let p = Arc::new(Prepared { norm: Arc::new(norm), pat, noise, noise_estimated: noise_model, clipped_frac, highlights, mode, wb });
         if use_cache {
             *self.prepared.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.clone());
         }
         Ok(p)
+    }
+
+    /// Highlight reconstruction of the following bases (all sizes; the kept mosaic stages are recomputed when it
+    /// changes). Default: [`crate::highlights::Mode::Opposed`].
+    pub fn set_highlight_mode(&self, mode: crate::highlights::Mode) {
+        self.highlight_mode.store(mode.to_u8(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn highlight_mode(&self) -> crate::highlights::Mode {
+        crate::highlights::Mode::from_u8(self.highlight_mode.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// Free the kept mosaic stages (e.g. once the full-resolution base exists and nothing will ask for another base).

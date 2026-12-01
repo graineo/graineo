@@ -81,6 +81,8 @@ pub fn beat(ctx: &egui::Context) {
 pub fn frame_end() {
     set_place("");
     FRAME_END.store(now_ms(), Ordering::Relaxed);
+    #[cfg(windows)]
+    windows_stack::frame_end();
 }
 
 /// The UI thread enters a named part of the frame code; returns the place before (to set back).
@@ -217,13 +219,17 @@ fn report(at: Where, n: u32) {
         Where::Start => "before the first frame".into(),
     };
     let state = format!(
-        "window at the last frame: focused {}, minimized {}, hidden at the last pass {}, popup or menu open {}; graphics interface {}",
+        "window at the last frame: focused {}, minimized {}, hidden at the last pass {}, popup or menu open {}; graphics interface {} (window: {})",
         FOCUSED.load(Ordering::Relaxed),
         MINIMIZED.load(Ordering::Relaxed),
         HIDDEN.load(Ordering::Relaxed),
         POPUP.load(Ordering::Relaxed),
         crate::graphics_api::current_backend().unwrap_or("default"),
+        crate::graphics_api::window_backend().unwrap_or("?"),
     );
+    // Windows: did messages reach the UI thread at all (an idle event loop that gets them but runs no pass, or none)?
+    #[cfg(windows)]
+    let state = format!("{state}; {}", windows_stack::messages_text());
     let head = format!("ui watchdog: the UI thread does not answer ({n}. report): {what}");
     crate::log(&format!("{head}; {state}"));
     let stack = ui_stack();
@@ -269,14 +275,66 @@ fn ui_stack() -> String {
 /// Windows: the return addresses of the UI thread, walked with the unwind tables (x64) while it is held for a moment.
 #[cfg(windows)]
 mod windows_stack {
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
     static UI_THREAD: AtomicU32 = AtomicU32::new(0);
 
     /// Called on the UI thread.
     pub fn remember_ui_thread() {
         // SAFETY: plain call without arguments
-        UI_THREAD.store(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }, Ordering::Relaxed);
+        let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+        UI_THREAD.store(id, Ordering::Relaxed);
+        install_message_hooks(id);
+    }
+
+    /// Window messages the UI thread took from its queue or received (sent messages) so far, and the last one.
+    static MESSAGES: AtomicU64 = AtomicU64::new(0);
+    static LAST_MESSAGE: AtomicU32 = AtomicU32::new(0);
+    /// [`MESSAGES`] at the end of the last frame.
+    static MESSAGES_AT_FRAME: AtomicU64 = AtomicU64::new(0);
+
+    /// Counts the window messages of the UI thread (hooks of this thread only): a report can then tell an event loop
+    /// that gets no messages at all from one that gets them but runs no pass. Costs two atomic stores per message.
+    fn install_message_hooks(thread: u32) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowsHookExW, WH_CALLWNDPROC, WH_GETMESSAGE};
+        // SAFETY: hooks of our own thread with procedures of this module (no module handle needed for a thread hook)
+        unsafe {
+            SetWindowsHookExW(WH_GETMESSAGE, Some(got_message), std::ptr::null_mut(), thread);
+            SetWindowsHookExW(WH_CALLWNDPROC, Some(sent_message), std::ptr::null_mut(), thread);
+        }
+    }
+
+    fn count(message: u32) {
+        MESSAGES.fetch_add(1, Ordering::Relaxed);
+        LAST_MESSAGE.store(message, Ordering::Relaxed);
+    }
+
+    unsafe extern "system" fn got_message(code: i32, w: usize, l: isize) -> isize {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, MSG, PM_REMOVE};
+        // WH_GETMESSAGE: `l` points to the MSG; count each message once (when it is removed from the queue)
+        if code >= 0 && w == PM_REMOVE as usize && l != 0 {
+            count(unsafe { (*(l as *const MSG)).message });
+        }
+        unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) }
+    }
+
+    unsafe extern "system" fn sent_message(code: i32, w: usize, l: isize) -> isize {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, CWPSTRUCT};
+        if code >= 0 && l != 0 {
+            count(unsafe { (*(l as *const CWPSTRUCT)).message });
+        }
+        unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) }
+    }
+
+    /// End of a frame (UI thread).
+    pub fn frame_end() {
+        MESSAGES_AT_FRAME.store(MESSAGES.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    /// For the report: messages since the last frame.
+    pub fn messages_text() -> String {
+        let since = MESSAGES.load(Ordering::Relaxed).saturating_sub(MESSAGES_AT_FRAME.load(Ordering::Relaxed));
+        format!("window messages to the UI thread since the last frame: {since} (last 0x{:04x})", LAST_MESSAGE.load(Ordering::Relaxed))
     }
 
     #[cfg(target_arch = "x86_64")]

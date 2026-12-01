@@ -361,6 +361,10 @@ impl LibraryView {
             stats.add(z);
         }
         self.index = self.rows.iter().enumerate().map(|(i, z)| (z.image, i)).collect();
+        // photos of a viewed folder that are in the library now: their library rows stand for them
+        if self.viewed.is_some() {
+            self.view_lib_update();
+        }
         for (b, s, m, e) in keep {
             if let Some(&i) = self.index.get(&b) {
                 let z = &mut Arc::make_mut(&mut self.rows)[i];

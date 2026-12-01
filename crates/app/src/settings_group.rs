@@ -282,7 +282,7 @@ impl App {
 
     /// New settings for one photo: entry, background save, preview; the open photo does not count this as an edit of
     /// its own (its undo history stays as it is, the command has its own ⌘Z).
-    fn set_settings(&mut self, i: usize, to: &Settings) {
+    pub(crate) fn set_settings(&mut self, i: usize, to: &Settings) {
         let view = self.entries[i].settings.view;
         {
             let e = &mut self.entries[i];

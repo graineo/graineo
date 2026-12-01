@@ -631,7 +631,9 @@ fn graphics() -> Graphics {
         Ok(name) => name,
         Err(e) => format!("not available ({e})"),
     };
-    Graphics { adapters: rawdev::gpu::adapters(), raw_in_use, foveon, setting_on, available }
+    // without graphics card (graphics_api): listing every adapter would open a device on each of them
+    let adapters = if pools::software_render() { Vec::new() } else { rawdev::gpu::adapters() };
+    Graphics { adapters, raw_in_use, foveon, setting_on, available }
 }
 
 /// Notes a reader should not miss.
@@ -724,7 +726,7 @@ fn measure_sigma(ctx: &mut Ctx, photo: &mut Photo, fam: Family, path: &Path, gpu
             })?;
             lin.map_err(failed)?
         };
-        let base = Arc::new(develop::session::SppBase::new(key.clone(), lin));
+        let base = Arc::new(develop::session::SppBase::new(key.clone(), lin, path));
         let matrix = base.matrix(&cal);
         ctx.time(photo, "fitted", "fitted view from the exact base (2400 px + output)", "CPU", || drop(Preview::from_spp(&base, matrix, crate::jobs::PREVIEW_EDGE).render(&cal, &s)))?;
         ctx.time(photo, "full", "full resolution (100 %) from the exact base", "CPU", || drop(develop::session::full_from_base(&cal, &base, &s)))?;

@@ -16,3 +16,8 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+
+[features]
+# Measurement only (macOS): wgpu's Vulkan backend through the Vulkan loader, so the window can draw with lavapipe
+# (Mesa's Vulkan on the processor) as a stand-in for the software renderers of Windows and Linux. Never for a package.
+vulkan-portability = ["wgpu/vulkan-portability"]

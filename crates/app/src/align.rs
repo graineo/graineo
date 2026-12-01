@@ -10,6 +10,8 @@ pub enum GeoTool {
     Perspective,
     /// Guide lines / quadrilateral (guided perspective, guides_ui.rs)
     Guides,
+    /// Wide-angle correction (wide_angle_ui.rs)
+    Wide,
 }
 
 /// Guide lines inside the crop (display only, nothing of it is saved).

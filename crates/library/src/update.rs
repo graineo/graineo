@@ -276,10 +276,17 @@ fn signing_key(seed_b64: &str) -> Result<SigningKey, String> {
 
 // ─────────────────────────────────────────────── manifest
 
+/// Test overrides (`GRAINEO_UPDATE_URL`, and through it `GRAINEO_UPDATE_AUTOINSTALL`) only count in debug builds or
+/// test runs with their own data folder (`GRAINEO_DATA_DIR`); an installed release ignores them, so a stray
+/// environment variable cannot point the updater at another server.
+pub fn test_overrides_allowed() -> bool {
+    cfg!(debug_assertions) || std::env::var_os("GRAINEO_DATA_DIR").is_some()
+}
+
 /// Address of `latest.json` and whether it is a test override.
 pub fn source_url() -> (String, bool) {
     match std::env::var("GRAINEO_UPDATE_URL") {
-        Ok(u) if !u.trim().is_empty() => (u.trim().to_string(), true),
+        Ok(u) if !u.trim().is_empty() && test_overrides_allowed() => (u.trim().to_string(), true),
         _ => (DEFAULT_URL.to_string(), false),
     }
 }
@@ -374,10 +381,21 @@ pub fn auto_check_due() -> bool {
 
 // ─────────────────────────────────────────────── network
 
+/// Program path: on Windows `curl` and `tar` come from `%SystemRoot%\System32` with their full path, so a
+/// `curl.exe` or `tar.exe` in the working or program folder (searched first by Windows) is never run.
+fn program_path(program: &str) -> std::path::PathBuf {
+    #[cfg(windows)]
+    if matches!(program, "curl" | "tar") {
+        let root = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        return root.join("System32").join(format!("{program}.exe"));
+    }
+    std::path::PathBuf::from(program)
+}
+
 /// Command without a console window on Windows.
 fn command(program: &str) -> std::process::Command {
     #[allow(unused_mut)]
-    let mut c = std::process::Command::new(program);
+    let mut c = std::process::Command::new(program_path(program));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -461,10 +479,11 @@ pub fn evaluate_for(key: Option<&str>, json: &[u8], sig: &str, keys: &[String], 
 /// Fetch `latest.json` and its signature, verify and compare. Records the time of the check.
 pub fn check() -> Result<Check, String> {
     let current = current_version();
-    if is_prerelease(&current) {
+    let (url, test) = source_url();
+    // test builds never ask the real server; a test server (`GRAINEO_UPDATE_URL`) is asked by them too
+    if is_prerelease(&current) && !test {
         return Ok(Check::UpToDate { latest: current.clone(), current });
     }
-    let (url, test) = source_url();
     crate::settings::set(KEY_LAST_CHECK, json!(crate::now()));
     let allow_local = test;
     let json = match get(&url, allow_local) {
@@ -1340,7 +1359,10 @@ fn swap_back(a: &Path, b: &Path) -> std::io::Result<bool> {
 pub fn refresh_desktop_entry(dir: &Path, data: &Path) -> Vec<String> {
     let mut warnings = Vec::new();
     let desktop = data.join("applications/graineo.desktop");
-    let exec = format!("Exec=\"{}\" %F", dir.join("graineo").display());
+    let Some(exec) = desktop_exec_line(&dir.join("graineo")) else {
+        warnings.push("menu entry not refreshed: unusable install path".to_string());
+        return warnings;
+    };
     let ours = std::fs::read_to_string(&desktop).is_ok_and(|t| t.lines().any(|l| l.trim() == exec));
     if !ours {
         return warnings;
@@ -1364,6 +1386,29 @@ pub fn refresh_desktop_entry(dir: &Path, data: &Path) -> Vec<String> {
         }
     }
     warnings
+}
+
+/// `Exec=` line of the desktop entry for `program` (same escaping as `install.sh`): inside the quoted argument
+/// backslash, double quote, backtick and dollar get a backslash, the string escaping then doubles every backslash, `%` becomes `%%`. `None` for a
+/// path with a line break or a control character (cannot be written into the file).
+fn desktop_exec_line(program: &Path) -> Option<String> {
+    let path = program.to_string_lossy();
+    if path.chars().any(char::is_control) {
+        return None;
+    }
+    let mut value = String::with_capacity(path.len() + 8);
+    for c in path.chars() {
+        match c {
+            '\\' => value.push_str("\\\\\\\\"),
+            '"' | '`' | '$' => {
+                value.push_str("\\\\");
+                value.push(c);
+            }
+            '%' => value.push_str("%%"),
+            _ => value.push(c),
+        }
+    }
+    Some(format!("Exec=\"{value}\" %F"))
 }
 
 /// Relaunch helper (macOS and Linux, `/bin/sh`): waits until the old process has ended, starts the new version
@@ -1446,6 +1491,14 @@ pub fn relaunch(done: &Installed) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn desktop_exec_line_escapes_like_install_sh() {
+        let p = std::path::Path::new("/a b/c\\d\"e`f$g%h/graineo");
+        assert_eq!(super::desktop_exec_line(p).unwrap(), r#"Exec="/a b/c\\\\d\\"e\\`f\\$g%%h/graineo" %F"#);
+        assert_eq!(super::desktop_exec_line(std::path::Path::new("/home/u/.local/share/graineo/app/graineo")).unwrap(), "Exec=\"/home/u/.local/share/graineo/app/graineo\" %F");
+        assert!(super::desktop_exec_line(std::path::Path::new("/a\nExec=x/graineo")).is_none());
+    }
+
     use super::*;
 
     /// An update cut off in the middle (Windows): missing program and film data come back from the kept previous

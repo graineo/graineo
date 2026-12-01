@@ -168,6 +168,7 @@ pub fn search_report(db: &Db, progress: &dyn Fn(&str), other_drives: bool) -> Re
         let v = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).map_err(|e| e.to_string())?.flatten().collect();
         v
     };
+    let all_stems = stems.clone();
     for s in stems {
         let root_dir = PathBuf::from(&s.path);
         if !other_drives && !crate::platform::on_startup_volume(&root_dir) {
@@ -182,6 +183,8 @@ pub fn search_report(db: &Db, progress: &dyn Fn(&str), other_drives: bool) -> Re
         progress(&format!("{} · 0 · {}", s.name, found(&out)));
         let known_set = known.get(&s.id).unwrap_or(&empty);
         let excluded = crate::manage::exclusions(&db.conn, s.id);
+        // other root folders below this one are searched on their own
+        let nested: HashSet<String> = all_stems.iter().filter(|r| r.id != s.id && r.path.len() > s.path.len()).filter_map(|r| r.path.strip_prefix(s.path.as_str()).map(str::to_string)).collect();
         let reason = if s.origin == "lightroom" { Reason::LightroomRoot } else { Reason::NewInOwnRoot };
         let mut batch = vec![String::new()];
         let mut read = 0usize;
@@ -200,8 +203,12 @@ pub fn search_report(db: &Db, progress: &dyn Fn(&str), other_drives: bool) -> Re
                 let name = crate::nfc(&e.file_name().to_string_lossy());
                 let Ok(ft) = e.file_type() else { continue };
                 if ft.is_dir() {
-                    if !crate::reconcile::skip(&name) {
-                        batch.push(format!("{rel}{name}/"));
+                    let sub = format!("{rel}{name}/");
+                    // a folder removed from the library (or left out when adding) is not walked into
+                    if crate::manage::is_excluded(&excluded, &sub) && !known_set.contains(&sub) {
+                        n_removed += 1;
+                    } else if !crate::reconcile::skip(&name) && !nested.contains(&sub) {
+                        batch.push(sub);
                     }
                 } else if !known_here && ft.is_file() && !name.starts_with('.') {
                     if let Some(f) = crate::format_from_extension(&name) {
@@ -286,6 +293,19 @@ mod tests {
         assert!(r.entries.iter().all(|e| e.reason == Reason::LightroomRoot));
         assert_eq!(r.entries[0].known, 1);
         assert_eq!(r.entries[1].hint, Some(Hint::Trash));
+        // "Zur Bibliothek hinzufügen": the folder and its photos come in, a sync keeps them, the list is shorter
+        let n = add(&db, &[(root, "Import/Trash/".to_string())], &|_| {}).unwrap();
+        assert_eq!(n, 1);
+        assert!(db.image_to_path(&photos.join("Import/Trash/C.RAF")).is_some());
+        crate::reconcile::reconcile(&db, None, &|_| {}).unwrap();
+        assert!(db.image_to_path(&photos.join("Import/Trash/C.RAF")).is_some());
+        let r = search_report(&db, &|_| {}, true).unwrap();
+        assert_eq!(r.entries.iter().map(|e| e.rel.as_str()).collect::<Vec<_>>(), vec!["2024/"]);
+        // a root folder below is searched on its own, never inside the outer one
+        let inner = db.create_root(&format!("{}/", photos.join("2024").display()), "2024", "own", None).unwrap();
+        db.create_folder(inner, "", None).unwrap();
+        let r = search_report(&db, &|_| {}, true).unwrap();
+        assert!(r.entries.iter().all(|e| e.rel != "2024/"), "{:?}", r.entries.iter().map(|e| (&e.root_path, &e.rel)).collect::<Vec<_>>());
         assert_eq!(hint_of("Pictures/Photo Booth Library/Pictures/"), Some(Hint::PhotoBooth));
         assert_eq!(hint_of("2010/Picasa Exports/"), Some(Hint::Picasa));
         let _ = std::fs::remove_dir_all(&dir);

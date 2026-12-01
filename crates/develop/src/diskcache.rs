@@ -190,6 +190,11 @@ pub fn highlight_note(path: &Path) -> Option<u8> {
 /// SPP base from the cache or newly computed (and then stored).
 /// Bit-exactly the same result as [`crate::spp::working_key`] with the same arguments.
 pub fn working_key(path: &Path, key: &SppKey, gpu: bool, cancel: &AtomicBool) -> Result<Linear, String> {
+    // lens profile (distortion, vignetting): a step on the stored base without it, not stored itself
+    if let Some(g) = &key.lens {
+        let plain = SppKey { lens: None, ..key.clone() };
+        return working_key(path, &plain, gpu, cancel).map(|lin| crate::lens::correct_base(path, g, lin));
+    }
     LAST_HIT.with(|h| h.set(false));
     let gpu = gpu && pools::gpu_allowed();
     // Grey bases (black and white the Sigma way) are cheap to compute and are not stored

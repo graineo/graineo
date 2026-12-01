@@ -50,6 +50,7 @@ pub mod export_meta;
 pub mod card_import;
 pub mod card_watch;
 pub mod import_select;
+pub mod import_tree;
 pub mod import_source;
 #[cfg(target_os = "macos")]
 pub mod camera_mac;
@@ -261,6 +262,20 @@ pub fn legacy_cache_folder() -> Option<PathBuf> {
 /// Only the import and the one-time handover ([`lr_handover`]) read it; nothing else depends on it.
 pub fn lightroom_catalog(db: &db::Db) -> Option<PathBuf> {
     db.info("lightroom_catalog").filter(|s| !s.trim().is_empty()).map(PathBuf::from)
+}
+
+/// Comparable form of an absolute file path, for matching paths built in different ways (a root folder stored as
+/// `D:\Fotos\Rep/` plus `R2.JPG` against `D:\Fotos\Rep\R2.JPG` from the file dialog): NFC, `\` as `/`, and on
+/// Windows without regard to case (as the file system).
+pub fn path_key(s: &str) -> String {
+    let k = nfc(s).replace('\\', "/");
+    if cfg!(windows) { k.to_lowercase() } else { k }
+}
+
+/// A path with `/` as the only separator (NFC, case kept): for cutting a folder's place relative to a root folder
+/// when the root was stored with Windows separators (`D:\X\Rep/`).
+pub fn slash_path(s: &str) -> String {
+    nfc(s).replace('\\', "/")
 }
 
 /// Unicode NFC: Lightroom stores paths composed; depending on the source, macOS returns

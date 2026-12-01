@@ -119,6 +119,126 @@ fn confirm(ctx: &egui::Context) {
     });
 }
 
+/// Feedback of a check started from the menu ("Nach Updates suchen …"): a small modal window while it runs (from
+/// [`NOTICE_DELAY`] on, so a quick answer does not flicker), then "up to date" or the failure with its reason. An
+/// available update shows the card as before. Automatic checks never open it.
+#[derive(Clone)]
+enum Notice {
+    Searching { since: f64 },
+    Current(String),
+    Failed { reason: String, detail: String },
+}
+
+static NOTICE: Mutex<Option<Notice>> = Mutex::new(None);
+/// The searching window shows only when the check takes longer than this (seconds).
+const NOTICE_DELAY: f64 = 0.3;
+
+/// "Nach Updates suchen …" in the menu: [`check_now`] with the feedback window ([`Notice`]).
+pub fn check_from_menu(ctx: &egui::Context) {
+    let phase = STATE.lock().unwrap_or_else(|e| e.into_inner()).phase.clone();
+    match phase {
+        // the card already shows the update or its installation
+        Phase::Available { .. } | Phase::Downloading { .. } | Phase::Installing { .. } | Phase::Restarting => {
+            STATE.lock().unwrap_or_else(|e| e.into_inner()).hidden = false;
+            return;
+        }
+        _ => {}
+    }
+    *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Notice::Searching { since: ctx.input(|i| i.time) });
+    check_now(ctx);
+}
+
+/// Plain reason for a failed check (the technical line stays in the log and the small detail line).
+fn failure_reason(e: &str) -> String {
+    let code = e.split("curl: (").nth(1).and_then(|t| t.split(')').next()).and_then(|c| c.trim().parse::<u32>().ok());
+    match code {
+        Some(5 | 6 | 7) => crate::tr("Keine Verbindung. Internet, DNS, Proxy oder Firewall prüfen.").to_string(),
+        Some(28) => crate::tr("Der Server antwortet nicht (Zeitüberschreitung).").to_string(),
+        Some(35 | 51 | 58 | 60) => crate::tr("Keine sichere Verbindung zum Server (Zertifikat oder TLS).").to_string(),
+        Some(_) => crate::tr("Server nicht erreichbar.").to_string(),
+        None if e.starts_with("curl:") => crate::tr("curl ließ sich nicht starten.").to_string(),
+        None => crate::tr("Die Antwort des Servers ist ungültig.").to_string(),
+    }
+}
+
+/// Draws the feedback window of a check from the menu (every frame; nothing when none is open).
+fn notice(ctx: &egui::Context) {
+    // test hook for screenshots: GRAINEO_UPDATE_NOTICE=check|searching|current|failed (with GRAINEO_DATA_DIR)
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        if std::env::var_os("GRAINEO_DATA_DIR").is_none() {
+            return;
+        }
+        let Ok(v) = crate::env::var("GRAINEO_UPDATE_NOTICE") else { return };
+        let n = match v.trim() {
+            "check" => return check_from_menu(ctx),
+            "searching" => Notice::Searching { since: f64::NEG_INFINITY },
+            "current" => Notice::Current(update::current_version()),
+            "failed" => Notice::Failed { reason: failure_reason("curl: (7) Failed to connect to 127.0.0.1 port 1"), detail: "curl: (7) Failed to connect to 127.0.0.1 port 1".into() },
+            _ => return,
+        };
+        *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(n);
+    });
+    let Some(n) = NOTICE.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+    let close = || *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    match n {
+        Notice::Searching { since } => {
+            let wait = since + NOTICE_DELAY - ctx.input(|i| i.time);
+            if wait > 0.0 {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+                return;
+            }
+            let a = crate::dialog::show(
+                ctx,
+                "update-notice",
+                crate::tr("Suche nach Updates …"),
+                320.0,
+                |ui| {
+                    crate::dialog::progress(ui, None, "");
+                },
+                crate::dialog::Buttons::close(),
+            );
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            if a != crate::dialog::Answer::Open {
+                // the check goes on; its result comes as a short message instead
+                close();
+            }
+        }
+        Notice::Current(v) => {
+            let a = crate::dialog::show(
+                ctx,
+                "update-notice",
+                crate::tr("graineo ist aktuell"),
+                320.0,
+                |ui| crate::dialog::text(ui, &crate::trf!("Version {v} ist die neueste.", v = v)),
+                crate::dialog::Buttons { cancel: "", primary: Some((crate::tr("OK"), crate::dialog::Style::Normal, true)) },
+            );
+            if a != crate::dialog::Answer::Open {
+                close();
+            }
+        }
+        Notice::Failed { reason, detail } => {
+            let (a, again) = crate::dialog::show_extra(
+                ctx,
+                "update-notice",
+                crate::tr("Update-Prüfung fehlgeschlagen"),
+                360.0,
+                |ui| {
+                    crate::dialog::text(ui, &reason);
+                    crate::dialog::hint(ui, &detail);
+                },
+                crate::dialog::Buttons { cancel: "", primary: Some((crate::tr("OK"), crate::dialog::Style::Normal, true)) },
+                Some(crate::tr("Erneut versuchen")),
+            );
+            if again {
+                check_from_menu(ctx);
+            } else if a != crate::dialog::Answer::Open {
+                close();
+            }
+        }
+    }
+}
+
 /// "Check for updates now" (settings, menu).
 pub fn check_now(ctx: &egui::Context) {
     STARTED.store(true, Ordering::SeqCst);
@@ -164,6 +284,18 @@ fn spawn_check(ctx: &egui::Context, manual: bool) {
         let r = update::check();
         let now = ctx.input(|i| i.time);
         let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        // a feedback window of the menu waits for this result (also when an automatic check was already running)
+        let mut notice = NOTICE.lock().unwrap_or_else(|e| e.into_inner());
+        let waiting = matches!(*notice, Some(Notice::Searching { .. }));
+        if waiting {
+            *notice = match &r {
+                Ok(Check::UpToDate { current, .. }) => Some(Notice::Current(current.clone())),
+                Err(e) => Some(Notice::Failed { reason: failure_reason(e), detail: e.clone() }),
+                Ok(Check::Available(_)) => None,
+            };
+        }
+        drop(notice);
+        let manual = manual || waiting;
         match r {
             Ok(Check::Available(m)) => {
                 crate::log(&format!("update: {} available", m.version));
@@ -183,7 +315,7 @@ fn spawn_check(ctx: &egui::Context, manual: bool) {
             Ok(Check::UpToDate { current, latest }) => {
                 crate::log(&format!("update: up to date ({current}, latest {latest})"));
                 st.line = crate::trf!("graineo {v} ist aktuell.", v = current);
-                if manual {
+                if manual && !waiting {
                     st.toast = Some(st.line.clone());
                 }
                 st.phase = Phase::Idle;
@@ -192,7 +324,7 @@ fn spawn_check(ctx: &egui::Context, manual: bool) {
                 // automatic checks fail silently (log only)
                 crate::log(&format!("update check failed: {e}"));
                 st.line = crate::trf!("Update-Prüfung fehlgeschlagen: {e}", e = e);
-                if manual {
+                if manual && !waiting {
                     st.toast = Some(st.line.clone());
                 }
                 st.phase = Phase::Idle;
@@ -356,6 +488,7 @@ pub fn card_height() -> f32 {
 pub fn frame(ctx: &egui::Context, bottom: f32) -> Option<String> {
     start(ctx);
     confirm(ctx);
+    notice(ctx);
     let (phase, hidden, toast) = {
         let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
         (st.phase.clone(), st.hidden, st.toast.take())

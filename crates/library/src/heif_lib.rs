@@ -103,13 +103,15 @@ pub fn linear(path: &Path) -> Result<(usize, usize, Vec<[f32; 3]>), String> {
 pub fn thumbnail(path: &Path) -> Option<(usize, usize, Vec<[f32; 3]>)> {
     let data = std::fs::read(path).ok()?;
     guarded(|| {
-        // heifer decodes the smallest `thmb` item with its default limit: check its declared size first
+        // the smallest `thmb` item (as `heifer::decode_thumbnail` picks it), decoded with our own pixel limit instead of
+        // heifer's default; its declared size is checked first
         let file = HeifFile::parse(&data).map_err(|e| e.to_string())?;
-        let smallest = file.referencing_items(file.primary_id, b"thmb").into_iter().filter_map(|id| file.image_size(id).ok().flatten()).map(|(w, h)| u64::from(w) * u64::from(h)).min();
-        if smallest.is_none_or(|n| n > MAX_THUMBNAIL_PIXELS) {
+        let smallest = file.referencing_items(file.primary_id, b"thmb").into_iter().filter_map(|id| file.image_size(id).ok().flatten().map(|(w, h)| (u64::from(w) * u64::from(h), id))).min_by_key(|(n, _)| *n);
+        let Some((_, id)) = smallest.filter(|(n, _)| *n <= MAX_THUMBNAIL_PIXELS) else {
             return Err(String::new());
-        }
-        let im = heifer::decode_thumbnail(&data).map_err(|e| e.to_string())?.ok_or_else(String::new)?;
+        };
+        let options = heifer::Options::new().with_max_pixels(MAX_THUMBNAIL_PIXELS);
+        let im = heifer::decode_auxiliary_with_options(&data, id, &options).map_err(|e| e.to_string())?;
         if u64::from(im.width) * u64::from(im.height) > MAX_THUMBNAIL_PIXELS {
             return Err(String::new());
         }

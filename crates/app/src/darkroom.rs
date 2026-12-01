@@ -11,7 +11,7 @@
 use crate::menu::i18n::DeComma as _;
 use std::collections::HashMap;
 
-use develop::film::{self, Category, FilmSettings, InfoCard, Series};
+use develop::film::{self, FilmSettings, InfoCard, Series};
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 
@@ -24,8 +24,12 @@ pub struct State {
     pub active: bool,
     pub advanced_open: Option<bool>,
     /// Thumbnail strip at the bottom (default: off)
-    /// Tools of the two columns
-    pub left_tab: crate::darkroom_layout::LeftTab,
+    /// Open and closed groups of the film list (`film_groups`)
+    pub film_groups: crate::film_groups::Stored,
+    /// Active tool of the rail (darkroom_panel.rs)
+    pub tool: crate::darkroom_panel::Tool,
+    /// Test hook (GRAINEO_TAB=darkroom-border): the print tray scrolled to the border once
+    pub test_scroll_border: bool,
     /// Handle row above the image (drawer position) and the two columns (overlays cover them too)
     pub handle_rect: Option<Rect>,
     pub column_rects: [Option<Rect>; 2],
@@ -36,7 +40,7 @@ pub struct State {
     pub left_collapsed: bool,
     pub right_closed: bool,
     /// Info card open: profile ID of the film or paper
-    map: Option<String>,
+    pub(crate) map: Option<String>,
     /// Cache of the info cards (the computation is not quite cheap)
     cards: HashMap<String, Option<InfoCard>>,
     /// Subtitles of the shelf rows (type and speed)
@@ -44,7 +48,7 @@ pub struct State {
     /// language generation of the two caches above (they hold translated text)
     lang_gen: u64,
     /// Test hook (GRAINEO_DARKROOM_FILM): film selected on the first draw
-    test_film: Option<String>,
+    pub(crate) test_film: Option<String>,
     /// Compare (phase 2, dunkelkammer_vergleich.rs)
     pub compare: crate::darkroom_compare::Compare,
     /// Test strip (phase 2, dunkelkammer_streifen.rs)
@@ -66,11 +70,11 @@ pub struct State {
     /// Dodge and burn (phase 3, dunkelkammer_abwedeln.rs)
     pub dodge: crate::darkroom_dodge::Dodge,
     /// Test hook (GRAINEO_DARKROOM_DODGE): type and strength of a mask created on the first draw
-    test_dodge: Option<(usize, f32)>,
+    pub(crate) test_dodge: Option<(usize, f32)>,
     /// Free space in the toolbar between the left group (views, comparison actions) and the right one (negative = overlap)
     pub top_gap: f32,
     /// Test hook (GRAINEO_DARKROOM_BORDER): paper border, bottom border, film border set on the first draw
-    test_border_ui: Option<(f32, f32, f32)>,
+    pub(crate) test_border_ui: Option<(f32, f32, f32)>,
 }
 
 impl State {
@@ -85,7 +89,7 @@ impl State {
     }
 
     /// Info card (cached).
-    fn fetch_card(&mut self, id: &str) -> Option<InfoCard> {
+    pub(crate) fn fetch_card(&mut self, id: &str) -> Option<InfoCard> {
         self.refresh_language();
         self.cards.entry(id.to_string()).or_insert_with(|| film::card(id).map(card_translated)).clone()
     }
@@ -116,7 +120,7 @@ impl State {
     }
 
     /// Subtitle of a film or paper row: speed and a short characterisation (without one: type and speed) (cached).
-    fn subtitle(&mut self, f: &film::StockInfo) -> String {
+    pub(crate) fn subtitle(&mut self, f: &film::StockInfo) -> String {
         self.refresh_language();
         if let Some(t) = self.subtitle.get(&f.id) {
             return t.clone();
@@ -160,14 +164,6 @@ fn card_translated(mut k: InfoCard) -> InfoCard {
     }
     k
 }
-
-/// Groups of the film shelf: black & white first.
-const GROUPS: [(Category, &str); 4] = [
-    (Category::BlackWhite, "Schwarzweiß-Filme"),
-    (Category::ColorNegative, "Farbnegative"),
-    (Category::Slide, "Dia-Filme"),
-    (Category::Cine, "Kinofilme"),
-];
 
 /// Wavelength range of the spectra, rounded to 50 nm.
 fn spectrum_range(r: &[Series]) -> (f32, f32) {
@@ -282,25 +278,6 @@ fn list_row_background(p: &egui::Painter, r: Rect, active: bool, hovered: bool) 
         p.rect_filled(r, 0.0, crate::lr::gray(0x1f));
     }
     p.line_segment([Pos2::new(r.left(), r.bottom() - 0.5), Pos2::new(r.right(), r.bottom() - 0.5)], Stroke::new(1.0, crate::lr::gray(0x2a)));
-}
-
-/// Head of a darkroom column in the style of the tool headers in Develop.
-pub(crate) fn column_title(ui: &mut egui::Ui, title: &str) {
-    column_head(ui, title, |_| false);
-}
-
-/// Fixed column head: title and an optional control on one centre line, same height as the tool headers in Develop.
-pub(crate) fn column_head(ui: &mut egui::Ui, title: &str, control: impl FnOnce(&mut egui::Ui) -> bool) -> bool {
-    let w = ui.available_width();
-    ui.allocate_ui_with_layout(Vec2::new(w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.set_min_size(Vec2::new(w, 24.0));
-        let g = lr::caps(ui.painter(), title, lr::semibold(11.5), crate::lr::gray(0xd8));
-        let (r, _) = ui.allocate_exact_size(Vec2::new(g.size().x, 24.0), egui::Sense::hover());
-        ui.painter().galley(Pos2::new(r.left(), r.center().y - g.size().y / 2.0), g, crate::lr::TEXT_STRONG());
-        ui.add_space(10.0);
-        control(ui)
-    })
-    .inner
 }
 
 /// Why a film has no paper to choose: named for what really applies.
@@ -424,7 +401,7 @@ pub(crate) fn set_film(s: &mut develop::Settings, id: Option<String>) {
 /// Row in the film shelf: the whole photo small with this film, name, characterisation, sign of the kind of film
 /// (opens the info card). Returns: (clicked, sign clicked, visible, hovered).
 /// `waiting`: the tile of this film is still being computed (a placeholder instead of an empty, black field).
-fn shelf_row(ui: &mut egui::Ui, stock: Option<&film::StockInfo>, id: &str, tex: Option<&egui::TextureHandle>, waiting: bool, name: &str, sub: &str, active: bool) -> (bool, bool, bool, bool) {
+pub(crate) fn shelf_row(ui: &mut egui::Ui, stock: Option<&film::StockInfo>, id: &str, tex: Option<&egui::TextureHandle>, waiting: bool, name: &str, sub: &str, active: bool) -> (bool, bool, bool, bool) {
     use crate::darkroom_shelf::{FIELD, ROW_H, SIGN_W};
     let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width() - LIST_SCROLL_GAP, ROW_H), egui::Sense::click());
     let visible = ui.is_rect_visible(r);
@@ -442,21 +419,53 @@ fn shelf_row(ui: &mut egui::Ui, stock: Option<&film::StockInfo>, id: &str, tex: 
         }
         let text_x = thumb_rect.right() + 10.0;
         let width = r.right() - text_x - SIGN_W;
-        let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), egui::TextStyle::Body.resolve(ui.style()), if active { crate::lr::TEXT_STRONG() } else { lr::TEXT() });
-        job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-        let g = p.layout_job(job);
-        p.galley(Pos2::new(text_x, r.top() + 5.0), g, crate::lr::TEXT_STRONG());
-        // the characterisation may take two lines
-        let mut job = egui::text::LayoutJob::simple(sub.to_string(), egui::FontId::proportional(10.0), lr::TEXT_DIM(), width);
+        // a long name takes a second line (narrow column) instead of losing its end (the ISO number); the
+        // characterisation then has one line, else two
+        let mut job = egui::text::LayoutJob::simple(name.to_string(), egui::TextStyle::Body.resolve(ui.style()), if active { crate::lr::TEXT_STRONG() } else { lr::TEXT() }, width);
         job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 2, break_anywhere: false, overflow_character: Some('…') };
         let g = p.layout_job(job);
-        p.galley(Pos2::new(text_x, r.top() + 21.0), g, lr::TEXT_DIM());
+        let name_rows = g.rows.len().max(1);
+        let name_h = g.size().y;
+        p.galley(Pos2::new(text_x, r.top() + if name_rows > 1 { 3.0 } else { 5.0 }), g, crate::lr::TEXT_STRONG());
+        let mut job = egui::text::LayoutJob::simple(sub.to_string(), egui::FontId::proportional(10.0), lr::TEXT_DIM(), width);
+        job.wrap = egui::text::TextWrapping { max_width: width, max_rows: if name_rows > 1 { 1 } else { 2 }, break_anywhere: false, overflow_character: Some('…') };
+        let g = p.layout_job(job);
+        let sub_y = if name_rows > 1 { r.top() + 3.0 + name_h + 1.0 } else { r.top() + 21.0 };
+        p.galley(Pos2::new(text_x, sub_y), g, lr::TEXT_DIM());
     }
     let q = match stock {
         Some(s) => crate::darkroom_shelf::sign_button(ui, r, ui.scope_id().with(("dk-info", id)), crate::darkroom_shelf::format_of(s), crate::darkroom_shelf::color_of(s)),
         None => question_mark(ui, Pos2::new(r.right() - 8.0 - 9.0, r.center().y), ui.scope_id().with(("dk-info", id))),
     };
     (resp.clicked() && !q, q, visible, resp.hovered() && !q)
+}
+
+/// Row in the paper list: the paper's characteristic curves small, name, characterisation and the sign of its kind
+/// (opens the info card). Returns: (clicked, sign clicked).
+pub(crate) fn paper_row(ui: &mut egui::Ui, p: &film::StockInfo, card: Option<&InfoCard>, sub: &str, active: bool) -> (bool, bool) {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width() - LIST_SCROLL_GAP, 64.0), egui::Sense::click());
+    let pa = ui.painter();
+    list_row_background(pa, r, active, resp.hovered());
+    // 72 wide (1.7 correction 3, was 86): long paper names keep two whole lines down to the narrowest column (264)
+    let curve = Rect::from_min_size(r.min + Vec2::new(5.0, 5.0), Vec2::new(72.0, 54.0));
+    if let Some(k) = card {
+        let center = k.characteristic_curves.len() / 2;
+        draw(pa, curve, &k.characteristic_curves, (-1.5, 1.5), (0.0, 2.4), false, Some(center), false);
+    }
+    let tx = r.left() + 86.0;
+    let width = r.right() - tx - crate::darkroom_shelf::SIGN_W;
+    let mut job = egui::text::LayoutJob::simple(paper_short_name(&p.name), egui::TextStyle::Body.resolve(ui.style()), if active { crate::lr::TEXT_STRONG() } else { lr::TEXT() }, width);
+    job.wrap.max_rows = 2;
+    let g = pa.layout_job(job);
+    let name_h = g.size().y;
+    pa.galley(Pos2::new(tx, r.top() + 5.0), g, crate::lr::TEXT_STRONG());
+    // characterisation below the name, up to two lines (fits the row also below a two-line name)
+    let mut job = egui::text::LayoutJob::simple(sub.to_string(), egui::FontId::proportional(10.0), lr::TEXT_DIM(), width);
+    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 2, break_anywhere: false, overflow_character: Some('…') };
+    let g = pa.layout_job(job);
+    pa.galley(Pos2::new(tx, r.top() + 6.0 + name_h), g, lr::TEXT_DIM());
+    let q = crate::darkroom_shelf::sign_button(ui, r, ui.scope_id().with(("dk-papier-info", &p.id)), crate::darkroom_shelf::format_of(p), crate::darkroom_shelf::color_of(p));
+    (resp.clicked() && !q, q)
 }
 
 /// Section "Foveon" (Sigma-Analog): black-and-white film exposed directly from the three sensor layers, grain instead
@@ -491,7 +500,7 @@ fn foveon_section(ui: &mut egui::Ui, s: &mut develop::Settings, cal: Option<&dev
 }
 
 /// Slider (value as f32, default `def`).
-fn slider(ui: &mut egui::Ui, label: &str, x: &mut f32, r: std::ops::RangeInclusive<f64>, def: f32, step: f64) {
+pub(crate) fn slider(ui: &mut egui::Ui, label: &str, x: &mut f32, r: std::ops::RangeInclusive<f64>, def: f32, step: f64) {
     let mut t = *x as f64;
     if lr::slider(ui, label, &mut t, r, def as f64, step) {
         *x = t as f32;
@@ -534,7 +543,7 @@ impl App {
         self.darkroom.compare.adopt();
         self.darkroom.active = false;
         self.darkroom.image_only = false;
-        self.contact_view(None);
+        self.contact_view(false);
         self.darkroom.recipes.opened = false;
         self.darkroom.recipes.drawer = false;
         self.darkroom.map = None;
@@ -572,18 +581,18 @@ impl App {
             if self.darkroom.recipes.drawer {
                 self.darkroom.recipes.drawer = false;
             } else if self.darkroom.contact.an {
-                self.contact_view(None);
+                self.contact_view(false);
             } else {
                 self.leave_darkroom();
             }
         }
     }
 
-    /// Select the darkroom view (0 Single, 1 Compare, 2 Paper comparison, 3 Contact print, 4 Recipes); only one at a time.
+    /// Select the darkroom view (0 Single, 1 Compare, 2 Paper comparison, 3 Recipes); only one at a time.
     pub(crate) fn darkroom_choose_view(&mut self, target: usize) {
         let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
         let sheet = self.darkroom.contact.an;
-        let war = (self.darkroom.compare.mode != crate::darkroom_compare::Mode::Off, sheet && !self.darkroom.contact.print.an, sheet && self.darkroom.contact.print.an, self.darkroom.recipes.opened);
+        let war = (self.darkroom.compare.mode != crate::darkroom_compare::Mode::Off, sheet, self.darkroom.recipes.opened);
         // switch everything off, then switch on the requested view
         match self.darkroom.compare.mode {
             crate::darkroom_compare::Mode::Off => {}
@@ -594,168 +603,19 @@ impl App {
                 self.entries[index].settings = s;
             }
         }
-        self.contact_view(None);
+        self.contact_view(false);
         self.darkroom.recipes.opened = false;
         self.darkroom.recipes.message.clear();
         match target {
             1 if !war.0 => self.darkroom.compare.without_film(),
-            2 if !war.1 => self.contact_view(Some(false)),
-            3 if !war.2 => self.contact_view(Some(true)),
-            4 if !war.3 => self.darkroom.recipes.opened = true,
+            2 if !war.1 => self.contact_view(true),
+            3 if !war.2 => self.darkroom.recipes.opened = true,
             _ => {}
         }
     }
 
-    /// The settings of the open photo (mutable).
-    fn darkroom_settings(&mut self) -> Option<&mut develop::Settings> {
-        let i = self.current.as_ref()?.index;
-        self.entries.get_mut(i).map(|e| &mut e.settings)
-    }
-
-    /// Left side "Negative": film shelf, development, grain, taking filter.
-    pub(crate) fn darkroom_left(&mut self, ui: &mut egui::Ui) {
-        let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
-        if let Some(id) = self.darkroom.test_film.take() {
-            if let Some(s) = self.darkroom_settings() {
-                s.film.active = true;
-                s.film.stock = id;
-                s.film.paper = None;
-            }
-        }
-        if let Some((p, u, f)) = self.darkroom.test_border_ui.take() {
-            if let Some(s) = self.darkroom_settings() {
-                s.film.print_border = p;
-                s.film.print_border_bottom = u;
-                s.film.film_border = f > 0.5 && f < 1.5;
-                s.film.film_strip = f > 1.5;
-            }
-        }
-        if let Some((kind, ev)) = self.darkroom.test_dodge.take() {
-            let ctx = ui.ctx().clone();
-            crate::masks_ui::new_exposure_layer(&ctx, &mut self.entries[index].settings.local, index, kind, ev);
-            crate::masks_ui::finish(&ctx);
-        }
-        use crate::darkroom_layout::LeftTab;
-        ui.add_space(4.0);
-        if self.darkroom.left_tab == LeftTab::Controls {
-            column_title(ui, crate::tr("REGLER"));
-            ui.add_space(2.0);
-            ui.separator();
-            let active = self.entries[index].settings.film.is_active();
-            let mut area = egui::ScrollArea::vertical().id_salt("dk-regler").auto_shrink([false, false]);
-            // Test hook: GRAINEO_SIDEBAR_SCROLL=<points> also scrolls the darkroom's slider column (screenshots)
-            if let Some(px) = crate::scroll_hold::first_offset(ui, "darkroom", active) {
-                area = area.vertical_scroll_offset(px);
-            }
-            area.show(ui, |ui| crate::scroll_hold::scope(ui, "darkroom", |ui| (crate::sticky::scope(ui, |ui| {
-                if !active {
-                    ui.label(egui::RichText::new(crate::tr("Film wählen")).color(lr::TEXT_DIM()));
-                } else {
-                    self.darkroom_film_sliders(ui, index);
-                    self.darkroom_extended_panel(ui, index);
-                }
-                ui.add_space(12.0);
-            }), false)));
-            return;
-        }
-        // Fixed head: film simulation off, data sheet or tuned; the last film stays remembered
-        let f = &mut self.entries[index].settings.film;
-        let mut mode = if !f.is_active() { 0u8 } else if f.look_datasheet { 1 } else { 2 };
-        let changed = column_head(ui, crate::tr("FILM"), |ui| lr::segmented_pad(ui, &mut mode, &[(0, crate::tr("Aus")), (1, crate::tr("Datenblatt")), (2, crate::tr("Abgestimmt"))], 6.0));
-        if changed {
-            let f = &mut self.entries[index].settings.film;
-            if mode == 0 {
-                f.active = false;
-            } else {
-                if f.stock.is_empty() {
-                    if let Some(first) = film::films().first() {
-                        f.stock = first.id.clone();
-                    }
-                }
-                f.active = true;
-                f.look_datasheet = mode == 1;
-            }
-        }
-        ui.add_space(2.0);
-        ui.separator();
-        let thumbs = self.film_previews_request(ui, &[], &[]);
-        let failed = self.film_previews.failed().clone();
-        let subs: HashMap<String, String> = film::films().iter().map(|f| (f.id.clone(), self.darkroom.subtitle(f))).collect();
-        let mut visible: Vec<String> = Vec::new();
-        let mut hover: Option<String> = None;
-        let mut pick: Option<String> = None;
-        let mut info: Option<String> = None;
-        let current_id = self.entries[index].settings.film.is_active().then(|| self.entries[index].settings.film.stock.clone());
-        let mut area = egui::ScrollArea::vertical().id_salt("dk-regal").auto_shrink([false, false]);
-        if let Some(y) = crate::darkroom_shelf::test_scroll() {
-            area = area.vertical_scroll_offset(y);
-        }
-        area.show(ui, |ui| crate::sticky::scope(ui, |ui| {
-            ui.add_space(6.0);
-            film_data_missing_hint(ui);
-            {
-                for (cat, title) in GROUPS {
-                    let films: Vec<_> = film::films().iter().filter(|f| f.category == cat).collect();
-                    if films.is_empty() {
-                        continue;
-                    }
-                    lr::subheading(ui, title);
-                    for f in films {
-                        let sub = subs.get(&f.id).cloned().unwrap_or_default();
-                        let (click, q, visible_, hovered) = shelf_row(ui, Some(f), &f.id, thumbs.get(&f.id), !failed.contains(&f.id), &short_name(&f.name), &sub, current_id.as_deref() == Some(f.id.as_str()));
-                        if visible_ {
-                            visible.push(f.id.clone());
-                        }
-                        if click {
-                            pick = Some(f.id.clone());
-                        }
-                        if hovered && !current_id.as_deref().is_some_and(|a| a == f.id) {
-                            hover = Some(f.id.clone());
-                        }
-                        if q {
-                            info = Some(f.id.clone());
-                        }
-                    }
-                }
-            }
-            ui.add_space(6.0);
-        }));
-        // visible rows first, then the other films quietly (the shelf is scrolled through)
-        let all: Vec<String> = GROUPS.iter().flat_map(|(cat, _)| film::films().iter().filter(move |f| f.category == *cat)).map(|f| f.id.clone()).collect();
-        self.film_previews_request(ui, &visible, &all);
-        // Hovering a film: quick preview in the large image (as with presets) without selecting it
-        let waits = self.derived_waits(&self.entries[index].settings);
-        match hover.filter(|_| pick.is_none() && !waits) {
-            Some(id) => {
-                let mut h = self.entries[index].settings.clone();
-                set_film(&mut h, Some(id));
-                if self.hover_preset.as_ref() != Some(&h) {
-                    if let Some(c) = &self.current {
-                        self.worker.send(crate::jobs::Job::HoverRender { index: c.index, previews: c.loaded.previews.clone(), cal: c.loaded.cal.clone(), settings: h.clone(), supersede: true });
-                    }
-                    self.hover_preset = Some(h);
-                }
-                self.film_hover = true;
-            }
-            None => {
-                if self.film_hover {
-                    self.hover_preset = None;
-                    self.film_hover = false;
-                }
-            }
-        }
-        if let Some(w) = pick {
-            if let Some(s) = self.darkroom_settings() {
-                set_film(s, Some(w));
-            }
-        }
-        if info.is_some() {
-            self.darkroom.map = info;
-        }
-    }
-
     /// Film sliders: development, push/pull, contrast, grain, halation, taking filter.
-    fn darkroom_film_sliders(&mut self, ui: &mut egui::Ui, index: usize) {
+    pub(crate) fn darkroom_film_sliders(&mut self, ui: &mut egui::Ui, index: usize) {
         let d = FilmSettings::default();
         let cal = self.current.as_ref().map(|c| c.loaded.cal.clone());
         let s = &mut self.entries[index].settings;
@@ -780,10 +640,12 @@ impl App {
                     lr::field_label(ui, crate::tr("Zeit (min)"));
                     lr::segmented_pad(ui, &mut f.film_dev, &o, 6.0);
                 });
+                ui.add_space(lr::SLIDER_AIR);
             }
             slider(ui, "Push / Pull", &mut f.push, -2.0..=3.0, 0.0, 0.25);
             if let Some(t) = ei_text.as_deref().filter(|t| !t.is_empty()) {
                 ui.label(egui::RichText::new(t).font(egui::FontId::monospace(10.5)).color(lr::ACCENT()));
+                ui.add_space(lr::SLIDER_AIR + 2.0);
             }
             slider(ui, "Filmkontrast", &mut f.film_gamma, 0.5..=1.5, 1.0, 0.01);
             slider(ui, "Filmbelichtung", &mut f.exposure, -3.0..=3.0, 0.0, 0.05);
@@ -799,15 +661,25 @@ impl App {
                 lr::field_label(ui, crate::tr("Format"));
                 lr::segmented(ui, &mut f.format_mm, &[(35.0, "35 mm"), (60.0, "6×6"), (120.0, "4×5")]);
             });
+            ui.add_space(lr::SLIDER_AIR + 2.0);
             slider(ui, "Korn", &mut f.grain, 0.0..=2.0, 1.0, 0.01);
             slider(ui, "Korngröße", &mut f.grain_size, 0.5..=3.0, 1.0, 0.01);
             // grain model: always visible (no layout jump), greyed out without grain
             ui.add_enabled_ui(f.grain > 0.0, |ui| {
                 let mut model = film::grain_model(f);
                 let tips = ["Korngröße überall gleich, wie im Filmmodell spektrafilm", "Korn wie bei echtem Film: gröber in den Schatten, feiner in den Lichtern (an Filmscans gemessen)"];
-                if lr::choice_tips(ui, "Korngröße je Helligkeit", &mut model, &[(film::GRAIN_EVEN, "Gleichmäßig"), (film::GRAIN_FILM, "Wie Film")], &tips, "") {
+                // R1: a choice of segments gets its label in the same row (the full name as tooltip)
+                ui.add_space(lr::SLIDER_AIR);
+                let row = ui.horizontal(|ui| {
+                    lr::field_label(ui, crate::tr("Kornverlauf"));
+                    lr::segmented_tips(ui, &mut model, &[(film::GRAIN_EVEN, "Gleichmäßig"), (film::GRAIN_FILM, "Wie Film")], &tips, 6.0)
+                });
+                if row.inner {
                     f.grain_model = model.to_string();
                 }
+                let label = ui.interact(egui::Rect::from_min_size(row.response.rect.min, Vec2::new(96.0, row.response.rect.height())), ui.id().with("grain-model-label"), egui::Sense::hover());
+                lr::hover_tip(ui, &label, "Korngröße je Helligkeit");
+                ui.add_space(lr::SLIDER_AIR + 2.0);
             });
             slider(ui, "Lichthof", &mut f.halation, 0.0..=3.0, 1.0, 0.01);
         }) {
@@ -847,89 +719,8 @@ impl App {
         }
     }
 
-    /// Right side "Paper": paper shelf with characteristic curves, grade, tone, matte, contrast.
-    pub(crate) fn darkroom_right(&mut self, ui: &mut egui::Ui) {
-        let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
-        let s = self.entries[index].settings.clone();
-        let film_info = s.film.is_active().then(|| film::stock(&s.film.stock).cloned()).flatten();
-        let mut pick: Option<Option<String>> = None;
-        let mut info: Option<String> = None;
-        ui.add_space(4.0);
-        column_title(ui, crate::tr("ABZUG"));
-        ui.add_space(2.0);
-        ui.separator();
-        egui::ScrollArea::vertical().id_salt("dk-abzug").auto_shrink([false, false]).show(ui, |ui| crate::sticky::scope(ui, |ui| {
-            let paper_info = film_info.as_ref().filter(|fi| !fi.positive && !s.film.negative);
-            let Some(fi) = paper_info else {
-                lr::section(ui, "Papier", true, |ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(no_paper_text(&s.film)).color(lr::TEXT_DIM())).wrap());
-                });
-                self.darkroom_right_rest(ui, index);
-                return;
-            };
-            let effective = s.film.paper.clone().or_else(|| fi.default_paper.clone());
-            lr::section(ui, "Papier", true, |ui| {
-                if ui.button(crate::tr("ALLE PAPIERE ZEIGEN")).clicked() {
-                    self.contact_view(Some(false));
-                }
-                ui.add_space(4.0);
-                let mut papers: Vec<&film::StockInfo> = film::papers().iter().filter(|p| p.monochrome == fi.monochrome || (fi.monochrome && p.category == Category::Paper)).collect();
-                papers.sort_by_key(|p| !p.monochrome);
-                let mut color_group = false;
-                for p in papers {
-                    if fi.monochrome && !p.monochrome && !color_group {
-                        color_group = true;
-                        lr::subheading(ui, "Farbpapier (getönt)");
-                    }
-                    let map = self.darkroom.fetch_card(&p.id);
-                    let active = effective.as_deref() == Some(p.id.as_str());
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width() - LIST_SCROLL_GAP, 64.0), egui::Sense::click());
-                    let pa = ui.painter();
-                    list_row_background(pa, r, active, resp.hovered());
-                    let curve = Rect::from_min_size(r.min + Vec2::new(5.0, 5.0), Vec2::new(86.0, 54.0));
-                    if let Some(k) = &map {
-                        let center = k.characteristic_curves.len() / 2;
-                        draw(pa, curve, &k.characteristic_curves, (-1.5, 1.5), (0.0, 2.4), false, Some(center), false);
-                    }
-                    let tx = r.left() + 100.0;
-                    let width = r.right() - tx - crate::darkroom_shelf::SIGN_W;
-                    let mut job = egui::text::LayoutJob::simple(paper_short_name(&p.name), egui::TextStyle::Body.resolve(ui.style()), if active { crate::lr::TEXT_STRONG() } else { lr::TEXT() }, width);
-                    job.wrap.max_rows = 2;
-                    let g = pa.layout_job(job);
-                    let name_h = g.size().y;
-                    pa.galley(Pos2::new(tx, r.top() + 5.0), g, crate::lr::TEXT_STRONG());
-                    // characterisation below the name, up to two lines (fits the row also below a two-line name)
-                    let sub = self.darkroom.subtitle(p);
-                    let mut job = egui::text::LayoutJob::simple(sub, egui::FontId::proportional(10.0), lr::TEXT_DIM(), width);
-                    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 2, break_anywhere: false, overflow_character: Some('…') };
-                    let g = pa.layout_job(job);
-                    pa.galley(Pos2::new(tx, r.top() + 6.0 + name_h), g, lr::TEXT_DIM());
-                    let q = crate::darkroom_shelf::sign_button(ui, r, ui.scope_id().with(("dk-papier-info", &p.id)), crate::darkroom_shelf::format_of(p), crate::darkroom_shelf::color_of(p));
-                    if q {
-                        info = Some(p.id.clone());
-                    } else if resp.clicked() {
-                        // the film's default paper stays "Default" (follows the film)
-                        pick = Some((fi.default_paper.as_deref() != Some(p.id.as_str())).then(|| p.id.clone()));
-                    }
-                }
-            });
-            self.darkroom_paper_sliders(ui, index, fi);
-            self.darkroom_right_rest(ui, index);
-            ui.add_space(12.0);
-        }));
-        if let Some(w) = pick {
-            if let Some(s) = self.darkroom_settings() {
-                s.film.paper = w;
-                s.film.paper_grade = -1.0;
-            }
-        }
-        if info.is_some() {
-            self.darkroom.map = info;
-        }
-    }
-
     /// Paper sliders: grade, contrast, tone, matte.
-    fn darkroom_paper_sliders(&mut self, ui: &mut egui::Ui, index: usize, fi: &film::StockInfo) {
+    pub(crate) fn darkroom_paper_sliders(&mut self, ui: &mut egui::Ui, index: usize, fi: &film::StockInfo) {
         let d = FilmSettings::default();
         let f = &mut self.entries[index].settings.film;
         let paper_id = f.paper.clone().or_else(|| fi.default_paper.clone());
@@ -943,14 +734,11 @@ impl App {
                     let l: Vec<(f32, String)> = std::iter::once((-1.0, "Std".to_string()))
                         .chain(pi.family.iter().map(|&t| (t, if multigrade && t == 0.0 { "00".to_string() } else if multigrade && t == 0.5 { "0".to_string() } else { format!("{t}") })))
                         .collect();
-                    // wraps so that long grade lists fit the column
-                    ui.horizontal_wrapped(|ui| {
+                    // segments narrow themselves so that long grade lists fit the column
+                    ui.horizontal(|ui| {
                         lr::field_label(ui, crate::tr("Grad"));
-                        for (value, name) in &l {
-                            if ui.selectable_label(f.paper_grade == *value, name.as_str()).clicked() {
-                                f.paper_grade = *value;
-                            }
-                        }
+                        let opts: Vec<(f32, &str)> = l.iter().map(|(v, n)| (*v, n.as_str())).collect();
+                        lr::segmented_pad(ui, &mut f.paper_grade, &opts, 5.0);
                     });
                 }
             }
@@ -981,34 +769,6 @@ impl App {
                 f.print_tint = d.print_tint;
             }
         }
-    }
-
-    /// Right column below the paper: print with test strip, dodging, border.
-    fn darkroom_right_rest(&mut self, ui: &mut egui::Ui, index: usize) {
-        let d = FilmSettings::default();
-        let color = self.entries[index].settings.film.is_active() && film::stock(&self.entries[index].settings.film.stock).is_some_and(|f| !f.monochrome && !f.positive);
-        let f = &self.entries[index].settings.film;
-        let changed = f.print_exposure != d.print_exposure || (color && f.print_warmth != d.print_warmth);
-        if lr::section_reset(ui, "Abzug", true, changed, |ui| {
-            let f = &mut self.entries[index].settings.film;
-            let active = f.is_active();
-            ui.add_enabled_ui(active, |ui| {
-                slider(ui, "Abzughelligkeit", &mut f.print_exposure, -2.0..=2.0, 0.0, 0.05);
-                if color {
-                    slider(ui, "Abzug wärmer", &mut f.print_warmth, -1.0..=1.0, 0.0, 0.01);
-                }
-            });
-            ui.add_space(6.0);
-            self.darkroom_strip_draw(ui, index);
-        }) {
-            let f = &mut self.entries[index].settings.film;
-            f.print_exposure = d.print_exposure;
-            if color {
-                f.print_warmth = d.print_warmth;
-            }
-        }
-        lr::section(ui, "Abwedeln / Nachbelichten", true, |ui| self.darkroom_dodge_panel(ui, index));
-        self.darkroom_border_sliders(ui, index);
     }
 
     /// Info card of a film or paper (dialog): character text, key data, characteristic curves, spectrum.
@@ -1301,13 +1061,13 @@ mod window_tests {
         frame(&mut a, vec![]);
         assert!(!a.darkroom_active(), "without a call it stays in Develop");
 
-        // enter: side panels left and right, image narrower
+        // enter: film list on the left, rail and tray on the right, image narrower
         a.enter_darkroom();
         frame(&mut a, vec![]);
         frame(&mut a, vec![]);
         assert!(a.darkroom_active() && a.tab == Tab::Develop);
         let wide = a.image_rect.expect("image in the darkroom").width();
-        assert!(wide <= 1400.0 - 2.0 * crate::darkroom_layout::column_width(1400.0) + 1.0, "image width {wide}");
+        assert!(wide <= 1400.0 - 2.0 * crate::panel_width::DARKROOM.std + 1.0, "image width {wide}");
         assert!(wide > 100.0, "image must still be visible: {wide}");
 
         // the filmstrip is always there (F6 hides it as in Develop); Tab: image only
@@ -1457,6 +1217,8 @@ mod window_tests {
             let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         };
         a.enter_darkroom();
+        // the test strip belongs to the tool "Abzug" of the rail
+        a.darkroom.tool = crate::darkroom_panel::Tool::Print;
         a.darkroom.test_film("kodak_trix_400");
         frame(&mut a);
         frame(&mut a);

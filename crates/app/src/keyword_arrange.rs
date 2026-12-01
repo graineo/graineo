@@ -283,7 +283,7 @@ impl LibraryView {
         let mut request: Option<Request> = None;
         let mut done = false;
         let lr_catalog = self.db.as_ref().and_then(library::lightroom_catalog).is_some_and(|p| p.exists());
-        let frame = egui::Frame::new().fill(crate::lr::gray(0x1e)).stroke(egui::Stroke::new(1.0, crate::lr::gray(0x3a))).corner_radius(0.0).inner_margin(egui::Margin::same(14));
+        let frame = crate::lr::window_frame(egui::Margin::same(14));
         let modal = egui::Modal::new(egui::Id::unique("keyword-arrange")).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
             ui.set_width(WIDTH);
             ui.spacing_mut().item_spacing.y = 6.0;
@@ -294,12 +294,12 @@ impl LibraryView {
                 ui.add_space(8.0);
                 let sort = if a.by_count { crate::tr("Häufigkeit") } else { crate::tr("Name") };
                 lr::field_label(ui, crate::tr("Sortieren"));
-                egui::ComboBox::from_id_salt("kw-arrange-sort").selected_text(sort).width(110.0).show_ui(ui, |ui| {
+                crate::lr::combo("kw-arrange-sort").selected_text(sort).width(110.0).show_ui(ui, |ui| {
                     ui.selectable_value(&mut a.by_count, false, crate::tr("Name"));
                     ui.selectable_value(&mut a.by_count, true, crate::tr("Häufigkeit"));
                 });
                 ui.add_space(8.0);
-                let r = ui.checkbox(&mut a.people, crate::tr("Personen zeigen"));
+                let r = crate::lr::checkbox(ui, &mut a.people, crate::tr("Personen zeigen"));
                 lr::hover_tip(ui, &r, crate::tr("Personen sind Stichwörter mit Gesichtern; sie bleiben sonst ausgeblendet, damit sie nicht aus Versehen umgehängt werden."));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // "never export" marks of Lightroom for keywords imported before (only on request)
@@ -1027,7 +1027,7 @@ impl LibraryView {
         let Some(s) = &mut a.suggest else { return };
         let mut close = false;
         let mut apply: Option<Vec<(Change, String)>> = None;
-        let frame = egui::Frame::new().fill(crate::lr::gray(0x1e)).stroke(egui::Stroke::new(1.0, crate::lr::gray(0x3a))).corner_radius(0.0).inner_margin(egui::Margin::same(14));
+        let frame = crate::lr::window_frame(egui::Margin::same(14));
         let modal = egui::Modal::new(egui::Id::unique("keyword-suggest")).frame(frame).backdrop_color(Color32::from_black_alpha(120)).show(ctx, |ui| {
             ui.set_width(720.0);
             ui.spacing_mut().item_spacing.y = 6.0;
@@ -1044,7 +1044,7 @@ impl LibraryView {
                         for k in [Kind::Spelling, Kind::Plural, Kind::Ending, Kind::Together] {
                             let n = list.iter().filter(|x| x.kind == k).count();
                             let mut on = !s.hidden.contains(&k);
-                            if ui.checkbox(&mut on, crate::trf!("{a} ({n})", a = crate::tr(kind_name(k)), n = n)).changed() {
+                            if crate::lr::checkbox(ui, &mut on, crate::trf!("{a} ({n})", a = crate::tr(kind_name(k)), n = n)).changed() {
                                 if on {
                                     s.hidden.remove(&k);
                                 } else {
@@ -1065,7 +1065,7 @@ impl LibraryView {
                                     Change::Merge { .. } => crate::trf!("„{a}“ mit „{b}“ zusammenführen", a = x.from, b = x.to),
                                     Change::Below { .. } => crate::trf!("„{a}“ unter „{b}“ legen", a = x.from, b = x.to),
                                 };
-                                if ui.checkbox(&mut on, "").changed() {
+                                if crate::lr::checkbox(ui, &mut on, "").changed() {
                                     if on {
                                         s.checked.insert(idx);
                                     } else {

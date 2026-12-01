@@ -404,7 +404,7 @@ impl<'a> Run<'a> {
 
     /// Like [`Run::dispatch`], but with its own work size (e.g. the small grid of the luminance map).
     fn dispatch_dim(&mut self, name: &'static str, (dw, dh): (usize, usize), extra: &[(usize, f32)], bufs: &[&wgpu::Buffer]) {
-        let mut p = vec![0f32; 72];
+        let mut p = vec![0f32; 96];
         p[0] = dw as f32;
         p[1] = dh as f32;
         for &(i, v) in extra {
@@ -722,7 +722,7 @@ pub fn full_mosaic(m: &raw::development::MosaicPart, a: &Job, out_data: &OutputD
     if log {
         eprintln!("gpu: done {:.0?}", t0.elapsed());
     }
-    Some((res, Resident { buf: result_buf, w: r.w, h: r.h, haze: Mutex::new(None) }))
+    Some((res, Resident { buf: result_buf, w: r.w, h: r.h, tone: Mutex::new(None) }))
 }
 
 /// Everything the output stage needs from the sliders (see `render::Params`).
@@ -739,6 +739,8 @@ pub struct OutputData {
     pub tone: Vec<f32>,
     pub hue: f32,
     pub curve_saturation: f32,
+    /// primaries handling of the sigmoid (process 2): working → rendering and back ([`raw::tone::Primaries`])
+    pub primaries: Option<([[f32; 3]; 3], [[f32; 3]; 3])>,
     pub ev: f32,
     pub shadows: f32,
     pub highlights: f32,
@@ -757,8 +759,8 @@ pub struct OutputData {
     pub look_amount: f32,
     /// tetrahedral instead of trilinear interpolation of the camera look (learned looks)
     pub look_tetrahedral: bool,
-    /// Dehaze: map (width × height, whole image), airlight, ω, gain, removes haze, lower bound of t
-    pub haze: Option<GpuHaze>,
+    /// Dehaze: global parameters of `develop::dehaze::Dehaze`
+    pub haze: Option<develop::dehaze::Dehaze>,
     /// Noise brake (render.rs `prepare`): the base layer is computed on the GPU from the image of this job
     pub brake: Option<GpuBrake>,
     /// Film: deliver the scene-linear sRGB (render.rs `scene_linear`) instead of the encoded 16-bit image
@@ -797,18 +799,6 @@ pub struct GpuBrake {
     pub chroma_exp: f32,
 }
 
-/// Dehaze parameters for the GPU output stage (see `develop::dehaze`).
-pub struct GpuHaze {
-    pub dark: Vec<f32>,
-    pub w: usize,
-    pub h: usize,
-    pub a: [f32; 3],
-    pub omega: f32,
-    pub gain: f32,
-    pub remove: bool,
-    pub t0: f32,
-}
-
 /// Detail stage and output stage in one job: the image goes up once, what comes back is the finished
 /// 16-bit sRGB (3·w·h values). None: no GPU, image too large – then the CPU computes.
 /// Also returns the detail stage, still on the GPU ([`Resident`]): with it the next rendering of the same detail state
@@ -838,7 +828,7 @@ pub fn full(px: &[[f32; 3]], w: usize, h: usize, a: &Job, out_data: &OutputData)
     if log {
         eprintln!("gpu: done {:.0?}", t0.elapsed());
     }
-    Some((r, Resident { buf: result_buf, w, h, haze: Mutex::new(None) }))
+    Some((r, Resident { buf: result_buf, w, h, tone: Mutex::new(None) }))
 }
 
 /// Output stage only, for a detail stage that is already computed (cached stage, zoomed view): the same kernels as
@@ -861,10 +851,9 @@ pub struct Resident {
     buf: wgpu::Buffer,
     pub w: usize,
     pub h: usize,
-    /// tone table + dehaze map of this stage (the map is ≈ 11 MB at preview size and only depends on the stage):
-    /// key (map size, airlight), buffer. While dehaze is active only the tone table (32 KB) is written per step;
-    /// the lock is held until the result is back, so that concurrent renders do not overwrite each other's table.
-    haze: Mutex<Option<((usize, usize, [u32; 3]), wgpu::Buffer)>>,
+    /// tone table of this stage: only the table (32 KB) is written per step; the lock is held until the result is
+    /// back, so that concurrent renders do not overwrite each other's table.
+    tone: Mutex<Option<wgpu::Buffer>>,
 }
 
 /// Upload a stage once for [`output_resident`]. None: no GPU or image too large.
@@ -876,22 +865,18 @@ pub fn upload(px: &[[f32; 3]], w: usize, h: usize) -> Option<Resident> {
     let t0 = std::time::Instant::now();
     let buf = g.image_buffer(Some(bytemuck::cast_slice(px)), w * h * 3);
     crate::timings::lap("GPU Hochladen (einmal je Stufe)", t0.elapsed());
-    Some(Resident { buf, w, h, haze: Mutex::new(None) })
+    Some(Resident { buf, w, h, tone: Mutex::new(None) })
 }
 
 /// Like [`output`] on a stage already on the GPU ([`upload`]): the same kernels, the same result.
 pub fn output_resident(r: &Resident, out_data: &OutputData) -> Option<Developed> {
     let g = gpu()?;
-    let Some(hz) = &out_data.haze else { return output_from(g, &r.buf, r.w, r.h, out_data, None) };
-    let key = (hz.w, hz.h, hz.a.map(f32::to_bits));
-    let mut cached = r.haze.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cached = r.tone.lock().unwrap_or_else(|e| e.into_inner());
     match cached.as_ref() {
-        Some((k, b)) if *k == key && b.size() == ((out_data.tone.len() + hz.dark.len()) * 4) as u64 => {
-            g.queue.write_buffer(b, 0, bytemuck::cast_slice(&out_data.tone));
-        }
-        _ => *cached = Some((key, g.buffer_with(&tone_table(out_data)))),
+        Some(b) if b.size() == (out_data.tone.len() * 4) as u64 => g.queue.write_buffer(b, 0, bytemuck::cast_slice(&out_data.tone)),
+        _ => *cached = Some(g.buffer_with(&out_data.tone)),
     }
-    let buf = cached.as_ref().map(|(_, b)| b.clone());
+    let buf = cached.clone();
     output_from(g, &r.buf, r.w, r.h, out_data, buf.as_ref())
 }
 
@@ -940,15 +925,7 @@ fn output_kernels(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: usize, 
     output_kernels_with(g, l, rgb, w, h, out_data, None)
 }
 
-/// Tone table followed by the dehaze map (if any): the contents of the tone buffer of [`output_kernels`].
-fn tone_table(out_data: &OutputData) -> Vec<f32> {
-    match &out_data.haze {
-        Some(hz) => out_data.tone.iter().chain(hz.dark.iter()).copied().collect(),
-        None => out_data.tone.clone(),
-    }
-}
-
-/// [`output_kernels`] with an optional finished tone buffer ([`tone_table`]).
+/// [`output_kernels`] with an optional finished tone buffer.
 /// `None`: the GPU did not deliver the noise model's readback (device lost) – the CPU computes.
 fn output_kernels_with(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: usize, out_data: &OutputData, tone_buf: Option<&wgpu::Buffer>) -> Option<wgpu::Buffer> {
     let n = w * h;
@@ -965,10 +942,10 @@ fn output_kernels_with(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: us
     }
     l.stage_boundary("GPU Helligkeitskarte");
     // tables
-    // tone table, followed by the dehaze map (if any) in the same buffer (prepared by the caller for a stage kept on the GPU)
+    // tone table (prepared by the caller for a stage kept on the GPU)
     let tone = match tone_buf {
         Some(b) => b.clone(),
-        None => g.buffer_with(&tone_table(out_data)),
+        None => g.buffer_with(&out_data.tone),
     };
     // standard look, followed by the camera look in the same buffer
     let std_part: &[f32] = out_data.std_look.as_deref().unwrap_or(&[0.0]);
@@ -1014,12 +991,21 @@ fn output_kernels_with(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: us
         e.extend_from_slice(&[(54, 1.0), (55, b.luma_exp), (56, b.chroma_exp), (57, b.exposure), (58, *f as f32), (59, *bw as f32), (60, *bh as f32)]);
     }
     if let Some(hz) = &out_data.haze {
-        e.extend_from_slice(&[(43, 1.0), (44, hz.w as f32), (45, hz.h as f32), (46, hz.a[0]), (47, hz.a[1]), (48, hz.a[2]), (49, hz.omega), (50, hz.gain), (51, hz.remove as u8 as f32), (52, hz.t0), (53, out_data.tone.len() as f32)]);
+        e.extend_from_slice(&[(43, 1.0), (44, hz.norm[0]), (45, hz.norm[1]), (46, hz.norm[2]), (47, hz.a[0]), (48, hz.a[1]), (49, hz.a[2]), (50, hz.floor), (51, hz.white), (52, hz.strength), (53, hz.t_min), (84, hz.renorm[0]), (85, hz.renorm[1]), (86, hz.renorm[2]), (87, hz.share_exp)]);
     }
     for r in 0..3 {
         for c in 0..3 {
             e.push((24 + r * 3 + c, out_data.m[r][c]));
             e.push((33 + r * 3 + c, out_data.ws_srgb[r][c]));
+        }
+    }
+    if let Some((to_r, back)) = &out_data.primaries {
+        e.push((65, 1.0));
+        for r in 0..3 {
+            for c in 0..3 {
+                e.push((66 + r * 3 + c, to_r[r][c]));
+                e.push((75 + r * 3 + c, back[r][c]));
+            }
         }
     }
     let base_buf = brake.as_ref().map_or(&l.empty, |(_, (buf, ..))| buf).clone();

@@ -196,14 +196,19 @@ pub fn note_device_lost(reason: String) {
 /// a day switches "Grafikkarte verwenden" off, see `gpu_guard`), and graineo starts again by itself – at most once
 /// in two minutes, otherwise a message says what happened.
 pub fn check_device_lost() {
-    let Some(reason) = DEVICE_LOST.lock().ok().and_then(|d| d.clone()) else { return };
+    let Some(mut reason) = DEVICE_LOST.lock().ok().and_then(|d| d.clone()) else { return };
+    // Direct3D 12: the driver's own reason (hung GPU command, reset, driver error, adapter removed)
+    if let Some(r) = crate::photo_display::device_removed_reason() {
+        crate::log(&format!("display: device removed reason {r}"));
+        reason = format!("{reason} (removed reason {r})");
+    }
     start_note(&format!("window: GPU device lost: {reason}"));
     if let Some((dir, _)) = folder() {
         let text = entry("main", "GPU", &format!("GPU device lost: {reason}"), "");
         append(&dir.join("crash.log"), &text);
         let _ = std::fs::write(dir.join(NOTICE), &text);
     }
-    crate::graphics_api::window_device_lost();
+    crate::graphics_api::window_device_lost(&reason);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let earlier = crate::gpu_guard::note_device_lost(now);
     if relaunch_allowed(&earlier, now) && relaunch() {

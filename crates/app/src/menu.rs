@@ -40,7 +40,7 @@ pub enum Cmd {
     Import,
     Lightroom,
     Export,
-    /// ⌘P: the print room with the selection (`print_room.rs`)
+    /// ⌘P: the module Print with the selection (`print_room.rs`)
     Print,
     ContactPrint,
     LensRoom,
@@ -301,6 +301,7 @@ fn code(k: egui::Key) -> Option<Code> {
         K::F => Code::KeyF,
         K::G => Code::KeyG,
         K::I => Code::KeyI,
+        K::K => Code::KeyK,
         K::N => Code::KeyN,
         K::O => Code::KeyO,
         K::P => Code::KeyP,
@@ -1396,7 +1397,7 @@ mod localization_tests {
             (key(egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT), vec![Cmd::Redo]),
             (key(egui::Key::I, egui::Modifiers::COMMAND), vec![Cmd::TabInfo]),
             (key(egui::Key::I, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT), vec![Cmd::Import]),
-            (key(egui::Key::Quote, egui::Modifiers::COMMAND), vec![Cmd::VirtualCopy]),
+            (key(egui::Key::D, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT), vec![Cmd::VirtualCopy]),
             // series and stacks: ⌘G bundles, ⇧⌘G dissolves (menu Foto); N and ⇧S stay keys of the grid
             (key(egui::Key::G, egui::Modifiers::COMMAND), vec![Cmd::StackGroup]),
             (key(egui::Key::G, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT), vec![Cmd::StackDissolve]),

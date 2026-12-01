@@ -65,7 +65,7 @@
   {
     "action": "ContactPrint",
     "text_id": "menu-contact-print",
-    "de": "Kontaktabzug erstellen …",
+    "de": "Kontaktbogen …",
     "shortcut": null,
     "symbol": "film"
   },

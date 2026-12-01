@@ -60,7 +60,7 @@ fn scaled_spp_keeps_key_and_detail() {
     let key = Settings::default().spp_key(&path);
     let counts = develop::spp::working_key(&path, &key, false, &AtomicBool::new(false)).expect("spp base");
     let matrix = session.cal.mode(key.mode.as_deref()).cam_to_srgb;
-    let base = develop::session::SppBase::new(key.clone(), counts);
+    let base = develop::session::SppBase::new(key.clone(), counts, &path);
     let p = Preview::from_spp(&base, matrix, 2400);
     let q = p.scaled(&session.cal, 600).expect("scaled");
     assert_eq!(q.spp.as_ref().map(|s| &s.0), Some(&key));

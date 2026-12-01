@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use develop::{Rgb16, Settings};
 use eframe::egui;
-use print::layout::{layout, PhotoSpec};
+use print::layout::{layout_fixed, PhotoSpec};
 use print::raster::{prepare_cell, targets, CellImage, PageRaster};
 use print::template::{Output, PageSpace, Template};
 use print::Image16;
@@ -46,6 +46,8 @@ pub(crate) struct Request {
     pub page_info: String,
     pub destination: Destination,
     pub previews: Option<Arc<library::preview::Cache>>,
+    /// photos fixed to cells: (cell, index into `photos` or kept empty), see `print::layout::assign_cells`
+    pub fixed: Vec<(usize, Option<usize>)>,
 }
 
 pub(crate) enum Update {
@@ -91,7 +93,7 @@ pub(crate) fn start(req: Request, ctx: egui::Context) -> Running {
     let (tx, rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let c = cancel.clone();
-    let pages = layout(&req.template, &req.photos.iter().map(|p| p.spec.clone()).collect::<Vec<_>>(), req.unprintable, &req.page_info).pages.len();
+    let pages = layout_fixed(&req.template, &req.photos.iter().map(|p| p.spec.clone()).collect::<Vec<_>>(), req.unprintable, &req.page_info, &req.fixed).pages.len();
     std::thread::Builder::new()
         .name("print".into())
         .spawn(move || {
@@ -115,6 +117,16 @@ pub(crate) fn space(t: &Template) -> graineo_color::Space {
     }
 }
 
+/// The printer profile of the template (colour managed by graineo): its bytes for the file and the conversion of the
+/// page into it. `None`: the printer manages the colour.
+pub(crate) fn printer_conversion(t: &Template, space: graineo_color::Space) -> Result<Option<(Vec<u8>, print::icc::Lut)>, String> {
+    let c = &t.job.color;
+    let (print::template::ColorMode::Profile, Some(path)) = (c.mode, c.profile.as_deref()) else { return Ok(None) };
+    let printer = print::icc::PrinterProfile::load(Path::new(path)).map_err(|e| crate::trf!("Druckerprofil nicht lesbar: {e}", e = e))?;
+    let lut = print::icc::printer_lut(&space.profile(), &|x| space.decode(x), &|x| space.encode(x), &printer, c.intent, c.black_point)?;
+    Ok(Some((printer.bytes, lut)))
+}
+
 fn cancelled() -> String {
     crate::tr("abgebrochen").into()
 }
@@ -126,9 +138,13 @@ pub(crate) fn run(req: Request, cancel: &AtomicBool, progress: &dyn Fn(usize, us
     let ppi = t.job.effective_ppi() as f64;
     let bits16 = t.job.effective_bits16();
     let space = space(t);
-    let icc = space.icc().map_err(|e| format!("ICC: {e}"))?;
+    // with a printer profile the page is converted into it and the file carries that profile
+    let (icc, lut) = match printer_conversion(t, space)? {
+        Some((bytes, lut)) => (bytes, Some(lut)),
+        None => (space.icc().map_err(|e| format!("ICC: {e}"))?, None),
+    };
     let mut specs: Vec<PhotoSpec> = req.photos.iter().map(|p| p.spec.clone()).collect();
-    let first = layout(t, &specs, req.unprintable, &req.page_info);
+    let first = layout_fixed(t, &specs, req.unprintable, &req.page_info, &req.fixed);
     let pages = first.pages.len();
     if pages == 0 {
         return Err(crate::tr("Keine Seite zu drucken").into());
@@ -179,8 +195,8 @@ pub(crate) fn run(req: Request, cancel: &AtomicBool, progress: &dyn Fn(usize, us
                 return Err(cancelled());
             }
             progress(page + 1, pages);
-            let cells = page_cells(&req, &mut specs, page, ppi, space, cancel, db.as_ref())?;
-            let l = layout(t, &specs, req.unprintable, &req.page_info);
+            let cells = page_cells(&req, &mut specs, page, ppi, space, lut.as_ref(), cancel, db.as_ref(), None, None)?;
+            let l = layout_fixed(t, &specs, req.unprintable, &req.page_info, &req.fixed);
             let raster = PageRaster::new(&l, page, ppi, cells);
             match output {
                 Output::Pdf | Output::Printer => {
@@ -224,6 +240,84 @@ pub(crate) fn run(req: Request, cancel: &AtomicBool, progress: &dyn Fn(usize, us
     Ok(Outcome { files, pages, seconds: t0.elapsed().as_secs_f64(), printer_pdf, kept_existing })
 }
 
+/// Developed photos kept between soft proof renders of the same settings (key: [`source_key`]), each reduced to what
+/// its cells need at the print resolution, so a zoom or another page of the same photos does not develop again.
+pub(crate) type SourceCache = std::sync::Mutex<std::collections::HashMap<String, Arc<Image16>>>;
+
+/// Key of a developed photo in a [`SourceCache`]: file, settings, darkroom border, page space, draft.
+pub(crate) fn source_key(p: &JobPhoto, t: &Template) -> String {
+    let settings = serde_json::to_string(&p.settings).unwrap_or_default();
+    format!("{}|{}|{}|{:?}|{}|{:?}", p.path.display(), settings, t.page.darkroom_border, t.job.color.space, t.job.draft, p.preview_key)
+}
+
+/// Page `page` of the request, rendered exactly as the print renders it (the same development, cutting, Lanczos
+/// scaling and output sharpening, [`page_cells`]) but at `ppi` (the screen's resolution of the page) and without the
+/// printer conversion: the page in its page space, 16 bit, for the soft proof. `sources` keeps the developed photos.
+pub(crate) fn render_page(req: &Request, page: usize, ppi: f64, cancel: &AtomicBool, sources: &SourceCache) -> Result<Image16, String> {
+    render_region(req, page, ppi, None, cancel, sources)
+}
+
+/// Pixels a region render computes beyond its edges (sharpening and Lanczos need their neighbours; cut afterwards).
+const REGION_MARGIN: i64 = 32;
+
+/// Like [`render_page`], but only the part `region` ([x0, y0, x1, y1) in page pixels at `ppi`, clipped to the page) when
+/// given: the 1:1 view renders the visible tiles of a page that would not fit in memory as a whole.
+pub(crate) fn render_region(req: &Request, page: usize, ppi: f64, region: Option<[i64; 4]>, cancel: &AtomicBool, sources: &SourceCache) -> Result<Image16, String> {
+    let t = &req.template;
+    let space = space(t);
+    let mut specs: Vec<PhotoSpec> = req.photos.iter().map(|p| p.spec.clone()).collect();
+    let l = layout_fixed(t, &specs, req.unprintable, &req.page_info, &req.fixed);
+    if page >= l.pages.len() {
+        return Err(crate::tr("Keine Seite zu drucken").into());
+    }
+    print::raster::check_size(&l, ppi).map_err(|e| format!("{} × {}", e.width, e.height))?;
+    let db = library::db::Db::standard().ok();
+    let (pw, ph) = l.size_px(ppi);
+    let Some(r) = region else {
+        let cells = page_cells(req, &mut specs, page, ppi, space, None, cancel, db.as_ref(), Some(sources), None)?;
+        let l = layout_fixed(t, &specs, req.unprintable, &req.page_info, &req.fixed);
+        return Ok(PageRaster::new(&l, page, ppi, cells).full());
+    };
+    let r = [r[0].clamp(0, pw as i64), r[1].clamp(0, ph as i64), r[2].clamp(0, pw as i64), r[3].clamp(0, ph as i64)];
+    if r[2] <= r[0] || r[3] <= r[1] {
+        return Ok(Image16::new(0, 0));
+    }
+    let e = [(r[0] - REGION_MARGIN).max(0), (r[1] - REGION_MARGIN).max(0), (r[2] + REGION_MARGIN).min(pw as i64), (r[3] + REGION_MARGIN).min(ph as i64)];
+    let cells = page_cells(req, &mut specs, page, ppi, space, None, cancel, db.as_ref(), Some(sources), Some(e))?;
+    let l = layout_fixed(t, &specs, req.unprintable, &req.page_info, &req.fixed);
+    let raster = PageRaster::new(&l, page, ppi, cells);
+    let mut band = Vec::new();
+    raster.band(r[1] as usize, (r[3] - r[1]) as usize, &mut band);
+    let (w, h) = ((r[2] - r[0]) as usize, (r[3] - r[1]) as usize);
+    let mut out = Image16::new(w, h);
+    for y in 0..h {
+        let s = (y * raster.width + r[0] as usize) * 3;
+        out.data[y * w * 3..(y + 1) * w * 3].copy_from_slice(&band[s..s + w * 3]);
+    }
+    Ok(out)
+}
+
+/// A developed photo reduced so that its cells on `page` at the print resolution `print_ppi` still get at least their
+/// pixels from it (only downwards; a reduction of less than 30 % keeps the full image, as the print uses it).
+fn reduced_for_cells(src: Image16, l: &print::layout::Layout, page: usize, photo: usize, print_ppi: f64) -> Image16 {
+    let mut need = 0f64;
+    for (k, rect) in targets(l, page, print_ppi) {
+        let placed = &l.pages[page].photos[k];
+        if placed.photo != photo {
+            continue;
+        }
+        let frac = (placed.crop[2] - placed.crop[0]).min(placed.crop[3] - placed.crop[1]).max(1e-3);
+        need = need.max(((rect[2] - rect[0]).max(rect[3] - rect[1])) as f64 / frac);
+    }
+    let short = src.width.min(src.height) as f64;
+    let f = need / short.max(1.0);
+    if need <= 0.0 || f >= 0.7 {
+        return src;
+    }
+    let f = f.max(1e-3);
+    lanczos(&src, ((src.width as f64 * f).ceil() as usize).max(1), ((src.height as f64 * f).ceil() as usize).max(1))
+}
+
 /// File of page `page` for JPEG/TIFF: the chosen name for a single page (already made free by [`run`]), otherwise
 /// "name-1", "name-2" … (never over an existing file).
 fn page_file(target: &Path, page: usize, pages: usize) -> Result<PathBuf, String> {
@@ -237,10 +331,11 @@ fn page_file(target: &Path, page: usize, pages: usize) -> Result<PathBuf, String
 
 /// The photos of page `page`, scaled to their cells. Each photo is developed once (also with several cells on the
 /// page); its true size replaces the estimate in `specs`, so fitting uses the developed image's shape.
-fn page_cells(req: &Request, specs: &mut [PhotoSpec], page: usize, ppi: f64, space: graineo_color::Space, cancel: &AtomicBool, db: Option<&library::db::Db>) -> Result<Vec<CellImage>, String> {
+#[allow(clippy::too_many_arguments)]
+fn page_cells(req: &Request, specs: &mut [PhotoSpec], page: usize, ppi: f64, space: graineo_color::Space, lut: Option<&print::icc::Lut>, cancel: &AtomicBool, db: Option<&library::db::Db>, sources: Option<&SourceCache>, region: Option<[i64; 4]>) -> Result<Vec<CellImage>, String> {
     let t = &req.template;
     let photos_on_page: Vec<usize> = {
-        let l = layout(t, specs, req.unprintable, &req.page_info);
+        let l = layout_fixed(t, specs, req.unprintable, &req.page_info, &req.fixed);
         let mut v: Vec<usize> = l.pages[page].photos.iter().map(|p| p.photo).collect();
         v.dedup();
         v
@@ -251,19 +346,68 @@ fn page_cells(req: &Request, specs: &mut [PhotoSpec], page: usize, ppi: f64, spa
             return Err(cancelled());
         }
         let p = &req.photos[i];
-        let src = if t.job.draft { draft_source(req, p, space)? } else { full_source(p, t, space, db)? };
+        let key = sources.map(|_| source_key(p, t));
+        let cached = sources.zip(key.as_ref()).and_then(|(c, k)| c.lock().ok()?.get(k).cloned());
+        let src: Arc<Image16> = match cached {
+            Some(s) => s,
+            None => {
+                let full = if t.job.draft { draft_source(req, p, space)? } else { full_source(p, t, space, db)? };
+                // the true shape of the developed photo, before any reduction
+                specs[i].width = full.width as u32;
+                specs[i].height = full.height as u32;
+                let img = match sources {
+                    Some(_) => {
+                        let l = layout_fixed(t, specs, req.unprintable, &req.page_info, &req.fixed);
+                        Arc::new(reduced_for_cells(full, &l, page, i, t.job.effective_ppi() as f64))
+                    }
+                    None => Arc::new(full),
+                };
+                if let (Some(c), Some(k)) = (sources, key) {
+                    if let Ok(mut c) = c.lock() {
+                        c.insert(k, img.clone());
+                    }
+                }
+                img
+            }
+        };
+        // its true shape (a reduced copy keeps the full photo's aspect, the layout only uses that)
         specs[i].width = src.width as u32;
         specs[i].height = src.height as u32;
-        let l = layout(t, specs, req.unprintable, &req.page_info);
+        let l = layout_fixed(t, specs, req.unprintable, &req.page_info, &req.fixed);
         for (k, rect) in targets(&l, page, ppi) {
             let placed = &l.pages[page].photos[k];
             if placed.photo != i {
                 continue;
             }
+            // a region: only the part of the cell inside it, as the matching part of the photo's crop
+            let (rect, part) = match region {
+                None => (rect, placed.clone()),
+                Some(e) => {
+                    let i = [rect[0].max(e[0]), rect[1].max(e[1]), rect[2].min(e[2]), rect[3].min(e[3])];
+                    if i[2] <= i[0] || i[3] <= i[1] {
+                        continue;
+                    }
+                    let (cw, ch) = ((rect[2] - rect[0]).max(1) as f64, (rect[3] - rect[1]).max(1) as f64);
+                    let [u0, v0, u1, v1] = placed.crop;
+                    let u = |x: i64| u0 + (u1 - u0) * (x - rect[0]) as f64 / cw;
+                    let v = |y: i64| v0 + (v1 - v0) * (y - rect[1]) as f64 / ch;
+                    let mut p = placed.clone();
+                    p.crop = [u(i[0]), v(i[1]), u(i[2]), v(i[3])];
+                    (i, p)
+                }
+            };
             let (w, h) = ((rect[2] - rect[0]).max(1) as usize, (rect[3] - rect[1]).max(1) as usize);
-            let mut img = prepare_cell(&src, placed, w, h, &lanczos);
+            let mut img = prepare_cell(&src, &part, w, h, &lanczos);
             if !t.job.draft {
-                print::sharpen::apply(&mut img, ppi, t.job.sharpen);
+                // below the print's resolution (the page fitted on screen) only what the screen can show
+                if ppi < t.job.effective_ppi() as f64 - 0.5 {
+                    print::sharpen::apply_screen(&mut img, ppi, t.job.sharpen);
+                } else {
+                    print::sharpen::apply(&mut img, ppi, t.job.sharpen);
+                }
+            }
+            if let Some(lut) = lut {
+                lut.apply16(&mut img.data);
             }
             cells.push(CellImage { rect, img });
         }
@@ -323,6 +467,12 @@ mod tests {
             .collect()
     }
 
+    fn adobe_packed(icc: &[u8]) -> Vec<u8> {
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
+        std::io::Write::write_all(&mut z, icc).unwrap();
+        z.finish().unwrap()
+    }
+
     fn pdfinfo(path: &Path) -> Option<String> {
         let out = std::process::Command::new("pdfinfo").arg(path).output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -340,12 +490,12 @@ mod tests {
         let never = AtomicBool::new(false);
 
         // contact sheet A4, PDF 16 bit, 150 ppi (quick)
-        let mut t = builtin().into_iter().find(|t| t.name == "Kontaktabzug A4 5 × 6").unwrap();
+        let mut t = builtin().into_iter().find(|t| t.name == "Kontaktbogen A4 5 × 6").unwrap();
         t.job.ppi = 150;
         t.job.bits16 = true;
         t.job.output = Output::Pdf;
         let pdf = dir.join("sheet.pdf");
-        let r = run(Request { template: t.clone(), photos: ph.clone(), unprintable: None, page_info: "test".into(), destination: Destination::File(pdf.clone()), previews: None }, &never, &|_, _| {}).unwrap();
+        let r = run(Request { template: t.clone(), photos: ph.clone(), unprintable: None, page_info: "test".into(), destination: Destination::File(pdf.clone()), previews: None, fixed: Vec::new() }, &never, &|_, _| {}).unwrap();
         assert_eq!((r.pages, r.files.len()), (1, 1));
         let bytes = std::fs::read(&pdf).unwrap();
         let text = String::from_utf8_lossy(&bytes);
@@ -367,7 +517,7 @@ mod tests {
         t.job.ppi = 100;
         t.job.output = Output::Tiff;
         t.job.color.space = PageSpace::Srgb;
-        let r = run(Request { template: t.clone(), photos: ph.clone(), unprintable: None, page_info: String::new(), destination: Destination::File(dir.join("a3.tif")), previews: None }, &never, &|_, _| {}).unwrap();
+        let r = run(Request { template: t.clone(), photos: ph.clone(), unprintable: None, page_info: String::new(), destination: Destination::File(dir.join("a3.tif")), previews: None, fixed: Vec::new() }, &never, &|_, _| {}).unwrap();
         assert_eq!(r.files.len(), 3);
         assert!(r.files[0].ends_with("a3-1.tif") && r.files[2].ends_with("a3-3.tif"));
         let img = image::open(&r.files[1]).unwrap();
@@ -375,7 +525,7 @@ mod tests {
 
         // JPEG: single page keeps the chosen name
         t.job.output = Output::Jpeg;
-        let r = run(Request { template: t.clone(), photos: ph[..1].to_vec(), unprintable: None, page_info: String::new(), destination: Destination::File(dir.join("one.jpg")), previews: None }, &never, &|_, _| {}).unwrap();
+        let r = run(Request { template: t.clone(), photos: ph[..1].to_vec(), unprintable: None, page_info: String::new(), destination: Destination::File(dir.join("one.jpg")), previews: None, fixed: Vec::new() }, &never, &|_, _| {}).unwrap();
         assert_eq!(r.files, vec![dir.join("one.jpg")]);
         assert_eq!(r.kept_existing, None);
 
@@ -383,19 +533,38 @@ mod tests {
         // free name and the file stays byte for byte
         let original = dir.join("IMG_0001.jpg");
         std::fs::write(&original, b"camera original").unwrap();
-        let r = run(Request { template: t.clone(), photos: ph[..1].to_vec(), unprintable: None, page_info: String::new(), destination: Destination::File(original.clone()), previews: None }, &never, &|_, _| {}).unwrap();
+        let r = run(Request { template: t.clone(), photos: ph[..1].to_vec(), unprintable: None, page_info: String::new(), destination: Destination::File(original.clone()), previews: None, fixed: Vec::new() }, &never, &|_, _| {}).unwrap();
         assert_eq!(r.files, vec![dir.join("IMG_0001-2.jpg")]);
         assert_eq!(r.kept_existing.as_deref(), Some(original.as_path()));
         assert_eq!(std::fs::read(&original).unwrap(), b"camera original");
         let mut tp = t.clone();
         tp.job.output = Output::Pdf;
-        let r = run(Request { template: tp, photos: ph[..1].to_vec(), unprintable: None, page_info: String::new(), destination: Destination::File(pdf.clone()), previews: None }, &never, &|_, _| {}).unwrap();
+        let r = run(Request { template: tp, photos: ph[..1].to_vec(), unprintable: None, page_info: String::new(), destination: Destination::File(pdf.clone()), previews: None, fixed: Vec::new() }, &never, &|_, _| {}).unwrap();
         assert_eq!(r.files, vec![dir.join("sheet-2.pdf")]);
         assert_eq!(std::fs::read(&pdf).unwrap(), bytes, "earlier PDF unchanged");
 
+        // colour managed by graineo: the page goes through the printer profile, the PDF carries that profile; photos
+        // fixed to cells keep their cells
+        let icc_path = dir.join("test-printer.icc");
+        let printer_icc = print::icc::synthetic_printer_profile();
+        std::fs::write(&icc_path, &printer_icc).unwrap();
+        let mut tc = builtin().into_iter().find(|t| t.name == "4 Fotos, A4").unwrap();
+        tc.job.ppi = 72;
+        tc.job.output = Output::Pdf;
+        tc.job.color = print::template::ColorOptions { mode: print::template::ColorMode::Profile, space: PageSpace::Srgb, profile: Some(icc_path.display().to_string()), printer: None, intent: print::template::Intent::Relative, black_point: true };
+        let managed = dir.join("managed.pdf");
+        let r = run(Request { template: tc, photos: ph.clone(), unprintable: None, page_info: String::new(), destination: Destination::File(managed.clone()), previews: None, fixed: vec![(3, Some(0)), (0, None)] }, &never, &|_, _| {}).unwrap();
+        assert_eq!(r.pages, 1);
+        let bytes = std::fs::read(&managed).unwrap();
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
+        std::io::Write::write_all(&mut z, &printer_icc).unwrap();
+        let packed = z.finish().unwrap();
+        assert!(bytes.windows(64).any(|w| w == &packed[..64]), "printer profile embedded");
+        assert!(!bytes.windows(64).any(|w| w == &adobe_packed(&adobe)[..64]));
+
         // cancelled: no file, no side file left behind
         let stop = AtomicBool::new(true);
-        let e = run(Request { template: builtin()[0].clone(), photos: ph.clone(), unprintable: None, page_info: String::new(), destination: Destination::File(dir.join("never.pdf")), previews: None }, &stop, &|_, _| {}).unwrap_err();
+        let e = run(Request { template: builtin()[0].clone(), photos: ph.clone(), unprintable: None, page_info: String::new(), destination: Destination::File(dir.join("never.pdf")), previews: None, fixed: Vec::new() }, &stop, &|_, _| {}).unwrap_err();
         assert_eq!(e, cancelled());
         assert!(!dir.join("never.pdf").exists() && !dir.join(".never.pdf.part").exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -419,7 +588,7 @@ mod tests {
         t.job.color.space = PageSpace::Srgb;
         let p = JobPhoto { path, settings: Settings::default(), image: 0, name: "square".into(), spec: PhotoSpec { width: 1000, height: 1000, caption: String::new(), offset: [0.0; 2] }, preview_key: None };
         let out = dir.join("mm.tif");
-        run(Request { template: t, photos: vec![p], unprintable: None, page_info: String::new(), destination: Destination::File(out.clone()), previews: None }, &AtomicBool::new(false), &|_, _| {}).unwrap();
+        run(Request { template: t, photos: vec![p], unprintable: None, page_info: String::new(), destination: Destination::File(out.clone()), previews: None, fixed: Vec::new() }, &AtomicBool::new(false), &|_, _| {}).unwrap();
         let img = image::open(&out).unwrap().to_rgb8();
         let (x0, x1) = (print::layout::px(25.0, 300.0) as u32, print::layout::px(125.0, 300.0) as u32);
         assert_eq!(x1 - x0, 1181);
@@ -429,6 +598,74 @@ mod tests {
         assert!(img.get_pixel(x1 - 1, y).0[0] < 40);
         assert_eq!(img.get_pixel(x1, y).0, [255; 3]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The soft proof's page is the print's page: rendered by `render_page` (twice, the second time from the kept
+    /// developed photos) it equals the TIFF the job writes at the same resolution, pixel for pixel.
+    #[test]
+    fn proof_page_equals_the_printed_page() {
+        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let dir = std::env::temp_dir().join(format!("graineo-print-proof-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ph = photos(&dir);
+        let mut t = builtin().into_iter().find(|t| t.name == "4 Fotos, A4").unwrap();
+        // at 300 ppi the cells need nearly the whole photo: it is kept unreduced, the page must be the same bits
+        t.job.ppi = 300;
+        t.job.output = Output::Tiff;
+        t.job.bits16 = true;
+        t.job.color.space = PageSpace::Srgb;
+        let req = |dest: PathBuf| Request { template: t.clone(), photos: ph.clone(), unprintable: None, page_info: "proof".into(), destination: Destination::File(dest), previews: None, fixed: Vec::new() };
+        let tif = dir.join("page.tif");
+        run(req(tif.clone()), &AtomicBool::new(false), &|_, _| {}).unwrap();
+        let printed = image::open(&tif).unwrap().to_rgb16();
+        let cache = SourceCache::default();
+        for round in 0..2 {
+            let page = render_page(&req(PathBuf::new()), 0, 300.0, &AtomicBool::new(false), &cache).unwrap();
+            assert_eq!((page.width as u32, page.height as u32), printed.dimensions());
+            assert!(page.data == printed.as_raw().as_slice(), "round {round}: proof page differs from the print");
+            assert_eq!(cache.lock().unwrap().len(), 3);
+        }
+        // a smaller zoom from the kept photos: the same page, scaled (Lanczos twice, so only nearly the same colours)
+        let small = render_page(&req(PathBuf::new()), 0, 75.0, &AtomicBool::new(false), &cache).unwrap();
+        assert_eq!((small.width, small.height), (print::layout::px(210.0, 75.0) as usize, print::layout::px(297.0, 75.0) as usize));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Measurement (not a test): `GRAINEO_PROOF_MEASURE_DIR` with photos → the soft proof of an A4 page (one photo,
+    /// 10 mm margin) at `GRAINEO_PROOF_PPI` (default 110, about a page fitted on a Retina screen): first with developing,
+    /// then from the kept photos (another zoom), and the proof through the synthetic printer profile.
+    #[test]
+    #[ignore]
+    fn measure_proof() {
+        let Some(dir) = crate::env::var_os("GRAINEO_PROOF_MEASURE_DIR") else { return };
+        let ppi: f64 = crate::env::var("GRAINEO_PROOF_PPI").ok().and_then(|v| v.parse().ok()).unwrap_or(110.0);
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| crate::image_kind::of(p).editable()).collect();
+        files.sort();
+        let printer = print::icc::PrinterProfile::load(&std::env::temp_dir().join("graineo-proof-measure.icc")).or_else(|_| {
+            let p = std::env::temp_dir().join("graineo-proof-measure.icc");
+            std::fs::write(&p, print::icc::synthetic_printer_profile()).unwrap();
+            print::icc::PrinterProfile::load(&p)
+        }).unwrap();
+        for path in files {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let p = JobPhoto { path, settings: Settings::default(), image: 0, name: name.clone(), spec: PhotoSpec { width: 3000, height: 2000, caption: String::new(), offset: [0.0; 2] }, preview_key: None };
+            let t = builtin().into_iter().find(|t| t.name == "1 Foto, A4, 10 mm Rand").unwrap();
+            let req = Request { template: t.clone(), photos: vec![p], unprintable: None, page_info: String::new(), destination: Destination::File(PathBuf::new()), previews: None, fixed: Vec::new() };
+            let cache = SourceCache::default();
+            let t0 = std::time::Instant::now();
+            let page = render_page(&req, 0, ppi, &AtomicBool::new(false), &cache).unwrap();
+            let first = t0.elapsed();
+            let space = space(&t);
+            let t1 = std::time::Instant::now();
+            let proof = print::icc::proof_for(&space.profile(), &|x| space.decode(x), &|x| space.encode(x), &printer, t.job.color.intent, true, true).unwrap();
+            let _ = proof.apply16_to8(&page.data);
+            let conv = t1.elapsed();
+            let t2 = std::time::Instant::now();
+            let _ = render_page(&req, 0, t.job.effective_ppi() as f64, &AtomicBool::new(false), &cache).unwrap();
+            let again = t2.elapsed();
+            eprintln!("MEASURE {name}: A4 {}×{} px at {ppi} ppi: page {first:.2?} (incl. developing), proof {conv:.2?}; 1:1 at {} ppi from the kept photo {again:.2?}", page.width, page.height, t.job.effective_ppi());
+        }
     }
 
     /// Measurement (not a test): `GRAINEO_PRINT_MEASURE_DIR` with photos → A3+ at 360 ppi, one photo per page, PDF.
@@ -453,7 +690,7 @@ mod tests {
         t.page.photo_info.mode = print::template::InfoMode::Filename;
         let out = std::env::temp_dir().join("graineo-print-measure.pdf");
         let t0 = std::time::Instant::now();
-        let r = run(Request { template: t, photos, unprintable: None, page_info: String::new(), destination: Destination::File(out.clone()), previews: None }, &AtomicBool::new(false), &|p, n| eprintln!("MEASURE page {p}/{n} after {:.1?}", t0.elapsed())).unwrap();
+        let r = run(Request { template: t, photos, unprintable: None, page_info: String::new(), destination: Destination::File(out.clone()), previews: None, fixed: Vec::new() }, &AtomicBool::new(false), &|p, n| eprintln!("MEASURE page {p}/{n} after {:.1?}", t0.elapsed())).unwrap();
         eprintln!("MEASURE {} pages in {:.1} s → {}", r.pages, r.seconds, out.display());
     }
 
@@ -484,7 +721,7 @@ mod tests {
             t.job.sharpen.amount = print::template::SharpenAmount::Off;
             t.job.color.space = PageSpace::Srgb;
             let t0 = std::time::Instant::now();
-            run(Request { template: t, photos: vec![p], unprintable: None, page_info: String::new(), destination: Destination::File(out.join(format!("{name}-print.tif"))), previews: None }, &AtomicBool::new(false), &|_, _| {}).unwrap();
+            run(Request { template: t, photos: vec![p], unprintable: None, page_info: String::new(), destination: Destination::File(out.join(format!("{name}-print.tif"))), previews: None, fixed: Vec::new() }, &AtomicBool::new(false), &|_, _| {}).unwrap();
             eprintln!("EXACT {name}: print {:.1?}", t0.elapsed());
         }
     }

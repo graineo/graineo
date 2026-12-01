@@ -63,26 +63,23 @@ fn paint_symbol(painter: &egui::Painter, rect: Rect, symbol: Symbol, color: Colo
     }
 }
 
-/// One switch: fill and white symbol when on (the one treatment for "active" in the bars), grey when it does nothing here.
-fn switch(ui: &mut egui::Ui, symbol: Symbol, on: bool, enabled: bool, tip: &str) -> (bool, Rect) {
-    let (rect, resp) = ui.allocate_exact_size(SIZE, egui::Sense::click());
-    let (fill, fg) = if !enabled {
-        (Color32::TRANSPARENT, crate::lr::dimmed(crate::lr::DIMMED()))
-    } else if on {
-        (crate::lr::gray(0x38), crate::lr::TEXT_STRONG())
-    } else if resp.hovered() {
-        (crate::lr::gray(0x2a), crate::lr::gray(0xe8))
-    } else {
-        (Color32::TRANSPARENT, lr::TEXT())
-    };
-    let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, fill);
-    if resp.has_focus() {
-        painter.rect_stroke(rect, 0.0, Stroke::new(1.5, lr::ACCENT()), egui::StrokeKind::Inside);
-    }
-    paint_symbol(painter, rect, symbol, fg);
+/// One switch of the top bar (1.7): a borderless 28 × 28 icon button ([`lr::ghost_icon_button`]).
+fn switch(ui: &mut egui::Ui, icon: lr::Icon, on: bool, enabled: bool, tip: &str) -> (bool, Rect) {
+    let resp = lr::ghost_icon_button(ui, icon, lr::ICON_BUTTON, 16.0, on, enabled);
     lr::hover_tip(ui, &resp, tip);
-    (resp.clicked() && enabled, rect)
+    (resp.clicked() && enabled, resp.rect)
+}
+
+/// The three small marks under the lights symbol: how far the lights are down (none lit = on, two = dimmed, three =
+/// off), as in the design.
+fn paint_light_steps(painter: &egui::Painter, rect: Rect, lights: u8) {
+    let (w, h, gap) = (3.0, 2.0, 2.0);
+    let x0 = rect.center().x - (3.0 * w + 2.0 * gap) / 2.0;
+    for i in 0..3u8 {
+        let lit = lights > 0 && i <= lights;
+        let r = Rect::from_min_size(egui::pos2(x0 + i as f32 * (w + gap), rect.bottom() - 2.0 - h), egui::vec2(w, h));
+        painter.rect_filled(r, 0.0, if lit { lr::TEXT_STRONG() } else { lr::RULE() });
+    }
 }
 
 /// Tooltip texts of the two switches (with the shortcut from the central table in brackets).
@@ -94,12 +91,11 @@ fn panels_tip(hidden: bool) -> String {
     }
 }
 
-fn lights_tip(lights: u8, usable: bool) -> String {
-    match (usable, lights) {
-        (false, _) => lr::with_shortcut("Licht aus: nur in der Einzelansicht", "lights_out"),
-        (true, 0) => lr::with_shortcut("Licht dimmen", "lights_out"),
-        (true, 1) => lr::with_shortcut("Licht ganz aus", "lights_out"),
-        (true, _) => lr::with_shortcut("Licht wieder an", "lights_out"),
+fn lights_tip(lights: u8, _usable: bool) -> String {
+    match lights {
+        0 => lr::with_shortcut("Licht dimmen", "lights_out"),
+        1 => lr::with_shortcut("Licht ganz aus", "lights_out"),
+        _ => lr::with_shortcut("Licht wieder an", "lights_out"),
     }
 }
 
@@ -141,6 +137,7 @@ impl App {
     }
 
     /// L, also for the button: normal → dimmed → off → normal.
+    /// (The state of this frame for code without the app: [`lights`].)
     pub(crate) fn cycle_lights(&mut self) {
         self.lights = (self.lights + 1) % 3;
     }
@@ -154,9 +151,9 @@ impl App {
         }
     }
 
-    /// The lights switch works where L works: in the single view and the darkroom; an active dimming can always be undone.
+    /// The lights switch works where L works: in every view (1.7: the library too, the grid stays lit).
     fn lights_usable(&self) -> bool {
-        !self.in_grid() || self.lights > 0
+        true
     }
 
     /// The top bar is not visible, or the lights are dimmed: the corner button must offer the way back.
@@ -179,24 +176,28 @@ impl App {
 
     /// The switches at the right end of the top bar (call first in a right-to-left row: full screen ends up at the
     /// very right, the lights switch to its left, then the panels switch).
+    /// The switches at the right end of the top bar, in a right-to-left row: lights at the very right, full screen to
+    /// its left, then the side panels (order of the design: Seitenleisten · Vollbild · Licht).
     pub(crate) fn panel_buttons(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        let full = window_full_screen(ui.ctx());
-        if switch(ui, Symbol::FullScreen { on: full }, full, true, &full_screen_tip(full)).0 {
-            toggle_full_screen(ui.ctx());
-        }
+        ui.spacing_mut().item_spacing.x = 12.0;
         let usable = self.lights_usable();
-        let (clicked, rect) = switch(ui, Symbol::Lights, self.lights > 0, usable, &lights_tip(self.lights, usable));
+        let (clicked, rect) = switch(ui, lr::Icon::Lightbulb, self.lights > 0, usable, &lights_tip(self.lights, usable));
+        paint_light_steps(ui.painter(), rect, self.lights);
         // the place of the lights switch: while the lights are dimmed it stays there, above the shade (never moves)
         ui.ctx().data_mut(|d| d.insert_temp(lights_switch_id(), rect));
         if clicked {
             self.cycle_lights();
         }
+        let full = window_full_screen(ui.ctx());
+        if switch(ui, lr::Icon::CornersOut, full, true, &full_screen_tip(full)).0 {
+            toggle_full_screen(ui.ctx());
+        }
         let hidden = self.panels_hidden();
-        if switch(ui, Symbol::Panels, hidden, true, &panels_tip(hidden)).0 {
+        if switch(ui, lr::Icon::SidePanels, hidden, true, &panels_tip(hidden)).0 {
             self.toggle_panels(false);
         }
-        ui.add_space(12.0);
+        // without graphics card: a struck-through graphics card left of the switches (only while it is so)
+        crate::graphics_api::badge(ui);
     }
 
     /// Pale button in the bottom right corner while the top bar is hidden or the lights are dimmed; stronger when the
@@ -222,10 +223,8 @@ impl App {
                     .fixed_pos(rect.min)
                     .constrain(false)
                     .show(ctx, |ui| {
-                        let (r, resp) = ui.allocate_exact_size(rect.size(), egui::Sense::click());
-                        let fill = if resp.hovered() { crate::lr::gray(0x44) } else { crate::lr::gray(0x38) };
-                        ui.painter().rect_filled(r, 0.0, fill);
-                        paint_symbol(ui.painter(), r, Symbol::Lights, crate::lr::TEXT_STRONG());
+                        let resp = lr::ghost_icon_button(ui, lr::Icon::Lightbulb, lr::ICON_BUTTON, 16.0, true, true);
+                        paint_light_steps(ui.painter(), resp.rect, self.lights);
                         lr::hover_tip(ui, &resp, &tip);
                         resp.clicked()
                     });
@@ -276,7 +275,6 @@ mod tests {
         assert_ne!(lights_tip(0, true), lights_tip(1, true));
         assert_ne!(lights_tip(1, true), lights_tip(2, true));
         assert!(lights_tip(0, true).contains('L'));
-        assert_ne!(lights_tip(0, false), lights_tip(0, true));
     }
 
     fn app() -> (egui::Context, App, std::sync::MutexGuard<'static, ()>) {
@@ -304,7 +302,7 @@ mod tests {
                     // the switch itself or its hover cell
                     b = Some(i);
                 } else if r.fill.a() == 255 && r.rect.contains_rect(button) && r.rect.area() > button.area() * 4.0 {
-                    // the lights-out shade: opaque, in the theme's image background (not always black)
+                    // the lights-out shade: opaque black (1.7, `--lights-off`)
                     shade = Some(i);
                 }
             }
@@ -385,11 +383,24 @@ mod tests {
         a.darkroom.active = false;
         let _ = std::fs::remove_dir_all(&folder);
 
-        // library: the lights switch does nothing (L does not either) unless dimming is still on
+        // library (1.7): the lights work there too, the grid stays lit
         a.tab = crate::Tab::Library;
-        assert!(!a.lights_usable());
+        assert!(a.lights_usable());
         a.lights = 1;
         assert!(a.lights_usable());
         frame(&ctx, &mut a);
     }
+}
+
+/// The lights of the current frame (0 on, 1 dimmed, 2 off), for overlays drawn without the app (floating fields,
+/// mini equalizer): set by the app each frame before the panels are drawn.
+pub(crate) static LIGHTS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub(crate) fn lights() -> u8 {
+    LIGHTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// How far an overlay on the photo is faded out by the lights dimmed or off (0 shown … 1 gone), soft over 150 ms.
+pub(crate) fn lights_off_fade(ctx: &egui::Context, id: egui::Id) -> f32 {
+    ctx.animate_bool_with_time(id.with("lights-off"), lights() > 0, 0.15)
 }

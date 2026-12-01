@@ -18,6 +18,11 @@
 # Uploads nothing. The app installed on this Mac is not touched.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# A compiled-in update test key must never reach a release package
+if [ -n "${GRAINEO_UPDATE_TEST_PUBKEY_BUILD:-}" ]; then
+  echo "ERROR: GRAINEO_UPDATE_TEST_PUBKEY_BUILD is set; unset it before building a release" >&2
+  exit 1
+fi
 source scripts/app-identity.sh
 export PATH=~/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH
 export MACOSX_DEPLOYMENT_TARGET=12.0

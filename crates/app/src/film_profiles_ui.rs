@@ -147,12 +147,12 @@ pub fn frame(ctx: &egui::Context) -> bool {
                     );
                     dialog::hint(
                         ui,
-                        crate::tr("Bilder behalten ihren Look-Verweis. Fehlt danach das Profil, warnt graineo vor dem Export."),
+                        crate::tr("Fotos behalten ihren Look-Verweis. Fehlt danach das Profil, warnt graineo vor dem Export."),
                     );
                 } else {
                     dialog::text(
                         ui,
-                        crate::tr("Das Paket verschwindet aus der Auswahl. Bereits bearbeitete Bilder nutzen ihren Look weiter."),
+                        crate::tr("Das Paket verschwindet aus der Auswahl. Bereits bearbeitete Fotos nutzen ihren Look weiter."),
                     );
                 }
                 dialog::hint(
@@ -187,7 +187,7 @@ pub fn settings(ui: &mut egui::Ui) {
     ui.add_space(4.0);
     ui.add_enabled_ui(!s.running, |ui| {
         let mut discover = s.options.discover;
-        if ui.checkbox(&mut discover, crate::tr("Adobe-Ordner automatisch durchsuchen")).changed() {
+        if crate::lr::checkbox(ui, &mut discover, crate::tr("Adobe-Ordner automatisch durchsuchen")).changed() {
             work(ui.ctx(), move |a| {
                 let mut o = a.options();
                 o.discover = discover;
@@ -235,7 +235,7 @@ pub fn settings(ui: &mut egui::Ui) {
             row(ui, |ui| {
                 let mut visible = package.visible;
                 let name = egui::RichText::new(&package.name).color(if package.available > 0 { lr::TEXT() } else { lr::TEXT_DIM() });
-                if ui.checkbox(&mut visible, name).changed() {
+                if crate::lr::checkbox(ui, &mut visible, name).changed() {
                     let name = package.name.clone();
                     if visible {
                         work(ui.ctx(), move |a| outcome(a.show_package(&name, true)));
@@ -406,7 +406,7 @@ impl ExportCheck {
             crate::tr("Ohne Look exportieren?"),
             470.0,
             |ui| {
-                dialog::chip(ui, &crate::trf!("{a} betroffene Bilder", a = errors.len()));
+                dialog::chip(ui, &crate::trf!("{a} betroffene Fotos", a = errors.len()));
                 dialog::text(
                     ui,
                     crate::tr("Dieser Export hätte den Look nicht. Trotzdem exportieren?"),
@@ -515,7 +515,7 @@ mod missing_tests {
         });
         assert!(matches!(outcome, ExportStep::Waiting));
         assert!(export.job.is_some());
-        assert!(output.shapes.iter().any(|s| matches!(&s.shape,egui::epaint::Shape::Text(t) if t.galley.text().contains("3 betroffene Bilder"))));
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape,egui::epaint::Shape::Text(t) if t.galley.text().contains("3 betroffene Fotos"))));
         let escape = egui::RawInput {
             events: vec![egui::Event::Key {
                 key: egui::Key::Escape,

@@ -14,12 +14,14 @@ use eframe::egui;
 use egui::{Color32, Pos2, Rect, Stroke, TextureHandle, Vec2};
 
 
-/// Size of the preview field in a shelf row (points); the whole photo is fitted into it.
-pub const FIELD: Vec2 = Vec2::new(64.0, 40.0);
+/// Size of the preview field in a shelf row (points); the whole photo is fitted into it. 56 × 36 (1.7, before
+/// 64 × 40) and a narrower sign leave the name about 21 characters at the narrowest column (264) and 26 at the
+/// default (300); a longer name takes a second line instead of being shortened.
+pub const FIELD: Vec2 = Vec2::new(56.0, 36.0);
 /// Height of a film row.
 pub const ROW_H: f32 = 48.0;
 /// Room for the sign on the right of a row.
-pub const SIGN_W: f32 = 34.0;
+pub const SIGN_W: f32 = 30.0;
 /// Kind of film (shape of the sign).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {

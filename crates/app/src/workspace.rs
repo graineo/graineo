@@ -4,7 +4,6 @@
 //! sensor a view of the single image. Multi-selection: slider movements apply relatively to
 //! all selected images ([`crate::multi_edit`]).
 
-use crate::menu::i18n::DeComma as _;
 use eframe::egui;
 use egui::Color32;
 
@@ -49,12 +48,36 @@ impl App {
     /// Start in the single view where the last session ended (once; the grid stays if the photo no longer exists).
     pub(crate) fn restore_view(&mut self) {
         use std::sync::atomic::Ordering;
-        if !RESTORE_SINGLE.load(Ordering::Relaxed) || self.entries.is_empty() || !self.in_grid() {
+        if !RESTORE_SINGLE.load(Ordering::Relaxed) || !self.in_grid() {
             return;
+        }
+        // In the grid the photo list of Develop is only brought up to date on demand (see `update`), so it can stay
+        // empty at the start and the single view never came back (found 29.11.2026): fill it once the library knows
+        // its active photo.
+        if self.entries.is_empty() {
+            if self.lib.active_image().is_none() {
+                return;
+            }
+            self.sync_source(false);
+            if self.entries.is_empty() {
+                return;
+            }
         }
         RESTORE_SINGLE.store(false, Ordering::Relaxed);
         if self.lib.active_image().is_some_and(|b| self.entries.iter().any(|e| e.image == b)) {
             self.to_single_image();
+            // the tool of the rail and the darkroom as they were left (ui_memory.rs); crop and sensor are modes of
+            // their own and start as Edit
+            if let Some((tool, darkroom)) = crate::ui_memory::RESTORE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                if !matches!(tool, ToolTab::Crop | ToolTab::Sensor | ToolTab::Info) {
+                    self.tool_open = Some(tool);
+                } else if tool == ToolTab::Info {
+                    self.tool_tab = ToolTab::Info;
+                }
+                if darkroom {
+                    self.darkroom.active = true;
+                }
+            }
         } else {
             crate::log("start: remembered photo not in the list, staying in the grid");
         }
@@ -215,6 +238,13 @@ impl App {
                 self.request_delete();
             }
         }
+        // L: lights dimmed → off → on, in every view (library too); the open comparison keeps L for its coupling
+        if !self.compare_shown() && crate::shortcuts::pressed(ctx, "lights_out") {
+            self.cycle_lights();
+        }
+        if crate::shortcuts::pressed(ctx, "strip_info") {
+            self.toggle_strip_info();
+        }
         if crate::shortcuts::pressed(ctx, "spinner_info") {
             crate::work_step::toggle_always();
         }
@@ -226,7 +256,7 @@ impl App {
             if cmd && shift && p(egui::Key::E) {
                 self.open_export();
             }
-            if cmd && p(egui::Key::Slash) {
+            if crate::shortcuts::pressed(ctx, "overview") {
                 self.show_shortcuts = !self.show_shortcuts;
             }
         }
@@ -242,16 +272,35 @@ impl App {
         // in single image view the sliders only affect the shown photo: no hint there
         // (editing tools: the band "Selection: n photos" below the histogram, see multi_edit.rs)
         let n = if self.in_grid() && !self.in_people() { self.selection_count() } else { 0 };
-        let text = if n > 1 && !active.editing() { crate::trf!("{n} Bilder ausgewählt", n = n) } else { String::new() };
+        let text = if n > 1 && !active.editing() { crate::trf!("{n} Fotos ausgewählt", n = n) } else { String::new() };
         if !text.is_empty() {
             ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(&text)).small().color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0xc0, 0x70)))).truncate());
         }
-        ui.add_space(2.0);
-        ui.separator();
+        // 1.7 (design): no tray has a rule under its header (correction 3: also Info, Sensor, Versions …)
+        ui.add_space(6.0);
         match active {
             ToolTab::Info => {
-                // details from the opened file go into the Info panel (formerly a second "Metadata" in Edit)
-                // with the size in pixels as shown: output size upright (camera orientation, quarter turns) and after the crop
+                self.update_file_details();
+                // the library's own scroll bar
+                let grid = self.in_grid();
+                // viewing a backup: take over the edit of the shown photo
+                if let Some(e) = self.active_entry().and_then(|i| self.entries.get(i)) {
+                    crate::backup_view_ui::info_section(ui, &e.path, e.copy.as_deref());
+                }
+                self.lib.info(ui, grid)
+            }
+            _ => {
+                self.edit_panel(ui);
+                Vec::new()
+            }
+        }
+    }
+
+    /// Details from the opened file for the Info panel (formerly a second "Metadata" in Edit), with the size in pixels
+    /// as shown: output size upright (camera orientation, quarter turns) and after the crop.
+    fn update_file_details(&mut self) {
+        {
+            {
                 self.lib.file_details = self.current.as_ref().and_then(|c| {
                     let e = self.entries.get(c.index)?;
                     let mut details = c.loaded.info.clone();
@@ -264,17 +313,51 @@ impl App {
                     }
                     Some((e.image, details))
                 });
-                // the library's own scroll bar
-                let grid = self.in_grid();
-                // viewing a backup: take over the edit of the shown photo
-                if let Some(e) = self.active_entry().and_then(|i| self.entries.get(i)) {
-                    crate::backup_view_ui::info_section(ui, &e.path, e.copy.as_deref());
-                }
-                self.lib.info(ui, grid)
             }
-            _ => {
-                self.edit_panel(ui);
-                Vec::new()
+        }
+    }
+
+    /// The trays not drawn this frame whose sections are on screen elsewhere – moved into a zone of a side panel
+    /// (`panel_zones`) or detached as floating fields while Develop is active (design) – are drawn invisibly: only those
+    /// sections show (`section_dock::fields_only`). The presets tray draws only the parts that are away, so its preview
+    /// tiles are not computed for a tray nobody sees.
+    pub(crate) fn tray_passes(&mut self, ui: &mut egui::Ui) {
+        let mut trays = crate::panel_zones::trays_to_pass();
+        if !self.in_grid() && self.show_right {
+            for t in ["edit", "presets"] {
+                if crate::section_dock::has_fields(t) && !trays.iter().any(|x| x == t) && !crate::panel_zones::tray_was_drawn(t) {
+                    trays.push(t.to_string());
+                }
+            }
+        }
+        for tray in trays {
+            match tray.as_str() {
+                "edit" if self.current.is_some() => crate::section_dock::fields_only(ui, |ui| self.develop_controls(ui, ToolTab::Edit)),
+                "presets" if self.current.is_some() => {
+                    let away = |k: &str| crate::panel_zones::in_zone("presets", k) || crate::section_dock::layout("presets").floating(k).is_some();
+                    let (nav, presets, history) = (away("navigator"), away("presets"), away("history"));
+                    crate::section_dock::fields_only(ui, |ui| {
+                        crate::section_dock::scope(ui, "presets", |ui| {
+                            if nav && !self.in_grid() {
+                                lr::section(ui, "Navigator", true, |ui| self.navigator(ui));
+                            }
+                            if presets {
+                                self.left_panel_lists(ui);
+                            }
+                            if history {
+                                self.history_section(ui);
+                            }
+                        })
+                    });
+                }
+                "info" => {
+                    self.update_file_details();
+                    let grid = self.in_grid();
+                    let mut actions = Vec::new();
+                    crate::section_dock::fields_only(ui, |ui| actions = self.lib.info(ui, grid));
+                    self.library_actions(actions);
+                }
+                _ => {}
             }
         }
     }
@@ -296,22 +379,17 @@ impl App {
             let shown = matches!(self.tool_rail_active(), ToolTab::Edit | ToolTab::Masks | ToolTab::Retouch) && (active == loaded || kind(active) == kind(loaded));
             self.pinned_histogram(ui, shown, active == loaded);
         }
-        // fixed footer below the scroll area (copy / paste / reset, edit_footer.rs): its room is kept free first
-        let footer = self.current.is_some() && crate::edit_footer::shown_in(self.tool_rail_active());
-        let footer_enabled = self.active_entry() == self.current.as_ref().map(|c| c.index);
+        // copy / paste / reset sit in the tray's header since 1.7 (edit_footer.rs, tool_rail.rs `tool_header`)
         let mut surface = egui::ScrollArea::vertical().id_salt("bearbeiten").auto_shrink([false; 2]).max_width(w);
-        if footer {
-            surface = surface.max_height((ui.available_height() - crate::edit_footer::HEIGHT).max(0.0));
-        }
         // Test hook: GRAINEO_SIDEBAR_SCROLL=<points> scrolls the Edit panel on the first draw (for screenshots)
         if let Some(px) = crate::scroll_hold::first_offset(ui, "edit", self.current.is_some() && self.loading.is_none()) {
             surface = surface.vertical_scroll_offset(px);
         }
         // placeholder frames (photo opened again, another photo loading) keep the scroll position (scroll_hold.rs)
-        surface.show(ui, |ui| crate::scroll_hold::scope(ui, "edit", |ui| ((), self.edit_panel_content(ui))));
-        if footer {
-            self.edit_footer(ui, footer_enabled);
-        }
+        let out = surface.show(ui, |ui| crate::scroll_hold::scope(ui, "edit", |ui| ((), self.edit_panel_content(ui))));
+        lr::panel_scroll_fades(ui, &out);
+        // what the tray needs, for the heights of the zones of the right panel (panel_zones.rs)
+        crate::panel_zones::note_home(crate::panel_zones::Side::Right, out.inner_rect.top(), out.content_size.y);
     }
 
     /// Scrolled content of the Edit panel; returns true while only a placeholder stands in for the controls.
@@ -334,7 +412,7 @@ impl App {
                         }
                         None => crate::tr("Wird geladen …").to_string(),
                     },
-                    None => crate::tr("Kein Bild gewählt").to_string(),
+                    None => crate::tr("Kein Foto gewählt").to_string(),
                 };
                 ui.label(egui::RichText::new(text).color(lr::TEXT_DIM()));
                 return;
@@ -366,13 +444,16 @@ impl App {
                 ToolTab::Crop => self.crop_panel(ui),
                 ToolTab::Versions => self.versions_panel(ui),
                 ToolTab::Merge => self.merge_panel(ui),
-                ToolTab::Presets => {
+                // concept B in this tray as well: its sections can be pinned, re-sorted and detached (section_dock.rs)
+                ToolTab::Presets => crate::section_dock::scope(ui, "presets", |ui| {
                     if !self.in_grid() {
                         lr::section(ui, "Navigator", true, |ui| self.navigator(ui));
                     }
-                    // itself contains the "Presets" and "History" sections (no second frame around it)
+                    // the "Presets" section, then the history (drawn after the presets: a hovered step reaches their
+                    // hover preview in the next frame)
                     self.left_panel_lists(ui);
-                }
+                    self.history_section(ui);
+                }),
                 part => self.develop_controls(ui, part),
             }
         });
@@ -382,6 +463,33 @@ impl App {
     /// Test hook: `GRAINEO_SET_EV=<EV>` changes the exposure of the active image by this value
     /// 3 s after opening (like a slider; checks saving and multi-selection).
     pub(crate) fn test_helpers(&mut self, ctx: &egui::Context) {
+        // Test hook (own data folder only): GRAINEO_LEFT_TEST="close@6;open@9;reveal=presets/history@12" closes and
+        // opens the left panel as its chevron does, or opens it as the symbol of a moved section does (once each)
+        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
+            if let Ok(plan) = crate::env::var("GRAINEO_LEFT_TEST") {
+                thread_local!(static DONE: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) });
+                let now = ctx.input(|i| i.time);
+                for (n, step) in plan.split(';').enumerate() {
+                    let Some((what, at)) = step.trim().rsplit_once('@') else { continue };
+                    let Ok(at) = at.parse::<f64>() else { continue };
+                    if now < at || DONE.with(|d| d.borrow().contains(&n)) {
+                        continue;
+                    }
+                    DONE.with(|d| d.borrow_mut().push(n));
+                    match what {
+                        "close" => self.show_left = false,
+                        "open" => self.show_left = true,
+                        w => {
+                            if let Some(item) = w.strip_prefix("reveal=") {
+                                crate::panel_zones::reveal(item);
+                                self.show_left = true;
+                            }
+                        }
+                    }
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
         // Test hook: GRAINEO_EXPORT_TEST=<folder>[@jpg|tif|png|jxl|jxl-lossless] exports all images there 3 s after start (default JPEG)
         static EXPORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if let Ok(dir) = crate::env::var("GRAINEO_EXPORT_TEST") {
@@ -501,6 +609,19 @@ impl App {
                     } else {
                         ctx.request_repaint_after(std::time::Duration::from_millis(200));
                     }
+                }
+            }
+        }
+        // Test hook: GRAINEO_SET_HL=segments switches the highlight reconstruction to "large areas" 2 s after opening
+        // (before/after screenshots; only with GRAINEO_DATA_DIR)
+        static HL_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if crate::env::var("GRAINEO_SET_HL").as_deref() == Ok("segments") && crate::env::var_os("GRAINEO_DATA_DIR").is_some() && !HL_DONE.load(std::sync::atomic::Ordering::Relaxed) && self.loading.is_none() {
+            if let Some(i) = self.current.as_ref().map(|c| c.index) {
+                if ctx.input(|i| i.time) - self.shown_at > 2.0 {
+                    self.entries[i].settings.raw.highlight_recovery = develop::HighlightRecovery::Segments;
+                    HL_DONE.store(true, std::sync::atomic::Ordering::Relaxed);
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(200));
                 }
             }
         }
@@ -647,124 +768,9 @@ impl App {
         self.notes.message(&s, &name, now);
     }
 
-    /// Key I: image info short → detailed → off → short.
+    /// Key I: the info bar in the photo, 1 row → 2 rows → 4 rows → off (info_bar.rs).
     pub(crate) fn info_next(&mut self) {
-        self.info_level = (self.info_level + 1) % 3;
-    }
-
-    /// Image info in single image view at the top right, semi-transparent (replaces the former status bar).
-    /// Short: file and exposure. Detailed: plus camera, lens, capture time, dimensions, HDR.
-    /// If a look is missing, that is shown in both levels.
-    pub(crate) fn info_overlay(&self, painter: &egui::Painter, area: egui::Rect) {
-        self.info_overlay_inner(painter, area)
-    }
-
-    fn info_overlay_inner(&self, painter: &egui::Painter, area: egui::Rect) {
-        // own layer above the image (drawn last, the box stays over the photo)
-        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("info-overlay"));
-        let painter = &painter.ctx().layer_painter(layer).with_clip_rect(painter.clip_rect());
-        let Some((mut galleys, mut rect)) = self.info_layout(painter, area) else { return };
-        // a single exposure of a merged photo is shown (held down in the tool): said in the box, thin gold frame
-        let peek = self.merge_info().and_then(|mi| crate::hdr_paint::peek_label(painter.ctx(), &mi));
-        if let Some(label) = &peek {
-            let g = painter.layout_no_wrap(label.clone(), lr::semibold(12.0), crate::lr::TEXT_STRONG());
-            let extra = g.size().y + 2.0;
-            rect = egui::Rect::from_min_max(egui::pos2(rect.left().min(rect.right() - g.size().x - 16.0), rect.top()), egui::pos2(rect.right(), rect.bottom() + extra));
-            galleys.insert(0, g);
-        }
-        let radius = if lr::theme() == lr::Theme::Dark { 0.0 } else { 3.0 };
-        painter.rect_filled(rect, radius, lr::info_box_fill());
-        if peek.is_some() {
-            painter.rect_stroke(rect, radius, egui::Stroke::new(1.0, lr::GOLD()), egui::StrokeKind::Inside);
-        }
-        let right = rect.right() - 8.0;
-        let mut y = rect.top() + 8.0;
-        for g in galleys {
-            let hh = g.size().y;
-            painter.galley(egui::pos2(right - g.size().x, y), g, crate::lr::TEXT_STRONG());
-            y += hh + 2.0;
-        }
-    }
-
-    /// Where the image info box lies (with its margin), `None` when it is not shown: the film strip of the darkroom
-    /// leaves this place free (no perforation or edge print under the text).
-    pub(crate) fn info_zone(&self, painter: &egui::Painter, area: egui::Rect) -> Option<egui::Rect> {
-        if self.info_level == 0 || self.darkroom_covers_image() {
-            return None;
-        }
-        self.info_layout(painter, area).map(|(_, r)| r)
-    }
-
-    /// Lines of the image info box and its place (top right of `area`, background included).
-    fn info_layout(&self, painter: &egui::Painter, area: egui::Rect) -> Option<(Vec<std::sync::Arc<egui::Galley>>, egui::Rect)> {
-        // a dialog above everything: the photo info must not shine through it
-        if self.darkroom.card_open().is_some() || painter.ctx().memory(|m| m.top_modal_layer().is_some()) {
-            return None;
-        }
-        let i = self.active_entry()?;
-        let e = self.entries.get(i)?;
-        let c = self.current.as_ref().filter(|c| c.index == i);
-        let field = |k: &str| c.and_then(|c| c.loaded.info.iter().find(|(n, _)| n == k).map(|(_, v)| v.trim().to_string())).filter(|v| !v.is_empty() && v != "–");
-        // Order: camera, exposure, date, dimensions, file name last, unobtrusive
-        let mut rows: Vec<String> = Vec::new();
-        if self.info_level >= 2 {
-            let camera_lens: Vec<String> = [field("Kamera"), field("Objektiv")].into_iter().flatten().collect();
-            if !camera_lens.is_empty() {
-                rows.push(camera_lens.join(" · "));
-            }
-        }
-        if c.is_none() {
-            // photo still loading: the exposure from the library, so the box does not appear only later
-            if let Some(l) = self.lib.exposure_line(e.image) {
-                rows.push(l);
-            }
-        }
-        if let Some(c) = c {
-            let exp_ev = c.loaded.summary.clone();
-            if !exp_ev.is_empty() {
-                rows.push(exp_ev);
-            }
-        }
-        if self.info_level >= 2 {
-            if let Some(d) = field("Aufnahme") {
-                rows.push(d);
-            }
-            if let Some(c) = c {
-                let [w, h] = c.loaded.full_size;
-                if w > 0 && h > 0 {
-                    rows.push(crate::binning_ui::info_size(&c.loaded));
-                }
-                if let Some(k) = c.loaded.previews.foreign.as_ref().and_then(|d| d.hdr.as_ref()) {
-                    let an = self.display.hdr_on && self.display.hdr_possible != Some(false);
-                    rows.push(format!("HDR {:.1}×{}", k.headroom, if an { String::new() } else { format!(" ({})", crate::tr("aus")) }).de_comma());
-                }
-            }
-        }
-        if let Some(note) = crate::library_ui::virtual_note(e.file, e.state as i64) {
-            rows.push(note);
-        }
-        let name_row = rows.len();
-        rows.push(e.name.clone());
-        // conditions of this photo (damaged, Sigma-exact unavailable, look missing …): muted yellow below the name
-        let notices = self.photo_notices(i);
-        for n in &notices {
-            rows.push(n.short.clone());
-        }
-        let galleys: Vec<_> = rows
-            .iter()
-            .enumerate()
-            .map(|(i, z)| {
-                let (main, name, notice) = crate::lr::info_box_text();
-                let color = if i > name_row { notice } else if i == name_row { name } else { main };
-                painter.layout_no_wrap(z.clone(), egui::FontId::proportional(11.5), color)
-            })
-            .collect();
-        let w = galleys.iter().map(|g| g.size().x).fold(0.0f32, f32::max);
-        let h: f32 = galleys.iter().map(|g| g.size().y + 2.0).sum();
-        // top right, right-aligned
-        let right = area.right() - 14.0;
-        let at = egui::pos2(right - w, area.top() + 12.0);
-        Some((galleys, egui::Rect::from_min_size(at, egui::vec2(w, h)).expand(8.0)))
+        self.info_level = crate::info_bar::next_level(self.info_level);
     }
 
     /// Conditions of the photo at `i` (see `photo_state`): the remembered ones plus those that follow from the
@@ -817,6 +823,7 @@ impl App {
                     }
                 }
                 library_ui::Action::PasteSettings => self.paste_settings(),
+                library_ui::Action::UpdateProcess => self.update_process_selection(),
                 library_ui::Action::Turn(clockwise) => self.rotate_selection(clockwise),
                 library_ui::Action::ShowFolder(image) => {
                     if !self.in_grid() {

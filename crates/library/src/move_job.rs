@@ -1535,6 +1535,32 @@ fn after_switch(job: &mut Job, i: usize, cur: Current, cache: &Cache, dispose: D
     Ok(())
 }
 
+/// Virtual copies of `s` whose name `t` already uses get a free name (`NAME (2)` …) before they move over: with the
+/// same name their develop state would be dropped (`UPDATE OR IGNORE`) and the copy would show the one of `t`.
+fn rename_clashing_copies(tx: &rusqlite::Transaction, s: i64, t: i64) -> Result<(), String> {
+    let names = |d: i64| -> Result<std::collections::BTreeSet<String>, String> {
+        let mut st = tx
+            .prepare(
+                "SELECT copy FROM image WHERE file = ?1 AND copy IS NOT NULL
+                 UNION SELECT copy FROM develop_state WHERE file = ?1 AND copy <> ''
+                 UNION SELECT copy FROM develop_step WHERE file = ?1 AND copy <> ''
+                 UNION SELECT copy FROM develop_cursor WHERE file = ?1 AND copy <> ''",
+            )
+            .map_err(f)?;
+        let v = st.query_map([d], |r| r.get::<_, String>(0)).map_err(f)?.collect::<rusqlite::Result<_>>().map_err(f)?;
+        Ok(v)
+    };
+    let (ns, nt) = (names(s)?, names(t)?);
+    for c in ns.intersection(&nt) {
+        let new = (2..).map(|n| format!("{c} ({n})")).find(|x| !ns.contains(x) && !nt.contains(x)).unwrap();
+        tx.execute("UPDATE image SET copy = ?3 WHERE file = ?1 AND copy = ?2", params![s, c, new]).map_err(f)?;
+        for table in ["develop_state", "develop_step", "develop_cursor"] {
+            tx.execute(&format!("UPDATE {table} SET copy = ?3 WHERE file = ?1 AND copy = ?2"), params![s, c, new]).map_err(f)?;
+        }
+    }
+    Ok(())
+}
+
 /// Merge the row `s` (its file at the target already had the row `t`) into `t`, then remove `s`. Rules:
 /// stars/flag/label of the more recently changed image, keywords and collections
 /// united, caption filled if empty, faces: `t` keeps its own (if it has none, those of `s` move over, otherwise only
@@ -1580,6 +1606,7 @@ pub(crate) fn merge_rows(tx: &rusqlite::Transaction, s: i64, t: i64) -> Result<(
         }
         _ => {}
     }
+    rename_clashing_copies(tx, s, t)?;
     tx.execute("UPDATE image SET file = ?2 WHERE file = ?1 AND copy IS NOT NULL", params![s, t]).map_err(f)?;
     for table in ["ai", "image_vector", "text_vector", "text_vector_model", "image_vector_model"] {
         tx.execute(&format!("UPDATE OR IGNORE {table} SET file = ?2 WHERE file = ?1"), params![s, t]).map_err(f)?;
@@ -1676,6 +1703,42 @@ mod merge_tests {
         assert_eq!(get(""), (Some("{\"own\":1}".into()), Some("lr".into())));
         assert_eq!(get("Kopie 1").0.as_deref(), Some("{\"copy\":1}"));
         // the histories go with the develop states
+        let steps: i64 = db.conn.query_row("SELECT count(*) FROM develop_step WHERE file = ?1", [t], |r| r.get(0)).unwrap();
+        assert_eq!(steps, 2);
+        drop(db);
+        for x in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{x}", p.display()));
+        }
+    }
+
+    /// A virtual copy of the same name at the target: the moved one gets a free name and keeps its own develop state.
+    #[test]
+    fn merge_renames_copy_of_same_name() {
+        let p = std::env::temp_dir().join(format!("graineo-merge-copy-{}-{}.sqlite", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let db = Db::open(&p).unwrap();
+        let root = db.create_root("/tmp/graineo-merge/", "m", "own", None).unwrap();
+        let a = db.create_folder(root, "a/", None).unwrap();
+        let b = db.create_folder(root, "b/", None).unwrap();
+        let file = |folder: i64| {
+            db.conn.execute("INSERT INTO file(folder, name, format) VALUES(?1, 'x.jpg', 'JPG')", [folder]).unwrap();
+            let d = db.conn.last_insert_rowid();
+            db.conn.execute("INSERT INTO image(file) VALUES(?1)", [d]).unwrap();
+            d
+        };
+        let (s, t) = (file(a), file(b));
+        for (d, v) in [(s, "s"), (t, "t")] {
+            db.conn.execute("INSERT INTO image(file, copy) VALUES(?1, 'Kopie 1')", [d]).unwrap();
+            db.conn.execute("INSERT INTO develop_state(file, copy, settings, settings_time) VALUES(?1, 'Kopie 1', ?2, 100)", params![d, format!("{{\"{v}\":1}}")]).unwrap();
+            db.conn.execute("INSERT INTO develop_step(file, copy, seq, time, kind, patch) VALUES(?1, 'Kopie 1', 0, 1, 'start', '{}')", [d]).unwrap();
+        }
+        let tx = db.conn.unchecked_transaction().unwrap();
+        merge_rows(&tx, s, t).unwrap();
+        tx.commit().unwrap();
+        let get = |copy: &str| db.conn.query_row("SELECT settings FROM develop_state WHERE file = ?1 AND copy = ?2", params![t, copy], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!(get("Kopie 1"), "{\"t\":1}");
+        assert_eq!(get("Kopie 1 (2)"), "{\"s\":1}");
+        let copies: Vec<String> = db.conn.prepare("SELECT copy FROM image WHERE file = ?1 AND copy IS NOT NULL ORDER BY copy").unwrap().query_map([t], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(copies, vec!["Kopie 1", "Kopie 1 (2)"]);
         let steps: i64 = db.conn.query_row("SELECT count(*) FROM develop_step WHERE file = ?1", [t], |r| r.get(0)).unwrap();
         assert_eq!(steps, 2);
         drop(db);

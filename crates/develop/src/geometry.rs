@@ -3,8 +3,8 @@
 //! display (as a texture mapping) or on export (resampling).
 //!
 //! Coordinate spaces: sensor image → (90° steps) upright image → (perspective,
-//! projective keystone correction around the image centre) rectified image → (fine angle, crop)
-//! crop 0 … 1. All paths (preview, 100 %, loupe, export, vignette) go through
+//! projective keystone correction around the image centre) rectified image → (wide-angle correction, optional, see
+//! [`crate::wide_angle`]) corrected image → (fine angle, crop) crop 0 … 1. All paths (preview, 100 %, loupe, export, vignette) go through
 //! [`Frame::to_src`]/[`Frame::from_src`] and therefore see the same position.
 
 use rayon::prelude::*;
@@ -31,6 +31,8 @@ pub struct Frame {
     pub ph: f32,
     /// Guided perspective (general homography from guide lines, see [`crate::guides`]); replaces `pv`/`ph` when set
     pub hom: Option<crate::guides::Hom>,
+    /// Wide-angle correction (General Pannini and per-side compression) after the perspective, see [`crate::wide_angle`]
+    pub wide: Option<crate::wide_angle::Map>,
 }
 
 /// Largest crop side relative to the upright image: "Whole" after a guided perspective reaches a few times the image
@@ -68,7 +70,7 @@ impl Frame {
     pub fn full(full_w: usize, full_h: usize, q: u8) -> Self {
         let (sw, sh) = (full_w as f32, full_h as f32);
         let (ow, oh) = if q % 2 == 1 { (sh, sw) } else { (sw, sh) };
-        Self { cx: ow / 2.0, cy: oh / 2.0, w: ow, h: oh, angle: 0.0, q: q % 4, sw, sh, pv: 0.0, ph: 0.0, hom: None }
+        Self { cx: ow / 2.0, cy: oh / 2.0, w: ow, h: oh, angle: 0.0, q: q % 4, sw, sh, pv: 0.0, ph: 0.0, hom: None, wide: None }
     }
 
     /// Whole rectified image without fine angle and crop, but with the perspective from the
@@ -76,7 +78,8 @@ impl Frame {
     pub fn full_settings(s: &Settings, full_w: usize, full_h: usize, camera: u8) -> Self {
         let base = Self::full(full_w, full_h, quarters(s, camera));
         let (pv, ph, hom) = perspective_of(s, &base);
-        Self { pv, ph, hom, ..base }
+        let wide = wide_of(s, &base);
+        Self { pv, ph, hom, wide, ..base }
     }
 
     /// From the settings (`crop` relative to the upright image); `camera` = camera orientation.
@@ -92,7 +95,8 @@ impl Frame {
         let (w, h) = (w * shrink, h * shrink);
         let (cx, cy) = (if cx.is_finite() { cx.clamp(-MAX_CROP_REL, MAX_CROP_REL) } else { 0.5 }, if cy.is_finite() { cy.clamp(-MAX_CROP_REL, MAX_CROP_REL) } else { 0.5 });
         let (pv, ph, hom) = perspective_of(s, &base);
-        Self { cx: cx * ow, cy: cy * oh, w: w * ow, h: h * oh, angle: s.crop_angle, pv, ph, hom, ..base }
+        let wide = wide_of(s, &base);
+        Self { cx: cx * ow, cy: cy * oh, w: w * ow, h: h * oh, angle: s.crop_angle, pv, ph, hom, wide, ..base }
     }
 
     /// Back to the relative representation of the settings.
@@ -106,8 +110,53 @@ impl Frame {
         self.q == 0 && (self.cx - f.cx).abs() < 0.5 && (self.cy - f.cy).abs() < 0.5 && (self.w - f.w).abs() < 0.5 && (self.h - f.h).abs() < 0.5 && self.angle.abs() < 1e-4 && !self.has_perspective()
     }
 
+    /// Is the mapping more than an affine one (perspective, guided perspective or wide-angle correction)? Display meshes
+    /// get finer and filtering smooth then.
     pub fn has_perspective(&self) -> bool {
-        self.pv != 0.0 || self.ph != 0.0 || self.hom.is_some()
+        self.pv != 0.0 || self.ph != 0.0 || self.hom.is_some() || self.wide.is_some()
+    }
+
+    /// Corrected image (where the crop lives) → upright image: wide-angle correction backwards, then the perspective.
+    pub fn view_to_ori(&self, p: [f32; 2]) -> [f32; 2] {
+        let r = match &self.wide {
+            Some(m) => m.to_rect(p),
+            None => p,
+        };
+        self.persp_to_ori(r)
+    }
+
+    /// Upright image → corrected image (inverse of [`Self::view_to_ori`]).
+    pub fn ori_to_view(&self, p: [f32; 2]) -> [f32; 2] {
+        let r = self.ori_to_persp(p);
+        match &self.wide {
+            Some(m) => m.from_rect(r),
+            None => r,
+        }
+    }
+
+    /// Points along the border of the crop (`n` per side, clockwise from the top left), in crop units.
+    fn border(n: usize) -> impl Iterator<Item = [f32; 2]> {
+        (0..4 * n).map(move |i| {
+            let (side, t) = (i / n, (i % n) as f32 / n as f32);
+            match side {
+                0 => [t, 0.0],
+                1 => [1.0, t],
+                2 => [1.0 - t, 1.0],
+                _ => [0.0, 1.0 - t],
+            }
+        })
+    }
+
+    /// Sensor-pixel bounding box (x0, y0, x1, y1) of the part `[u0, u1]` of the crop (crop units); with a wide-angle
+    /// correction the border is sampled, since its edges are curves.
+    pub fn src_extent(&self, u0: [f32; 2], u1: [f32; 2]) -> [f32; 4] {
+        let n = if self.wide.is_some() { 16 } else { 1 };
+        let mut e = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for b in Self::border(n) {
+            let p = self.to_src([u0[0] + b[0] * (u1[0] - u0[0]), u0[1] + b[1] * (u1[1] - u0[1])]);
+            e = [e[0].min(p[0]), e[1].min(p[1]), e[2].max(p[0]), e[3].max(p[1])];
+        }
+        e
     }
 
     /// Centred, normalised coordinates of the guided homography: scale r and centre.
@@ -202,12 +251,12 @@ impl Frame {
 
     /// Point in the crop (0 … 1 per axis) → sensor pixel.
     pub fn to_src(&self, u: [f32; 2]) -> [f32; 2] {
-        self.ori_to_src(self.persp_to_ori(self.to_ori(u)))
+        self.ori_to_src(self.view_to_ori(self.to_ori(u)))
     }
 
     /// Sensor pixel → point in the crop (0 … 1 per axis, may be outside).
     pub fn from_src(&self, p: [f32; 2]) -> [f32; 2] {
-        self.from_ori(self.ori_to_persp(self.src_to_ori(p)))
+        self.from_ori(self.ori_to_view(self.src_to_ori(p)))
     }
 
     /// The four corners (top left, top right, bottom right, bottom left) in the rectified image.
@@ -217,10 +266,8 @@ impl Frame {
 
     /// Axis-aligned rectangle in the sensor image enclosing the crop: x, y, w, h.
     pub fn bounds(&self) -> [usize; 4] {
-        // Lines stay lines under the homography: the corners suffice for the hull
-        let c = self.corners_ori().map(|p| self.ori_to_src(self.persp_to_ori(p)));
-        let (x0, x1) = c.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
-        let (y0, y1) = c.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+        // Lines stay lines under the homography: the corners suffice for the hull (the wide-angle correction samples)
+        let [x0, y0, x1, y1] = self.src_extent([0.0, 0.0], [1.0, 1.0]);
         let (x0, y0) = (x0.floor().max(0.0) as usize, y0.floor().max(0.0) as usize);
         let (x1, y1) = ((x1.ceil() as usize).min(self.sw as usize), (y1.ceil() as usize).min(self.sh as usize));
         [x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1)]
@@ -229,16 +276,31 @@ impl Frame {
     /// Does the crop lie entirely within the image?
     pub fn inside(&self) -> bool {
         let (ow, oh) = self.oriented();
+        let fits = |p: [f32; 2]| p[0] >= -0.5 && p[1] >= -0.5 && p[0] <= ow + 0.5 && p[1] <= oh + 0.5;
+        if self.wide.is_some() {
+            // curved edges: the border of the crop, sampled (the image is simply connected, so the border decides)
+            return Self::border(24).all(|u| fits(self.view_to_ori(self.to_ori(u))));
+        }
         // The image is convex and lines stay lines: if the corners are inside, the
         // whole crop is inside, even with perspective.
-        self.corners_ori().iter().map(|p| self.persp_to_ori(*p)).all(|p| p[0] >= -0.5 && p[1] >= -0.5 && p[0] <= ow + 0.5 && p[1] <= oh + 0.5)
+        self.corners_ori().iter().map(|p| self.persp_to_ori(*p)).all(fits)
     }
 
     /// The valid image area in the rectified frame (where the crop lives): the upright image under the perspective
     /// correction, a convex quadrilateral (lines stay lines), corners in order.
     pub fn valid_quad(&self) -> [[f32; 2]; 4] {
         let (ow, oh) = self.oriented();
-        [[0.0, 0.0], [ow, 0.0], [ow, oh], [0.0, oh]].map(|p| self.ori_to_persp(p))
+        [[0.0, 0.0], [ow, 0.0], [ow, oh], [0.0, oh]].map(|p| self.ori_to_view(p))
+    }
+
+    /// The valid image area in the corrected frame as a polygon: the four corners of [`Self::valid_quad`], or with a
+    /// wide-angle correction (curved edges) the sampled border.
+    pub fn valid_outline(&self) -> Vec<[f32; 2]> {
+        if self.wide.is_none() {
+            return self.valid_quad().to_vec();
+        }
+        let (ow, oh) = self.oriented();
+        Self::border(32).map(|u| self.ori_to_view([u[0] * ow, u[1] * oh])).collect()
     }
 
     /// Moves the crop towards the centre `(tx, ty)` without ever changing its size, angle or aspect ratio: as far as
@@ -247,11 +309,12 @@ impl Frame {
     /// the crop); the result is the point of it closest to the target. A crop larger than the valid area stays where
     /// it is.
     pub fn slide_to(self, tx: f32, ty: f32) -> Self {
-        let quad = self.valid_quad();
+        let quad = self.valid_outline();
+        let m = quad.len();
         let offsets = self.corners_ori().map(|c| [c[0] - self.cx, c[1] - self.cy]);
         let orient = {
-            let a: f32 = (0..4).map(|i| {
-                let (p, q) = (quad[i], quad[(i + 1) % 4]);
+            let a: f32 = (0..m).map(|i| {
+                let (p, q) = (quad[i], quad[(i + 1) % m]);
                 p[0] * q[1] - q[0] * p[1]
             }).sum();
             if a >= 0.0 { 1.0 } else { -1.0 }
@@ -259,9 +322,9 @@ impl Frame {
         // centres: inside quad - offset for every corner of the crop
         let mut poly: Vec<[f32; 2]> = quad.iter().map(|p| [p[0] - offsets[0][0], p[1] - offsets[0][1]]).collect();
         for o in &offsets[1..] {
-            for i in 0..4 {
+            for i in 0..m {
                 let a = [quad[i][0] - o[0], quad[i][1] - o[1]];
-                let b = [quad[(i + 1) % 4][0] - o[0], quad[(i + 1) % 4][1] - o[1]];
+                let b = [quad[(i + 1) % m][0] - o[0], quad[(i + 1) % m][1] - o[1]];
                 poly = clip_half_plane(&poly, a, b, orient);
                 if poly.is_empty() {
                     return self;
@@ -296,16 +359,21 @@ impl Frame {
         if self.inside() {
             return self;
         }
-        // move first (if the size would fit), then shrink
+        // move first (if the size would fit), then shrink; with a wide-angle correction the valid area is the box of its outline
+        let (bx0, by0, bx1, by1) = if self.wide.is_some() {
+            self.valid_outline().iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(a, b, c, d), p| (a.min(p[0]), b.min(p[1]), c.max(p[0]), d.max(p[1])))
+        } else {
+            (0.0, 0.0, fw, fh)
+        };
         for _ in 0..2 {
             let c = self.corners_ori();
             let (x0, x1) = c.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
             let (y0, y1) = c.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
-            if x1 - x0 <= fw {
-                self.cx += (-x0).max(0.0) - (x1 - fw).max(0.0);
+            if x1 - x0 <= bx1 - bx0 {
+                self.cx += (bx0 - x0).max(0.0) - (x1 - bx1).max(0.0);
             }
-            if y1 - y0 <= fh {
-                self.cy += (-y0).max(0.0) - (y1 - fh).max(0.0);
+            if y1 - y0 <= by1 - by0 {
+                self.cy += (by0 - y0).max(0.0) - (y1 - by1).max(0.0);
             }
         }
         if self.inside() {
@@ -398,12 +466,18 @@ fn perspective_of(s: &Settings, base: &Frame) -> (f32, f32, Option<crate::guides
     (pv, ph, None)
 }
 
+/// Wide-angle correction of the frame (straightened by the fine angle of the settings).
+fn wide_of(s: &Settings, base: &Frame) -> Option<crate::wide_angle::Map> {
+    let (ow, oh) = base.oriented();
+    crate::wide_angle::Map::new(&s.wide_angle, ow, oh, s.crop_angle)
+}
+
 /// Fits the crop after the guides changed: centre and aspect ratio stay, as large as possible inside the image
 /// ("Largest rectangle"); with `whole` the crop covers the whole rectified image instead (the margins stay visible).
 pub fn fit_crop(s: &mut Settings, full_w: usize, full_h: usize, camera: u8, whole: bool) {
     let f = Frame::from_settings(s, full_w, full_h, camera);
     if whole {
-        let q = f.valid_quad();
+        let q = f.valid_outline();
         let (x0, x1) = q.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
         let (y0, y1) = q.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
         let g = Frame { cx: (x0 + x1) / 2.0, cy: (y0 + y1) / 2.0, w: x1 - x0, h: y1 - y0, angle: 0.0, ..f };
@@ -473,7 +547,7 @@ pub fn apply(img: Rgb16, s: &Settings, camera: u8) -> Rgb16 {
     data.par_chunks_mut(ow * 3).enumerate().for_each(|(y, line)| {
         for x in 0..ow {
             let p = f.to_src([(x as f32 + 0.5) / ow as f32, (y as f32 + 0.5) / oh as f32]);
-            if f.hom.is_some() && outside(p, w, h) {
+            if (f.hom.is_some() || f.wide.is_some()) && outside(p, w, h) {
                 line[x * 3..x * 3 + 3].fill(OUTSIDE_U16);
                 continue;
             }
@@ -519,7 +593,7 @@ pub fn apply_f32(img: crate::Linear, s: &Settings, camera: u8) -> crate::Linear 
     data.par_chunks_mut(ow * 3).enumerate().for_each(|(y, line)| {
         for x in 0..ow {
             let p = f.to_src([(x as f32 + 0.5) / ow as f32, (y as f32 + 0.5) / oh as f32]);
-            if f.hom.is_some() && outside(p, w, h) {
+            if (f.hom.is_some() || f.wide.is_some()) && outside(p, w, h) {
                 line[x * 3..x * 3 + 3].fill(OUTSIDE_F32);
                 continue;
             }
@@ -661,6 +735,38 @@ mod tests {
             }
         }
         eprintln!("largest relative whole crop side (before the bound): {max_rel}");
+    }
+
+    /// Wide-angle correction: off = exactly the old mapping; on = masks and retouching (sensor points) map through the
+    /// crop and back to the same spot (also with perspective, straightening and a quarter turn), the crop limit finds a
+    /// crop inside the curved valid area and "Whole" leaves margins.
+    #[test]
+    fn wide_angle_round_trip_and_crop() {
+        use crate::wide_angle::{Direction, WideAngle};
+        let mut s = Settings { perspective_v: -0.3, crop_angle: 2.0, ..Settings::default() };
+        let off = Frame::from_settings(&s, 6000, 4000, 1);
+        s.wide_angle = WideAngle { amount: 1.0, focal35: 14.0, left: 0.5, top: 0.3, ..Default::default() };
+        // switched off: values kept, mapping bit-identical
+        let still = Frame::from_settings(&s, 6000, 4000, 1);
+        assert!(still.wide.is_none() && still == off);
+        assert_eq!(still.to_src([0.3, 0.7]), off.to_src([0.3, 0.7]));
+        for dir in [Direction::Horizontal, Direction::Vertical, Direction::Both] {
+            s.wide_angle.on = true;
+            s.wide_angle.direction = dir;
+            let mut t = s.clone();
+            fit_crop(&mut t, 6000, 4000, 1, false);
+            let f = Frame::from_settings(&t, 6000, 4000, 1);
+            assert!(f.wide.is_some() && f.has_perspective() && !f.is_identity());
+            assert!(f.inside(), "{dir:?} {f:?}");
+            assert!(f.w > 1500.0 && f.h > 1000.0, "{dir:?} {f:?}");
+            for p in [[10.0, 10.0], [5990.0, 20.0], [3000.0, 2000.0], [1234.0, 3456.0], [5800.0, 3900.0]] {
+                let b = f.to_src(f.from_src(p));
+                assert!((b[0] - p[0]).abs() < 0.05 && (b[1] - p[1]).abs() < 0.05, "{dir:?} {p:?} → {b:?}");
+            }
+            let mut w = s.clone();
+            fit_crop(&mut w, 6000, 4000, 1, true);
+            assert!(!Frame::from_settings(&w, 6000, 4000, 1).inside(), "{dir:?}: whole shows margins");
+        }
     }
 
     #[test]

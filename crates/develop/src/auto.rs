@@ -330,8 +330,7 @@ pub fn with_look_render<R>(preview: &Preview, cal: &Calibration, s: &Settings, f
         let mode = probe.cal.mode(st.color_mode.as_deref());
         let tone = crate::cached_tone_lut(&mode.tone, &st, if st.monochrome { 0.0 } else { mode.contrast }, probe.cal.pixel_saturation, probe.cal.is_prepared());
         let white = (crate::gamma_lut()[tone[crate::sigma_out::tone_index(probe.cal.max_count())] as usize] as f32).max(1.0);
-        let bp = x[8] as f32;
-        al::features(img.data.chunks_exact(3).map(|p| [0, 1, 2].map(|c| al::black_point((p[c] as f32 / white).min(1.0), bp))))
+        al::features(img.data.chunks_exact(3).map(|p| [0, 1, 2].map(|c| al::end_points((p[c] as f32 / white).min(1.0), x))))
     };
     Some(f(&mut render))
 }

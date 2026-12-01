@@ -1,63 +1,61 @@
-//! Filter bar above the library grid (decided layout "search first"):
+//! Filter block above the library grid (1.7, design "Bibliothek"): a surface of its own with
 //!
-//! - Row 1: search field and the FILTER button share the width (about half each, with minimum widths). The
-//!   button carries the funnel, the word FILTER, the number of filtering metadata columns and, while there is
-//!   room, small chips with the names of those columns ("+N" for the rest); beside it a reset for the metadata
-//!   filters alone. The button is blue while metadata filters are active, so the state stays visible with the
-//!   panel closed.
-//! - The metadata panel (columns, unchanged) opens directly below row 1 over the full width.
-//! - Row 2: the quick filters on the left (flags, stars, labels, kind, RAW+JPEG), sort order and direction on
-//!   the right. No captions; the groups are separated by gaps only.
-//! - Below that, only while something filters: the active search words and quick filters as chips.
-//! - The actions on the selection (turn left/right, jump to the selection) sit in the status row right of the
-//!   size slider ([`LibraryView::selection_actions`]).
-//!
-//! All heights are fixed and every decision depends on the width alone, so nothing jumps while working.
+//! - Row 1 ([`lr::FILTER_ROW1_H`]): search field ([`SEARCH_W`], fields like `lens:`, meaning search, "?"), the button
+//!   FILTER with the number of active filters and a caret, then – while row 2 is closed – the active filters as chips
+//!   (each with ×; from four filters on two chips and "+N", which opens row 2), at the right reset (all filters),
+//!   slideshow and the switch Raster | Vergleichen. A special source ("Ähnlich zu …", "Duplikate") and, while
+//!   searching in a folder, where the search runs, stay as chips in front in either state.
+//! - Row 2 ([`lr::FILTER_ROW2_H`], no rule above it), opened and closed by the button or ⇧F: flags, minimum stars,
+//!   labels, kind (photos / videos / both, RAW+JPEG, HDR), at the right sort order and direction.
+//! - Below row 2, while open: the metadata columns of the app (camera, lens, ISO, format … with search and counts).
+//! - The bottom bar of the grid ([`LibraryView::bottom_bar`]): place and count, preview size, turn.
 
 use super::*;
 
-/// Active metadata filters: one quiet treatment in the app's blue ([`lr::BLUE`]) – a muted wash over the group
-/// surface, no extra frame; the chips are a slightly stronger wash of the same blue, the badge the full blue.
-const WASH: f32 = 0.22;
-const WASH_HOVER: f32 = 0.30;
-const CHIP_WASH: f32 = 0.30;
-/// Minimum widths of the two halves of row 1.
-const SEARCH_MIN: f32 = 150.0;
-const FILTER_MIN: f32 = 130.0;
-/// Fixed parts of row 1 besides the two halves: gap, gap, reset button (the "?" sits inside the search field), gap
-/// and the view switch "Raster | Vergleichen" at the right end.
-const ROW1_FIXED: f32 = 8.0 + 4.0 + RESET_W + 8.0 + PLAY_W + 4.0 + VIEW_W;
+/// Width of the search field (design).
+pub(crate) const SEARCH_W: f32 = 180.0;
 /// Width of the slideshow button left of the view switch.
-const PLAY_W: f32 = 26.0;
+const PLAY_W: f32 = lr::ICON_BUTTON;
 /// Width of the view switch (two text cells, see [`LibraryView::view_switch`]).
-pub(crate) const VIEW_W: f32 = VIEW_CELLS[0] + VIEW_CELLS[1];
-pub(crate) const VIEW_CELLS: [f32; 2] = [70.0, 104.0];
-const RESET_W: f32 = 30.0;
+pub(crate) const VIEW_W: f32 = VIEW_CELLS[0] + VIEW_CELLS[1] + 4.0;
+pub(crate) const VIEW_CELLS: [f32; 2] = [61.0, 98.0];
+/// Height of a control in the rows of the filter block (design 28).
+pub(crate) const CTRL_H: f32 = 28.0;
 /// Width reserved for the sort order (dropdown and direction) at the right of row 2.
-const SORT_W: f32 = 160.0;
-/// Widths of the quick-filter groups in row 2: flags, stars, labels, kind, RAW+JPEG.
-const QUICK_GROUPS: [f32; 5] = [3.0 * 30.0, 5.0 * 22.0, 5.0 * 24.0, 3.0 * 30.0, 30.0 + 38.0];
-/// Gap between the lines of row 2 when it wraps.
-const LINE_GAP: f32 = 6.0;
+const SORT_W: f32 = 124.0 + 4.0 + lr::ICON_BUTTON;
+/// The sort order when row 2 is a little too narrow for [`SORT_W`]: a small drop-down (name as tooltip) and the
+/// direction, so the row stays one line (1.7 correction 3: at 1280 pt it took a third line).
+const SORT_COMPACT_W: f32 = 40.0 + 4.0 + lr::ICON_BUTTON;
+/// Cell widths of the quick-filter groups in row 2: flags, stars, labels, kind, RAW+JPEG/HDR.
+const FLAG_CELLS: [f32; 3] = [28.0; 3];
+const STAR_CELLS: [f32; 5] = [22.0; 5];
+const LABEL_CELLS: [f32; 5] = [22.0; 5];
+const KIND_CELLS: [f32; 3] = [28.0; 3];
+const STACK_CELLS: [f32; 2] = [28.0, 38.0];
+/// Widths of the quick-filter groups in row 2 (cells plus the padding of the group).
+const QUICK_GROUPS: [f32; 5] = [
+    lr::seg_cells_width(&FLAG_CELLS),
+    lr::seg_cells_width(&STAR_CELLS),
+    lr::seg_cells_width(&LABEL_CELLS),
+    lr::seg_cells_width(&KIND_CELLS),
+    lr::seg_cells_width(&STACK_CELLS),
+];
 /// Gap between the groups of row 2.
-const GROUP_GAP: f32 = 10.0;
-/// Cells of the selection actions in the status row (height of the status row).
-const ACTION_W: f32 = 26.0;
-const ACTION_H: f32 = 20.0;
-
-/// Widths of the search field and the FILTER button in row 1 of `width`: about half each, neither below its
-/// minimum (the search field wins when both do not fit).
-pub(super) fn split_row1(width: f32) -> (f32, f32) {
-    let free = (width - ROW1_FIXED).max(0.0);
-    let search = (free - (free / 2.0).max(FILTER_MIN)).max(SEARCH_MIN);
-    (search, (free - search).max(48.0))
-}
+const GROUP_GAP: f32 = 6.0;
+/// Chips: height and gap.
+const CHIP_H: f32 = 22.0;
+const CHIP_GAP: f32 = 4.0;
+/// Cells of the selection actions in the bottom bar.
+const ACTION_W: f32 = lr::ICON_BUTTON;
+const ACTION_H: f32 = lr::ICON_BUTTON;
 
 /// Places of the row-2 groups for `width` (relative to the row's top left), the place of the sort order and the
 /// row's height. Groups flow left to right and start a new line when the next one does not fit; the sort order
-/// goes right-aligned at the end of the last line, or onto a line of its own.
-pub(super) fn quick_layout(width: f32) -> (Vec<egui::Pos2>, egui::Pos2, f32) {
-    let line = lr::BAR_H + LINE_GAP;
+/// goes right-aligned at the end of the last line, or onto a line of its own. Lines are [`lr::FILTER_ROW2_H`] high,
+/// the groups ([`CTRL_H`]) centred in them.
+pub(super) fn quick_layout(width: f32) -> (Vec<egui::Pos2>, egui::Pos2, f32, f32) {
+    let line = lr::FILTER_ROW2_H;
+    let inset = (line - CTRL_H) / 2.0;
     let (mut x, mut y) = (0.0, 0.0);
     let mut places = Vec::with_capacity(QUICK_GROUPS.len());
     for w in QUICK_GROUPS {
@@ -65,16 +63,20 @@ pub(super) fn quick_layout(width: f32) -> (Vec<egui::Pos2>, egui::Pos2, f32) {
             x = 0.0;
             y += line;
         }
-        places.push(egui::pos2(x, y));
+        places.push(egui::pos2(x, y + inset));
         x += w + GROUP_GAP;
     }
+    let mut sort_w = SORT_W;
     if x - GROUP_GAP + 16.0 + SORT_W > width {
-        y += line;
+        if x - GROUP_GAP + 12.0 + SORT_COMPACT_W <= width {
+            sort_w = SORT_COMPACT_W;
+        } else {
+            y += line;
+        }
     }
-    (places, egui::pos2((width - SORT_W).max(0.0), y), y + lr::BAR_H)
+    (places, egui::pos2((width - sort_w).max(0.0), y + inset), y + line, sort_w)
 }
 
-/// Quick filters as rule terms: flags and labels as alternatives (`flag:picked | flag:none`), stars as a minimum.
 /// Search text as one self-contained part of a rule: an "or" word at the start or end (typed half-way, "foo |") would
 /// join the neighbouring part of the rule to an "or" and change what the rule finds, and an open quotation mark would
 /// swallow the parts after it.
@@ -100,6 +102,7 @@ pub(super) fn rule_text(text: &str) -> String {
     out
 }
 
+/// Quick filters as rule terms: flags and labels as alternatives (`flag:picked | flag:none`), stars as a minimum.
 pub(super) fn quick_rule(flags: u8, stars_min: u8, labels: u8) -> Vec<String> {
     let mut out = Vec::new();
     let f: Vec<&str> = [(FLAG_PICKED, "flag:picked"), (FLAG_NONE, "flag:none"), (FLAG_REJECTED, "flag:rejected")].iter().filter(|(b, _)| flags & b != 0).map(|(_, t)| *t).collect();
@@ -116,7 +119,7 @@ pub(super) fn quick_rule(flags: u8, stars_min: u8, labels: u8) -> Vec<String> {
     out
 }
 
-/// Which column chips fit into `room` (widths of the chips in order, gap 5, "+N" needs `more_w`): the number
+/// Which chips fit into `room` (widths of the chips in order, gap [`CHIP_GAP`], "+N" needs `more_w`): the number
 /// of chips shown; the rest is counted in "+N".
 pub(super) fn chips_fitting(widths: &[f32], room: f32, more_w: f32) -> usize {
     let mut used = 0.0;
@@ -125,9 +128,32 @@ pub(super) fn chips_fitting(widths: &[f32], room: f32, more_w: f32) -> usize {
         if used + w + reserve > room {
             return i;
         }
-        used += w + 5.0;
+        used += w + CHIP_GAP;
     }
     widths.len()
+}
+
+/// How many filter chips row 1 shows of `n` (design: from four on two, the rest in "+N"), at most `fitting`.
+pub(super) fn chips_shown_of(n: usize, fitting: usize) -> usize {
+    (if n > 3 { 2 } else { n }).min(fitting)
+}
+
+/// What the × of a filter chip removes.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ChipAct {
+    Flag(u8),
+    Stars,
+    Label(u8),
+    Hdr,
+    Column(&'static str),
+}
+
+/// One active filter as a chip: text, colour swatch (labels), what × removes.
+#[derive(Clone, Debug)]
+pub(super) struct FilterChip {
+    pub text: String,
+    pub swatch: Option<Color32>,
+    pub act: ChipAct,
 }
 
 impl LibraryView {
@@ -140,32 +166,45 @@ impl LibraryView {
         if crate::shortcuts::pressed(ui.ctx(), "search") || search_suggest::TEST_FOCUS.swap(false, Ordering::Relaxed) {
             ui.memory_mut(|m| m.request_focus(id));
         }
-        let (search_w, filter_w) = split_row1(width);
-        ui.allocate_ui_with_layout(egui::vec2(width, lr::BAR_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.set_max_width(width);
-            ui.spacing_mut().item_spacing.x = 0.0;
-            // in its own child: the text edit placed inside the frame must not move the row's cursor back
-            ui.allocate_ui_with_layout(egui::vec2(search_w, lr::BAR_H), egui::Layout::left_to_right(egui::Align::Center), |ui| self.search_field(ui, id, search_w));
-            ui.add_space(8.0);
-            self.filter_button(ui, filter_w);
-            ui.add_space(4.0);
-            self.filter_reset(ui);
-            ui.add_space(8.0);
-            if lr::icon_button_hint(ui, lr::Icon::Play, false, &lr::with_shortcut("Diashow", "slideshow")) {
-                crate::slideshow::request();
-            }
-            ui.add_space(4.0);
-            if self.view_switch(ui, false) == Some(true) {
-                // one photo of a series: the whole series (as N); a selection: as it is
-                self.request_compare(self.button_series(), None);
-            }
-        });
-        if self.columns_open {
-            self.facets_panel(ui);
+        let (row1, _) = ui.allocate_exact_size(egui::vec2(width, lr::FILTER_ROW1_H), egui::Sense::hover());
+        let cy = row1.center().y;
+        let at = |x: f32, w: f32| egui::Rect::from_min_size(egui::pos2(x, cy - CTRL_H / 2.0), egui::vec2(w, CTRL_H));
+        let child = |ui: &mut egui::Ui, r: egui::Rect| ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        // search field
+        let search = at(row1.left(), SEARCH_W.min(width * 0.4));
+        self.search_field(&mut child(ui, search), id, search.width());
+        // FILTER button
+        let chips = self.filter_chips();
+        let fw = self.filter_button_width(ui, chips.len());
+        let button = at(search.right() + 8.0, fw);
+        self.filter_button(&mut child(ui, button), button, &chips);
+        // right end: view switch, slideshow, reset (only while something filters)
+        let view = at(row1.right() - VIEW_W, VIEW_W);
+        if self.view_switch(&mut child(ui, view), false) == Some(true) {
+            // one photo of a series: the whole series (as N); a selection: as it is
+            self.request_compare(self.button_series(), None);
         }
-        ui.add_space(6.0);
-        self.quick_row(ui, width);
-        self.active_chips(ui, width, id);
+        let play = at(view.left() - 6.0 - PLAY_W, PLAY_W);
+        if lr::icon_button_sized(&mut child(ui, play), lr::Icon::Play, false, &lr::with_shortcut("Diashow", "slideshow"), egui::vec2(lr::ICON_BUTTON, CTRL_H), 15.0) {
+            crate::slideshow::request();
+        }
+        let mut chips_right = play.left() - 6.0;
+        if !chips.is_empty() || self.filtering() {
+            let reset = at(play.left() - 2.0 - lr::ICON_BUTTON, lr::ICON_BUTTON);
+            if lr::icon_button_sized(&mut child(ui, reset), lr::Icon::ArrowArcLeft, false, crate::tr("Alle Filter zurücksetzen"), egui::vec2(lr::ICON_BUTTON, CTRL_H), 15.0) {
+                self.reset_all_filters();
+            }
+            chips_right = reset.left() - 6.0;
+        }
+        // chips between the button and the right end
+        let region = egui::Rect::from_min_max(egui::pos2(button.right() + 8.0, cy - CHIP_H / 2.0), egui::pos2(chips_right.max(button.right() + 8.0), cy + CHIP_H / 2.0));
+        self.row1_chips(ui, region, &chips, id);
+        // ⇧F (and the button): row 2 with the metadata columns below it
+        if self.columns_open {
+            self.quick_row(ui, width);
+            self.facets_panel(ui);
+            ui.add_space(4.0);
+        }
         if self.filter != before || self.sort_order != sort_before {
             // Typing alone does not rebuild the grid, the search runs in the background
             let only_text = Filter { text: self.filter.text.clone(), ..before.clone() } == self.filter && self.sort_order == sort_before;
@@ -175,12 +214,12 @@ impl LibraryView {
                 self.refilter = true;
             }
         }
-        ui.add_space(6.0);
     }
 
-    /// Search field `field_w` wide: magnifier on the left; on the right, inside the frame, the "?" for the syntax
-    /// (8 pt from the edge) and left of it the × to clear; the text never runs under them. Placeholder just
-    /// "Search", suggestions for the token under the cursor as an overlay below it.
+    /// Search field `field_w` wide ([`CTRL_H`] high, design): [`lr::WINDOW`] ground, a frame only while it holds text
+    /// or the focus; magnifier on the left; on the right, inside the frame, the "?" for the syntax and left of it the ×
+    /// to clear; the text never runs under them. Placeholder just "Suche", suggestions for the token under the cursor
+    /// as an overlay below it.
     fn search_field(&mut self, ui: &mut egui::Ui, id: egui::Id, field_w: f32) {
         let suggestions = if ui.memory(|m| m.has_focus(id)) {
             let cursor = search_suggest::cursor_byte(ui.ctx(), id, &self.filter.text);
@@ -200,26 +239,27 @@ impl LibraryView {
         } else {
             self.suggestion = 0;
         }
-        let (frame, frame_resp) = ui.allocate_exact_size(egui::vec2(field_w, lr::BAR_H), egui::Sense::hover());
+        let (frame, frame_resp) = ui.allocate_exact_size(egui::vec2(field_w, CTRL_H), egui::Sense::hover());
         let focus = ui.memory(|m| m.has_focus(id));
-        ui.painter().rect(frame, 0.0, crate::lr::gray(0x1c), egui::Stroke::new(1.0, if focus { crate::lr::gray(0x9a) } else { crate::lr::gray(0x4a) }), egui::StrokeKind::Inside);
-        let loupe = egui::pos2(frame.left() + 14.0, frame.center().y - 1.0);
-        let lf = egui::Stroke::new(1.4, if focus { lr::TEXT() } else { lr::TEXT_DIM() });
-        ui.painter().circle_stroke(loupe, 4.5, lf);
-        ui.painter().line_segment([loupe + egui::vec2(3.4, 3.4), loupe + egui::vec2(7.5, 7.5)], lf);
         let empty = self.filter.text.is_empty();
+        let stroke = if focus || !empty { egui::Stroke::new(1.0, lr::FIELD_STROKE()) } else { egui::Stroke::NONE };
+        ui.painter().rect(frame, lr::RADIUS_INNER, lr::FIELD_FILL(), stroke, egui::StrokeKind::Inside);
+        let loupe = egui::pos2(frame.left() + 13.0, frame.center().y - 1.0);
+        let lf = egui::Stroke::new(1.2, if focus { lr::TEXT() } else { lr::TEXT_DIM() });
+        ui.painter().circle_stroke(loupe, 4.0, lf);
+        ui.painter().line_segment([loupe + egui::vec2(3.0, 3.0), loupe + egui::vec2(6.5, 6.5)], lf);
         // "?" right-aligned inside the field: syntax and suggestions explained in a card
-        let help = egui::Rect::from_center_size(egui::pos2(frame.right() - 8.0 - 8.0, frame.center().y), egui::vec2(16.0, 16.0));
+        let help = egui::Rect::from_center_size(egui::pos2(frame.right() - 4.0 - 8.0, frame.center().y), egui::vec2(16.0, 16.0));
         let mut help_ui = ui.new_child(egui::UiBuilder::new().max_rect(help).layout(egui::Layout::left_to_right(egui::Align::Center)));
         crate::help::info(&mut help_ui, "suche", "Suche", &crate::help::SEARCH);
-        let input = egui::Rect::from_min_max(frame.min + egui::vec2(28.0, 2.0), frame.max - egui::vec2(if empty { 32.0 } else { 50.0 }, 2.0));
+        let input = egui::Rect::from_min_max(frame.min + egui::vec2(24.0, 2.0), frame.max - egui::vec2(if empty { 24.0 } else { 42.0 }, 2.0));
         let r = ui.put(
             input,
             egui::TextEdit::singleline(&mut self.filter.text)
                 .id(id)
                 .frame(egui::Frame::NONE)
-                .font(egui::FontId::proportional(12.5))
-                .text_color(lr::TEXT())
+                .font(egui::FontId::proportional(lr::UI_SIZE))
+                .text_color(lr::TEXT_STRONG())
                 .vertical_align(egui::Align::Center)
                 .hint_text(egui::RichText::new(crate::tr("Suche")).color(lr::TEXT_DIM()))
                 // Tab takes a suggestion instead of moving the focus on
@@ -235,12 +275,10 @@ impl LibraryView {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         }
         if !empty {
-            let cross = egui::Rect::from_center_size(egui::pos2(help.left() - 14.0, frame.center().y), egui::vec2(18.0, 18.0));
+            let cross = egui::Rect::from_center_size(egui::pos2(help.left() - 11.0, frame.center().y), egui::vec2(18.0, 18.0));
             let resp = ui.interact(cross, id.with("leeren"), egui::Sense::click());
-            let kf = egui::Stroke::new(1.4, if resp.hovered() { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
-            let c = cross.center();
-            ui.painter().line_segment([c + egui::vec2(-3.5, -3.5), c + egui::vec2(3.5, 3.5)], kf);
-            ui.painter().line_segment([c + egui::vec2(-3.5, 3.5), c + egui::vec2(3.5, -3.5)], kf);
+            lr::paint_icon(ui.painter(), egui::Rect::from_center_size(cross.center(), egui::vec2(11.0, 11.0)), lr::Icon::X, if resp.hovered() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
+            lr::hover_tip(ui, &resp, crate::tr("Suche leeren"));
             if resp.clicked() {
                 self.filter.text.clear();
                 ui.memory_mut(|m| m.request_focus(id));
@@ -256,11 +294,11 @@ impl LibraryView {
         }
         if !suggestions.is_empty() {
             let pos = frame.left_bottom() + egui::vec2(0.0, 2.0);
+            // wider than the field (it is narrow since 1.7), an overlay, so nothing in the layout moves
+            let list_w = field_w.max(320.0);
             egui::Area::new(id.with("vorschlaege")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
-                // exactly as wide as the field (never over the "?" beside it); height follows the rows, at most
-                // `ROWS` – an overlay, so nothing in the layout moves
-                egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(4)).stroke(egui::Stroke::new(1.0, crate::lr::gray(0x4a))).show(ui, |ui| {
-                    ui.set_width((field_w - 10.0).max(0.0));
+                egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(4)).stroke(egui::Stroke::new(1.0, lr::RULE())).show(ui, |ui| {
+                    ui.set_width((list_w - 10.0).max(0.0));
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for (n, s) in suggestions.iter().enumerate() {
                         if search_suggest::row(ui, s, self.suggestion == n + 1).clicked() {
@@ -295,67 +333,78 @@ impl LibraryView {
         }
     }
 
-    /// Button FILTER (`w` wide): opens and closes the metadata panel. Funnel, word, count badge and the
-    /// names of the filtering columns as chips; blue while metadata filters are active, a mark at the lower
-    /// edge while the panel is open.
-    fn filter_button(&mut self, ui: &mut egui::Ui, w: f32) {
-        let columns = self.filter_columns();
-        let n = columns.len();
+    /// The active filters as chips (not the search text, which shows in its field): each flag, the minimum stars,
+    /// each label, HDR, each filtering metadata column.
+    pub(super) fn filter_chips(&self) -> Vec<FilterChip> {
+        let mut out = Vec::new();
+        for (bit, name) in [(FLAG_PICKED, "Markiert"), (FLAG_NONE, "Ohne Flagge"), (FLAG_REJECTED, "Abgelehnt")] {
+            if self.filter.flags & bit != 0 {
+                out.push(FilterChip { text: crate::tr(name).to_string(), swatch: None, act: ChipAct::Flag(bit) });
+            }
+        }
+        if self.filter.stars_min != 0 {
+            out.push(FilterChip { text: format!("★ ≥ {}", self.filter.stars_min), swatch: None, act: ChipAct::Stars });
+        }
+        for (n, name) in [(1u8, "Rot"), (2, "Gelb"), (3, "Grün"), (4, "Blau"), (5, "Lila")] {
+            if self.filter.labels & (1 << n) != 0 {
+                out.push(FilterChip { text: crate::tr(name).to_string(), swatch: Some(lr::LABEL(n)), act: ChipAct::Label(n) });
+            }
+        }
+        if self.filter.hdr {
+            out.push(FilterChip { text: crate::tr("Nur HDR").to_string(), swatch: None, act: ChipAct::Hdr });
+        }
+        for (title, values) in self.filter_columns() {
+            out.push(FilterChip { text: format!("{}: {values}", crate::tr(title)), swatch: None, act: ChipAct::Column(title) });
+        }
+        out
+    }
+
+    fn remove_chip(&mut self, act: &ChipAct) {
+        match act {
+            ChipAct::Flag(bit) => self.filter.flags &= !bit,
+            ChipAct::Stars => self.filter.stars_min = 0,
+            ChipAct::Label(n) => self.filter.labels &= !(1 << n),
+            ChipAct::Hdr => self.filter.hdr = false,
+            ChipAct::Column(title) => {
+                if let Some(f) = &mut self.facets {
+                    f.reset_column(title);
+                }
+                self.refilter = true;
+            }
+        }
+    }
+
+    /// Width of the FILTER button: word, count badge, caret.
+    fn filter_button_width(&self, ui: &egui::Ui, n: usize) -> f32 {
+        let word = lr::caps(ui.painter(), crate::tr("Filter"), egui::FontId::proportional(lr::UI_SIZE), lr::TEXT_STRONG()).size().x;
+        let badge = if n > 0 { 8.0 + ui.painter().layout_no_wrap(n.to_string(), egui::FontId::proportional(10.0), lr::TEXT_STRONG()).size().x.max(8.0) + 8.0 } else { 0.0 };
+        10.0 + word + badge + 8.0 + 10.0 + 8.0
+    }
+
+    /// Button FILTER (design): opens and closes row 2 with the metadata columns (also ⇧F). The word, the number of
+    /// active filters in a round badge, a caret; [`lr::ICON_BTN_ON`] while open, [`lr::WINDOW`] while closed.
+    fn filter_button(&mut self, ui: &mut egui::Ui, rect: egui::Rect, chips: &[FilterChip]) {
         let open = self.columns_open;
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, lr::BAR_H), egui::Sense::click());
-        let hovered = resp.hovered();
-        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        // same surface as the other groups; active filters lay the blue wash over it, the open panel the mark
-        // at the lower edge like an active cell
-        painter.rect_filled(rect, 0.0, if hovered && n == 0 { crate::lr::gray(0x2e) } else { lr::GROUP_FILL() });
-        if n > 0 {
-            painter.rect_filled(rect, 0.0, lr::BLUE().gamma_multiply(if hovered { WASH_HOVER } else { WASH }));
-        }
-        if open {
-            painter.rect_filled(egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 2.0), rect.max), 0.0, lr::ACTIVE_MARK());
-        }
-        let fg = if hovered || open { crate::lr::TEXT_STRONG() } else { lr::TEXT() };
-        let icon = egui::Rect::from_center_size(egui::pos2(rect.left() + 18.0, rect.center().y), egui::vec2(16.0, 16.0));
-        lr::paint_icon(&painter, icon, lr::Icon::Funnel, fg);
-        let word = lr::caps(&painter, crate::tr("Filter"), egui::FontId::proportional(11.5), fg);
-        let mut x = icon.right() + 8.0;
-        painter.galley(egui::pos2(x, rect.center().y - word.size().y / 2.0), word.clone(), fg);
+        let resp = ui.interact(rect, egui::Id::unique("bib-filter-knopf"), egui::Sense::click());
+        let p = ui.painter();
+        p.rect_filled(rect, lr::RADIUS_INNER, if resp.hovered() { lr::HOVER_FILL() } else if open { lr::ICON_BTN_ON() } else { lr::WINDOW() });
+        let word = lr::caps(p, crate::tr("Filter"), egui::FontId::proportional(lr::UI_SIZE), lr::TEXT_STRONG());
+        let mut x = rect.left() + 10.0;
+        p.galley(egui::pos2(x, rect.center().y - word.size().y / 2.0), word.clone(), lr::TEXT_STRONG());
         x += word.size().x + 8.0;
-        if n > 0 {
-            let g = painter.layout_no_wrap(n.to_string(), egui::FontId::proportional(10.5), crate::lr::TEXT_STRONG());
-            let badge = egui::Rect::from_min_size(egui::pos2(x, rect.center().y - 8.5), egui::vec2((g.size().x + 8.0).max(17.0), 17.0));
-            painter.rect_filled(badge, 0.0, lr::BLUE());
-            painter.galley(badge.center() - g.size() / 2.0, g, crate::lr::TEXT_STRONG());
+        if !chips.is_empty() {
+            let g = p.layout_no_wrap(chips.len().to_string(), egui::FontId::proportional(10.0), lr::PANEL());
+            let badge = egui::Rect::from_min_size(egui::pos2(x, rect.center().y - 8.0), egui::vec2((g.size().x + 8.0).max(16.0), 16.0));
+            p.rect_filled(badge, 8.0, lr::TEXT_STRONG());
+            p.galley(badge.center() - g.size() / 2.0, g, lr::PANEL());
             x = badge.right() + 8.0;
-            // chips with the column names, as many as fit; "+N" for the rest
-            let room = rect.right() - 8.0 - x;
-            let font = egui::FontId::proportional(11.0);
-            let galleys: Vec<_> = columns.iter().map(|(t, _)| painter.layout_no_wrap(crate::tr(t).to_string(), font.clone(), lr::TEXT())).collect();
-            let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 14.0).collect();
-            let shown = chips_fitting(&widths, room, 36.0);
-            for (g, cw) in galleys.into_iter().zip(&widths).take(shown) {
-                let chip = egui::Rect::from_min_size(egui::pos2(x, rect.center().y - 10.0), egui::vec2(*cw, 20.0));
-                painter.rect_filled(chip, 0.0, lr::BLUE().gamma_multiply(CHIP_WASH));
-                painter.galley(egui::pos2(chip.left() + 7.0, chip.center().y - g.size().y / 2.0), g, lr::TEXT());
-                x = chip.right() + 5.0;
-            }
-            if shown < n && room > 0.0 {
-                let g = painter.layout_no_wrap(format!("+{}", n - shown), font, lr::TEXT_DIM());
-                let chip = egui::Rect::from_min_size(egui::pos2(x, rect.center().y - 10.0), egui::vec2(g.size().x + 14.0, 20.0));
-                painter.galley(egui::pos2(chip.left() + 7.0, chip.center().y - g.size().y / 2.0), g, lr::TEXT_DIM());
-            }
         }
-        // tooltip: what the button does, with active filters the columns with their values
-        let tip = if columns.is_empty() {
-            crate::tr("Metadaten-Filter: Kamera, Objektiv, ISO …").to_string()
-        } else {
-            let mut t = crate::tr("Metadaten-Filter").to_string();
-            for (title, values) in &columns {
-                t.push('\n');
-                t.push_str(&format!("{}: {values}", crate::tr(title)));
-            }
-            t
-        };
+        lr::paint_icon(p, egui::Rect::from_center_size(egui::pos2(x + 5.0, rect.center().y), egui::vec2(10.0, 10.0)), if open { lr::Icon::CaretUp } else { lr::Icon::CaretDown }, lr::TEXT_DIM());
+        let mut tip = lr::with_shortcut("Filter ein-/ausklappen", "filter_row");
+        for c in chips {
+            tip.push('\n');
+            tip.push_str(&c.text);
+        }
         lr::hover_tip(ui, &resp, &tip);
         if resp.clicked() {
             self.columns_open = !open;
@@ -363,22 +412,81 @@ impl LibraryView {
         }
     }
 
-    /// Reset of the metadata filters only (search and quick filters stay); dimmed while none is active.
-    fn filter_reset(&mut self, ui: &mut egui::Ui) {
-        let usable = !self.filter_columns().is_empty();
-        let tip = crate::tr("Metadaten-Filter zurücksetzen");
-        let cells = [(lr::Cell::Symbol(lr::Icon::X, lr::TEXT()), false, tip)];
-        let r = ui.allocate_ui_with_layout(egui::vec2(RESET_W, lr::BAR_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add_enabled_ui(usable, |ui| {
-                if !usable {
-                    ui.multiply_opacity(lr::DIM_OPACITY());
-                }
-                lr::cell_group(ui, "bib-meta-reset", &cells, RESET_W)
-            })
-            .inner
-        });
-        if r.inner.is_some() && usable {
-            self.reset_metadata_filters();
+    /// The chips of row 1 in `region`: a special source and where the search runs first (both states), then – row 2
+    /// closed – the active filters (from four on two and "+N", which opens row 2).
+    fn row1_chips(&mut self, ui: &mut egui::Ui, region: egui::Rect, chips: &[FilterChip], id: egui::Id) {
+        if region.width() < 30.0 {
+            return;
+        }
+        let clip = ui.painter().with_clip_rect(region.intersect(ui.clip_rect()));
+        let font = egui::FontId::proportional(lr::UI_SIZE);
+        let mut x = region.left();
+        let chip_w = |text: &str, swatch: bool, cross: bool| clip.layout_no_wrap(text.to_string(), font.clone(), lr::TEXT()).size().x + 8.0 + if swatch { 14.0 } else { 0.0 } + if cross { 22.0 } else { 8.0 };
+        // a chip; returns the response of its × (or of the whole chip without ×)
+        let mut paint = |ui: &mut egui::Ui, x: &mut f32, text: &str, swatch: Option<Color32>, cross: bool, salt: (&str, usize), strong: bool| -> egui::Response {
+            let w = chip_w(text, swatch.is_some(), cross);
+            let r = egui::Rect::from_min_size(egui::pos2(*x, region.top()), egui::vec2(w, CHIP_H));
+            let whole = ui.interact(r.intersect(region), id.with(salt), egui::Sense::click());
+            clip.rect_filled(r, lr::RADIUS_INNER, if !cross && whole.hovered() { lr::HOVER_FILL() } else { lr::WINDOW() });
+            let mut tx = r.left() + 8.0;
+            if let Some(c) = swatch {
+                clip.rect_filled(egui::Rect::from_center_size(egui::pos2(tx + 4.0, r.center().y), egui::vec2(8.0, 8.0)), 2.0, c);
+                tx += 14.0;
+            }
+            clip.text(egui::pos2(tx, r.center().y), egui::Align2::LEFT_CENTER, text, font.clone(), if strong { lr::TEXT_STRONG() } else { lr::TEXT() });
+            *x = r.right() + CHIP_GAP;
+            if !cross {
+                return whole;
+            }
+            let c = egui::Rect::from_center_size(egui::pos2(r.right() - 12.0, r.center().y), egui::vec2(16.0, 16.0));
+            let resp = ui.interact(c.intersect(region), id.with((salt.0, salt.1, "x")), egui::Sense::click());
+            if resp.hovered() {
+                clip.rect_filled(c, 2.0, lr::HOVER_FILL());
+            }
+            lr::paint_icon(&clip, egui::Rect::from_center_size(c.center(), egui::vec2(9.0, 9.0)), lr::Icon::X, if resp.hovered() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
+            lr::hover_tip(ui, &resp, crate::tr("Entfernen"));
+            resp
+        };
+        // the special source ("Ähnlich zu …", "Duplikate", "Serien"): × leaves it
+        if let Some(text) = self.source_chip() {
+            if paint(ui, &mut x, &text, None, true, ("quelle", 0), true).clicked() {
+                self.leave_special_source();
+            }
+        }
+        // searching inside a folder, collection or keyword: where the search runs, a click switches
+        if !self.filter.text.trim().is_empty() && matches!(self.source, Source::Folder(..) | Source::Collection(_) | Source::Keyword(_)) {
+            let name = self.source_name();
+            let short: String = if name.chars().count() > 18 { format!("{}…", name.chars().take(17).collect::<String>()) } else { name };
+            let text = if self.search_in_source { crate::menu::i18n::fill_names(crate::tr("Nur in „{a}“"), &[("a", &short)]) } else { crate::tr("Gesamte Bibliothek").to_string() };
+            let r = paint(ui, &mut x, &text, None, false, ("wo", 0), false);
+            lr::hover_tip(ui, &r, if self.search_in_source { crate::tr("Sucht nur hier · Klick: in der gesamten Bibliothek suchen") } else { crate::tr("Sucht in der gesamten Bibliothek · Klick: nur hier suchen") });
+            if r.clicked() {
+                self.search_in_source = !self.search_in_source;
+                self.refilter = true;
+            }
+        }
+        if self.columns_open || chips.is_empty() {
+            return;
+        }
+        let widths: Vec<f32> = chips.iter().map(|c| chip_w(&c.text, c.swatch.is_some(), true)).collect();
+        let more_w = chip_w("+99", false, false);
+        let shown = chips_shown_of(chips.len(), chips_fitting(&widths, region.right() - x, more_w));
+        let mut remove = None;
+        for (n, c) in chips.iter().enumerate().take(shown) {
+            if paint(ui, &mut x, &c.text, c.swatch, true, ("chip", n), false).clicked() {
+                remove = Some(c.act.clone());
+            }
+        }
+        if shown < chips.len() {
+            let r = paint(ui, &mut x, &format!("+{}", chips.len() - shown), None, false, ("mehr", 0), true);
+            lr::tip_key(ui, &r, "Alle Filter zeigen", "filter_row");
+            if r.clicked() {
+                self.columns_open = true;
+                self.refilter = true;
+            }
+        }
+        if let Some(a) = remove {
+            self.remove_chip(&a);
         }
     }
 
@@ -393,7 +501,7 @@ impl LibraryView {
         self.refilter = true;
     }
 
-    /// The metadata panel below row 1 over the full width (columns as before; built in the background).
+    /// The metadata columns below row 2 over the full width (built in the background).
     fn facets_panel(&mut self, ui: &mut egui::Ui) {
         self.facets_ready();
         if let (None, Some(job)) = (&self.facets, &self.facets_job) {
@@ -402,13 +510,13 @@ impl LibraryView {
         }
         if self.facets.is_none() {
             // being built in the background: the frame stays, nothing jumps when the lists appear
-            ui.add_space(6.0);
-            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), crate::library_filter::HEIGHT + 22.0), egui::Sense::hover());
-            ui.painter().rect_filled(r, 0.0, crate::lr::gray(0x16));
+            ui.add_space(4.0);
+            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), crate::library_filter::HEIGHT), egui::Sense::hover());
+            ui.painter().rect_filled(r, lr::RADIUS_INNER, lr::GROUP_FILL());
             ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, crate::tr("Filter werden geladen …"), egui::FontId::proportional(10.5), lr::TEXT_DIM());
         }
         if let Some(f) = &mut self.facets {
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             let t_ui = crate::frame_watch::section("facets: ui");
             let changed = ui.allocate_ui(egui::vec2(ui.available_width(), crate::library_filter::HEIGHT + 26.0), |ui| f.ui(ui)).inner;
             drop(t_ui);
@@ -423,15 +531,14 @@ impl LibraryView {
         }
     }
 
-    /// Row 2 over `width`: the quick-filter groups from the left (flags, stars, labels, kind, RAW+JPEG), sort order
+    /// Row 2 over `width`: the quick-filter groups from the left (flags, stars, labels, kind, RAW+JPEG/HDR), sort order
     /// and direction right-aligned at the end of the last line. Too narrow for everything on one line: the groups
-    /// flow onto further lines of the same height ([`quick_layout`]) – decided by the width alone, so nothing
-    /// jumps while working.
+    /// flow onto further lines of the same height ([`quick_layout`]) – decided by the width alone.
     pub(super) fn quick_row(&mut self, ui: &mut egui::Ui, width: f32) {
         let top = ui.cursor().min;
-        let (places, sort_at, height) = quick_layout(width);
+        let (places, sort_at, height, sort_w) = quick_layout(width);
         for (i, at) in places.iter().enumerate() {
-            let r = egui::Rect::from_min_size(top + at.to_vec2(), egui::vec2(QUICK_GROUPS[i], lr::BAR_H));
+            let r = egui::Rect::from_min_size(top + at.to_vec2(), egui::vec2(QUICK_GROUPS[i], CTRL_H));
             ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| match i {
                 0 => self.flag_group(ui),
                 1 => self.star_group(ui),
@@ -440,16 +547,18 @@ impl LibraryView {
                 _ => self.stack_group(ui),
             });
         }
-        let sort = egui::Rect::from_min_size(top + sort_at.to_vec2(), egui::vec2(SORT_W, lr::BAR_H));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(sort).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| self.sort_controls(ui));
+        let sort = egui::Rect::from_min_size(top + sort_at.to_vec2(), egui::vec2(sort_w, CTRL_H));
+        let compact = sort_w < SORT_W;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(sort).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| self.sort_controls(ui, compact));
         ui.allocate_rect(egui::Rect::from_min_size(top, egui::vec2(width, height)), egui::Sense::hover());
     }
 
     /// Sort order with direction (right part of row 2; laid out right to left).
-    fn sort_controls(&mut self, ui: &mut egui::Ui) {
+    /// `compact`: the drop-down without its text (the order is its tooltip).
+    fn sort_controls(&mut self, ui: &mut egui::Ui, compact: bool) {
         ui.spacing_mut().item_spacing.x = 0.0;
         let (arrow, hint) = if self.sort_reversed { (lr::Icon::SortUp, "Aufsteigend sortiert · Klick kehrt um") } else { (lr::Icon::SortDown, "Absteigend sortiert · Klick kehrt um") };
-        if lr::cell_group(ui, "bib-sort-richtung", &[(lr::Cell::Symbol(arrow, lr::TEXT()), false, hint)], 30.0).is_some() {
+        if lr::icon_button_sized(ui, arrow, false, crate::tr(hint), egui::vec2(lr::ICON_BUTTON, CTRL_H), 14.0) {
             self.sort_reversed = !self.sort_reversed;
             self.refilter = true;
         }
@@ -458,13 +567,27 @@ impl LibraryView {
             SortOrder::Name => crate::tr("Dateiname"),
             SortOrder::Stars => crate::tr("Sterne"),
         };
-        ui.add_space(1.0);
+        ui.add_space(4.0);
         ui.scope(|ui| {
             lr::field_style(ui);
+            // the dropdown as a quiet button of the block (design): window ground, no frame
+            let widgets = &mut ui.visuals_mut().widgets;
+            for w in [&mut widgets.inactive, &mut widgets.active] {
+                w.bg_fill = lr::WINDOW();
+                w.weak_bg_fill = lr::WINDOW();
+                w.bg_stroke = egui::Stroke::NONE;
+                w.corner_radius = egui::CornerRadius::same(lr::RADIUS_INNER as u8);
+            }
+            ui.visuals_mut().widgets.hovered.weak_bg_fill = lr::HOVER_FILL();
+            ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
+            ui.visuals_mut().widgets.hovered.corner_radius = egui::CornerRadius::same(lr::RADIUS_INNER as u8);
+            ui.spacing_mut().interact_size.y = CTRL_H;
             // a viewed folder has no capture times until "Aufnahme" is chosen: until then it is ordered by name, and
             // the field says so
             let shown = if self.viewed_folder().is_some() && !self.view_sort_chosen { SortOrder::Name } else { self.sort_order };
-            egui::ComboBox::from_id_salt("bib-sort").selected_text(name(shown)).width(124.0).height(240.0).show_ui(ui, |ui| {
+            let text = if compact { String::new() } else { name(shown).to_string() };
+            let c = crate::lr::combo("bib-sort").selected_text(egui::RichText::new(text).color(lr::TEXT_STRONG())).width(if compact { 40.0 } else { 112.0 }).height(240.0).show_ui(ui, |ui| {
+                ui.set_min_width(112.0);
                 for m in [SortOrder::CaptureTime, SortOrder::Name, SortOrder::Stars] {
                     if ui.selectable_label(m == shown, name(m)).clicked() {
                         self.sort_order = m;
@@ -472,33 +595,32 @@ impl LibraryView {
                     }
                 }
             });
+            if compact {
+                lr::hover_tip(ui, &c.response, &crate::trf!("Sortiert nach: {name}", name = name(shown)));
+            }
         });
     }
 
     /// Flags (several can be combined).
     fn flag_group(&mut self, ui: &mut egui::Ui) {
         let f = self.filter.flags;
+        let tips = [crate::tr("Nur markierte"), crate::tr("Nur ohne Markierung"), crate::tr("Nur abgelehnte")];
         let cells = [
-            (lr::Cell::Flag(1), f & FLAG_PICKED != 0, "Nur markierte"),
-            (lr::Cell::Flag(0), f & FLAG_NONE != 0, "Nur ohne Markierung"),
-            (lr::Cell::Flag(-1), f & FLAG_REJECTED != 0, "Nur abgelehnte"),
+            (lr::Cell::Flag(1), f & FLAG_PICKED != 0, tips[0]),
+            (lr::Cell::Flag(0), f & FLAG_NONE != 0, tips[1]),
+            (lr::Cell::Flag(-1), f & FLAG_REJECTED != 0, tips[2]),
         ];
-        if let Some(i) = lr::cell_group(ui, "bib-flaggen", &cells, 30.0) {
+        if let Some(i) = lr::seg_cells(ui, "bib-flaggen", &cells, &FLAG_CELLS, CTRL_H) {
             self.filter.flags ^= [FLAG_PICKED, FLAG_NONE, FLAG_REJECTED][i];
         }
     }
 
-    /// At least n stars (five outline stars; a second click on the same star clears).
+    /// At least n stars (five stars; a second click on the same star clears).
     fn star_group(&mut self, ui: &mut egui::Ui) {
         let n = self.filter.stars_min;
         let tips: Vec<String> = (1..=5).map(|k| if k == 1 { crate::tr("Mindestens 1 Stern").to_string() } else { crate::trf!("Mindestens {n} Sterne", n = k) }).collect();
-        let cells: Vec<_> = (1..=5u8)
-            .map(|k| {
-                let on = n >= k;
-                (lr::Cell::Text(if on { "★" } else { "☆" }, 14.0, if on { crate::lr::gray(0xee) } else { crate::lr::gray(0x8a) }), false, tips[k as usize - 1].as_str())
-            })
-            .collect();
-        if let Some(i) = lr::cell_group(ui, "bib-sterne", &cells, 22.0) {
+        let cells: Vec<_> = (1..=5u8).map(|k| (lr::Cell::Symbol(lr::Icon::Star, if n >= k { lr::TEXT_STRONG() } else { lr::TEXT_DIM() }), false, tips[k as usize - 1].as_str())).collect();
+        if let Some(i) = lr::seg_cells(ui, "bib-sterne", &cells, &STAR_CELLS, CTRL_H) {
             let k = i as u8 + 1;
             self.filter.stars_min = if n == k { 0 } else { k };
         }
@@ -507,13 +629,8 @@ impl LibraryView {
     /// Color labels (several).
     fn label_group(&mut self, ui: &mut egui::Ui) {
         let names = [crate::tr("Etikett Rot"), crate::tr("Etikett Gelb"), crate::tr("Etikett Grün"), crate::tr("Etikett Blau"), crate::tr("Etikett Lila")];
-        let cells: Vec<_> = (1..=5u8)
-            .map(|e| {
-                let c = library::label::COLORS[e as usize];
-                (lr::Cell::Color(Color32::from_rgb(c[0], c[1], c[2])), self.filter.labels & (1 << e) != 0, names[e as usize - 1])
-            })
-            .collect();
-        if let Some(i) = lr::cell_group(ui, "bib-etiketten", &cells, 24.0) {
+        let cells: Vec<_> = (1..=5u8).map(|e| (lr::Cell::Color(lr::LABEL(e)), self.filter.labels & (1 << e) != 0, names[e as usize - 1])).collect();
+        if let Some(i) = lr::seg_cells(ui, "bib-etiketten", &cells, &LABEL_CELLS, CTRL_H) {
             self.filter.labels ^= 1 << (i + 1);
         }
     }
@@ -521,11 +638,11 @@ impl LibraryView {
     /// Photos, videos or both (exactly one).
     fn kind_group(&mut self, ui: &mut egui::Ui) {
         let cells = [
-            (lr::Cell::Symbol(lr::Icon::Image, lr::TEXT()), self.kind == 0, "Nur Fotos"),
-            (lr::Cell::Symbol(lr::Icon::Video, lr::TEXT()), self.kind == 1, "Nur Videos"),
-            (lr::Cell::Symbol(lr::Icon::Images, lr::TEXT()), self.kind == 2, "Fotos und Videos"),
+            (lr::Cell::Symbol(lr::Icon::Image, lr::TEXT_DIM()), self.kind == 0, "Nur Fotos"),
+            (lr::Cell::Symbol(lr::Icon::Video, lr::TEXT_DIM()), self.kind == 1, "Nur Videos"),
+            (lr::Cell::Symbol(lr::Icon::Images, lr::TEXT_DIM()), self.kind == 2, "Fotos und Videos"),
         ];
-        if let Some(i) = lr::cell_group(ui, "bib-art", &cells, 30.0) {
+        if let Some(i) = lr::seg_cells(ui, "bib-art", &cells, &KIND_CELLS, CTRL_H) {
             if i as u8 != self.kind {
                 self.kind = i as u8;
                 library::settings::set("libraryKind", serde_json::json!(self.kind));
@@ -534,12 +651,11 @@ impl LibraryView {
         }
     }
 
-    /// RAW+JPEG as one photo or as two.
+    /// RAW+JPEG as one photo or as two; only merged photos (HDR).
     fn stack_group(&mut self, ui: &mut egui::Ui) {
         let hint = if self.stack { "RAW+JPEG zusammen (ein Foto)" } else { "RAW+JPEG einzeln (zwei Fotos)" };
-        // second cell: only merged (HDR) photos – no stacks, no sources
-        let cells = [(lr::Cell::Symbol(lr::Icon::Stack, lr::TEXT()), self.stack, hint), (lr::Cell::Text("HDR", 11.0, lr::TEXT()), self.filter.hdr, "Nur zusammengefügte Fotos (HDR)")];
-        match lr::cell_group_w(ui, "bib-raw-jpeg", &cells, &[30.0, 38.0]) {
+        let cells = [(lr::Cell::Symbol(lr::Icon::Stack, lr::TEXT_DIM()), self.stack, hint), (lr::Cell::Text("HDR", 10.5, lr::TEXT_DIM()), self.filter.hdr, "Nur zusammengefügte Fotos (HDR)")];
+        match lr::seg_cells(ui, "bib-raw-jpeg", &cells, &STACK_CELLS, CTRL_H) {
             Some(0) => {
                 self.stack = !self.stack;
                 library::settings::set("rawJpegStacks", serde_json::json!(self.stack));
@@ -551,107 +667,6 @@ impl LibraryView {
             }
             None => {}
         }
-    }
-
-    /// Is the chip row there (search words, quick filters or a special source)?
-    fn chips_shown(&self) -> bool {
-        self.filter != Filter::default() || self.source_chip().is_some()
-    }
-
-    /// Row of the active search words and quick filters as chips (× removes one); exists only while something
-    /// filters. The metadata filters show on the FILTER button, not here;
-    /// "Save as smart collection" sits in the status row ([`Self::status_left`]).
-    fn active_chips(&mut self, ui: &mut egui::Ui, width: f32, id: egui::Id) {
-        if !self.chips_shown() {
-            return;
-        }
-        ui.add_space(6.0);
-        ui.allocate_ui_with_layout(egui::vec2(width, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.set_max_width(width);
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let buttons_w = 0.0;
-            // Where is searched? Only visible when a folder/collection is selected
-            if !self.filter.text.trim().is_empty() && matches!(self.source, Source::Folder(..) | Source::Collection(_) | Source::Keyword(_)) {
-                let name = self.source_name();
-                let short: String = if name.chars().count() > 26 { format!("{}…", name.chars().take(25).collect::<String>()) } else { name };
-                let here = crate::menu::i18n::fill_names(crate::tr("Nur in „{a}“"), &[("a", &short)]);
-                if lr::segmented(ui, &mut self.search_in_source, &[(false, crate::tr("Gesamte Bibliothek")), (true, here.as_str())]) {
-                    self.refilter = true;
-                }
-            }
-            let (region, _) = ui.allocate_exact_size(egui::vec2((ui.available_width() - buttons_w - 8.0).max(80.0), 22.0), egui::Sense::hover());
-            // chip sources: search components and the quick filters
-            enum ChipSource {
-                Word(usize),
-                Flags,
-                Stars,
-                Labels,
-                Hdr,
-            }
-            let toks = raw_tokens(&self.filter.text);
-            let mut chips: Vec<(ChipSource, String, Color32)> = Vec::new();
-            for (n, t) in toks.iter().enumerate() {
-                // a field still without value (`camera:""` while typing) is no filter yet
-                if t == "|" || t == "ODER" || t.trim_start_matches('-').split_once([':', '：']).is_some_and(|(k, v)| v.trim_matches('"').is_empty() && library::search_fields::field_id(k).is_some()) {
-                    continue;
-                }
-                let (text, color) = chip_text(t);
-                chips.push((ChipSource::Word(n), text, color));
-            }
-            if self.filter.flags != 0 {
-                chips.push((ChipSource::Flags, flags_text(self.filter.flags), Color32::from_rgb(0x4a, 0x42, 0x2c)));
-            }
-            if self.filter.stars_min != 0 {
-                chips.push((ChipSource::Stars, format!("≥ {}", "★".repeat(self.filter.stars_min as usize)), Color32::from_rgb(0x4a, 0x42, 0x2c)));
-            }
-            if self.filter.labels != 0 {
-                chips.push((ChipSource::Labels, format!("{} {}", crate::tr("Etikett:"), labels_text(self.filter.labels)), Color32::from_rgb(0x4a, 0x42, 0x2c)));
-            }
-            if self.filter.hdr {
-                chips.push((ChipSource::Hdr, crate::tr("Nur HDR").to_string(), Color32::from_rgb(0x4a, 0x42, 0x2c)));
-            }
-            let clip = ui.painter().with_clip_rect(region);
-            let mut x = region.left();
-            // first the special source ("Similar to …", "Duplicates"): × leaves it (library_views.rs)
-            let mut leave = false;
-            if let Some((right, clicked)) = self.paint_source_chip(ui, region, x, id) {
-                x = right;
-                leave = clicked;
-            }
-            let mut remove: Option<usize> = None;
-            for (n, (_, text, color)) in chips.iter().enumerate() {
-                let g = clip.layout_no_wrap(text.clone(), egui::FontId::proportional(11.0), crate::lr::TEXT_STRONG());
-                let r = egui::Rect::from_min_size(egui::pos2(x, region.top() + 1.0), egui::vec2(g.size().x + 28.0, 20.0));
-                if r.left() > region.right() {
-                    break;
-                }
-                clip.rect_filled(r, 0.0, *color);
-                clip.galley(r.left_center() + egui::vec2(9.0, -g.size().y / 2.0), g, crate::lr::TEXT_STRONG());
-                let cross = egui::Rect::from_center_size(egui::pos2(r.right() - 10.0, r.center().y), egui::vec2(14.0, 14.0));
-                let resp = ui.interact(cross.intersect(region), id.with(("chip", n)), egui::Sense::click());
-                clip.text(cross.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(12.0), if resp.hovered() { crate::lr::TEXT_STRONG() } else { crate::lr::gray(0xc4) });
-                if resp.clicked() {
-                    remove = Some(n);
-                }
-                x = r.right() + 5.0;
-            }
-            if leave {
-                self.leave_special_source();
-            }
-            if let Some(n) = remove {
-                match chips[n].0 {
-                    ChipSource::Word(i) => {
-                        let mut t = toks.clone();
-                        t.remove(i);
-                        self.filter.text = t.iter().map(|x| if x.contains(' ') && !x.contains('"') { format!("\"{x}\"") } else { x.clone() }).collect::<Vec<_>>().join(" ");
-                    }
-                    ChipSource::Flags => self.filter.flags = 0,
-                    ChipSource::Stars => self.filter.stars_min = 0,
-                    ChipSource::Labels => self.filter.labels = 0,
-                    ChipSource::Hdr => self.filter.hdr = false,
-                }
-            }
-        });
     }
 
     /// Does a filter hide every photo of the source (then [`Self::no_matches`] stands in the empty grid)?
@@ -700,13 +715,15 @@ impl LibraryView {
         if self.search_in_source {
             labels.push(crate::tr("In der gesamten Bibliothek suchen"));
         }
-        let widths: Vec<f32> = labels.iter().map(|t| ui.painter().layout_no_wrap(t.to_string(), font.clone(), lr::TEXT()).size().x + 28.0).collect();
+        // secondary buttons (framed grey, 1.7 correction 3): text plus their padding
+        let widths: Vec<f32> = labels.iter().map(|t| ui.painter().layout_no_wrap(t.to_string(), egui::TextStyle::Button.resolve(ui.style()), lr::TEXT()).size().x + 20.0).collect();
         let total = widths.iter().sum::<f32>() + 8.0 * (widths.len() as f32 - 1.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.add_space(((width - total) / 2.0).max(0.0));
             for (i, (t, w)) in labels.iter().zip(&widths).enumerate() {
-                if ui.add(egui::Button::new(egui::RichText::new(*t).font(font.clone())).min_size(egui::vec2(*w, lr::BAR_H))).clicked() {
+                let _ = (w, &font);
+                if lr::secondary_button(ui, None, t).clicked() {
                     if i == 0 {
                         self.reset_all_filters();
                     } else {
@@ -783,40 +800,43 @@ impl LibraryView {
         if name.chars().count() > 60 { format!("{}…", name.chars().take(59).collect::<String>()) } else { name }
     }
 
-    /// Left part of the status row: the count, and while something filters a quiet text button "Save these photos
-    /// as a smart collection" right behind it (shorter when room is short). Dimmed with the reason as tooltip when
-    /// the view is no rule. The row keeps its height either way.
-    pub(super) fn status_left(&mut self, ui: &mut egui::Ui, left_text: String) {
+    /// Left part of the bottom bar: the place (strong) and the count (dim), and while something filters a symbol button
+    /// "Save these photos as a smart collection" right behind it; dimmed with the reason as tooltip when the view is no
+    /// rule. The count is cut first when room is short.
+    pub(super) fn status_left(&mut self, ui: &mut egui::Ui, place: String, count: String) {
         let font = egui::FontId::proportional(lr::UI_SIZE);
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let button_w = if self.filtering() { 12.0 + ACTION_W } else { 0.0 };
+        let place_w = ui.painter().layout_no_wrap(place.clone(), font.clone(), lr::TEXT_STRONG()).size().x;
+        let count_w = ui.painter().layout_no_wrap(count.clone(), font.clone(), lr::TEXT_DIM()).size().x;
+        let room = (ui.available_width() - button_w).max(0.0);
+        let place_room = place_w.min(room * 0.6).max(room - 12.0 - count_w).min(place_w);
+        ui.allocate_ui_with_layout(egui::vec2(place_room + 1.0, ACTION_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(place).font(font.clone()).color(lr::TEXT_STRONG())).truncate());
+        });
+        let rest = (room - place_room - 12.0).max(0.0);
+        if rest > 20.0 {
+            ui.add_space(12.0);
+            ui.allocate_ui_with_layout(egui::vec2(rest.min(count_w + 1.0), ACTION_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(count).font(font.clone()).color(lr::TEXT_DIM())).truncate());
+            });
+        }
         if !self.filtering() {
-            ui.add(egui::Label::new(egui::RichText::new(left_text).font(font).color(lr::TEXT_DIM())).truncate());
             return;
         }
         let rule = self.smart_rule();
-        let count_w = ui.painter().layout_no_wrap(left_text.clone(), font.clone(), lr::TEXT_DIM()).size().x;
-        // Only the symbol, never a sentence; the text lives in the tooltip.
-        let text_w = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), lr::TEXT()).size().x + 16.0;
-        let label: Option<&str> = None;
-        let button_w = label.map_or(ACTION_W, text_w);
-        let count_room = (ui.available_width() - button_w - 12.0).max(0.0);
-        ui.allocate_ui_with_layout(egui::vec2(count_room.min(count_w + 1.0), ACTION_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(egui::RichText::new(left_text).font(font.clone()).color(lr::TEXT_DIM())).truncate());
-        });
         ui.add_space(12.0);
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(button_w, ACTION_H), egui::Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ACTION_W, ACTION_H), egui::Sense::click());
         let usable = rule.is_ok();
         let hot = usable && resp.hovered();
-        ui.painter().rect_filled(rect, 0.0, if hot { crate::lr::gray(0x36) } else { lr::BUTTON_FILL() });
-        let color = if !usable { crate::lr::gray(0x6a) } else if hot { crate::lr::TEXT_STRONG() } else { lr::TEXT() };
-        match label {
-            Some(t) => {
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, t, font, color);
-            }
-            None => lr::paint_icon(ui.painter(), egui::Rect::from_center_size(rect.center(), egui::vec2(15.0, 15.0)), lr::Icon::Stack, color),
+        if hot {
+            ui.painter().rect_filled(rect, lr::RADIUS_INNER, lr::HOVER_FILL());
         }
+        let color = if !usable { lr::DIMMED() } else if hot { lr::TEXT_STRONG() } else { lr::TEXT_DIM() };
+        lr::paint_icon(ui.painter(), egui::Rect::from_center_size(rect.center(), egui::vec2(15.0, 15.0)), lr::Icon::Stack, color);
         let tip = match &rule {
             Ok(_) => {
-                let mut t = if label.is_none() { format!("{}\n", crate::tr("Diese Fotos als Smart-Sammlung sichern")) } else { String::new() };
+                let mut t = format!("{}\n", crate::tr("Diese Fotos als Smart-Sammlung sichern"));
                 t.push_str(crate::tr("Sichert die Filter als Regel: neue passende Fotos kommen von selbst hinzu"));
                 if self.kind != 0 {
                     t.push('\n');
@@ -856,40 +876,32 @@ impl LibraryView {
     /// while the active photo is out of view.
     pub(super) fn selection_actions(&mut self, ui: &mut egui::Ui) {
         let usable = !self.nothing_selected && self.active.is_some();
-        // right to left: the jump first, so it ends up at the far right
+        // right to left: the jump first, so it ends up at the far right; plain icon buttons (design)
         let outside = usable && self.active_outside_view();
+        let size = egui::vec2(ACTION_W, ACTION_H);
         let tip = lr::with_shortcut("Zur Auswahl springen", "jump_to_selection");
-        let cells = [(lr::Cell::Symbol(lr::Icon::Crosshair, lr::TEXT()), outside, tip.as_str())];
-        let jump = ui
-            .allocate_ui_with_layout(egui::vec2(ACTION_W, ACTION_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add_enabled_ui(usable, |ui| {
-                    if !outside {
-                        ui.multiply_opacity(lr::DIM_OPACITY());
-                    }
-                    lr::cell_group_sized(ui, "bib-zur-auswahl", &cells, ACTION_W, ACTION_H).0
-                })
-                .inner
-            })
-            .inner;
-        if jump.is_some() && usable {
+        let jump = ui.add_enabled_ui(usable, |ui| {
+            if !outside {
+                ui.multiply_opacity(lr::DIM_OPACITY());
+            }
+            lr::icon_button_sized(ui, lr::Icon::Crosshair, outside, &tip, size, 15.0)
+        }).inner;
+        if jump && usable {
             self.jump_request = true;
         }
         ui.add_space(4.0);
         let (t_l, t_r) = (lr::with_shortcut("Nach links drehen", "rotate_left"), lr::with_shortcut("Nach rechts drehen", "rotate_right"));
-        let cells = [(lr::Cell::Symbol(lr::Icon::RotCcw, lr::TEXT()), false, t_l.as_str()), (lr::Cell::Symbol(lr::Icon::RotCw, lr::TEXT()), false, t_r.as_str())];
-        let turn = ui
-            .allocate_ui_with_layout(egui::vec2(2.0 * ACTION_W, ACTION_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add_enabled_ui(usable, |ui| {
-                    if !usable {
-                        ui.multiply_opacity(lr::DIM_OPACITY());
-                    }
-                    lr::cell_group_sized(ui, "bib-drehen", &cells, ACTION_W, ACTION_H).0
-                })
-                .inner
-            })
-            .inner;
-        if let Some(k) = turn.filter(|_| usable) {
-            self.turn_request = Some(k == 1);
+        let turn = ui.add_enabled_ui(usable, |ui| {
+            if !usable {
+                ui.multiply_opacity(lr::DIM_OPACITY());
+            }
+            // right to left: right turn first
+            let r = lr::icon_button_sized(ui, lr::Icon::RotCw, false, &t_r, size, 15.0);
+            let l = lr::icon_button_sized(ui, lr::Icon::RotCcw, false, &t_l, size, 15.0);
+            if r { Some(true) } else if l { Some(false) } else { None }
+        }).inner;
+        if let Some(cw) = turn.filter(|_| usable) {
+            self.turn_request = Some(cw);
         }
     }
 
@@ -920,28 +932,12 @@ mod tests {
     }
 
     #[test]
-    fn row1_halves_share_the_width() {
-        for width in (300..=2400).step_by(10) {
-            let w = width as f32;
-            let (s, f) = split_row1(w);
-            assert!(s >= SEARCH_MIN, "search too narrow at {w}: {s}");
-            if w >= ROW1_FIXED + SEARCH_MIN + FILTER_MIN {
-                assert!(f >= FILTER_MIN, "filter too narrow at {w}: {f}");
-                assert!((s + f + ROW1_FIXED - w).abs() < 0.5, "row 1 does not fill {w}: {s} + {f}");
-            }
-            if w >= ROW1_FIXED + 2.0 * SEARCH_MIN.max(FILTER_MIN) {
-                assert!((s - f).abs() < 0.5, "not half and half at {w}: {s} {f}");
-            }
-        }
-    }
-
-    #[test]
     fn row2_flows_without_overlap() {
         for width in (200..=1600).step_by(10) {
             let w = width as f32;
-            let (places, sort, height) = quick_layout(w);
-            let mut rects: Vec<egui::Rect> = places.iter().zip(QUICK_GROUPS).map(|(p, gw)| egui::Rect::from_min_size(*p, egui::vec2(gw, lr::BAR_H))).collect();
-            rects.push(egui::Rect::from_min_size(sort, egui::vec2(SORT_W, lr::BAR_H)));
+            let (places, sort, height, sort_w) = quick_layout(w);
+            let mut rects: Vec<egui::Rect> = places.iter().zip(QUICK_GROUPS).map(|(p, gw)| egui::Rect::from_min_size(*p, egui::vec2(gw, CTRL_H))).collect();
+            rects.push(egui::Rect::from_min_size(sort, egui::vec2(sort_w, CTRL_H)));
             for (i, a) in rects.iter().enumerate() {
                 assert!(a.right() <= w.max(SORT_W) + 0.1 && a.bottom() <= height + 0.1, "outside at {w}: {a:?}");
                 for b in &rects[i + 1..] {
@@ -949,9 +945,23 @@ mod tests {
                 }
             }
         }
-        // wide: one line; the narrow centre of a small window: two lines
-        assert_eq!(quick_layout(900.0).2, lr::BAR_H);
-        assert_eq!(quick_layout(400.0).2, 2.0 * lr::BAR_H + LINE_GAP);
+        // wide: one line of the design height; the narrow centre of a small window: two lines
+        assert_eq!(quick_layout(900.0).2, lr::FILTER_ROW2_H);
+        assert_eq!(quick_layout(400.0).2, 2.0 * lr::FILTER_ROW2_H);
+        // a little too narrow for the full sort order: the compact one keeps the row one line (1280-pt window)
+        let groups: f32 = QUICK_GROUPS.iter().sum::<f32>() + GROUP_GAP * (QUICK_GROUPS.len() - 1) as f32;
+        let (_, _, h, sw) = quick_layout(groups + 16.0 + SORT_W - 20.0);
+        assert_eq!((h, sw), (lr::FILTER_ROW2_H, SORT_COMPACT_W));
+    }
+
+    /// Design: up to three filters as chips, from four on two chips and "+N"; never more than fit.
+    #[test]
+    fn chips_two_and_plus_n_from_four() {
+        assert_eq!(chips_shown_of(3, 9), 3);
+        assert_eq!(chips_shown_of(4, 9), 2);
+        assert_eq!(chips_shown_of(7, 9), 2);
+        assert_eq!(chips_shown_of(3, 1), 1);
+        assert_eq!(chips_shown_of(0, 9), 0);
     }
 
     /// The HDR filter shows merged photos only, combines with the other attributes and clears with them.
@@ -1018,12 +1028,12 @@ mod tests {
                 .shapes
                 .iter()
                 .filter_map(|shape| match &shape.shape {
-                    egui::Shape::Rect(rect) if rect.fill == lr::GROUP_FILL() && rect.rect.height() >= lr::BAR_H - 0.5 && rect.rect.width() >= 29.0 => Some(rect.rect),
+                    egui::Shape::Rect(rect) if rect.fill == lr::PANEL_DARK() && rect.rect.height() >= CTRL_H - 0.5 && rect.rect.width() >= 29.0 => Some(rect.rect),
                     _ => None,
                 })
                 .collect();
-            // flags, stars, labels, kind, RAW+JPEG, sort direction (the dropdown may add its own frame)
-            assert!(groups.len() >= 6, "missing groups at width {width}: {groups:?}");
+            // flags, stars, labels, kind, RAW+JPEG/HDR (the dropdown may add its own frame)
+            assert!(groups.len() >= 5, "missing groups at width {width}: {groups:?}");
             for (i, first) in groups.iter().enumerate() {
                 assert!(first.right() <= width as f32 + 0.1, "outside at width {width}: {first:?}");
                 for second in &groups[i + 1..] {

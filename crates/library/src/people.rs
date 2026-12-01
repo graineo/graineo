@@ -256,9 +256,17 @@ pub fn numbers(c: &Connection) -> Result<serde_json::Value, String> {
 
 // ───────────────────────────────────────────── Model
 
-/// Location of the model file (SFace): `GRAINEO_FACE_MODEL` or `modules/faces/` in the data folder.
+/// Test override of the model file (skips the checksum): only in debug builds or test runs with their own data
+/// folder (`GRAINEO_DATA_DIR`), never in an installed release.
+fn model_override() -> Option<std::path::PathBuf> {
+    let allowed = cfg!(debug_assertions) || std::env::var_os("GRAINEO_DATA_DIR").is_some();
+    allowed.then(|| std::env::var_os("GRAINEO_FACE_MODEL")).flatten().map(std::path::PathBuf::from)
+}
+
+/// Location of the model file (SFace): `GRAINEO_FACE_MODEL` (tests only, see [`model_override`]) or
+/// `modules/faces/` in the data folder.
 pub fn model_path() -> std::path::PathBuf {
-    std::env::var_os("GRAINEO_FACE_MODEL").map(std::path::PathBuf::from).unwrap_or_else(|| crate::data_dir().join("modules").join("faces").join(faces::sface::FILE_NAME))
+    model_override().unwrap_or_else(|| crate::data_dir().join("modules").join("faces").join(faces::sface::FILE_NAME))
 }
 
 static DOWNLOAD_ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -315,7 +323,7 @@ pub fn load_model() -> Result<faces::sface::Sface, String> {
         }
         download_model(&p)?;
     }
-    if std::env::var_os("GRAINEO_FACE_MODEL").is_none() && crate::relocate::sha256(&p)? != faces::sface::SHA256 {
+    if model_override().is_none() && crate::relocate::sha256(&p)? != faces::sface::SHA256 {
         let _ = std::fs::remove_file(&p);
         return Err("Gesichtsmodell: Prüfsumme stimmt nicht – Datei entfernt, beim nächsten Versuch neu laden".into());
     }

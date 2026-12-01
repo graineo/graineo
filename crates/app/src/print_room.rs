@@ -1,9 +1,10 @@
-//! The print room: its own room in the whole window (like the darkroom, Esc goes back). Left the templates, in the
-//! middle the page preview ("Seite 1 von N", from the library's previews, laid out exactly as printed), right the
-//! settings and, fixed at the bottom, "Drucker …" (page setup) and the main button; below, across the whole width, the
-//! filmstrip of the library's current view ([`strip`]): the photos printed are the library's selection, in view order.
-//! Printing renders the pages in full quality in the background ([`crate::print_job`]) and hands the PDF to the
-//! system's print dialog ([`crate::print_dialog`]) or writes it to a file.
+//! The module Print (fourth module of the top bar, after Darkroom): the top bar as in every module; left the
+//! templates and the pages, right the sections Seite, Bild, Ausgabe and Text (`print_panels.rs`); in the middle the page
+//! preview ("Seite 1 von N", from the library's previews, laid out exactly as printed, with the soft proof of
+//! `print_proof.rs`); below, across the whole width, the filmstrip of the library's current view ([`strip`]): the photos
+//! printed are the library's selection in view order, and photos dragged onto a cell stay fixed there. Printing renders
+//! the pages in full quality in the background ([`crate::print_job`]) and hands the PDF to the system's print dialog
+//! ([`crate::print_dialog`]) or writes it to a file.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -11,18 +12,33 @@ use std::sync::{mpsc, Arc};
 
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Vec2};
-use print::layout::{caption, Align, Layout, Note, PhotoFields, PhotoSpec, RectMm, MM_PER_PT};
+use print::layout::{caption_with, Align, Layout, Note, PhotoFields, PhotoSpec, RectMm, MM_PER_PT};
 use print::template::{self as tpl, Background, InfoMode, Ink, Margins, Media, Orientation, Output, PageSpace, Paper, SharpenAmount, Template};
 
 use crate::{lr, App};
 
 #[path = "print_strip.rs"]
 mod strip;
+#[path = "print_panels.rs"]
+mod panels;
+#[path = "print_proof.rs"]
+mod proof;
+
+/// The sheet in the preview: real paper, the same in every theme (content like the photos, not a surface of the app).
+const PAPER_WHITE: Color32 = Color32::from_gray(0xf4);
+const PAPER_BLACK: Color32 = Color32::from_gray(0x08);
 
 /// Key of the last settings in `settings.json`.
 const LAST_KEY: &str = "printLast";
 const LEFT_W: f32 = 250.0;
 const RIGHT_W: f32 = 320.0;
+
+/// A photo dragged onto a cell: from the filmstrip (`from` = `None`) or from another cell of the page.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CellDrag {
+    image: i64,
+    from: Option<usize>,
+}
 
 /// A photo of the print (one of the selected photos of the view).
 #[derive(Clone)]
@@ -90,7 +106,7 @@ pub(crate) struct PrintRoom {
     /// counts changes of `sel`
     sel_gen: u64,
     /// (list state, `sel_gen`) the print list was built for
-    photos_key: Option<(u64, u64)>,
+    photos_key: Option<(u64, u64, Vec<tpl::CellPhoto>, bool)>,
     photos_gen: u64,
     /// the strip shows all photos of the view (else only the selected ones)
     show_all: bool,
@@ -108,6 +124,15 @@ pub(crate) struct PrintRoom {
     titles: HashMap<i64, String>,
     titles_asked: HashSet<i64>,
     titles_rx: Option<mpsc::Receiver<Vec<(i64, String)>>>,
+    /// printer profiles and the soft proof (print_proof.rs)
+    proof: proof::SoftProof,
+    /// the page at 1:1 (one print pixel per screen pixel) and how far it is shifted from the middle (points)
+    zoom: bool,
+    /// at 1:1: two screen pixels per print pixel (2:1)
+    zoom2: bool,
+    pan: Vec2,
+    /// pinch gesture summed until it zooms one step
+    pinch: f32,
 }
 
 impl PrintRoom {
@@ -158,20 +183,19 @@ fn size_text(w: f64, h: f64) -> String {
 }
 
 fn fmt1(v: f64) -> String {
-    let s = format!("{:.1}", v);
-    if crate::menu::i18n::language() == crate::menu::i18n::Language::De { s.replace('.', ",") } else { s }
+    crate::menu::i18n::format::decimal(crate::menu::i18n::language(), v, 1)
 }
 
 /// Text field for a length in mm.
 fn mm_field(ui: &mut egui::Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>) -> bool {
-    ui.add_sized([70.0, 20.0], egui::DragValue::new(value).range(range).clamp_existing_to_range(false).speed(0.5).max_decimals(1).suffix(" mm")).changed()
+    lr::text_field_sized(ui, [70.0, 20.0], lr::localized(egui::DragValue::new(value).range(range).clamp_existing_to_range(false).speed(0.5).min_decimals(1).max_decimals(1).suffix(" mm"))).changed()
 }
 
 /// Row: name on the left, control on the right.
 fn row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
         ui.set_min_height(22.0);
-        ui.label(egui::RichText::new(label).color(lr::SLIDER_LABEL()));
+        ui.label(egui::RichText::new(label).color(lr::SLIDER_NAME()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
     })
     .inner
@@ -181,7 +205,7 @@ fn switch_row(ui: &mut egui::Ui, label: &str, on: &mut bool, tip: &str) -> bool 
     let before = *on;
     let r = ui.horizontal(|ui| {
         ui.set_min_height(22.0);
-        let l = ui.label(egui::RichText::new(label).color(lr::SLIDER_LABEL()));
+        let l = ui.label(egui::RichText::new(label).color(lr::SLIDER_NAME()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| lr::switch(ui, on));
         l
     });
@@ -190,7 +214,7 @@ fn switch_row(ui: &mut egui::Ui, label: &str, on: &mut bool, tip: &str) -> bool 
 }
 
 impl App {
-    /// Open the print room. The photos to print are the library's selection (nothing selected: the active photo; in
+    /// Enter the module Print. The photos to print are the library's selection (nothing selected: the active photo; in
     /// the single views the photo shown and the photos selected in the filmstrip); the strip shows all photos of the
     /// view with the selection about in the middle. Neither a selection nor an active photo: an empty print with a
     /// hint. `film`: darkroom film for all photos (contact print, its photos as the darkroom chose them), `template`:
@@ -199,10 +223,7 @@ impl App {
     pub(crate) fn open_print_room(&mut self, film: Option<develop::film::FilmSettings>, template: Option<&str>) {
         // the strip is the view the room was opened from: the grid's list (rebuilt only if it changed)
         self.sync_source(false);
-        let indices = match (&film, self.current.as_ref().map(|c| c.index)) {
-            (Some(_), Some(c)) => self.print_indices(c),
-            _ => self.selection(),
-        };
+        let indices = self.selection();
         let active = if self.in_grid() { self.lib.active_image() } else { self.loading.or(self.current.as_ref().map(|c| c.index)).or(self.not_developable).and_then(|i| self.entries.get(i)).map(|e| e.image) };
         let chosen: Vec<i64> = indices.into_iter().filter_map(|i| self.entries.get(i)).map(|e| e.image).collect();
         let room = &mut self.print_room;
@@ -225,6 +246,11 @@ impl App {
         room.order = self.entries.iter().map(|e| e.image).collect();
         room.list_version = self.source_version;
         room.sel = strip::Selection::of_library(&chosen, active);
+        // a contact sheet: several selected → the selection, else the view from the active photo on (also from the
+        // darkroom's "Kontaktbogen …")
+        if room.t.is_contact_sheet() {
+            room.show_all = strip::sheet_uses_view(room.sel.selected.len());
+        }
         room.photos.clear();
         room.photos_key = None;
         room.cache = None;
@@ -251,7 +277,7 @@ impl App {
         self.entries.get(i).is_some_and(|e| crate::developable_state(e.state) && crate::image_kind::of(&e.path).editable())
     }
 
-    /// The print room's photo for entry `i` (caption fields from the library row, the title once it is read).
+    /// The print photo for entry `i` (caption fields from the library row, the title once it is read).
     fn room_photo(&self, i: usize) -> RoomPhoto {
         let e = &self.entries[i];
         let filename = e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| e.name.clone());
@@ -260,6 +286,10 @@ impl App {
             fields.date = r.capture.as_deref().map(|c| c.split('T').next().unwrap_or(c).to_string()).unwrap_or_default();
             fields.camera = r.camera.clone().unwrap_or_default();
             fields.exposure = exposure(r);
+            fields.aperture = r.aperture.filter(|a| *a > 0.0).map(|a| format!("f/{}", fmt1(a))).unwrap_or_default();
+            fields.shutter = r.time.filter(|t| *t > 0.0).map(|t| if t < 0.5 { format!("1/{} s", (1.0 / t).round()) } else { format!("{} s", fmt1(t)) }).unwrap_or_default();
+            fields.iso = r.iso.filter(|i| *i > 0).map(|i| format!("ISO {i}")).unwrap_or_default();
+            fields.lens = r.lens.clone().unwrap_or_default();
         }
         fields.title = self.print_room.titles.get(&e.image).cloned().unwrap_or_default();
         RoomPhoto { pos: i, image: e.image, file: e.file, name: e.name.clone(), fields }
@@ -280,9 +310,23 @@ impl App {
             }
         }
         self.print_titles(ctx);
-        let key = (self.print_room.list_version, self.print_room.sel_gen);
-        if self.print_room.photos_key != Some(key) {
-            let positions = strip::print_positions(&self.print_room.order, &self.print_room.sel, |p| self.printable_entry(p));
+        // a contact sheet on "Alle": the view from the active photo on (strip::sheet_uses_view)
+        let from_view = self.print_room.t.is_contact_sheet() && self.print_room.show_all;
+        let key = (self.print_room.list_version, self.print_room.sel_gen, self.print_room.t.cells.clone(), from_view);
+        if self.print_room.photos_key.as_ref() != Some(&key) {
+            // the selection in view order, and the photos fixed to a cell (also when not selected)
+            let mut positions = if from_view {
+                strip::view_from_active(&self.print_room.order, &self.print_room.sel, |p| self.printable_entry(p))
+            } else {
+                strip::print_positions(&self.print_room.order, &self.print_room.sel, |p| self.printable_entry(p))
+            };
+            for c in &self.print_room.t.cells {
+                if let Some(p) = c.image.and_then(|b| self.print_room.order.iter().position(|&o| o == b)).filter(|&p| self.printable_entry(p)) {
+                    if let Err(at) = positions.binary_search(&p) {
+                        positions.insert(at, p);
+                    }
+                }
+            }
             let photos: Vec<RoomPhoto> = positions.into_iter().map(|i| self.room_photo(i)).collect();
             let room = &mut self.print_room;
             room.photos = photos;
@@ -355,6 +399,7 @@ impl App {
     fn print_specs(&mut self) -> (Vec<PhotoSpec>, Vec<(usize, i64)>) {
         let mode = self.print_room.t.page.photo_info.mode;
         let pattern = self.print_room.t.page.photo_info.text.clone();
+        let exif = if self.print_room.t.page.text_off { Default::default() } else { self.print_room.t.page.photo_info.exif };
         let photos = std::mem::take(&mut self.print_room.photos);
         let mut missing = Vec::new();
         let specs = photos
@@ -370,7 +415,7 @@ impl App {
                     .or_else(|| self.entries.get(p.pos).filter(|e| e.image == p.image).map(|e| e.aspect).filter(|a| *a > 0.05 && *a < 20.0))
                     .unwrap_or(1.5);
                 let (w, h) = if aspect >= 1.0 { (3000.0, 3000.0 / aspect) } else { (3000.0 * aspect, 3000.0) };
-                PhotoSpec { width: w.round().max(1.0) as u32, height: h.round().max(1.0) as u32, caption: caption(mode, &pattern, &p.fields), offset: self.print_room.offsets.get(&p.image).copied().unwrap_or([0.0; 2]) }
+                PhotoSpec { width: w.round().max(1.0) as u32, height: h.round().max(1.0) as u32, caption: caption_with(mode, &pattern, &exif, &p.fields), offset: self.print_room.offsets.get(&p.image).copied().unwrap_or([0.0; 2]) }
             })
             .collect();
         self.print_room.photos = photos;
@@ -397,7 +442,8 @@ impl App {
             room.suggest_orientation = false;
             suggest_sheet_orientation(&mut room.t, room.orientation_manual, specs.iter().map(|s| s.width as f64 / s.height.max(1) as f64));
         }
-        let layout = Arc::new(print::layout(&room.t, &specs, room.unprintable, &info));
+        let fixed = fixed_cells(&room.t, &room.photos);
+        let layout = Arc::new(print::layout_fixed(&room.t, &specs, room.unprintable, &info, &fixed));
         room.cache = Some(LayoutCache { photos_gen: room.photos_gen, t: room.t.clone(), unprintable: room.unprintable, info, offsets_gen: room.offsets_gen, missing, layout: layout.clone() });
         layout
     }
@@ -414,7 +460,10 @@ impl App {
             SharpenAmount::Off => crate::tr("ohne Schärfung").to_string(),
             a => crate::trf!("Schärfen {a} · {m}", a = crate::tr(amount_name(a)), m = crate::tr(media_name(t.job.sharpen.media))),
         };
-        let mut v = vec![date.split('T').next().unwrap_or("").to_string(), crate::tr(&t.name).to_string(), crate::trf!("{s}, vom Drucker verwaltet", s = space), format!("{} ppi", t.job.effective_ppi()), sharpen];
+        let mut v = vec![date.split('T').next().unwrap_or("").to_string(), crate::tr(&t.name).to_string(), match (&t.job.color.mode, t.job.color.profile.as_deref()) {
+            (tpl::ColorMode::Profile, Some(p)) => crate::trf!("{s} → {p}", s = space, p = std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
+            _ => crate::trf!("{s}, vom Drucker verwaltet", s = space),
+        }, format!("{} ppi", t.job.effective_ppi()), sharpen];
         if t.job.draft {
             v.push(crate::tr("ENTWURF").into());
         }
@@ -472,18 +521,16 @@ impl App {
         ctx.request_repaint();
     }
 
-    /// Start the job: photos with their settings (darkroom film if given), layout as shown.
-    fn print_start(&mut self, destination: crate::print_job::Destination) {
+    /// The photos of the print as the job takes them: settings (darkroom film if given) and the shapes laid out.
+    /// `Err`: the name of a photo no longer in the list.
+    fn print_job_photos(&mut self) -> Result<Vec<crate::print_job::JobPhoto>, String> {
         let (specs, _) = self.print_specs();
-        let page_info = self.print_page_info();
         let photos = self.print_room.photos.clone();
         let film = self.print_room.film.clone();
         let mut job_photos = Vec::new();
         for (p, spec) in photos.iter().zip(specs) {
             let Some(i) = Some(p.pos).filter(|&i| self.entries.get(i).is_some_and(|e| e.image == p.image)) else {
-                self.print_room.message = crate::trf!("{name}: nicht mehr in der Liste", name = p.name);
-                self.print_room.message_is_error = true;
-                return;
+                return Err(p.name.clone());
             };
             self.ensure_entry(i);
             let e = &self.entries[i];
@@ -493,25 +540,47 @@ impl App {
             }
             job_photos.push(crate::print_job::JobPhoto { path: e.path.clone(), settings, image: e.image, name: p.name.clone(), spec, preview_key: None });
         }
-        let previews = if self.print_room.t.job.draft {
-            let files: Vec<i64> = photos.iter().map(|p| p.file).collect();
-            self.lib.preview_source(&files).map(|(cache, keys)| {
-                for (jp, k) in job_photos.iter_mut().zip(keys) {
-                    jp.preview_key = k;
-                }
-                cache
-            })
-        } else {
-            None
+        Ok(job_photos)
+    }
+
+    /// The library previews for a draft (their keys set in `job_photos`).
+    fn print_draft_previews(&mut self, job_photos: &mut [crate::print_job::JobPhoto]) -> Option<Arc<library::preview::Cache>> {
+        if !self.print_room.t.job.draft {
+            return None;
+        }
+        let files: Vec<i64> = self.print_room.photos.iter().map(|p| p.file).collect();
+        self.lib.preview_source(&files).map(|(cache, keys)| {
+            for (jp, k) in job_photos.iter_mut().zip(keys) {
+                jp.preview_key = k;
+            }
+            cache
+        })
+    }
+
+    /// Start the job: photos with their settings (darkroom film if given), layout as shown.
+    fn print_start(&mut self, destination: crate::print_job::Destination, output: Output) {
+        let page_info = self.print_page_info();
+        let mut job_photos = match self.print_job_photos() {
+            Ok(v) => v,
+            Err(name) => {
+                self.print_room.message = crate::trf!("{name}: nicht mehr in der Liste", name = name);
+                self.print_room.message_is_error = true;
+                return;
+            }
         };
+        let previews = self.print_draft_previews(&mut job_photos);
         self.save_current();
         let room = &mut self.print_room;
         if let Ok(v) = serde_json::to_value(&room.t) {
             library::settings::set(LAST_KEY, v);
         }
+        // the button chose the output; the job reads it from the template
+        let mut template = room.t.clone();
+        template.job.output = output;
         room.message.clear();
         room.message_is_error = false;
-        let req = crate::print_job::Request { template: room.t.clone(), photos: job_photos, unprintable: room.unprintable, page_info, destination, previews };
+        let fixed = fixed_cells(&room.t, &room.photos);
+        let req = crate::print_job::Request { template, photos: job_photos, unprintable: room.unprintable, page_info, destination, previews, fixed };
         room.running = Some(crate::print_job::start(req, self.egui_ctx.clone()));
     }
 
@@ -519,18 +588,17 @@ impl App {
     pub(crate) fn print_room_main_key(&mut self, ctx: &egui::Context) {
         let ready = self.print_room.shown().is_some_and(|l| !l.pages.is_empty() && !l.notes.contains(&Note::NoRoom));
         if ready && !self.print_room.busy() {
-            self.print_go(ctx);
+            self.print_go(ctx, Output::Printer);
         }
     }
 
-    /// The main button: to the printer (PDF in the temp folder) or a save dialog for the file.
-    fn print_go(&mut self, ctx: &egui::Context) {
-        let t = &self.print_room.t;
-        match t.job.output {
+    /// Print (`Output::Printer`: PDF in the temp folder for the print dialog) or save as a file (save dialog first).
+    fn print_go(&mut self, ctx: &egui::Context, output: Output) {
+        match output {
             Output::Printer => {
                 let dir = std::env::temp_dir().join(format!("graineo-print-{}", std::process::id()));
                 let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-                self.print_start(crate::print_job::Destination::Printer(dir.join(format!("print-{n}.pdf"))));
+                self.print_start(crate::print_job::Destination::Printer(dir.join(format!("print-{n}.pdf"))), Output::Printer);
             }
             o => {
                 let (ext, filter) = match o {
@@ -538,31 +606,35 @@ impl App {
                     Output::Tiff => ("tif", crate::tr("TIFF")),
                     _ => ("pdf", crate::tr("PDF")),
                 };
-                let name = format!("{}.{ext}", tpl::slug(crate::tr(&t.name)));
+                let name = format!("{}.{ext}", tpl::slug(crate::tr(&self.print_room.t.name)));
                 self.print_room.pending_output = Some(o);
                 crate::file_dialog::save(ctx, "print-file", move |d| d.set_title(crate::tr("In Datei drucken")).set_file_name(name).add_filter(filter, &[ext]));
             }
         }
     }
 
-    /// The whole window while the print room is open.
+    /// The whole window while the module Print is shown.
     pub(crate) fn print_room_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if let Some(path) = crate::file_dialog::fetch_one("print-file") {
-            if self.print_room.pending_output.take().is_some() {
-                self.print_start(crate::print_job::Destination::File(path));
+            if let Some(o) = self.print_room.pending_output.take() {
+                self.print_start(crate::print_job::Destination::File(path), o);
             }
         }
         let typing = ctx.egui_wants_keyboard_input();
         let modal = ctx.memory(|m| m.top_modal_layer().is_some());
         if !typing && !modal && !crate::print_dialog::page_setup_open() {
-            if crate::shortcuts::pressed(&ctx, "print_close") {
-                if self.print_room.naming.is_some() || self.print_room.replacing.is_some() {
-                    self.print_room.naming = None;
-                    self.print_room.replacing = None;
-                } else {
-                    self.close_print_room();
-                    return;
+            // Esc only ends typing a template name; the module stays (it is left through the top bar or its keys)
+            if (self.print_room.naming.is_some() || self.print_room.replacing.is_some()) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.print_room.naming = None;
+                self.print_room.replacing = None;
+            }
+            if !self.print_room.busy() {
+                for (key, m) in [("grid", 0), ("single_photo_d", 1), ("darkroom", 2)] {
+                    if crate::shortcuts::pressed(&ctx, key) {
+                        self.switch_module(m);
+                        return;
+                    }
                 }
             }
         }
@@ -574,8 +646,39 @@ impl App {
             if crate::shortcuts::pressed(&ctx, "print_page_next") {
                 self.print_room.page += 1;
             }
+            // zoom as in Develop: Z or space whole page ↔ 1:1, ⇧Z 2:1 (about the middle of the view)
+            let (before, before2) = (self.print_room.zoom, self.print_room.zoom2);
+            if crate::shortcuts::pressed(&ctx, "print_zoom") || crate::shortcuts::pressed(&ctx, "print_zoom_space") {
+                self.print_room.zoom = !self.print_room.zoom;
+                self.print_room.zoom2 = false;
+            }
+            if crate::shortcuts::pressed(&ctx, "print_zoom_200") {
+                let on = !(self.print_room.zoom && self.print_room.zoom2);
+                self.print_room.zoom = on;
+                self.print_room.zoom2 = on;
+            }
+            if (before, before2) != (self.print_room.zoom, self.print_room.zoom2) {
+                self.print_room.pan *= if !before { 0.0 } else if !self.print_room.zoom { 0.0 } else if self.print_room.zoom2 { 2.0 } else { 0.5 };
+            }
         }
         self.print_refresh(&ctx);
+        self.print_profiles_poll(&ctx);
+        // Test hook (own data folder, with GRAINEO_PRINT_TO): GRAINEO_PRINT_GO=<s> presses "Drucken …" once after s
+        // seconds; the PDF goes to GRAINEO_PRINT_TO instead of the print dialog
+        if let (Some(_), Some(_), Ok(at)) = (crate::env::var_os("GRAINEO_DATA_DIR"), crate::env::var_os("GRAINEO_PRINT_TO"), crate::env::var("GRAINEO_PRINT_GO")) {
+            let at: f64 = at.parse().unwrap_or(5.0);
+            let id = egui::Id::unique("print-go-test");
+            if ctx.input(|i| i.time) >= at && !ctx.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) && !self.print_room.busy() {
+                ctx.data_mut(|d| d.insert_temp(id, true));
+                self.print_go(&ctx, Output::Printer);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        if let Some(path) = crate::file_dialog::fetch_one("print-icc") {
+            let t = &mut self.print_room.t;
+            t.job.color.mode = tpl::ColorMode::Profile;
+            t.job.color.profile = Some(path.display().to_string());
+        }
         // the layout is pure arithmetic on the photo shapes (no pixels), cached: every change of the selection or the
         // settings shows at once without a background job, and nothing is computed again while nothing changes
         let l = self.print_layout();
@@ -591,40 +694,45 @@ impl App {
         }
         self.print_room.page = self.print_room.page.min(pages - 1);
 
-        egui::Panel::top("print-top").resizable(false).exact_size(lr::BAR_H + 8.0).frame(egui::Frame::new().fill(lr::PANEL_DARK()).inner_margin(egui::Margin::symmetric(12, 4))).show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                let g = lr::caps(ui.painter(), crate::tr("Drucken"), lr::semibold(12.0), lr::TEXT());
-                let (r, _) = ui.allocate_exact_size(g.size(), egui::Sense::hover());
-                ui.painter().galley(r.min, g, lr::TEXT());
-                ui.add_space(16.0);
-                let what = crate::trf!("{n} Fotos · {p} Seiten", n = self.print_room.photos.len(), p = l.pages.len());
-                ui.label(egui::RichText::new(what).color(lr::TEXT_DIM()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let r = ui.add(egui::Button::new(crate::tr("Schließen")));
-                    lr::tip_key(ui, &r, "Druckraum schließen", "print_close");
-                    if r.clicked() {
-                        self.close_print_room();
-                    }
-                });
-            });
-        });
+        // the top bar of every module (module tabs, Import/Export); the panels below on the window ground
+        lr::paint_window_ground(&ctx);
+        crate::section_dock::begin_frame();
+        // 1.7, panels made of zones (panel_zones.rs), as in Develop: each side panel is its home zone (the trays
+        // print-left and print-right); a section dragged out of it can open a second zone below it
+        crate::panel_zones::begin_frame(Some(crate::panel_zones::View::Print));
+        egui::Panel::top("top").show_separator_line(false).resizable(false).exact_size(lr::HEADER_H).frame(egui::Frame::new()).show(ui, |ui| self.top_bar(ui));
         if !self.print_room.open {
             return;
         }
         // the filmstrip across the whole width below (fixed height, no handle)
         let mut action = None;
         self.print_room.wanted.clear();
-        egui::Panel::bottom("print-strip").resizable(false).exact_size(strip::STRIP_H).frame(egui::Frame::new().fill(lr::PANEL_DARK()).inner_margin(egui::Margin::symmetric(8, 3))).show(ui, |ui| {
+        let outer = egui::Margin { left: lr::GAP_I, right: lr::GAP_I, bottom: lr::GAP_I, top: 0 };
+        egui::Panel::bottom("print-strip").show_separator_line(false).resizable(false).exact_size(strip::STRIP_H + lr::GAP).frame(lr::surface(outer, egui::Margin::symmetric(8, 3))).show(ui, |ui| {
             action = self.print_strip(ui, &l);
         });
-        egui::Panel::left("print-left").resizable(false).exact_size(LEFT_W).frame(egui::Frame::new().fill(lr::PANEL()).inner_margin(egui::Margin::symmetric(10, 6))).show(ui, |ui| self.print_left(ui));
-        egui::Panel::right("print-right").resizable(false).exact_size(RIGHT_W).frame(egui::Frame::new().fill(lr::PANEL()).inner_margin(egui::Margin::symmetric(10, 6))).show(ui, |ui| self.print_right(ui, &l));
-        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(lr::IMAGE_BG())).show(ui, |ui| self.print_preview(ui, &l));
+        let inner = egui::Margin::symmetric(10, 6);
+        let zoned = |side| crate::panel_zones::split_shown(side);
+        use crate::panel_zones::Side;
+        let left_frame = lr::surface(egui::Margin { left: lr::GAP_I, bottom: lr::GAP_I, ..Default::default() }, inner);
+        let left_frame = if zoned(Side::Left) { left_frame.fill(Color32::TRANSPARENT) } else { left_frame };
+        egui::Panel::left("print-left").show_separator_line(false).resizable(false).exact_size(LEFT_W + lr::GAP).frame(left_frame).show(ui, |ui| {
+            zone_panel(ui, Side::Left, inner, |ui| self.print_left(ui, &l));
+        });
+        let right_frame = lr::surface(egui::Margin { right: lr::GAP_I, bottom: lr::GAP_I, ..Default::default() }, inner);
+        let right_frame = if zoned(Side::Right) { right_frame.fill(Color32::TRANSPARENT) } else { right_frame };
+        egui::Panel::right("print-right").show_separator_line(false).resizable(false).exact_size(RIGHT_W + lr::GAP).frame(right_frame).show(ui, |ui| {
+            zone_panel(ui, Side::Right, inner, |ui| self.print_right(ui, &l));
+        });
+        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(lr::IMAGE_BG()).outer_margin(egui::Margin { left: lr::GAP_I, right: lr::GAP_I, bottom: lr::GAP_I, ..Default::default() })).show(ui, |ui| self.print_preview(ui, &l));
         // thumbnails of the visible cells and of the page shown, asked for once (they arrive in the background)
         let wanted = std::mem::take(&mut self.print_room.wanted);
         if !wanted.is_empty() {
             self.lib.request_thumbnails(&wanted);
         }
+        // the zones' own scrolling, the lines between them and, while a section is dragged, the drop field
+        crate::panel_zones::test_scroll_once(&ctx);
+        crate::panel_zones::end_frame(&ctx);
         // changes of the selection after drawing: the next frame lays out and shows them
         if let Some(a) = action {
             if !self.print_room.busy() {
@@ -634,424 +742,105 @@ impl App {
         }
     }
 
-    fn print_left(&mut self, ui: &mut egui::Ui) {
-        lr::category(ui, crate::tr("Vorlagen"));
-        let mut choose: Option<Template> = None;
-        let chosen = self.print_room.chosen.clone();
-        egui::ScrollArea::vertical().id_salt("print-templates").max_height(ui.available_height() - 60.0).auto_shrink([false, true]).show(ui, |ui| {
-            for t in tpl::builtin() {
-                let active = chosen.as_deref() == Some(t.name.as_str());
-                if lr::list_item(ui, crate::tr(&t.name), active).clicked() {
-                    choose = Some(t);
-                }
-            }
-            if !self.print_room.user.is_empty() {
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new(crate::tr("Eigene")).color(lr::TEXT_DIM()).small());
-            }
-            let mut remove: Option<PathBuf> = None;
-            let mut update: Option<String> = None;
-            for (path, t) in &self.print_room.user {
-                let active = chosen.as_deref() == Some(t.name.as_str());
-                let r = lr::list_item(ui, &t.name, active);
-                if r.clicked() {
-                    choose = Some(t.clone());
-                }
-                r.context_menu(|ui| {
-                    if ui.button(crate::tr("Mit aktuellen Einstellungen aktualisieren")).clicked() {
-                        update = Some(t.name.clone());
-                        ui.close();
-                    }
-                    if ui.button(crate::tr("In den Papierkorb legen")).clicked() {
-                        remove = Some(path.clone());
-                        ui.close();
-                    }
-                });
-            }
-            if let Some(name) = update {
-                // "update" is the explicit wish to replace this own template
-                self.print_save_template(&name, true);
-            }
-            if let Some(p) = remove {
-                match trash::delete(&p) {
-                    Ok(()) => self.print_room.user.retain(|(q, _)| *q != p),
-                    Err(e) => {
-                        self.print_room.message = crate::trf!("Vorlage nicht entfernt: {e}", e = e);
-                        self.print_room.message_is_error = true;
-                    }
-                }
-            }
-        });
-        if let Some(t) = choose {
-            let room = &mut self.print_room;
-            room.chosen = Some(t.name.clone());
-            // a template changes the layout, never the paper chosen in the page setup
-            let manual = room.orientation_manual.then_some(room.t.paper.orientation);
-            room.t = t;
-            if let Some(o) = manual.filter(|_| room.t.is_multi_photo_sheet()) {
-                // the orientation switched by hand stays
-                room.t.set_orientation(o);
-            }
-            room.suggest_orientation = true;
-            room.page = 0;
-            room.offsets.clear();
-            room.offsets_gen += 1;
-        }
-        ui.add_space(4.0);
-        if let Some(name) = self.print_room.replacing.clone() {
-            // a template of the same name (or the same file name) is never replaced without asking
-            ui.label(egui::RichText::new(crate::trf!("Vorlage „{a}“ gibt es schon.", a = name)).color(lr::TEXT()));
-            ui.horizontal(|ui| {
-                if ui.button(crate::tr("Ersetzen")).clicked() {
-                    self.print_room.replacing = None;
-                    self.print_save_template(&name, true);
-                }
-                if ui.button(crate::tr("Abbrechen")).clicked() {
-                    self.print_room.replacing = None;
-                    self.print_room.naming = Some(name.clone());
-                }
-            });
-        } else {
-        match self.print_room.naming.clone() {
-            None => {
-                let r = ui.button(crate::tr("Als Vorlage sichern …"));
-                lr::hover_tip(ui, &r, "Aktuelle Einstellungen als eigene Vorlage sichern");
-                if r.clicked() {
-                    self.print_room.naming = Some(String::new());
-                }
-            }
-            Some(mut name) => {
-                ui.horizontal(|ui| {
-                    let r = ui.add_sized([LEFT_W - 100.0, 20.0], egui::TextEdit::singleline(&mut name).hint_text(crate::tr("Name")));
-                    r.request_focus();
-                    let ok = !name.trim().is_empty() && (ui.button(crate::tr("Sichern")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                    if ok {
-                        let n = name.trim().to_string();
-                        self.print_room.naming = None;
-                        self.print_save_template(&n, false);
-                    } else {
-                        self.print_room.naming = Some(name.clone());
-                    }
-                });
-            }
-        }
-        }
-    }
-
-    /// Save the current settings as own template `name`; an existing one of the same file name only with `replace`
-    /// (otherwise the room asks first).
-    fn print_save_template(&mut self, name: &str, replace: bool) {
-        let mut t = self.print_room.t.clone();
-        t.name = name.to_string();
-        if !replace && tpl::existing(&library::data_dir(), &t.name).is_some() {
-            self.print_room.replacing = Some(t.name);
-            return;
-        }
-        match tpl::save(&library::data_dir(), &t) {
-            Ok(_) => {
-                self.print_room.user = tpl::load_all(&library::data_dir()).0;
-                self.print_room.chosen = Some(t.name);
-                self.print_room.message = crate::trf!("Vorlage „{a}“ gesichert", a = name);
-                self.print_room.message_is_error = false;
-            }
-            Err(e) => {
-                self.print_room.message = crate::trf!("Vorlage nicht gesichert: {e}", e = e);
-                self.print_room.message_is_error = true;
-            }
-        }
-    }
-
-    fn print_right(&mut self, ui: &mut egui::Ui, l: &Layout) {
-        let footer_h = 96.0;
-        let avail = ui.available_rect_before_wrap();
-        let top = Rect::from_min_max(avail.min, Pos2::new(avail.max.x, avail.max.y - footer_h));
-        let foot = Rect::from_min_max(Pos2::new(avail.min.x, avail.max.y - footer_h), avail.max);
-        let busy = self.print_room.busy();
-        let mut settings_ui = ui.new_child(egui::UiBuilder::new().max_rect(top).layout(egui::Layout::top_down(egui::Align::Min)));
-        settings_ui.add_enabled_ui(!busy, |ui| {
-            egui::ScrollArea::vertical().id_salt("print-settings").auto_shrink([false, false]).show(ui, |ui| {
-                ui.set_width(RIGHT_W - 28.0);
-                self.print_settings(ui, l);
-            });
-        });
-        let mut f = ui.new_child(egui::UiBuilder::new().max_rect(foot.shrink2(Vec2::new(0.0, 6.0))).layout(egui::Layout::top_down(egui::Align::Min)));
-        f.painter().hline(foot.x_range(), foot.top(), egui::Stroke::new(1.0, crate::lr::gray(0x2a)));
-        self.print_footer(&mut f, l);
-        ui.allocate_rect(avail, egui::Sense::hover());
-    }
-
-    fn print_settings(&mut self, ui: &mut egui::Ui, l: &Layout) {
-        let t = &mut self.print_room.t;
-        let before = t.clone();
-        // ── LAYOUT ──
-        lr::category(ui, crate::tr("Seite und Raster"));
-        let mut paper_id = t.paper.id.clone();
-        row(ui, crate::tr("Papier"), |ui| {
-            let shown = tpl::PAPERS.iter().find(|p| p.id == paper_id).map(|p| p.name.to_string()).unwrap_or_else(|| crate::tr("Frei").to_string());
-            egui::ComboBox::from_id_salt("print-paper").selected_text(shown).width(130.0).show_ui(ui, |ui| {
-                for p in tpl::PAPERS {
-                    ui.selectable_value(&mut paper_id, p.id.to_string(), p.name);
-                }
-                ui.selectable_value(&mut paper_id, tpl::CUSTOM_PAPER.to_string(), crate::tr("Frei"));
-            });
-        });
-        if paper_id != t.paper.id {
-            match Paper::known(&paper_id, t.paper.orientation) {
-                Some(p) => t.paper = p,
-                None => t.paper.id = paper_id,
-            }
-        }
-        if t.paper.id == tpl::CUSTOM_PAPER {
-            row(ui, crate::tr("Breite × Höhe"), |ui| {
-                mm_field(ui, &mut t.paper.height_mm, 20.0..=2000.0);
-                ui.label("×");
-                mm_field(ui, &mut t.paper.width_mm, 20.0..=2000.0);
-            });
-        }
-        row(ui, crate::tr("Ausrichtung"), |ui| {
-            lr::segmented_tips(
-                ui,
-                &mut t.paper.orientation,
-                &[(Orientation::Portrait, "Hoch"), (Orientation::Landscape, "Quer")],
-                &["Blatt hochkant; Reihen und Spalten werden neu aufgeteilt", "Blatt quer; Reihen und Spalten werden neu aufgeteilt"],
-                8.0,
-            );
-        });
-        if t.paper.orientation != before.paper.orientation {
-            // switched by hand: the cells are divided anew for the other sheet (rows × columns swap)
-            t.swap_grid_axes();
-            self.print_room.orientation_manual = true;
-        }
-        let raised = l.notes.contains(&Note::MarginRaised);
-        let minimum = self.print_room.unprintable;
-        let side = |ui: &mut egui::Ui, label: &str, v: &mut f64, min: Option<f64>| {
-            row(ui, label, |ui| {
-                mm_field(ui, v, 0.0..=200.0);
-                if let Some(m) = min.filter(|m| *m > *v + 0.01) {
-                    ui.label(egui::RichText::new(crate::trf!("mind. {a} mm", a = fmt1(m))).color(lr::GOLD()).small());
-                }
-            });
-        };
-        side(ui, crate::tr("Rand oben"), &mut t.margins_mm.top, minimum.map(|m| m.top));
-        side(ui, crate::tr("Rand unten"), &mut t.margins_mm.bottom, minimum.map(|m| m.bottom));
-        side(ui, crate::tr("Rand links"), &mut t.margins_mm.left, minimum.map(|m| m.left));
-        side(ui, crate::tr("Rand rechts"), &mut t.margins_mm.right, minimum.map(|m| m.right));
-        if raised {
-            ui.label(egui::RichText::new(crate::tr("Ränder auf den bedruckbaren Bereich des Druckers angehoben")).color(lr::TEXT_DIM()).small());
-        }
-        row(ui, crate::tr("Reihen × Spalten"), |ui| {
-            ui.add_sized([44.0, 20.0], egui::DragValue::new(&mut t.grid.columns).range(1..=tpl::MAX_CELLS).clamp_existing_to_range(false).speed(0.1));
-            ui.label("×");
-            ui.add_sized([44.0, 20.0], egui::DragValue::new(&mut t.grid.rows).range(1..=tpl::MAX_CELLS).clamp_existing_to_range(false).speed(0.1));
-        });
-        row(ui, crate::tr("Abstand"), |ui| {
-            mm_field(ui, &mut t.grid.gap_mm[1], 0.0..=100.0);
-            ui.label("×");
-            mm_field(ui, &mut t.grid.gap_mm[0], 0.0..=100.0);
-        });
-        // cell size: shows the size in effect; typing a value fixes it, the gap follows (6.2)
-        let mut cell = [l.cell_w, l.cell_h];
-        let cell_changed = row(ui, crate::tr("Zelle B × H"), |ui| {
-            let b = mm_field(ui, &mut cell[1], 1.0..=2000.0);
-            ui.label("×");
-            let a = mm_field(ui, &mut cell[0], 1.0..=2000.0);
-            a | b
-        });
-        if cell_changed {
-            t.grid.cell_mm = cell;
-        }
-        // rows, columns, margins, gaps or paper changed: cells as large as possible again
-        if t.grid.rows != before.grid.rows || t.grid.columns != before.grid.columns || t.margins_mm != before.margins_mm || t.grid.gap_mm != before.grid.gap_mm || t.paper != before.paper {
-            t.grid.cell_mm = [0.0, 0.0];
-        }
-
-        // ── IMAGE ──
-        lr::category(ui, crate::tr("Bildeinstellung"));
-        switch_row(ui, crate::tr("Ausfüllen"), &mut t.image.fill, "Zelle ganz füllen, Überstand abschneiden; im Bild ziehen verschiebt den Ausschnitt");
-        switch_row(ui, crate::tr("Drehen und einpassen"), &mut t.image.rotate_to_fit, "Foto um 90° drehen, wenn es dann größer wird");
-        switch_row(ui, crate::tr("Ein Foto pro Seite wiederholen"), &mut t.image.repeat_one_per_page, "Jede Zelle einer Seite zeigt dasselbe Foto");
-        switch_row(ui, crate::tr("Kontur"), &mut t.image.stroke.on, "Linie außen um jedes Foto");
-        if t.image.stroke.on {
-            row(ui, crate::tr("Konturbreite"), |ui| {
-                ui.add_sized([70.0, 20.0], egui::DragValue::new(&mut t.image.stroke.width_pt).range(0.25..=10.0).clamp_existing_to_range(false).speed(0.05).max_decimals(2).suffix(" pt"));
-            });
-            row(ui, crate::tr("Konturfarbe"), |ui| {
-                lr::segmented_pad(ui, &mut t.image.stroke.color, &[(Ink::Black, "Schwarz"), (Ink::Gray, "Grau"), (Ink::White, "Weiß")], 6.0);
-            });
-        }
-
-        // ── PAGE ──
-        lr::category(ui, crate::tr("Seite"));
-        row(ui, crate::tr("Hintergrund"), |ui| {
-            lr::segmented_pad(ui, &mut t.page.background, &[(Background::White, "Weiß"), (Background::Black, "Schwarz")], 8.0);
-        });
-        switch_row(ui, crate::tr("Hilfslinien"), &mut t.page.guides, "Ränder, Zellen und Maße in der Vorschau (werden nicht gedruckt)");
-        switch_row(ui, crate::tr("Seitennummern"), &mut t.page.page_numbers, "Unten in der Mitte");
-        switch_row(ui, crate::tr("Seiteninformationen"), &mut t.page.page_info, "Datum, Vorlage, Farbraum, Auflösung und Schärfung klein unten links");
-        switch_row(ui, crate::tr("Schnittmarken"), &mut t.page.crop_marks, "Kurze Linien im Rand an den Bildkanten");
-        switch_row(ui, crate::tr("Rand der Dunkelkammer mitdrucken"), &mut t.page.darkroom_border, "Papier- und Filmrand der Dunkelkammer gehören zum Bild; sonst macht das Seitenlayout den Rand");
-        let modes = [(InfoMode::Off, "Aus"), (InfoMode::Filename, "Dateiname"), (InfoMode::Title, "Titel"), (InfoMode::Date, "Datum"), (InfoMode::Exposure, "Aufnahmedaten"), (InfoMode::Custom, "Eigener Text")];
-        row(ui, crate::tr("Fotoinfo"), |ui| {
-            let shown = modes.iter().find(|m| m.0 == t.page.photo_info.mode).map(|m| crate::tr(m.1)).unwrap_or_default();
-            egui::ComboBox::from_id_salt("print-info").selected_text(shown).width(130.0).show_ui(ui, |ui| {
-                for (m, n) in modes {
-                    ui.selectable_value(&mut t.page.photo_info.mode, m, crate::tr(n));
-                }
-            });
-        });
-        if t.page.photo_info.mode == InfoMode::Custom {
-            let r = ui.add(egui::TextEdit::singleline(&mut t.page.photo_info.text).desired_width(f32::INFINITY).hint_text("{filename} {date} {camera} {exposure} {title}"));
-            lr::hover_tip(ui, &r, "Platzhalter: {filename} {title} {date} {camera} {exposure}");
-        }
-        if t.page.photo_info.mode != InfoMode::Off {
-            row(ui, crate::tr("Schriftgrad"), |ui| {
-                ui.add_sized([70.0, 20.0], egui::DragValue::new(&mut t.page.photo_info.size_pt).range(6.0..=16.0).clamp_existing_to_range(false).speed(0.1).max_decimals(1).suffix(" pt"));
-            });
-        }
-
-        // ── JOB ──
-        lr::category(ui, crate::tr("Druckauftrag"));
-        row(ui, crate::tr("Ausgabe"), |ui| {
-            lr::segmented_pad(ui, &mut t.job.output, &[(Output::Printer, "Drucker"), (Output::Pdf, "PDF"), (Output::Jpeg, "JPEG"), (Output::Tiff, "TIFF")], 6.0);
-        });
-        switch_row(ui, crate::tr("Entwurfsmodus"), &mut t.job.draft, "Schnell: Bibliotheksvorschau statt voller Entwicklung, 150 ppi, ohne Schärfung, 8 Bit");
-        ui.add_enabled_ui(!t.job.draft, |ui| {
-            let mut ppi = t.job.ppi;
-            let opts: Vec<(u32, String)> = tpl::PPI_CHOICES.iter().map(|&p| (p, p.to_string())).collect();
-            let opts_ref: Vec<(u32, &str)> = opts.iter().map(|(p, s)| (*p, s.as_str())).collect();
-            if lr::choice(ui, "Druckauflösung", &mut ppi, &opts_ref, "print") {
-                t.job.ppi = ppi;
-            }
-            let mut amount = t.job.sharpen.amount;
-            if lr::choice(ui, "Ausdruck schärfen", &mut amount, &[(SharpenAmount::Off, "Aus"), (SharpenAmount::Low, "Niedrig"), (SharpenAmount::Standard, "Standard"), (SharpenAmount::High, "Hoch")], "print") {
-                t.job.sharpen.amount = amount;
-            }
-            ui.add_enabled_ui(t.job.sharpen.amount != SharpenAmount::Off, |ui| {
-                row(ui, crate::tr("Papier"), |ui| {
-                    lr::segmented_pad(ui, &mut t.job.sharpen.media, &[(Media::Glossy, "Glanz"), (Media::Matte, "Matt")], 8.0);
-                });
-            });
-            if matches!(t.job.output, Output::Printer | Output::Pdf | Output::Tiff) {
-                switch_row(ui, crate::tr("16 Bit"), &mut t.job.bits16, "16 Bit je Kanal (PDF, TIFF); nicht jeder Druckertreiber nutzt sie");
-            }
-        });
-        lr::choice(ui, "Farbraum der Seite", &mut t.job.color.space, &[(PageSpace::AdobeRgb, "Adobe RGB"), (PageSpace::Srgb, "sRGB")], "print");
-        ui.label(egui::RichText::new(crate::tr("Farbmanagement: vom Drucker verwaltet")).color(lr::TEXT_DIM()).small());
-        if t.job.output == Output::Jpeg {
-            let mut q = t.job.jpeg_quality as f64;
-            if lr::slider(ui, "JPEG-Qualität", &mut q, 50.0..=100.0, 92.0, 1.0) {
-                t.job.jpeg_quality = q.round() as u8;
-            }
-        }
-        ui.add_space(8.0);
-        if *t != before {
-            // the chosen template stays marked until another is chosen; the settings are now its variant
-            self.print_room.page = self.print_room.page.min(l.pages.len().saturating_sub(1));
-        }
-    }
-
-    fn print_footer(&mut self, ui: &mut egui::Ui, l: &Layout) {
-        let room = &self.print_room;
-        let t = &room.t;
-        let ppi = t.job.effective_ppi();
-        let (w, h) = l.size_px(ppi as f64);
-        let mb = (w * h * if t.job.effective_bits16() { 6 } else { 3 }) as f64 / 1e6;
-        let line = match &room.running {
-            Some(r) => crate::trf!("Rechnet Seite {a} von {n} …", a = r.progress.0.max(1), n = r.progress.1.max(1)),
-            None if !room.message.is_empty() => room.message.clone(),
-            None => crate::trf!("{w} × {h} px je Seite · {mb} MB", w = w, h = h, mb = format!("{:.0}", mb)),
-        };
-        let color = if room.message_is_error && room.running.is_none() { Color32::from_rgb(0xe0, 0x80, 0x70) } else { lr::TEXT_DIM() };
-        ui.add(egui::Label::new(egui::RichText::new(line).color(color).small()).truncate());
-        ui.add_space(6.0);
-        let printer = t.job.output == Output::Printer;
-        let main = if printer { crate::tr("Drucken …") } else { crate::tr("In Datei drucken …") };
-        let busy = room.busy();
-        let can = !busy && !l.pages.is_empty() && !l.notes.contains(&Note::NoRoom);
-        let mut go = false;
-        let mut setup = false;
-        let mut cancel = false;
-        ui.horizontal(|ui| {
-            let avail = crate::print_dialog::page_setup_available();
-            let r = ui.add_enabled(avail && !busy, egui::Button::new(crate::tr("Drucker …")));
-            lr::hover_tip(ui, &r, if avail { "Drucker, Papier und Ausrichtung wählen (Seiteneinrichtung)" } else { "Auf diesem System über die PDF-Datei drucken" });
-            setup = r.clicked();
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if busy {
-                    cancel = ui.button(crate::tr("Abbrechen")).clicked();
-                    lr::main_button(ui, crate::tr("Rechnet …"), false);
-                } else {
-                    let r = lr::main_button(ui, main, can);
-                    lr::tip_key(ui, &r, if printer { "Seiten in voller Qualität rechnen und an den Druckdialog geben" } else { "Seiten in voller Qualität in eine Datei schreiben" }, "print");
-                    go = r.clicked();
-                }
-            });
-        });
-        if let Some(p) = &room.printer {
-            ui.label(egui::RichText::new(crate::trf!("Drucker: {a}", a = p)).color(lr::TEXT_DIM()).small());
-        }
-        if setup {
-            let t = self.print_room.t.clone();
-            if !crate::print_dialog::begin_page_setup(&t) {
-                self.print_room.message = crate::tr("Seiteneinrichtung nicht verfügbar").into();
-                self.print_room.message_is_error = true;
-            }
-        }
-        if cancel {
-            if let Some(r) = &self.print_room.running {
-                r.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-        if go {
-            let ctx = ui.ctx().clone();
-            self.print_go(&ctx);
-        }
-    }
-
     fn print_preview(&mut self, ui: &mut egui::Ui, l: &Layout) {
         let full = ui.max_rect();
         let nav_h = 34.0;
-        let area = Rect::from_min_max(full.min + Vec2::new(24.0, 20.0), Pos2::new(full.max.x - 24.0, full.max.y - nav_h - 8.0));
+        // the soft proof's switches above the page navigation
+        let proof_h = 28.0;
+        let area = Rect::from_min_max(full.min + Vec2::new(24.0, 20.0), Pos2::new(full.max.x - 24.0, full.max.y - nav_h - proof_h - 8.0));
         let (pw, ph) = (l.width_mm as f32, l.height_mm as f32);
-        let s = (area.width() / pw).min(area.height() / ph).max(0.01);
-        let page_rect = Rect::from_center_size(area.center(), Vec2::new(pw * s, ph * s));
-        let to = |x: f64, y: f64| Pos2::new(page_rect.left() + x as f32 * s, page_rect.top() + y as f32 * s);
-        let rect = |r: &RectMm| Rect::from_min_max(to(r.x, r.y), to(r.right(), r.bottom()));
-        let painter = ui.painter().with_clip_rect(full);
-        painter.rect_filled(page_rect.translate(Vec2::new(3.0, 4.0)), 0.0, Color32::from_black_alpha(140));
-        let paper = match l.background {
-            Background::White => crate::lr::gray(0xf4),
-            Background::Black => crate::lr::gray(0x08),
-        };
-        painter.rect_filled(page_rect, 0.0, paper);
-        let room_page = self.print_room.page.min(l.pages.len().saturating_sub(1));
-        let t = self.print_room.t.clone();
-        let guides = t.page.guides;
-        let guide = Color32::from_rgba_unmultiplied(0x3b, 0x7d, 0xd8, 150);
-        // the printer's unprintable edges, tinted
-        if let Some(u) = self.print_room.unprintable {
-            let tint = Color32::from_rgba_unmultiplied(0xd0, 0x60, 0x40, 40);
-            for r in [
-                RectMm { x: 0.0, y: 0.0, w: l.width_mm, h: u.top },
-                RectMm { x: 0.0, y: l.height_mm - u.bottom, w: l.width_mm, h: u.bottom },
-                RectMm { x: 0.0, y: 0.0, w: u.left, h: l.height_mm },
-                RectMm { x: l.width_mm - u.right, y: 0.0, w: u.right, h: l.height_mm },
-            ] {
-                painter.rect_filled(rect(&r), 0.0, tint);
+        let ppp = ui.ctx().pixels_per_point();
+        let print_ppi = self.print_room.t.job.effective_ppi() as f32;
+        let fit = (area.width() / pw).min(area.height() / ph).max(0.01);
+        let view = Rect::from_min_max(full.min, Pos2::new(full.max.x, full.max.y - nav_h - proof_h - 4.0));
+        // zoom as in Develop: a click on the page switches whole page ↔ 1:1 at the clicked point, pinching zooms;
+        // at 1:1 dragging, the wheel or the trackpad shifts the page (at the whole page dragging still moves photos
+        // between cells)
+        let zoom_at = |zoom: bool, zoom2: bool| if zoom { print_ppi / 25.4 / ppp * if zoom2 { 2.0 } else { 1.0 } } else { fit };
+        let s_before = zoom_at(self.print_room.zoom, self.print_room.zoom2);
+        let page_before = Rect::from_center_size(area.center() + self.print_room.pan, Vec2::new(pw * s_before, ph * s_before));
+        let page_hit = ui.interact(page_before.intersect(view), ui.scope_id().with("print-page-zoom"), egui::Sense::click_and_drag());
+        let mut toggle_at: Option<Pos2> = None;
+        if ui.rect_contains_pointer(view) {
+            // pinching: one step once it opened or closed by about a sixth
+            let z = ui.input(|i| i.zoom_delta());
+            if self.print_room.pinch <= 0.0 {
+                self.print_room.pinch = 1.0;
+            }
+            self.print_room.pinch *= z;
+            let pinch = self.print_room.pinch;
+            if (pinch > 1.15 && !self.print_room.zoom) || (pinch < 0.87 && self.print_room.zoom) {
+                toggle_at = ui.input(|i| i.pointer.hover_pos());
+                self.print_room.pinch = 1.0;
+            } else if !(0.87..=1.15).contains(&pinch) {
+                self.print_room.pinch = 1.0;
             }
         }
-        // only the photos of the page shown (the print list can be long)
-        let on_page: Vec<(i64, i64)> = l.pages.get(room_page).map(|pg| pg.photos.iter().map(|p| self.print_room.photos.get(p.photo).map_or((0, 0), |q| (q.image, q.file))).collect()).unwrap_or_default();
+        if page_hit.clicked() {
+            toggle_at = page_hit.interact_pointer_pos();
+        }
+        if let Some(at) = toggle_at {
+            let m = (at - page_before.min) / s_before;
+            let on = !self.print_room.zoom;
+            self.print_room.zoom = on;
+            self.print_room.zoom2 = false;
+            let s_new = zoom_at(on, false);
+            // the clicked point of the page stays under the pointer
+            self.print_room.pan = if on { at - m * s_new - area.center() + Vec2::new(pw * s_new, ph * s_new) / 2.0 } else { Vec2::ZERO };
+        }
+        let zoom = self.print_room.zoom;
+        let s = zoom_at(zoom, self.print_room.zoom2);
+        if zoom {
+            if ui.rect_contains_pointer(view) {
+                let d = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta));
+                self.print_room.pan += d;
+            }
+            let room = Vec2::new(((pw * s - area.width()) / 2.0).max(0.0), ((ph * s - area.height()) / 2.0).max(0.0));
+            self.print_room.pan = self.print_room.pan.clamp(-room, room);
+        } else {
+            self.print_room.pan = Vec2::ZERO;
+        }
+        let page_rect = Rect::from_center_size(area.center() + self.print_room.pan, Vec2::new(pw * s, ph * s));
+        let to = |x: f64, y: f64| Pos2::new(page_rect.left() + x as f32 * s, page_rect.top() + y as f32 * s);
+        let rect = |r: &RectMm| Rect::from_min_max(to(r.x, r.y), to(r.right(), r.bottom()));
+        // the page and its cells stay above the switches and the page navigation
+        let outer_clip = ui.clip_rect();
+        ui.set_clip_rect(view.intersect(outer_clip));
+        let painter = ui.painter().with_clip_rect(view);
+        painter.rect_filled(page_rect.translate(Vec2::new(3.0, 4.0)), 0.0, Color32::from_black_alpha(140));
+        let room_page = self.print_room.page.min(l.pages.len().saturating_sub(1));
+        // the sharp page: as the print computes it (with the soft proof through the printer profile), at the page's
+        // resolution on screen, at 1:1 in tiles of the print's resolution (only those in view)
+        let ctx = ui.ctx().clone();
+        let fit_ppi = ((fit * pw * ppp / pw * 25.4 / 10.0).ceil() * 10.0).min(print_ppi) as f64;
+        let px_per_pt = print_ppi / 25.4 / s;
+        let zoom_view = zoom.then(|| {
+            let v = view.intersect(page_rect);
+            let px = |p: Pos2| ((p.x - page_rect.left()) * px_per_pt, (p.y - page_rect.top()) * px_per_pt);
+            let (a, b) = (px(v.min), px(v.max));
+            (print_ppi as f64, [a.0.floor() as i64, a.1.floor() as i64, (b.0.ceil() as i64).max(a.0 as i64 + 1), (b.1.ceil() as i64).max(a.1 as i64 + 1)])
+        });
+        let pv = if l.pages.is_empty() { proof::PageView { full: None, tiles: Vec::new(), covered: false } } else { self.print_page_view(&ctx, l, room_page, fit_ppi, zoom_view) };
+        let paper = match l.background {
+            Background::White => PAPER_WHITE,
+            Background::Black => PAPER_BLACK,
+        };
+        painter.rect_filled(page_rect, 0.0, paper);
+        let draft = !pv.covered;
         if let Some(page) = l.pages.get(room_page) {
-            for (k, p) in page.photos.iter().enumerate() {
+            // the draft page from the library previews, until the sharp page covers it
+            for p in &page.photos {
                 let r = rect(&p.image);
-                let (image, file) = on_page[k];
-                match self.lib.thumbnail(file) {
+                let (image, file) = self.print_room.photos.get(p.photo).map_or((0, 0), |q| (q.image, q.file));
+                if !draft {
+                    continue;
+                }
+                match self.lib.thumbnail(file).map(|t| t.id()) {
                     Some(tex) => {
                         let [u0, v0, u1, v1] = p.crop.map(|v| v as f32);
                         // corners of the shown photo → texture coordinates (turned clockwise: (u, v) ↦ (v, 1 − u))
                         let uv = |u: f32, v: f32| if p.turned { Pos2::new(v, 1.0 - u) } else { Pos2::new(u, v) };
-                        let mut mesh = egui::Mesh::with_texture(tex.id());
+                        let mut mesh = egui::Mesh::with_texture(tex);
                         let corners = [(r.left_top(), uv(u0, v0)), (r.right_top(), uv(u1, v0)), (r.right_bottom(), uv(u1, v1)), (r.left_bottom(), uv(u0, v1))];
                         for (pos, uv) in corners {
                             mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: Color32::WHITE });
@@ -1063,43 +852,11 @@ impl App {
                         if image != 0 {
                             self.print_room.wanted.push(image);
                         }
-                        painter.rect_filled(r, 0.0, crate::lr::gray(0x80));
-                    }
-                }
-                // "Drehen und einpassen" turned the photo for the print: a small mark at the corner says so
-                if p.turned && r.width() > 28.0 && r.height() > 28.0 {
-                    let c = Pos2::new(r.right() - 11.0, r.top() + 11.0);
-                    painter.circle_filled(c, 8.5, Color32::from_black_alpha(170));
-                    painter.text(c, egui::Align2::CENTER_CENTER, "↻", egui::FontId::proportional(12.0), crate::lr::TEXT_STRONG());
-                    let mark = ui.interact(Rect::from_center_size(c, Vec2::splat(18.0)), ui.scope_id().with(("print-turned", room_page, k)), egui::Sense::hover());
-                    lr::hover_tip(ui, &mark, "Für den Druck um 90° gedreht („Drehen und einpassen“)");
-                }
-                // fill: drag shifts the visible part (only while the room is open)
-                if t.image.fill {
-                    let resp = ui.interact(r, ui.scope_id().with(("print-cell", room_page, k)), egui::Sense::drag());
-                    let fx = (p.crop[2] - p.crop[0]).max(1e-6);
-                    let fy = (p.crop[3] - p.crop[1]).max(1e-6);
-                    let movable = fx < 0.999 || fy < 0.999;
-                    if movable && resp.hovered() {
-                        ui.ctx().set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
-                    }
-                    if resp.dragged() && movable {
-                        let d = resp.drag_delta();
-                        self.print_room.offsets_gen += 1;
-                        let o = self.print_room.offsets.entry(image).or_insert([0.0; 2]);
-                        // offset 1 = shifted by half the overhang
-                        let over_x = p.image.w * (1.0 / fx - 1.0) / 2.0;
-                        let over_y = p.image.h * (1.0 / fy - 1.0) / 2.0;
-                        if over_x > 1e-6 {
-                            o[0] = (o[0] - d.x as f64 / s as f64 / over_x).clamp(-1.0, 1.0);
-                        }
-                        if over_y > 1e-6 {
-                            o[1] = (o[1] - d.y as f64 / s as f64 / over_y).clamp(-1.0, 1.0);
-                        }
+                        painter.rect_filled(r, 0.0, Color32::from_gray(0x80));
                     }
                 }
             }
-            for f in &page.fills {
+            for f in page.fills.iter().filter(|_| draft) {
                 let mut r = rect(&f.rect);
                 if r.width() < 1.0 {
                     r = r.expand2(Vec2::new((1.0 - r.width()) / 2.0, 0.0));
@@ -1109,7 +866,7 @@ impl App {
                 }
                 painter.rect_filled(r, 0.0, ink_color(f.ink));
             }
-            for tx in &page.texts {
+            for tx in page.texts.iter().filter(|_| draft) {
                 let size = (tx.size_pt * MM_PER_PT) as f32 * s;
                 if size < 3.0 {
                     continue;
@@ -1133,6 +890,109 @@ impl App {
                 };
                 painter.text(to(tx.x, tx.y), anchor, text, font, ink_color(tx.ink));
             }
+        }
+        let full_uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        if let Some((tex, a)) = pv.full {
+            painter.image(tex, page_rect, full_uv, Color32::WHITE.gamma_multiply(a));
+        }
+        let (page_w_px, page_h_px) = l.size_px(print_ppi as f64);
+        for (tex, r, a) in &pv.tiles {
+            // a tile at the page's edge is cut there (its texture holds only the part on the page)
+            let (x1, y1) = (r[2].min(page_w_px as i64), r[3].min(page_h_px as i64));
+            let pt = |x: i64, y: i64| Pos2::new(page_rect.left() + x as f32 / px_per_pt, page_rect.top() + y as f32 / px_per_pt);
+            // snapped to screen pixels: one print pixel on one screen pixel
+            let mut tr = Rect::from_min_max(pt(r[0], r[1]), pt(x1, y1));
+            tr.min = (tr.min.to_vec2() * ppp).round().to_pos2() / ppp;
+            tr.max = (tr.max.to_vec2() * ppp).round().to_pos2() / ppp;
+            painter.image(*tex, tr, full_uv, Color32::WHITE.gamma_multiply(*a));
+        }
+        // at 1:1 dragging shifts the page (with the open hand over it, closed while dragging)
+        if zoom {
+            if page_hit.dragged() {
+                self.print_room.pan += page_hit.drag_delta();
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else if page_hit.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+        }
+        let t = self.print_room.t.clone();
+        let guides = t.page.guides;
+        let guide = Color32::from_rgba_unmultiplied(0x3b, 0x7d, 0xd8, 150);
+        // the printer's unprintable edges, tinted
+        if let Some(u) = self.print_room.unprintable {
+            let tint = Color32::from_rgba_unmultiplied(0xd0, 0x60, 0x40, 40);
+            for r in [
+                RectMm { x: 0.0, y: 0.0, w: l.width_mm, h: u.top },
+                RectMm { x: 0.0, y: l.height_mm - u.bottom, w: l.width_mm, h: u.bottom },
+                RectMm { x: 0.0, y: 0.0, w: u.left, h: l.height_mm },
+                RectMm { x: l.width_mm - u.right, y: 0.0, w: u.right, h: l.height_mm },
+            ] {
+                painter.rect_filled(rect(&r), 0.0, tint);
+            }
+        }
+        // only the photos of the page shown (the print list can be long)
+        let on_page: Vec<(i64, i64)> = l.pages.get(room_page).map(|pg| pg.photos.iter().map(|p| self.print_room.photos.get(p.photo).map_or((0, 0), |q| (q.image, q.file))).collect()).unwrap_or_default();
+        // the cells of the page: drop targets and their menus (rect, cell number, photo, response)
+        let mut targets: Vec<(Rect, usize, Option<i64>, egui::Response)> = Vec::new();
+        // a click on a cell switches the zoom as well (after drawing, for the next frame)
+        let mut cell_toggle: Option<Pos2> = None;
+        if let Some(page) = l.pages.get(room_page) {
+            for (k, p) in page.photos.iter().enumerate() {
+                let r = rect(&p.image);
+                let image = on_page[k].0;
+                // fill: dragging shifts the visible part; otherwise dragging moves the photo to another cell
+                let resp = ui.interact(r, ui.scope_id().with(("print-cell", room_page, k)), egui::Sense::click_and_drag());
+                let fx = (p.crop[2] - p.crop[0]).max(1e-6);
+                let fy = (p.crop[3] - p.crop[1]).max(1e-6);
+                let movable = t.image.fill && (fx < 0.999 || fy < 0.999);
+                if resp.clicked() {
+                    cell_toggle = resp.interact_pointer_pos();
+                }
+                if zoom {
+                    // 1:1: dragging shifts the page, also over a photo
+                    if resp.dragged() {
+                        self.print_room.pan += resp.drag_delta();
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    } else if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                    }
+                } else if movable && resp.hovered() {
+                    ui.ctx().set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+                }
+                if zoom {
+                    // shifted above
+                } else if resp.dragged() && movable {
+                    let d = resp.drag_delta();
+                    self.print_room.offsets_gen += 1;
+                    let o = self.print_room.offsets.entry(image).or_insert([0.0; 2]);
+                    // offset 1 = shifted by half the overhang
+                    let over_x = p.image.w * (1.0 / fx - 1.0) / 2.0;
+                    let over_y = p.image.h * (1.0 / fy - 1.0) / 2.0;
+                    if over_x > 1e-6 {
+                        o[0] = (o[0] - d.x as f64 / s as f64 / over_x).clamp(-1.0, 1.0);
+                    }
+                    if over_y > 1e-6 {
+                        o[1] = (o[1] - d.y as f64 / s as f64 / over_y).clamp(-1.0, 1.0);
+                    }
+                } else if resp.drag_started() && !movable && image != 0 {
+                    egui::DragAndDrop::set_payload(ui.ctx(), CellDrag { image, from: Some(p.slot) });
+                }
+                targets.push((rect(&p.cell), p.slot, Some(image), resp));
+            }
+            for (c, &slot) in page.empty_cells.iter().zip(&page.empty_slots) {
+                let rr = rect(c);
+                let resp = ui.interact(rr, ui.scope_id().with(("print-empty", slot)), egui::Sense::click_and_drag());
+                if resp.clicked() {
+                    cell_toggle = resp.interact_pointer_pos();
+                }
+                if zoom && resp.dragged() {
+                    self.print_room.pan += resp.drag_delta();
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                } else if zoom && resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                }
+                targets.push((rr, slot, None, resp));
+            }
             if guides {
                 let stroke = egui::Stroke::new(1.0, guide);
                 painter.rect_stroke(rect(&l.content), 0.0, stroke, egui::StrokeKind::Inside);
@@ -1140,7 +1000,11 @@ impl App {
                     let rr = rect(r);
                     painter.rect_stroke(rr, 0.0, egui::Stroke::new(1.0, guide.gamma_multiply(0.7)), egui::StrokeKind::Inside);
                     if rr.width() > 70.0 && rr.height() > 24.0 {
-                        painter.text(rr.left_top() + Vec2::new(4.0, 3.0), egui::Align2::LEFT_TOP, size_text(r.w, r.h), egui::FontId::proportional(10.0), guide);
+                        // in a box like the image info box: readable on any photo and in every theme
+                        let g = painter.layout_no_wrap(size_text(r.w, r.h), egui::FontId::proportional(10.0), crate::lr::info_box_text().0);
+                        let bx = egui::Rect::from_min_size(rr.left_top() + Vec2::new(3.0, 3.0), g.size() + Vec2::new(8.0, 4.0));
+                        painter.rect_filled(bx, 0.0, crate::lr::info_box_fill());
+                        painter.galley(bx.min + Vec2::new(4.0, 2.0), g, crate::lr::info_box_text().0);
                     }
                 };
                 for (i, p) in page.photos.iter().enumerate() {
@@ -1155,11 +1019,26 @@ impl App {
                     label(c);
                 }
             }
+            self.print_cell_targets(ui, &targets);
         } else if l.notes.contains(&Note::NoRoom) {
             painter.text(page_rect.center(), egui::Align2::CENTER_CENTER, crate::tr("Kein Platz für eine Zelle: Ränder oder Abstände verkleinern"), egui::FontId::proportional(13.0), crate::lr::gray(0x60));
         } else if self.print_room.photos.is_empty() {
             painter.text(page_rect.center(), egui::Align2::CENTER_CENTER, crate::tr("Wähle Fotos im Filmstreifen"), egui::FontId::proportional(13.0), crate::lr::gray(0x60));
         }
+        ui.set_clip_rect(outer_clip);
+        if let Some(at) = cell_toggle {
+            let m = (at - page_rect.min) / s;
+            let on = !self.print_room.zoom;
+            self.print_room.zoom = on;
+            self.print_room.zoom2 = false;
+            let s_new = zoom_at(on, false);
+            self.print_room.pan = if on { at - m * s_new - area.center() + Vec2::new(pw * s_new, ph * s_new) / 2.0 } else { Vec2::ZERO };
+            ui.ctx().request_repaint();
+        }
+        let bar = Rect::from_min_max(Pos2::new(full.min.x + 16.0, full.max.y - nav_h - proof_h), Pos2::new(full.max.x - 16.0, full.max.y - nav_h));
+        let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        bar_ui.set_clip_rect(bar.intersect(ui.clip_rect()));
+        self.print_proof_bar(&mut bar_ui);
         // page navigation
         let nav = Rect::from_min_max(Pos2::new(full.min.x, full.max.y - nav_h), full.max);
         let mut nav_ui = ui.new_child(egui::UiBuilder::new().max_rect(nav).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -1167,18 +1046,125 @@ impl App {
         let label = crate::trf!("Seite {a} von {n}", a = room_page + 1, n = pages);
         let w = 260.0;
         nav_ui.add_space(((nav.width() - w) / 2.0).max(0.0));
-        let prev = nav_ui.add_enabled(room_page > 0, egui::Button::new("◀").frame(false));
-        lr::tip_key(&nav_ui, &prev, "Vorige Seite", "print_page_prev");
-        if prev.clicked() {
+        // symbol buttons of the app; without a page before / after they are locked and greyed out
+        let prev_tip = lr::with_shortcut("Vorige Seite", "print_page_prev");
+        let prev = nav_ui.add_enabled_ui(room_page > 0, |ui| lr::icon_button_sized(ui, lr::Icon::CaretLeft, false, &prev_tip, egui::vec2(24.0, 20.0), 12.0)).inner;
+        if prev {
             self.print_room.page = room_page.saturating_sub(1);
         }
         nav_ui.add_sized([180.0, 20.0], egui::Label::new(egui::RichText::new(label).color(lr::TEXT())));
-        let next = nav_ui.add_enabled(room_page + 1 < pages, egui::Button::new("▶").frame(false));
-        lr::tip_key(&nav_ui, &next, "Nächste Seite", "print_page_next");
-        if next.clicked() {
+        let next_tip = lr::with_shortcut("Nächste Seite", "print_page_next");
+        let next = nav_ui.add_enabled_ui(room_page + 1 < pages, |ui| lr::icon_button_sized(ui, lr::Icon::CaretRight, false, &next_tip, egui::vec2(24.0, 20.0), 12.0)).inner;
+        if next {
             self.print_room.page = (room_page + 1).min(pages - 1);
         }
         let _ = (amount_name, media_name);
+    }
+}
+
+/// A side panel of the room made of zones (`panel_zones`, the same code as Develop's right panel): the home zone holds
+/// what `home` draws; a second zone, the drop field while a section is dragged or a zone closing lie below it. With more
+/// than the home zone each part paints its own surface (the panel's frame is then transparent).
+fn zone_panel(ui: &mut egui::Ui, side: crate::panel_zones::Side, inner: egui::Margin, home: impl FnOnce(&mut egui::Ui)) {
+    use crate::panel_zones as zones;
+    let m = Vec2::new(inner.left as f32, inner.top as f32);
+    let full = ui.max_rect().expand2(m);
+    let parts = zones::layout(ui.ctx(), side, full);
+    if zones::split_shown(side) {
+        for (i, z) in parts.iter().enumerate() {
+            ui.painter().rect_filled(*z, lr::RADIUS_SURFACE, lr::PANEL());
+            if i > 0 {
+                let inner_r = Rect::from_min_max(z.min + Vec2::new(m.x, zones::PAD), z.max - Vec2::new(m.x, zones::PAD));
+                zones::register(side, i, *z, inner_r, ui.layer_id());
+            }
+        }
+    }
+    zones::register(side, 0, parts[0], parts[0].shrink2(m), ui.layer_id());
+    let b = egui::UiBuilder::new().max_rect(parts[0].shrink2(m)).layout(egui::Layout::top_down(egui::Align::Min));
+    ui.scope_builder(b, home);
+}
+
+/// The template's photos fixed to cells as indices into the print list (photos no longer in it are left out; a cell
+/// kept empty stays empty).
+fn fixed_cells(t: &Template, photos: &[RoomPhoto]) -> Vec<(usize, Option<usize>)> {
+    t.cells
+        .iter()
+        .filter_map(|c| match c.image {
+            None => Some((c.cell, None)),
+            Some(b) => photos.iter().position(|p| p.image == b).map(|k| (c.cell, Some(k))),
+        })
+        .collect()
+}
+
+/// Put `image` into cell `cell` (`None`: keep it empty). A photo fixed elsewhere moves; dropped onto a cell that held a
+/// photo fixed there, that photo goes to the cell the dropped one came from (`from`), so two cells swap.
+fn set_cell(t: &mut Template, cell: usize, image: Option<i64>, from: Option<usize>) {
+    let before = t.cells.iter().find(|c| c.cell == cell).and_then(|c| c.image);
+    t.cells.retain(|c| c.cell != cell && (image.is_none() || c.image != image));
+    t.cells.push(tpl::CellPhoto { cell, image });
+    if let (Some(f), Some(b)) = (from.filter(|&f| f != cell), before) {
+        t.cells.retain(|c| c.cell != f);
+        t.cells.push(tpl::CellPhoto { cell: f, image: Some(b) });
+    }
+    t.cells.sort_by_key(|c| c.cell);
+}
+
+impl App {
+    /// Dropping a photo onto a cell fixes it there; the menu of a cell keeps it empty or releases it.
+    fn print_cell_targets(&mut self, ui: &mut egui::Ui, targets: &[(Rect, usize, Option<i64>, egui::Response)]) {
+        let ctx = ui.ctx().clone();
+        let dragging = egui::DragAndDrop::payload::<CellDrag>(&ctx);
+        let pointer = ctx.pointer_latest_pos();
+        let over = pointer.and_then(|p| targets.iter().find(|t| t.0.contains(p)));
+        if let Some(d) = dragging.as_deref() {
+            if let Some((r, ..)) = over {
+                ui.painter().rect_stroke(*r, 0.0, egui::Stroke::new(2.0, lr::TEXT_STRONG()), egui::StrokeKind::Inside);
+            }
+            // the photo under the pointer while it is dragged
+            if let (Some(p), Some(file)) = (pointer, self.entries.iter().find(|e| e.image == d.image).map(|e| e.file)) {
+                let layer = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("print-cell-drag")));
+                let ghost = Rect::from_min_size(p + Vec2::new(10.0, 10.0), Vec2::new(64.0, 44.0));
+                match self.lib.thumbnail(file) {
+                    Some(t) => {
+                        let sz = t.size_vec2();
+                        let k = (ghost.width() / sz.x.max(1.0)).min(ghost.height() / sz.y.max(1.0));
+                        layer.image(t.id(), Rect::from_min_size(ghost.min, sz * k), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(220));
+                    }
+                    None => {
+                        layer.rect_filled(ghost, 0.0, lr::gray(0x60));
+                    }
+                }
+            }
+            if ctx.input(|i| i.pointer.any_released()) {
+                if let (Some(d), Some((_, cell, ..))) = (egui::DragAndDrop::take_payload::<CellDrag>(&ctx), over) {
+                    set_cell(&mut self.print_room.t, *cell, Some(d.image), d.from);
+                }
+            }
+        }
+        for (_, cell, image, resp) in targets {
+            let fixed = self.print_room.t.cells.iter().any(|c| c.cell == *cell);
+            let mut clear = false;
+            let mut release = false;
+            resp.context_menu(|ui| {
+                if image.is_some() && ui.button(crate::tr("Zelle leeren")).clicked() {
+                    clear = true;
+                    ui.close();
+                }
+                if fixed && ui.button(crate::tr("Feste Zuordnung lösen")).clicked() {
+                    release = true;
+                    ui.close();
+                }
+                if image.is_none() && !fixed {
+                    ui.label(egui::RichText::new(crate::tr("Foto aus dem Filmstreifen hierher ziehen")).color(lr::TEXT_DIM()));
+                }
+            });
+            if clear {
+                set_cell(&mut self.print_room.t, *cell, None, None);
+            }
+            if release {
+                self.print_room.t.cells.retain(|c| c.cell != *cell);
+            }
+        }
     }
 }
 
@@ -1266,7 +1252,7 @@ mod orientation_tests {
         // single photo templates and contact sheets are left alone
         let mut one = named("1 Foto, A4, 10 mm Rand");
         assert!(!suggest_sheet_orientation(&mut one, false, [1.5]));
-        let mut contact = named("Kontaktabzug A4 5 × 6");
+        let mut contact = named("Kontaktbogen A4 5 × 6");
         assert!(!suggest_sheet_orientation(&mut contact, false, [1.5, 1.5]));
     }
 

@@ -96,7 +96,7 @@ fn read_listed(it: &Item, dir: &Path, listing: Option<&Listing>) -> (bool, Optio
     if !present {
         return (raw, None);
     }
-    let text = match std::fs::read_to_string(&xp) {
+    let text = match crate::xmp::read_limited(&xp) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (raw, None),
         Err(_) => return (raw, Some(Content { result: (ReadResult::Broken, mtime(&xp)), develop: None, lightroom: Lightroom::default() })),

@@ -215,8 +215,23 @@ fn own_element<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     element(text, &format!("{}:{name}", crate::XMP_PREFIX))
 }
 
+/// Largest sidecar read (real ones, even with a long Lightroom history, stay far below): a huge or endless file
+/// counts as broken instead of filling memory.
+pub(crate) const MAX_SIDECAR_BYTES: u64 = 32 * 1024 * 1024;
+
+/// `read_to_string` with [`MAX_SIDECAR_BYTES`] as ceiling; a larger file gives `InvalidData`.
+pub(crate) fn read_limited(p: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(p)?.take(MAX_SIDECAR_BYTES + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_SIDECAR_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "sidecar too large"));
+    }
+    Ok(text)
+}
+
 pub fn read(p: &Path) -> ReadResult {
-    let Ok(text) = std::fs::read_to_string(p) else {
+    let Ok(text) = read_limited(p) else {
         return if p.exists() { ReadResult::Broken } else { ReadResult::Missing };
     };
     match read_text(&text) {
@@ -495,7 +510,7 @@ pub fn title(text: &str) -> Option<String> {
 /// Develop settings (JSON, English field names) from `graineo:DevelopSettings`.
 /// `Err` = file present but not readable (then never overwrite).
 pub fn read_develop(p: &Path) -> Result<Option<String>, String> {
-    let text = match std::fs::read_to_string(p) {
+    let text = match read_limited(p) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", p.display())),
@@ -780,6 +795,18 @@ pub fn lightroom_into(base: &str, lr: &Lightroom, copies_json: Option<&str>) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn oversized_sidecar_counts_as_broken() {
+        let dir = std::env::temp_dir().join(format!("xmp-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("big.xmp");
+        let f = std::fs::File::create(&p).unwrap();
+        f.set_len(super::MAX_SIDECAR_BYTES + 1).unwrap();
+        assert!(super::read_limited(&p).is_err());
+        assert!(matches!(super::read(&p), super::ReadResult::Broken));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
 
     /// Develop settings go into the outer description, also when named faces (nested descriptions) come first.
     #[test]

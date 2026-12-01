@@ -453,6 +453,9 @@ mod regression_tests {
             vec![egui::Event::PointerMoved(p), button(p, true)],
         );
         frame(&mut a, 12.02, vec![button(p, false)]);
+        // speculative zoom: it runs 80 ms after the click, long before the double-click window (0.3 s) ends
+        frame(&mut a, 12.1, vec![]);
+        assert!(a.zoom > 1.0, "the zoom must start with the click, not after the double-click window: zoom={}", a.zoom);
         frame(&mut a, 12.321, vec![]);
         frame(&mut a, 12.55, vec![]);
         assert!(
@@ -516,14 +519,18 @@ mod regression_tests {
             a.zoom, z,
             "Die Pipette muss den Klick vor dem Zoom erhalten"
         );
+        let view_before = (a.zoom, a.pan);
         frame(&mut a, 18.0, vec![button(q, true)]);
         frame(&mut a, 18.02, vec![button(q, false)]);
+        frame(&mut a, 18.06, vec![]);
+        assert_ne!((a.zoom, a.pan), view_before, "the first click of a double click zooms at once");
         frame(&mut a, 18.1, vec![button(q, true)]);
         frame(&mut a, 18.12, vec![button(q, false)]);
         assert!(
             a.in_grid(),
             "double click in the whole window must lead to the grid"
         );
+        assert_eq!((a.zoom, a.pan), view_before, "the double click takes the speculative zoom back");
     }
 }
 

@@ -41,9 +41,16 @@ pub struct Child {
 }
 
 /// Folders never looked into: hidden ones, packages of other programs (Apple Photos library, Lightroom previews,
-/// apps) and graineo's own folder.
+/// apps), graineo's own folder and the system folders Windows keeps at the top of every drive: the Recycle Bin
+/// (`$RECYCLE.BIN`, which holds the deleted photos themselves as `$R….JPG` and small `$I….JPG` records) and
+/// `System Volume Information`. A drive viewed with "Unterordner einbeziehen" (Explorer menu on a drive) otherwise
+/// listed the photos just moved to the Recycle Bin as photos of the drive. Windows compares these names without
+/// regard to case.
 fn skipped(name: &str) -> bool {
-    name.starts_with('.') || [".photoslibrary", ".lrdata", ".app", ".graineopreviews", ".bundle"].iter().any(|e| name.ends_with(e))
+    let lower = name.to_ascii_lowercase();
+    name.starts_with('.')
+        || [".photoslibrary", ".lrdata", ".app", ".graineopreviews", ".bundle"].iter().any(|e| name.ends_with(e))
+        || ["$recycle.bin", "recycler", "recycled", "system volume information"].contains(&lower.as_str())
 }
 
 /// Entries of a folder: (name, is a folder), sorted; `None`: not readable.
@@ -242,6 +249,18 @@ mod tests {
         // a subfolder clicked in the tree is limited in the same way
         let l = list(&d.join("sub"), false);
         assert!(l.truncated && l.limit_note().is_some());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The Windows Recycle Bin and system folder at the top of a drive are never looked into (any case).
+    #[test]
+    fn windows_recycle_bin_is_skipped() {
+        let d = folder("recycle");
+        files(&d, &["$RECYCLE.BIN/S-1-5-21-1/$RAB12CD.JPG", "$RECYCLE.BIN/S-1-5-21-1/$IAB12CD.JPG", "$Recycle.Bin/x.jpg", "System Volume Information/y.jpg", "DCIM/100CANON/IMG_0001.JPG", "top.jpg"]);
+        let l = list(&d, true);
+        assert_eq!(l.names, vec!["DCIM/100CANON/IMG_0001.JPG", "top.jpg"]);
+        let c = children(&d).unwrap();
+        assert_eq!(c.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["DCIM"]);
         let _ = std::fs::remove_dir_all(d);
     }
 

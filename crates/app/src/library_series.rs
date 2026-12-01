@@ -38,8 +38,6 @@ pub(super) struct Mark {
     pub held: bool,
 }
 
-/// Ground tones of expanded groups (bluish dark; neighbouring groups alternate).
-const GROUP_TONES: [Color32; 2] = [Color32::from_rgb(0x1c, 0x2a, 0x3c), Color32::from_rgb(0x2a, 0x2a, 0x40)];
 /// The same tone, brighter by `k` (0 = unchanged, 1 = twice as bright): an active or selected tile keeps the colour
 /// of its group.
 pub(super) fn lighter(c: Color32, k: f32) -> Color32 {
@@ -48,7 +46,6 @@ pub(super) fn lighter(c: Color32, k: f32) -> Color32 {
 }
 
 /// Gap left at the ends of a group (between neighbouring groups).
-const GROUP_GAP: f32 = 4.0;
 
 /// A member file of a stack as the grid orders it.
 #[derive(Clone, Copy, Debug)]
@@ -538,44 +535,49 @@ impl LibraryView {
     /// Ground behind the tiles of an expanded stack (before the cell is drawn): one tinted surface
     /// over the whole group (the tile itself takes the same tone, see [`Self::group_tone`]), rounded and with a gap at
     /// the group's ends, open at a line break.
-    pub(super) fn paint_series_ground(&self, p: &egui::Painter, rect: egui::Rect, image: i64) {
+    pub(super) fn paint_series_ground(&self, p: &egui::Painter, rect: egui::Rect, image: i64, row_start: bool, row_end: bool) {
         let Some(m) = self.series.marks.get(&image).filter(|m| !m.collapsed) else { return };
-        let r = egui::Rect::from_min_max(egui::pos2(rect.left() + if m.first { GROUP_GAP } else { 0.0 }, rect.top()), egui::pos2(rect.right() - if m.last { GROUP_GAP } else { 0.0 }, rect.bottom()));
-        let round = |end: bool| if end { 6 } else { 0 };
-        let corners = egui::CornerRadius { nw: round(m.first), sw: round(m.first), ne: round(m.last), se: round(m.last) };
-        p.rect_filled(r, corners, GROUP_TONES[m.alt as usize]);
+        // the same box as the card (`card_parts`: the cell less 3 pt) at the group's ends and top/bottom, so the
+        // rounded ends close exactly with the hover/selection fill of the first and last card
+        let card = super::card_parts(rect, 0.0).card;
+        // a group broken over two rows ends at the row's edges like at its own ends (no square corner beside a
+        // rounded card)
+        let (start, end) = (m.first || row_start, m.last || row_end);
+        let r = egui::Rect::from_min_max(egui::pos2(if start { card.left() } else { rect.left() }, card.top()), egui::pos2(if end { card.right() } else { rect.right() }, card.bottom()));
+        let round = |end: bool| if end { crate::lr::RADIUS_TILE as u8 } else { 0 };
+        let corners = egui::CornerRadius { nw: round(start), sw: round(start), ne: round(end), se: round(end) };
+        p.rect_filled(r, corners, crate::lr::SERIES_TONES()[m.alt as usize]);
+    }
+
+    /// Is `image` the tile of a collapsed stack (its photo makes room for the plates, [`super::photo_rect`])?
+    pub(super) fn stacked_tile(&self, image: i64) -> bool {
+        self.series.marks.get(&image).is_some_and(|m| m.collapsed)
     }
 
     /// The tone a tile of an expanded group takes, so that the group reads as one surface.
     pub(super) fn group_tone(&self, image: i64) -> Option<Color32> {
         let m = self.series.marks.get(&image).filter(|m| !m.collapsed)?;
-        Some(GROUP_TONES[m.alt as usize])
+        Some(crate::lr::SERIES_TONES()[m.alt as usize])
     }
 
-    /// Stack marks on a drawn cell: edges and number (collapsed), place and bracket line (expanded). Returns a
+    /// Stack marks on a drawn cell (`ground`: the card's colour under the photo): plates and number (collapsed), place and bracket line (expanded). Returns a
     /// command when the number was clicked.
-    pub(super) fn paint_series_mark(&self, ui: &egui::Ui, rect: egui::Rect, z: &Row, tex: Option<&TextureHandle>) -> Option<StackCmd> {
+    pub(super) fn paint_series_mark(&self, ui: &egui::Ui, rect: egui::Rect, z: &Row, tex: Option<&TextureHandle>, ground: Color32) -> Option<StackCmd> {
         let m = *self.series.marks.get(&z.image)?;
         let s = &self.series.stacks[m.stack];
         let look = mark_look(&m, open_stack(&self.series.marks, self.active));
         let p = ui.painter();
-        let inner = rect.shrink(3.0);
-        let area = egui::Rect::from_min_max(inner.min + egui::vec2(8.0, 25.0), inner.max - egui::vec2(8.0, 22.0));
+        let area = super::card_parts(rect, crate::cell_info::extra_height(crate::cell_info::shown().len())).image;
         let r = match tex {
             Some(t) => {
                 let sz = crate::library_turn::turned_size(t.size_vec2(), self.turned.quarters(z.image));
-                let k = (area.width() / sz.x).min(area.height() / sz.y);
-                egui::Rect::from_center_size(area.center(), sz * k)
+                super::photo_rect(area, sz, m.collapsed)
             }
             None => egui::Rect::from_center_size(area.center(), egui::vec2(area.width() * 0.8, area.width() * 0.55).min(area.size())),
         };
         if m.collapsed {
-            // two thin edges behind the photo (a pile of prints)
-            for (d, g) in [(3.0, 0x70), (6.0, 0x4c)] {
-                let c = crate::lr::gray(g);
-                let pts = vec![egui::pos2(r.left() + d, r.top() - d), egui::pos2(r.right() + d, r.top() - d), egui::pos2(r.right() + d, r.bottom() - d)];
-                p.add(egui::Shape::line(pts, egui::Stroke::new(1.0, c)));
-            }
+            // two filled plates behind the photo (a pile of prints)
+            crate::lr::stack_plates(p, r, ground, crate::lr::stack_plate_offset(area));
         }
         // expanded: the group's ground shows that the tiles belong together (paint_series_ground)
         // number at the bottom right of the photo: "7" / "3 von 7" (shown of all) collapsed, "2/7" (place among the
@@ -589,21 +591,22 @@ impl LibraryView {
             (true, false, false) => format!("{} ◂", tile_number(&m)),
             _ => tile_number(&m),
         };
-        let g = p.layout_no_wrap(text, egui::FontId::proportional(10.5), if hot { crate::lr::TEXT_STRONG() } else { look.text });
+        let g = p.layout_no_wrap(text, egui::FontId::proportional(10.0), if hot { crate::lr::TEXT_STRONG() } else { look.text });
         let symbol_w = if m.collapsed || m.first { 12.0 } else { 0.0 };
         let dot_w = if s.is_series() && s.reviewed.is_none() && (m.collapsed || m.first) { 8.0 } else { 0.0 };
-        let size = egui::vec2(g.size().x + 10.0 + symbol_w + dot_w, if hot { 18.0 } else { 16.0 });
-        let field = egui::Rect::from_min_size(r.right_bottom() - size - egui::vec2(3.0, 3.0), size);
+        // design: a small badge in the floating surface at the bottom right of the photo; under the pointer a button
+        let size = egui::vec2((g.size().x + 10.0 + symbol_w + dot_w).round(), 16.0);
+        let field = egui::Rect::from_min_size(r.right_bottom() - size - egui::vec2(4.0, 4.0), size);
         let resp = ui.interact(field, egui::Id::unique(("stapel-zahl", z.image)), egui::Sense::click());
-        let bg = if resp.hovered() { crate::lr::gray(0x50) } else if hot { Color32::from_black_alpha(230) } else { look.ground };
-        p.rect_filled(field, 0.0, bg);
+        let bg = if resp.hovered() { crate::lr::HOVER_FILL() } else if hot { crate::lr::PANEL() } else { crate::lr::PANEL_FLOAT() };
+        p.rect_filled(field, 2.0, bg);
         if hot {
-            p.rect_stroke(field, 0.0, egui::Stroke::new(1.0, crate::lr::gray(0x9a)), egui::StrokeKind::Inside);
+            p.rect_stroke(field, 2.0, egui::Stroke::new(1.0, crate::lr::FIELD_STROKE()), egui::StrokeKind::Inside);
         }
         let mut x = field.left() + 5.0;
         let cy = field.center().y;
         if dot_w > 0.0 {
-            p.circle_filled(egui::pos2(x + 2.0, cy), 2.0, crate::lr::gray(0xd8));
+            p.circle_filled(egui::pos2(x + 2.0, cy), 2.0, crate::lr::TEXT_STRONG());
             x += dot_w;
         }
         if symbol_w > 0.0 {
@@ -1368,11 +1371,13 @@ pub fn strip_number_rect(p: &egui::Painter, corner: egui::Pos2, text: &str, butt
 
 /// Stack number on a filmstrip cell in `r` (small, on a dark ground); `hot`: under the pointer (a button), `dim`: greyed.
 pub fn paint_strip_number(p: &egui::Painter, r: egui::Rect, text: &str, hot: bool, dim: bool) {
-    let col = if dim { crate::lr::gray(0x80) } else { crate::lr::gray(0xe8) };
+    // 1.7: like the badges of the grid cards (`PANEL_FLOAT`, text `TEXT_STRONG`) – in every theme legible on the photo
+    // (the fixed black plaque carried the theme's dark text in Light)
+    let col = if dim { crate::lr::TEXT_DIM() } else { crate::lr::TEXT_STRONG() };
     let g = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(9.5), col);
-    p.rect_filled(r, 0.0, if hot { crate::lr::gray(0x50) } else { Color32::from_black_alpha(215) });
+    p.rect_filled(r, 2.0, if hot { crate::lr::HOVER_FILL() } else { crate::lr::PANEL_FLOAT() });
     if hot {
-        p.rect_stroke(r, 0.0, egui::Stroke::new(1.0, crate::lr::gray(0x9a)), egui::StrokeKind::Inside);
+        p.rect_stroke(r, 2.0, egui::Stroke::new(1.0, crate::lr::FIELD_STROKE()), egui::StrokeKind::Inside);
     }
     p.galley(egui::pos2(r.left() + 4.0, r.center().y - g.size().y / 2.0), g, col);
 }
@@ -1419,9 +1424,12 @@ pub fn series_all_button(ui: &mut egui::Ui, state: SeriesAll, w: f32, h: f32) ->
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
     let hot = usable && resp.hovered();
     let p = ui.painter();
-    p.rect_filled(rect, 0.0, if hot { crate::lr::gray(0x2e) } else { lr::GROUP_FILL() });
-    let color = if !usable { crate::lr::gray(0x5a) } else if hot { crate::lr::TEXT_STRONG() } else { lr::TEXT() };
-    lr::paint_icon(p, egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0)), icon, color);
+    // 1.7: a plain icon button of the bottom bar (hover fill, no group surface)
+    if hot {
+        p.rect_filled(rect, lr::RADIUS_INNER, lr::HOVER_FILL());
+    }
+    let color = if !usable { lr::DIMMED() } else if hot { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() };
+    lr::paint_icon(p, egui::Rect::from_center_size(rect.center(), egui::vec2(15.0, 15.0)), icon, color);
     lr::hover_tip(ui, &resp, &tip);
     usable && resp.clicked()
 }
@@ -1598,8 +1606,8 @@ mod tests {
         let with = height(&mut library);
         assert!(without > 0.0);
         assert_eq!(with, without);
-        // as high as one row of the catalog (20 pt plus the spacing), no extra line
-        assert!(without <= 20.0 + egui::Style::default().spacing.item_spacing.y + 0.5, "{without}");
+        // as high as one row of the catalog (28 pt since 1.7, plus the spacing), no extra line
+        assert!(without <= crate::library_ui::LIST_ROW_H + egui::Style::default().spacing.item_spacing.y + 0.5, "{without}");
     }
 
     /// Library rows for the stack tests: RAW `image` with an optional camera JPEG `image + 100` (same name).

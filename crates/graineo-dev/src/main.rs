@@ -41,6 +41,7 @@ use tiff::encoder::{colortype, TiffEncoder};
 use x3f::{CamfEntry, MatrixData, X3fFile};
 
 mod preview_probe;
+mod look_kernels;
 mod hl_speed;
 mod classic_output;
 mod gamut_study;
@@ -411,6 +412,17 @@ fn main() -> Result<()> {
     if cmd == "skin-image" {
         return skin_image::run(file, &args[2..]);
     }
+    // look-stage kernels of process 1 and 2 on one picture: times, ΔE00, crop consistency, see look_kernels.rs
+    if cmd == "look-kernels" {
+        return look_kernels::run(file, &args[2..]);
+    }
+    // `make-lossy-dng IN.(jpg|png) OUT.dng`: a lossy DNG (baseline JPEG tiles, LinearRaw) from an 8-bit picture, for tests
+    if cmd == "make-lossy-dng" {
+        let img = image::open(file)?.to_rgb8();
+        let dng = raw::workarounds::lossy_dng::write_test_dng(img.as_raw(), img.width() as usize, img.height() as usize, 256, 92);
+        std::fs::write(args.get(2).context("output file missing")?, dng)?;
+        return Ok(());
+    }
     if cmd == "rawapp" {
         return rawapp::run(file, &args[2..]);
     }
@@ -727,7 +739,7 @@ fn sppsharp(file: &str) -> Result<()> {
     let session = develop::Session::open(path)?;
     let m = session.cal.mode(None).cam_to_srgb;
     let preview = develop::session::Preview::from_spp(
-        &develop::session::SppBase::new(key.clone(), base.clone()),
+        &develop::session::SppBase::new(key.clone(), base.clone(), path),
         m,
         1600,
     );

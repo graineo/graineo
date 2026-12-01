@@ -1,0 +1,1003 @@
+//! Look-stage kernels of process 2 on the GPU for large images (export, large crops): clarity and texture
+//! ([`crate::local_contrast`]) and the colour mixer ([`crate::color_eq`]). The image goes up once, all passes run on the
+//! graphics card, the result comes back; the arithmetic follows the processor paths (same tables, same approximations of
+//! exp2/log2/atan2/sin/cos, same filter taps), so both give the same picture within rounding.
+//!
+//! Own small wgpu device (like the export scaling), only when the setting "Grafikkarte verwenden" allows it
+//! (`pools::gpu_allowed`, which is also off in the software mode and after a lost device), one job at a time (a second
+//! job meanwhile computes on the processor). Work is split into several submits (one per pyramid level, one per band of
+//! the colour mixer), so no single submit runs long on a slow card (Windows TDR). Every failure – no adapter, shader not
+//! usable, buffers too large for the card, out of memory, a GPU error during the job – returns `false` and the caller
+//! computes on the processor. `GRAINEO_LOOK_GPU=0` switches the path off (comparisons); `GRAINEO_LOOK_GPU_TIMING=1`
+//! prints upload, computation and download times.
+
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+/// Workgroup size of every kernel (1D, see `look_gpu_common.wgsl`).
+const WG: u32 = 256;
+/// Slots of storage buffers in the shaders (`f0` … `f7`, `u0`).
+const SLOTS: usize = 9;
+/// Parameter words per dispatch (`P` in `look_gpu_common.wgsl`); word 15 is the thread stride, 16 … the filter taps.
+const PARAM_WORDS: usize = 64;
+const TAPS: usize = PARAM_WORDS - 16;
+
+const ENTRIES: &[(&str, &str)] = &[
+    ("blur", "blur_h_1_0"),
+    ("blur", "blur_h_1_1"),
+    ("blur", "blur_h_1_2"),
+    ("blur", "blur_h_2_0"),
+    ("blur", "blur_h_2_1"),
+    ("blur", "blur_h_2_2"),
+    ("blur", "blur_h_3_0"),
+    ("blur", "blur_h_3_1"),
+    ("blur", "blur_h_3_2"),
+    ("blur", "blur_h_4_0"),
+    ("blur", "blur_h_4_1"),
+    ("blur", "blur_h_4_2"),
+    ("blur", "blur_v_1_0"),
+    ("blur", "blur_v_1_1"),
+    ("blur", "blur_v_1_2"),
+    ("blur", "blur_v_2_0"),
+    ("blur", "blur_v_2_1"),
+    ("blur", "blur_v_2_2"),
+    ("blur", "blur_v_3_0"),
+    ("blur", "blur_v_3_1"),
+    ("blur", "blur_v_3_2"),
+    ("blur", "blur_v_4_0"),
+    ("blur", "blur_v_4_1"),
+    ("blur", "blur_v_4_2"),
+    ("contrast", "lc_lum_u16"),
+    ("contrast", "lc_lum_f32"),
+    ("contrast", "lc_moments"),
+    ("contrast", "lc_moments_down"),
+    ("contrast", "lc_level"),
+    ("contrast", "lc_apply_u16"),
+    ("contrast", "lc_apply_f32"),
+    ("mixer", "eq_input"),
+    ("mixer", "eq_prefilter_slopes"),
+    ("mixer", "eq_prefilter_hsb"),
+    ("mixer", "eq_scharr"),
+    ("mixer", "eq_corrections"),
+    ("mixer", "eq_guide_slopes"),
+    ("mixer", "eq_output"),
+];
+
+/// WGSL source of one shader module (the shared part in front of the kernels).
+pub fn shader_source(module: &str) -> String {
+    let body = match module {
+        "blur" => return format!("{}\n{}", include_str!("look_gpu_common.wgsl"), blur_source()),
+        "contrast" => include_str!("look_gpu_contrast.wgsl"),
+        _ => include_str!("look_gpu_mixer.wgsl"),
+    };
+    format!("{}\n{}", include_str!("look_gpu_common.wgsl"), body)
+}
+
+/// Kernel of the separable blurs (see [`blur_source`]): direction (0 horizontal, 1 vertical), channels 1 … 4, mode.
+fn blur_entry(vertical: bool, ch: usize, mode: usize) -> &'static str {
+    const NAMES: [&str; 24] = ["blur_h_1_0", "blur_h_1_1", "blur_h_1_2", "blur_h_2_0", "blur_h_2_1", "blur_h_2_2", "blur_h_3_0", "blur_h_3_1", "blur_h_3_2", "blur_h_4_0", "blur_h_4_1", "blur_h_4_2", "blur_v_1_0", "blur_v_1_1", "blur_v_1_2", "blur_v_2_0", "blur_v_2_1", "blur_v_2_2", "blur_v_3_0", "blur_v_3_1", "blur_v_3_2", "blur_v_4_0", "blur_v_4_1", "blur_v_4_2"];
+    NAMES[(vertical as usize * 4 + ch - 1) * 3 + mode]
+}
+
+/// WGSL of the separable blurs of interleaved buffers with clamped edges, one kernel per direction, channel count
+/// (1 … 4) and mode, as the processor paths compute them:
+/// - mode 0: symmetric Gaussian of `color_eq::gauss` (centre weight first, then the pairs at distance j),
+/// - mode 1: Gaussian of `local_contrast::gauss_small` (taps from left to right),
+/// - mode 2: box blur of `local_contrast::box_blur` (sum of 2r+1 taps divided by their number).
+/// One thread per pixel on a grid of rows (workgroups 64 × 4). Parameters: 0 width, 1 height, 3 radius; weights from
+/// word 16 on (mode 0: centre, distance 1, 2 …; mode 1: all 2r+1 taps). Binding f0 = source, f1 = destination.
+fn blur_source() -> String {
+    let mut src = String::new();
+    for (vertical, dir) in [(false, 'h'), (true, 'v')] {
+        for ch in 1..=4usize {
+            let ty = if ch == 1 { "f32".to_string() } else { format!("vec{ch}<f32>") };
+            let load = if ch == 1 {
+                "f0[p]".to_string()
+            } else {
+                format!("{ty}({})", (0..ch).map(|c| format!("f0[p * {ch}u + {c}u]")).collect::<Vec<_>>().join(", "))
+            };
+            let store = if ch == 1 {
+                "    f1[o] = acc;\n".to_string()
+            } else {
+                (0..ch).map(|c| format!("    f1[o * {ch}u + {c}u] = acc[{c}];\n")).collect::<String>()
+            };
+            // index of the pixel at position q along the pass
+            let at = if vertical { "u32(clamp(q, 0, last)) * w + g.x" } else { "g.y * w + u32(clamp(q, 0, last))" };
+            let (pos, last) = if vertical { ("i32(g.y)", "i32(h) - 1") } else { ("i32(g.x)", "i32(w) - 1") };
+            for mode in 0..3 {
+                let body = match mode {
+                    0 => format!(
+                        "    var acc = pf(16u) * ld_{dir}{ch}(g, {pos}, last, w);\n    for (var j = 1; j <= r; j = j + 1) {{\n        acc = acc + pf(16u + u32(j)) * (ld_{dir}{ch}(g, {pos} - j, last, w) + ld_{dir}{ch}(g, {pos} + j, last, w));\n    }}\n"
+                    ),
+                    1 => format!(
+                        "    var acc = {ty}(0.0);\n    for (var j = 0; j <= 2 * r; j = j + 1) {{\n        acc = acc + pf(16u + u32(j)) * ld_{dir}{ch}(g, {pos} + j - r, last, w);\n    }}\n"
+                    ),
+                    _ => format!(
+                        "    var acc = {ty}(0.0);\n    for (var j = -r; j <= r; j = j + 1) {{\n        acc = acc + ld_{dir}{ch}(g, {pos} + j, last, w);\n    }}\n    acc = acc / f32(2 * r + 1);\n"
+                    ),
+                };
+                src += &format!(
+                    "@compute @workgroup_size(64, 4)\nfn blur_{dir}_{ch}_{mode}(@builtin(global_invocation_id) g: vec3<u32>) {{\n    let w = pu(0u);\n    let h = pu(1u);\n    if g.x >= w || g.y >= h {{\n        return;\n    }}\n    let r = i32(pu(3u));\n    let last = {last};\n{body}    let o = g.y * w + g.x;\n{store}}}\n\n"
+                );
+            }
+            src += &format!("fn ld_{dir}{ch}(g: vec3<u32>, q: i32, last: i32, w: u32) -> {ty} {{\n    let p = {at};\n    return {load};\n}}\n\n");
+        }
+    }
+    src
+}
+
+/// Names of the shader modules ([`shader_source`]).
+pub const MODULES: [&str; 3] = ["blur", "contrast", "mixer"];
+
+struct Gpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    layout: wgpu::BindGroupLayout,
+    pipelines: Vec<(&'static str, wgpu::ComputePipeline)>,
+    /// small buffers for the slots a kernel does not use
+    dummies: Vec<wgpu::Buffer>,
+    max_binding: u64,
+    max_buffer: u64,
+    /// one job at a time; a second one computes on the processor
+    lock: Mutex<()>,
+    /// buffers of the last jobs, kept for the next one for a short while (fresh buffers cost the first submit of a
+    /// job a lot: clearing and mapping in hundreds of MB), and the buffers the running job took
+    pool: Mutex<Pool>,
+}
+
+#[derive(Default)]
+struct Pool {
+    free: Vec<wgpu::Buffer>,
+    taken: Vec<wgpu::Buffer>,
+    /// counts finished jobs; the pool is emptied when no job followed within [`POOL_KEEP`]
+    generation: u64,
+}
+
+/// How long the buffers of a job stay for the next one (a series of exports reuses them; afterwards the memory is
+/// given back).
+const POOL_KEEP: std::time::Duration = std::time::Duration::from_secs(20);
+
+static GPU: OnceLock<Option<Gpu>> = OnceLock::new();
+
+impl Gpu {
+    fn new() -> Option<Gpu> {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+        let backends = desc.backends;
+        let instance = wgpu::Instance::new(desc);
+        // the card chosen in the settings ("Grafikkarte"), else the high-performance one
+        let adapter = pollster::block_on(pools::request_adapter(&instance, backends)).ok()?;
+        // software renderers (e.g. WARP in a virtual machine): slower than the processor and unreliable
+        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            return None;
+        }
+        let al = adapter.limits();
+        let mut limits = wgpu::Limits::default();
+        limits.max_storage_buffer_binding_size = al.max_storage_buffer_binding_size;
+        limits.max_buffer_size = al.max_buffer_size;
+        limits.max_storage_buffers_per_shader_stage = al.max_storage_buffers_per_shader_stage.max(SLOTS as u32);
+        if al.max_storage_buffers_per_shader_stage < SLOTS as u32 {
+            return None;
+        }
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("graineo look stage"),
+            required_features: wgpu::Features::empty(),
+            required_limits: limits,
+            memory_hints: wgpu::MemoryHints::Performance,
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            trace: wgpu::Trace::Off,
+        }))
+        .ok()?;
+        // wgpu ends the thread with a panic on an uncaught GPU error: count it instead (the job falls back to the
+        // processor, see `pools::gpu_errors`); a lost device switches every GPU path off
+        device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| pools::gpu_error("look stage", &e.to_string())));
+        device.set_device_lost_callback(|reason, message| {
+            if reason != wgpu::DeviceLostReason::Destroyed {
+                pools::gpu_lost("look stage", &message);
+            }
+        });
+        let mut entries = vec![wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        }];
+        entries.extend((1..=SLOTS as u32).map(|binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        }));
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("look stage"), entries: &entries });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        // compile inside an error scope: if the driver cannot build a shader, the processor computes
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let modules: Vec<(&str, wgpu::ShaderModule)> = MODULES
+            .iter()
+            .map(|m| (*m, device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(m), source: wgpu::ShaderSource::Wgsl(shader_source(m).into()) })))
+            .collect();
+        let pipelines = ENTRIES
+            .iter()
+            .map(|(m, entry)| {
+                let module = &modules.iter().find(|(n, _)| n == m).expect("module listed").1;
+                let p = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&pl),
+                    module,
+                    entry_point: Some(entry),
+                    // no kernel uses workgroup memory; its zeroing is not needed
+                    compilation_options: wgpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: false, ..Default::default() },
+                    cache: None,
+                });
+                (*entry, p)
+            })
+            .collect();
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            eprintln!("look stage: shader not usable, the processor computes: {e}");
+            return None;
+        }
+        let dummies = (0..SLOTS).map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: Some("look dummy"), size: 16, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false })).collect();
+        let max_binding = al.max_storage_buffer_binding_size;
+        let max_buffer = al.max_buffer_size;
+        Some(Gpu { device, queue, layout, pipelines, dummies, max_binding, max_buffer, lock: Mutex::new(()), pool: Mutex::new(Pool::default()) })
+    }
+
+    fn pipeline(&self, entry: &str) -> &wgpu::ComputePipeline {
+        &self.pipelines.iter().find(|(n, _)| *n == entry).expect("entry point listed").1
+    }
+
+    /// A buffer of at least `bytes` with `usage`, from the pool when one of the right size is there (its content is
+    /// whatever the last job left: callers write before they read, or clear).
+    fn take(&self, label: &str, bytes: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        let size = bytes.max(16).div_ceil(4) * 4;
+        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        let best = pool.free.iter().enumerate().filter(|(_, b)| b.usage() == usage && b.size() >= size && b.size() <= size * 2).min_by_key(|(_, b)| b.size()).map(|(i, _)| i);
+        let b = match best {
+            Some(i) => pool.free.swap_remove(i),
+            None => self.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false }),
+        };
+        pool.taken.push(b.clone());
+        b
+    }
+
+    /// A storage buffer of at least `bytes`, usable as copy source and destination (content undefined, see [`Self::take`]).
+    fn buffer(&self, label: &str, bytes: u64) -> wgpu::Buffer {
+        self.take(label, bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST)
+    }
+
+    /// A buffer that can only be copied from, holding `data` (a mapped staging buffer from the pool, filled by several
+    /// threads; a fresh staging buffer per job would cost the page faults of hundreds of MB every time).
+    fn staged(&self, label: &str, data: &[u8]) -> Option<wgpu::Buffer> {
+        let b = self.take(label, data.len() as u64, wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC);
+        let size = (data.len() as u64).div_ceil(4) * 4;
+        let sl = b.slice(..size);
+        let (tx, rx) = std::sync::mpsc::channel();
+        sl.map_async(wgpu::MapMode::Write, move |r| {
+            let _ = tx.send(r);
+        });
+        if !wait(&self.device) {
+            return None;
+        }
+        if !matches!(rx.recv(), Ok(Ok(()))) {
+            return None;
+        }
+        {
+            let mut m = sl.get_mapped_range_mut().ok()?;
+            let data = pad4(data);
+            par_write(m.slice(..), &data);
+        }
+        b.unmap();
+        Some(b)
+    }
+
+    /// A storage buffer holding `data` (copied from a staging buffer before the job's first submit). `None`: the
+    /// staging buffer could not be mapped.
+    fn upload(&self, label: &str, data: &[u8]) -> Option<wgpu::Buffer> {
+        let st = self.staged("look staging", data)?;
+        let b = self.buffer(label, data.len() as u64);
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look upload") });
+        enc.copy_buffer_to_buffer(&st, 0, &b, 0, (data.len() as u64).div_ceil(4) * 4);
+        self.queue.submit([enc.finish()]);
+        Some(b)
+    }
+
+    /// The running job is over: its buffers go back to the pool (`keep`) or are dropped (after a failure). The pool
+    /// empties itself after [`POOL_KEEP`] without a job.
+    fn end_job(&'static self, keep: bool) {
+        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        let taken = std::mem::take(&mut pool.taken);
+        if keep {
+            pool.free.extend(taken);
+        } else {
+            pool.free.clear();
+        }
+        pool.generation += 1;
+        let generation = pool.generation;
+        drop(pool);
+        std::thread::spawn(move || {
+            std::thread::sleep(POOL_KEEP);
+            let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+            if pool.generation == generation {
+                pool.free.clear();
+            }
+        });
+    }
+}
+
+thread_local! {
+    static CPU_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with the GPU path switched off on this thread (comparisons and tests).
+pub fn cpu_only<R>(f: impl FnOnce() -> R) -> R {
+    let old = CPU_ONLY.with(|c| c.replace(true));
+    let r = f();
+    CPU_ONLY.with(|c| c.set(old));
+    r
+}
+
+fn gpu() -> Option<&'static Gpu> {
+    if !pools::gpu_allowed() || CPU_ONLY.with(|c| c.get()) || std::env::var("GRAINEO_LOOK_GPU").as_deref() == Ok("0") {
+        return None;
+    }
+    GPU.get_or_init(Gpu::new).as_ref()
+}
+
+fn timing() -> bool {
+    static T: OnceLock<bool> = OnceLock::new();
+    *T.get_or_init(|| std::env::var_os("GRAINEO_LOOK_GPU_TIMING").is_some())
+}
+
+/// `GRAINEO_LOOK_GPU_TIMING=2`: every dispatch timed on its own (slower overall).
+fn timing_each() -> bool {
+    static T: OnceLock<bool> = OnceLock::new();
+    *T.get_or_init(|| std::env::var("GRAINEO_LOOK_GPU_TIMING").as_deref() == Ok("2"))
+}
+
+/// Number of workgroups for `n` threads as a 2D grid (x at most 65 535 groups).
+fn groups(n: usize) -> (u32, u32) {
+    let g = n.div_ceil(WG as usize).max(1);
+    let x = g.min(65_535);
+    (x as u32, g.div_ceil(x) as u32)
+}
+
+/// Parameters of one dispatch (`P` in the shaders).
+#[derive(Clone, Copy)]
+struct Params([u32; PARAM_WORDS]);
+
+impl Params {
+    fn new() -> Self {
+        Params([0; PARAM_WORDS])
+    }
+    fn u(mut self, i: usize, v: usize) -> Self {
+        self.0[i] = v as u32;
+        self
+    }
+    fn f(mut self, i: usize, v: f32) -> Self {
+        self.0[i] = v.to_bits();
+        self
+    }
+    /// Filter taps from word 16 on.
+    fn taps(mut self, k: &[f32]) -> Self {
+        for (i, v) in k.iter().enumerate() {
+            self.0[16 + i] = v.to_bits();
+        }
+        self
+    }
+}
+
+/// Records the dispatches of one submit.
+struct Batch<'a> {
+    g: &'a Gpu,
+    enc: wgpu::CommandEncoder,
+    /// bind groups and parameter buffers live until the submit
+    keep: Vec<(wgpu::BindGroup, wgpu::Buffer)>,
+    /// dispatches not recorded yet (kernel, index into `keep`, workgroups): recorded together in one compute pass
+    pending: Vec<(&'static str, usize, (u32, u32))>,
+    created: Instant,
+}
+
+impl<'a> Batch<'a> {
+    fn new(g: &'a Gpu) -> Self {
+        Batch { g, enc: g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look stage") }), keep: Vec::new(), pending: Vec::new(), created: Instant::now() }
+    }
+
+    /// One kernel over `threads` threads with the buffers in `slots` (slot number, buffer); free slots get dummies.
+    fn run(&mut self, entry: &'static str, p: Params, threads: usize, slots: &[(usize, &wgpu::Buffer)]) {
+        let (gx, gy) = groups(threads);
+        let p = p.u(15, gx as usize * WG as usize);
+        self.dispatch(entry, p, (gx, gy), slots);
+    }
+
+    /// One kernel over a w × h grid of threads (workgroups of 64 × 4, see `look_gpu_blur.wgsl`).
+    fn run_2d(&mut self, entry: &'static str, p: Params, w: usize, h: usize, slots: &[(usize, &wgpu::Buffer)]) {
+        self.dispatch(entry, p, (w.div_ceil(64) as u32, h.div_ceil(4) as u32), slots);
+    }
+
+    fn dispatch(&mut self, entry: &'static str, p: Params, (gx, gy): (u32, u32), slots: &[(usize, &wgpu::Buffer)]) {
+        let pbuf = pools::buffer_init(&self.g.device, Some("look params"), bytemuck::cast_slice(&p.0), wgpu::BufferUsages::UNIFORM);
+        let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: pbuf.as_entire_binding() }];
+        for s in 0..SLOTS {
+            let b = slots.iter().find(|(k, _)| *k == s).map_or(&self.g.dummies[s], |(_, b)| *b);
+            entries.push(wgpu::BindGroupEntry { binding: s as u32 + 1, resource: b.as_entire_binding() });
+        }
+        let bind = self.g.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.g.layout, entries: &entries });
+        self.keep.push((bind, pbuf));
+        self.pending.push((entry, self.keep.len() - 1, (gx, gy)));
+        if timing_each() {
+            self.flush();
+            // measurement only: every dispatch alone, waited for
+            let t = Instant::now();
+            let enc = std::mem::replace(&mut self.enc, self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look stage") }));
+            self.g.queue.submit([enc.finish()]);
+            let _ = wait(&self.g.device);
+            eprintln!("look gpu:   {entry} {gx}×{gy} groups {:.2} ms", t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
+    /// Records the pending dispatches in one compute pass (wgpu orders them: each sees the writes of the ones before).
+    fn flush(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let mut pass = self.enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("look stage"), timestamp_writes: None });
+        for (entry, k, (gx, gy)) in self.pending.drain(..) {
+            pass.set_pipeline(self.g.pipeline(entry));
+            pass.set_bind_group(0, &self.keep[k].0, &[]);
+            pass.dispatch_workgroups(gx, gy, 1);
+        }
+    }
+
+    /// Buffer copy between the dispatches.
+    fn copy(&mut self, src: &wgpu::Buffer, so: u64, dst: &wgpu::Buffer, d_o: u64, bytes: u64) {
+        self.flush();
+        self.enc.copy_buffer_to_buffer(src, so, dst, d_o, bytes);
+    }
+
+    /// Zeroes a buffer between the dispatches.
+    fn clear(&mut self, b: &wgpu::Buffer) {
+        self.flush();
+        self.enc.clear_buffer(b, 0, None);
+    }
+
+    fn submit(mut self) {
+        self.flush();
+        let t = Instant::now();
+        self.g.queue.submit([self.enc.finish()]);
+        if timing() {
+            // measurement only: wait for this submit to see how long the card works on it
+            let _ = wait(&self.g.device);
+            eprintln!("look gpu: submit of {} dispatches: recorded in {:.1} ms, GPU {:.1} ms", self.keep.len(), (t - self.created).as_secs_f64() * 1000.0, t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+}
+
+/// Longest wait for the card: a job that is not done by then counts as a lost device (driver hang, sleeping
+/// external GPU); the processor computes from then on instead of the stage blocking forever.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Waits for all submitted work, at most [`PATIENCE`]; `false` (and the GPU marked lost) on a timeout or error.
+fn wait(device: &wgpu::Device) -> bool {
+    match device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(PATIENCE) }) {
+        Ok(_) => true,
+        Err(e) => {
+            pools::gpu_lost("look stage", &format!("wait: {e}"));
+            false
+        }
+    }
+}
+
+/// Slot numbers of the shaders.
+const F0: usize = 0;
+const F1: usize = 1;
+const F2: usize = 2;
+const F3: usize = 3;
+const F4: usize = 4;
+const F5: usize = 5;
+const F6: usize = 6;
+const F7: usize = 7;
+const U0: usize = 8;
+
+/// Separable blur of an interleaved buffer `buf` (w × h × ch) through the scratch buffer `tmp`, result in `buf`.
+enum Blur<'k> {
+    /// `color_eq::gauss`: centre weight, then the weights at distance 1, 2 …
+    Symmetric(&'k [f32]),
+    /// `local_contrast::gauss_small`: all 2r+1 taps
+    Taps(&'k [f32]),
+    /// `local_contrast::box_blur`, radius
+    Box(usize),
+}
+
+/// Blurs `buf` (w × h × ch) through the scratch buffer `tmp`; the result ends in `buf` (passed mutably, so a kernel may
+/// hand the result over by swapping the two). `false`: not possible on the GPU (too many taps).
+fn blur(b: &mut Batch, buf: &mut wgpu::Buffer, tmp: &mut wgpu::Buffer, w: usize, h: usize, ch: usize, kind: Blur) -> bool {
+    let (mode, r, taps): (usize, usize, &[f32]) = match kind {
+        Blur::Symmetric(k) => (0, k.len() - 1, k),
+        Blur::Taps(k) => (1, k.len() / 2, k),
+        Blur::Box(r) => (2, r, &[]),
+    };
+    if taps.len() > TAPS {
+        return false;
+    }
+    let p = Params::new().u(0, w).u(1, h).u(2, ch).u(3, r).u(4, mode).taps(taps);
+    if !(1..=4).contains(&ch) {
+        return false;
+    }
+    b.run_2d(blur_entry(false, ch, mode), p, w, h, &[(F0, buf), (F1, tmp)]);
+    b.run_2d(blur_entry(true, ch, mode), p, w, h, &[(F0, tmp), (F1, buf)]);
+    true
+}
+
+/// Pixels of the look stage: 16-bit encoded sRGB or encoded floats (3 per pixel).
+pub enum Pixels<'a> {
+    U16(&'a mut [u16]),
+    F32(&'a mut [f32]),
+}
+
+/// Holds the GPU for one job and checks it afterwards.
+struct Job {
+    g: &'static Gpu,
+    errors: u64,
+    scope: Option<wgpu::ErrorScopeGuard>,
+    t: Instant,
+    ok: bool,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.g.end_job(self.ok);
+    }
+}
+
+impl Job {
+    /// `bound`: sizes of the largest buffers bound to a kernel; `plain`: of the largest buffers only copied from or to.
+    fn start(pixels: usize, bound: &[u64], plain: &[u64]) -> Option<(Job, std::sync::MutexGuard<'static, ()>)> {
+        let g = gpu()?;
+        if !pools::gpu_fits_memory(pixels) || bound.iter().any(|&b| b > g.max_binding || b > g.max_buffer) || plain.iter().any(|&b| b > g.max_buffer) {
+            return None;
+        }
+        let guard = g.lock.try_lock().ok()?;
+        let errors = pools::gpu_errors();
+        let scope = Some(g.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory));
+        Some((Job { g, errors, scope, t: Instant::now(), ok: false }, guard))
+    }
+
+    fn lap(&mut self, what: &str) {
+        if timing() {
+            eprintln!("look gpu: {what} {:.1} ms", self.t.elapsed().as_secs_f64() * 1000.0);
+        }
+        self.t = Instant::now();
+    }
+
+    /// A buffer the result is copied into and read back from.
+    fn readback(&self, bytes: usize) -> wgpu::Buffer {
+        self.g.take("look readback", bytes as u64, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST)
+    }
+
+    /// Copies `src` back into `out` (bytes) after all submitted work; `false` on any GPU error.
+    fn read(&mut self, src: &wgpu::Buffer, out: &mut [u8]) -> bool {
+        let rb = self.readback(out.len());
+        let mut enc = self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look readback") });
+        enc.copy_buffer_to_buffer(src, 0, &rb, 0, (out.len() as u64).div_ceil(4) * 4);
+        self.g.queue.submit([enc.finish()]);
+        self.finish(&rb, out)
+    }
+
+    /// Waits for all submitted work and copies the readback buffer `rb` into `out`; `false` on any GPU error.
+    fn finish(&mut self, rb: &wgpu::Buffer, out: &mut [u8]) -> bool {
+        let sl = rb.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        sl.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        if !wait(&self.g.device) {
+            return false;
+        }
+        self.lap("computed");
+        if let Some(scope) = self.scope.take() {
+            if let Some(e) = pollster::block_on(scope.pop()) {
+                eprintln!("look stage on the GPU failed, the processor computes: {e}");
+                return false;
+            }
+        }
+        if !matches!(rx.recv(), Ok(Ok(()))) || pools::gpu_errors() != self.errors {
+            return false;
+        }
+        let Ok(data) = sl.get_mapped_range() else { return false };
+        par_copy(out, &data[..out.len()]);
+        drop(data);
+        rb.unmap();
+        self.lap("downloaded");
+        self.ok = true;
+        true
+    }
+}
+
+/// Clarity and texture of process 2 ([`crate::local_contrast::apply`] / `apply_u16`) on the GPU, in place. `false`:
+/// not done (no GPU, too large, busy, error) – the caller computes on the processor.
+pub fn local_contrast(px: Pixels, w: usize, h: usize, clarity: f32, texture: f32, full_max: f32, scale: f32) -> bool {
+    contrast(px, w, h, clarity, texture, full_max, scale, None)
+}
+
+/// The two band sums of [`crate::local_contrast`] (coarse = clarity, fine = texture; all levels with `clarity` ≠ 0, else
+/// only the fine ones) computed on the GPU into `coarse` and `fine` (w × h each); the pixels stay as they are. `false`:
+/// not done.
+pub(crate) fn local_contrast_bands(px: Pixels, w: usize, h: usize, clarity: f32, full_max: f32, scale: f32, coarse: &mut [f32], fine: &mut [f32]) -> bool {
+    contrast(px, w, h, clarity, 0.0, full_max, scale, Some((coarse, fine)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn contrast(px: Pixels, w: usize, h: usize, clarity: f32, texture: f32, full_max: f32, scale: f32, bands: Option<(&mut [f32], &mut [f32])>) -> bool {
+    let n = w * h;
+    if bands.as_ref().is_some_and(|(c, f)| c.len() != n || f.len() != n) {
+        return false;
+    }
+    let image_bytes = match &px {
+        Pixels::U16(d) => (d.len() as u64 * 2).div_ceil(4) * 4,
+        Pixels::F32(d) => d.len() as u64 * 4,
+    };
+    let len = match &px {
+        Pixels::U16(d) => d.len(),
+        Pixels::F32(d) => d.len(),
+    };
+    if len != n * 3 {
+        return false;
+    }
+    let Some((mut job, _guard)) = Job::start(n, &[image_bytes, n as u64 * 8], &[]) else { return false };
+    let g = job.g;
+    let plan = crate::local_contrast::plan(full_max, scale, clarity == 0.0);
+    let (gc, gf) = crate::local_contrast::gains(clarity, texture);
+    // tables: decoding (of every 16-bit value or over 0 … 1 in 65 536 steps) and encoding
+    let (image, dec) = match &px {
+        Pixels::U16(d) => (g.upload("look image", bytemuck::cast_slice(d)), g.upload("look decode16", bytemuck::cast_slice(crate::local_contrast::decode16()))),
+        Pixels::F32(d) => (g.upload("look image", bytemuck::cast_slice(d)), g.upload("look decode", bytemuck::cast_slice(crate::ucs::decode_table()))),
+    };
+    let enc_t = g.upload("look encode", bytemuck::cast_slice(crate::ucs::encode_table()));
+    let (Some(image), Some(dec), Some(enc_t)) = (image, dec, enc_t) else { return false };
+    let mut low = g.buffer("look low", n as u64 * 4);
+    let mut next = g.buffer("look next", n as u64 * 4);
+    let acc = g.buffer("look bands", n as u64 * 4);
+    // second band sum (fine) when both are wanted
+    let acc2 = bands.as_ref().map(|_| g.buffer("look bands fine", n as u64 * 4));
+    // moments and scratch at the size of the finest level (moments at full resolution are the largest)
+    let mut mom_size = 0;
+    for lv in &plan.levels {
+        let d = crate::local_contrast::moment_step(lv.sigma);
+        mom_size = mom_size.max(w.div_ceil(d) * h.div_ceil(d) * 2);
+    }
+    let mut mom = g.buffer("look moments", mom_size as u64 * 4);
+    let mut tmp = g.buffer("look scratch", mom_size as u64 * 4);
+    job.lap("uploaded");
+    let mut b = Batch::new(g);
+    b.clear(&acc);
+    if let Some(a2) = &acc2 {
+        b.clear(a2);
+    }
+    let lum = Params::new().u(0, n).f(1, plan.first_bias);
+    match &px {
+        Pixels::U16(_) => b.run("lc_lum_u16", lum, n, &[(U0, &image), (F0, &dec), (F1, &low)]),
+        Pixels::F32(_) => b.run("lc_lum_f32", lum, n, &[(F2, &image), (F0, &dec), (F1, &low)]),
+    }
+    // the moments of the next level are already there (written by the level before)
+    let mut have_moments = false;
+    for (li, lv) in plan.levels.iter().enumerate() {
+        let d = crate::local_contrast::moment_step(lv.sigma);
+        let (sw, sh) = (w.div_ceil(d), h.div_ceil(d));
+        if !have_moments && d == 1 {
+            b.run("lc_moments", Params::new().u(0, n).f(1, plan.center), n, &[(F1, &low), (F3, &mom)]);
+        } else if !have_moments {
+            let p = Params::new().u(0, w).u(1, h).u(2, d).u(3, sw).u(4, sh).f(5, plan.center);
+            b.run("lc_moments_down", p, sw * sh, &[(F1, &low), (F3, &mom)]);
+        }
+        let s = lv.sigma / d as f32;
+        if s < 2.0 {
+            let k = crate::local_contrast::small_kernel(s);
+            if !blur(&mut b, &mut mom, &mut tmp, sw, sh, 2, Blur::Taps(&k)) {
+                return false;
+            }
+        } else {
+            let r = crate::local_contrast::box_radius(s);
+            if r > 0 {
+                for _ in 0..3 {
+                    blur(&mut b, &mut mom, &mut tmp, sw, sh, 2, Blur::Box(r));
+                }
+            }
+        }
+        let p = Params::new()
+            .u(0, w)
+            .u(1, h)
+            .u(2, d)
+            .u(3, sw)
+            .u(4, sh)
+            .f(5, plan.center)
+            .f(6, if acc2.is_some() { lv.wc } else { gc * lv.wc + gf * lv.wf })
+            .u(11, acc2.is_some() as usize)
+            .f(12, lv.wf)
+            .f(7, lv.noise)
+            .f(8, lv.diff.unwrap_or(0.0))
+            .u(9, lv.diff.is_some() as usize);
+        let fuse = lv.diff.is_some() && plan.levels.get(li + 1).is_some_and(|nl| crate::local_contrast::moment_step(nl.sigma) == 1);
+        let mut slots = vec![(F1, &low), (F3, &mom), (F4, &tmp), (F6, &acc), (F7, &next)];
+        if let Some(a2) = &acc2 {
+            slots.push((F5, a2));
+        }
+        b.run("lc_level", p.u(10, fuse as usize), n, &slots);
+        if fuse {
+            std::mem::swap(&mut mom, &mut tmp);
+        }
+        have_moments = fuse;
+        // one submit per level (a slow card never runs long on one)
+        b.submit();
+        b = Batch::new(g);
+        std::mem::swap(&mut low, &mut next);
+    }
+    if let (Some((coarse, fine)), Some(a2)) = (bands, &acc2) {
+        b.submit();
+        return job.read(&acc, bytemuck::cast_slice_mut(coarse)) && job.read(a2, bytemuck::cast_slice_mut(fine));
+    }
+    match &px {
+        Pixels::U16(d) => b.run("lc_apply_u16", Params::new().u(0, d.len()), d.len().div_ceil(2), &[(U0, &image), (F0, &dec), (F2, &enc_t), (F6, &acc)]),
+        Pixels::F32(_) => b.run("lc_apply_f32", Params::new().u(0, n), n, &[(F2, &image), (F0, &dec), (F5, &enc_t), (F6, &acc)]),
+    }
+    b.submit();
+    match px {
+        Pixels::U16(d) => job.read(&image, bytemuck::cast_slice_mut(d)),
+        Pixels::F32(d) => job.read(&image, bytemuck::cast_slice_mut(d)),
+    }
+}
+
+/// Copies `src` into a write-only mapping in pieces of 8 MB on the worker threads.
+fn par_write(mut dst: wgpu::WriteOnly<'_, [u8]>, src: &[u8]) {
+    use rayon::prelude::*;
+    assert_eq!(dst.len(), src.len());
+    // the mapping is exclusive to `dst` while it lives, and the pieces do not overlap
+    let base = dst.as_raw_ptr().as_ptr() as *mut u8 as usize;
+    src.par_chunks(8 << 20).enumerate().for_each(|(i, piece)| {
+        // SAFETY: `base + i·8 MB … + piece.len()` lies inside the mapping (same length as `src`), each piece is
+        // written by one thread only, and nothing reads the mapping meanwhile
+        unsafe { std::ptr::copy_nonoverlapping(piece.as_ptr(), (base as *mut u8).add(i * (8 << 20)), piece.len()) };
+    });
+}
+
+/// Copies `src` into `dst` in pieces of 8 MB on the worker threads.
+fn par_copy(dst: &mut [u8], src: &[u8]) {
+    use rayon::prelude::*;
+    dst.par_chunks_mut(8 << 20).zip(src.par_chunks(8 << 20)).for_each(|(d, s)| d.copy_from_slice(s));
+}
+
+/// Bytes padded with zeros to a multiple of 4.
+fn pad4(b: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if b.len().is_multiple_of(4) {
+        std::borrow::Cow::Borrowed(b)
+    } else {
+        let mut v = b.to_vec();
+        v.resize(b.len().div_ceil(4) * 4, 0);
+        std::borrow::Cow::Owned(v)
+    }
+}
+
+/// Rows of one colour-mixer band (core, without the overlap): about 2 MP per band, so a band's buffers stay a few
+/// hundred MB and one submit short.
+const MIXER_BAND_PIXELS: usize = 2_000_000;
+
+/// The static tables of the colour mixer in one buffer (see `look_gpu_mixer.wgsl`): decoding, encoding, gamut boundary,
+/// back-conversion table. Built once per device.
+fn mixer_tables(g: &Gpu) -> &wgpu::Buffer {
+    static T: OnceLock<wgpu::Buffer> = OnceLock::new();
+    // the back-conversion table is built in parallel, outside of any OnceLock initialiser
+    let back = crate::color_eq::back_table();
+    T.get_or_init(|| {
+        let mut v: Vec<f32> = Vec::with_capacity(65537 * 2 + crate::ucs::LUT_ELEM + back.len() * 3);
+        v.extend_from_slice(crate::ucs::decode_table());
+        v.extend_from_slice(crate::ucs::encode_table());
+        v.extend_from_slice(crate::ucs::srgb_gamut_lut());
+        v.extend(back.iter().flatten());
+        // own buffer for the device's lifetime (not from the job pool)
+        pools::buffer_init(&g.device, Some("look mixer tables"), bytemuck::cast_slice(&v), wgpu::BufferUsages::STORAGE)
+    })
+}
+
+/// Colour mixer of process 2 ([`crate::color_eq::apply`], the path of large images) on the GPU, in place on the
+/// encoded float image `data` (w × h × 3), in bands of rows with the overlap the filters need. `false`: not done – the
+/// caller computes on the processor.
+pub(crate) fn color_eq(eq: &crate::color_eq::ColorEq, data: &mut [f32], w: usize, h: usize, roi_scale: f32) -> bool {
+    use crate::color_eq::{gauss_taps, Radii, FILTER_MIN_SIGMA};
+    let n = w * h;
+    if data.len() != n * 3 || w == 0 || h == 0 {
+        return false;
+    }
+    let rad = Radii::at(roi_scale);
+    let margin = rad.margin();
+    let rows = (MIXER_BAND_PIXELS / w).max(64).min(h);
+    let ext_rows = (rows + 2 * margin).min(h);
+    let nb = w * ext_rows;
+    let Some((mut job, _guard)) = Job::start(n, &[nb as u64 * 16], &[(n * 12) as u64]) else { return false };
+    let g = job.g;
+    let tables = mixer_tables(g);
+    let mut et: Vec<f32> = Vec::with_capacity(3 * crate::ucs::LUT_ELEM);
+    et.extend_from_slice(&eq.hue);
+    et.extend_from_slice(&eq.sat);
+    et.extend_from_slice(&eq.bright);
+    let Some(eqt) = g.upload("look mixer sliders", bytemuck::cast_slice(&et)) else { return false };
+    // the whole input goes up once (copied band by band into the working buffers), the result comes back the same way
+    let Some(input) = g.staged("look mixer input", bytemuck::cast_slice(data)) else { return false };
+    let rb = job.readback(n * 12);
+    let buf = |label: &str, ch: usize| g.buffer(label, (nb * ch) as u64 * 4);
+    let (rgb, out) = (buf("mixer rgb", 3), g.buffer("mixer out", (w * rows * 3) as u64 * 4));
+    let (uv, lstar, mut ss, mut mean, mut cov) = (buf("mixer uv", 2), buf("mixer l", 1), buf("mixer sat", 2), buf("mixer mean", 2), buf("mixer cov", 3));
+    let (mut a, mut b4, hsb, mut grad, mut cs, mut bs, mut xc) = (buf("mixer a", 4), buf("mixer b", 2), buf("mixer hsb", 4), buf("mixer grad", 1), buf("mixer cs", 1), buf("mixer bs", 1), buf("mixer xc", 4));
+    // scratch buffers per channel count: a blur may hand its result over in the scratch buffer (see [`blur`])
+    let mut scratch: [wgpu::Buffer; 4] = std::array::from_fn(|c| buf("mixer scratch", c + 1));
+    job.lap("uploaded");
+    let white = crate::ucs::y_to_l_star(1.0);
+    let lk = (15.932993652962535f32 / white).log2();
+    let shift = crate::color_eq::sat_shift();
+    let bright_shift = shift + 0.01 * eq.max_brightness;
+    let gradient_amp = 4.0 * eq.max_brightness.sqrt() * roi_scale * roi_scale;
+    let prefilter = rad.hue > FILTER_MIN_SIGMA;
+    let guided = rad.par > FILTER_MIN_SIGMA;
+    for y0 in (0..h).step_by(rows) {
+        let y1 = (y0 + rows).min(h);
+        let (e0, e1) = (y0.saturating_sub(margin), (y1 + margin).min(h));
+        let hb = e1 - e0;
+        let m = w * hb;
+        let mut bt = Batch::new(g);
+        bt.copy(&input, (e0 * w * 12) as u64, &rgb, 0, (m * 12) as u64);
+        let p = Params::new().u(0, m);
+        bt.run("eq_input", p.u(1, prefilter as usize), m, &[(F0, &rgb), (F1, &uv), (F2, &lstar), (F3, &ss), (F4, &mean), (F5, &cov), (F7, tables)]);
+        let mut ok = true;
+        // Gaussian of `color_eq::gauss` (nothing below 0.1 px)
+        let mut gauss = |bt: &mut Batch, x: &mut wgpu::Buffer, ch: usize, sigma: f32| {
+            if let Some(k) = gauss_taps(sigma) {
+                ok &= blur(bt, x, &mut scratch[ch - 1], w, hb, ch, Blur::Symmetric(&k));
+            }
+        };
+        gauss(&mut bt, &mut ss, 2, rad.sat);
+        if prefilter {
+            // mean and covariance of the guide UV, slopes of the prefilter
+            gauss(&mut bt, &mut mean, 2, rad.hue);
+            gauss(&mut bt, &mut cov, 3, rad.hue);
+            bt.run("eq_prefilter_slopes", p, m, &[(F1, &mean), (F2, &cov), (F3, &a), (F4, &b4)]);
+            gauss(&mut bt, &mut a, 4, rad.hue);
+            gauss(&mut bt, &mut b4, 2, rad.hue);
+        }
+        let ph = p.u(1, prefilter as usize).f(2, shift).f(3, white).u(4, guided as usize);
+        bt.run("eq_prefilter_hsb", ph, m, &[(F0, &uv), (F1, &mean), (F2, &lstar), (F3, &a), (F4, &b4), (F5, &ss), (F6, &hsb), (F7, &cov)]);
+        if w >= 3 && hb >= 3 {
+            bt.run("eq_scharr", p.u(1, w).u(2, hb), m, &[(F0, &ss), (F1, &grad)]);
+        } else {
+            bt.clear(&grad);
+        }
+        gauss(&mut bt, &mut grad, 1, rad.scharr);
+        bt.run("eq_corrections", p.u(1, guided as usize), m, &[(F1, &cs), (F2, &bs), (F3, &hsb), (F4, &uv), (F5, &ss), (F6, &eqt), (F7, &xc)]);
+        if guided {
+            // guided filter of the corrections by the prefiltered chromaticity
+            gauss(&mut bt, &mut mean, 2, rad.par);
+            gauss(&mut bt, &mut cov, 3, rad.par);
+            gauss(&mut bt, &mut cs, 1, rad.par);
+            gauss(&mut bt, &mut bs, 1, 0.1 * rad.par);
+            gauss(&mut bt, &mut xc, 4, rad.par);
+            bt.run("eq_guide_slopes", p, m, &[(F1, &cs), (F2, &bs), (F3, &xc), (F4, &mean), (F5, &cov), (F6, &a), (F7, &b4)]);
+            gauss(&mut bt, &mut a, 4, rad.par);
+            gauss(&mut bt, &mut b4, 2, rad.par);
+        }
+        let core = w * (y1 - y0);
+        let po = Params::new().u(0, core).u(1, w).u(2, y0 - e0).f(3, shift).f(4, bright_shift).f(5, gradient_amp).f(6, white).f(7, lk).u(8, guided as usize);
+        let (fa, fb) = if guided { (&a, &b4) } else { (&cs, &bs) };
+        bt.run("eq_output", po, core, &[(F0, &rgb), (F1, &out), (F2, fa), (F3, &ss), (F4, &grad), (F5, fb), (F6, &hsb), (F7, tables), (U0, &uv)]);
+        bt.copy(&out, 0, &rb, (y0 * w * 12) as u64, (core * 12) as u64);
+        if !ok {
+            return false;
+        }
+        // one submit per band
+        bt.submit();
+    }
+    job.finish(&rb, bytemuck::cast_slice_mut(data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The shaders translate for every backend graineo ships with (Metal, D3D12 via HLSL, Vulkan via SPIR-V), checked
+    /// with naga as wgpu does it.
+    #[test]
+    fn shaders_validate_and_translate() {
+        for m in MODULES {
+            let src = shader_source(m);
+            let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{m}: {}", e.emit_to_string(&src)));
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{m}: {e:?}"));
+            let mut hlsl = String::new();
+            let opts = naga::back::hlsl::Options { shader_model: naga::back::hlsl::ShaderModel::V5_1, ..Default::default() };
+            naga::back::hlsl::Writer::new(&mut hlsl, &opts, &Default::default()).write(&module, &info, None).unwrap_or_else(|e| panic!("{m} HLSL: {e:?}"));
+            naga::back::spv::write_vec(&module, &info, &Default::default(), None).unwrap_or_else(|e| panic!("{m} SPIR-V: {e:?}"));
+            naga::back::msl::write_string(&module, &info, &Default::default(), &Default::default()).unwrap_or_else(|e| panic!("{m} MSL: {e:?}"));
+        }
+        // every listed entry point exists
+        for (m, entry) in ENTRIES {
+            assert!(shader_source(m).contains(&format!("fn {entry}(")), "{entry}");
+        }
+    }
+
+    /// A test picture: smooth gradients, hard edges, fine texture and saturated colour patches (encoded, 0 … 1).
+    fn picture(w: usize, h: usize) -> Vec<f32> {
+        let mut v = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                let (u, t) = (x as f32 / w as f32, y as f32 / h as f32);
+                let tex = 0.04 * (((x * 7 + y * 13) % 17) as f32 / 16.0 - 0.5);
+                let edge = if (x / 211 + y / 157) % 2 == 0 { 0.25 } else { 0.0 };
+                let r = (0.15 + 0.6 * u + edge + tex).clamp(0.0, 1.0);
+                let g = (0.1 + 0.7 * t + tex * 0.5).clamp(0.0, 1.0);
+                let b = (0.85 - 0.6 * u * t + edge * 0.5).clamp(0.0, 1.0);
+                v.extend_from_slice(&[r, g, b]);
+            }
+        }
+        v
+    }
+
+    fn max_diff(a: &[f32], b: &[f32]) -> (f32, f32) {
+        let mut worst = 0f32;
+        let mut sum = 0f64;
+        for (x, y) in a.iter().zip(b) {
+            let d = (x - y).abs();
+            worst = worst.max(d);
+            sum += d as f64;
+        }
+        (worst, (sum / a.len() as f64) as f32)
+    }
+
+    /// GPU and processor give the same picture (skipped without a usable GPU).
+    #[test]
+    fn gpu_matches_processor() {
+        let (w, h) = (2600, 1700);
+        let src = picture(w, h);
+        if gpu().is_none() {
+            eprintln!("no GPU, skipped");
+            return;
+        }
+        // clarity and texture, float and 16-bit pixels
+        for (clarity, texture) in [(0.8f32, 0.0f32), (0.0, 0.9), (-0.6, 0.5)] {
+            let mut cpu = src.clone();
+            cpu_only(|| crate::local_contrast::apply(&mut cpu, w, h, clarity, texture, w as f32, 1.0));
+            let mut gpu_out = src.clone();
+            assert!(local_contrast(Pixels::F32(&mut gpu_out), w, h, clarity, texture, w as f32, 1.0), "GPU path not taken");
+            let (worst, mean) = max_diff(&cpu, &gpu_out);
+            eprintln!("contrast f32 {clarity} {texture}: max {worst:.2e}, mean {mean:.2e}");
+            assert!(worst < 2e-3 && mean < 2e-5, "contrast f32 {clarity} {texture}: max {worst}, mean {mean}");
+            // through the public path twice: the first time the GPU applies, the second time (same image) it fills the
+            // band cache and the processor applies
+            for pass in 0..2 {
+                let mut via = src.clone();
+                crate::local_contrast::apply(&mut via, w, h, clarity, texture, w as f32, 1.0);
+                let (worst, mean) = max_diff(&cpu, &via);
+                assert!(worst < 2e-3 && mean < 2e-5, "contrast apply pass {pass}: max {worst}, mean {mean}");
+            }
+            let q: Vec<u16> = src.iter().map(|v| (v * 65535.0 + 0.5) as u16).collect();
+            let mut c16 = q.clone();
+            cpu_only(|| crate::local_contrast::apply_u16(&mut c16, w, h, clarity, texture, w as f32, 1.0));
+            let mut g16 = q.clone();
+            assert!(local_contrast(Pixels::U16(&mut g16), w, h, clarity, texture, w as f32, 1.0));
+            let worst = c16.iter().zip(&g16).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap_or(0);
+            let off = c16.iter().zip(&g16).filter(|(a, b)| a != b).count();
+            eprintln!("contrast u16 {clarity} {texture}: max {worst} steps, {off} values differ");
+            assert!(worst <= 64, "contrast u16: {worst}");
+        }
+        // colour mixer
+        let mut hsl = [[0.0f32; 3]; 8];
+        hsl[0] = [0.4, -0.6, 0.3];
+        hsl[3] = [-0.5, 0.8, -0.4];
+        hsl[5] = [0.3, 0.5, 0.6];
+        let mut cpu = src.clone();
+        cpu_only(|| crate::color_eq::apply(&mut cpu, w, h, &hsl, 1.0));
+        let mut gpu_out = src.clone();
+        let eq = crate::color_eq::ColorEq::new(&hsl).expect("sliders set");
+        assert!(color_eq(&eq, &mut gpu_out, w, h, 1.0), "GPU path not taken");
+        let (worst, mean) = max_diff(&cpu, &gpu_out);
+        let big = cpu.iter().zip(&gpu_out).filter(|(a, b)| (*a - *b).abs() > 1e-3).count();
+        eprintln!("mixer: max {worst:.2e}, mean {mean:.2e}, {big} values off by more than 1e-3");
+        assert!(mean < 2e-5 && big < cpu.len() / 10_000, "mixer: max {worst}, mean {mean}, {big} values");
+    }
+}

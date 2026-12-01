@@ -21,7 +21,10 @@ use crate::menu::i18n::{self,Text};
 pub const WIDTH: f32 = 440.0;
 const MARGIN: f32 = 20.0;
 const BUTTON_H: f32 = 26.0;
-const RED: Color32 = Color32::from_rgb(0xe0, 0x5c, 0x50);
+#[allow(non_snake_case)]
+fn RED() -> Color32 {
+    crate::lr::STATE_ERROR()
+}
 
 /// Style of the main action.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -67,7 +70,7 @@ pub fn show(ctx: &egui::Context, id: &str, title: &str, width: f32, content: imp
 /// [`Answer::Cancel`]).
 pub fn show_extra(ctx: &egui::Context, id: &str, title: &str, width: f32, content: impl FnOnce(&mut egui::Ui), buttons: Buttons, extra: Option<&str>) -> (Answer, bool) {
     let mut extra_clicked = false;
-    let frame = egui::Frame::new().fill(crate::lr::gray(0x1e)).stroke(egui::Stroke::new(1.0, crate::lr::gray(0x3a))).corner_radius(0.0).inner_margin(MARGIN);
+    let frame = crate::lr::window_frame(MARGIN);
     let mut answer = Answer::Open;
     let r = egui::Modal::new(egui::Id::unique(("dialog", id))).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
         ui.set_width(width);
@@ -124,7 +127,7 @@ const SCREEN_GAP: f32 = 24.0;
 pub fn show_scrolling(ctx: &egui::Context, id: &str, title: &str, width: f32, footer_h: f32, mut content: impl FnMut(&mut egui::Ui, Part), buttons: Buttons) -> Answer {
     let typing = ctx.egui_wants_keyboard_input();
     let max_h = (ctx.content_rect().height() - 2.0 * SCREEN_GAP - 2.0 * MARGIN).max(160.0);
-    let frame = egui::Frame::new().fill(crate::lr::gray(0x1e)).stroke(egui::Stroke::new(1.0, crate::lr::gray(0x3a))).corner_radius(0.0).inner_margin(MARGIN);
+    let frame = crate::lr::window_frame(MARGIN);
     let mut answer = Answer::Open;
     let r = egui::Modal::new(egui::Id::unique(("dialog", id))).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
         ui.set_width(width);
@@ -177,7 +180,7 @@ fn button_row(ui: &mut egui::Ui, k: &Buttons) -> Answer {
             let clicked = match style {
                 Style::Normal => lr::main_button_min(ui, text, active, 110.0).clicked(),
                 Style::Destructive => {
-                    let b = egui::Button::new(egui::RichText::new(crate::tr(text)).strong().color(crate::lr::TEXT_STRONG())).min_size(egui::vec2(110.0, BUTTON_H)).corner_radius(0.0).fill(Color32::from_rgb(0x5a, 0x22, 0x20)).stroke(egui::Stroke::new(1.0, RED));
+                    let b = egui::Button::new(egui::RichText::new(crate::tr(text)).strong().color(crate::lr::TEXT_STRONG())).min_size(egui::vec2(110.0, BUTTON_H)).corner_radius(0.0).fill(crate::lr::DANGER_FILL()).stroke(egui::Stroke::new(1.0, RED()));
                     ui.add_enabled(active, b).clicked()
                 }
             };
@@ -219,7 +222,7 @@ pub fn pending(ui: &mut egui::Ui, t: &str) {
 
 /// Yellow warning line (small), e.g. not enough space.
 pub fn warning(ui: &mut egui::Ui, t: &str) {
-    ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(t)).small().color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0xb0, 0x40)))).wrap());
+    ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(t)).small().color(crate::lr::STATE_WARN())).wrap());
 }
 
 /// Grey chip with key figures, e.g. "184 photos · 2.3 GB".
@@ -285,7 +288,7 @@ pub fn input(ui: &mut egui::Ui, label: &str, value: &mut String) -> egui::Respon
     r
 }
 
-/// Progress: bar, below it the current item (one line, shortened) – fixed height.
+/// Progress: bar, below it the current item (one line, shortened; none when empty) – fixed height.
 pub fn progress(ui: &mut egui::Ui, fraction: Option<f32>, current: &str) {
     let w = ui.available_width();
     let (r, _) = ui.allocate_exact_size(egui::vec2(w, 6.0), egui::Sense::hover());
@@ -293,17 +296,21 @@ pub fn progress(ui: &mut egui::Ui, fraction: Option<f32>, current: &str) {
     match fraction {
         Some(a) => {
             let f = egui::Rect::from_min_size(r.min, egui::vec2(w * a.clamp(0.0, 1.0), r.height()));
-            ui.painter().rect_filled(f, 0.0, Color32::from_rgb(0x3b, 0x7d, 0xd8));
+            ui.painter().rect_filled(f, 0.0, crate::lr::BLUE());
         }
         None => {
             // indeterminate: moving segment
             let t = ui.input(|i| i.time) as f32;
             let x = r.left() + (t * 0.6).fract() * (w + 80.0) - 80.0;
             let f = egui::Rect::from_x_y_ranges(x.max(r.left())..=(x + 80.0).min(r.right()), r.y_range());
-            ui.painter().rect_filled(f, 0.0, Color32::from_rgb(0x3b, 0x7d, 0xd8));
+            ui.painter().rect_filled(f, 0.0, crate::lr::BLUE());
             // 25 frames a second are enough for the moving segment (hours of moving to the NAS must not heat the Mac)
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
         }
+    }
+    // An empty caption leaves no blank line below the bar.
+    if current.is_empty() {
+        return;
     }
     ui.allocate_ui(egui::vec2(w, 16.0), |ui| {
         ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(current)).small().color(lr::TEXT_DIM())).truncate());
@@ -321,9 +328,9 @@ pub enum Verdict {
 /// Result: dot + summary, details collapsed.
 pub fn outcome(ui: &mut egui::Ui, status: Verdict, summary: &str, details: &[String]) {
     let c = match status {
-        Verdict::Green => Color32::from_rgb(0x4c, 0xc2, 0x6a),
-        Verdict::Yellow => Color32::from_rgb(0xe0, 0xb0, 0x40),
-        Verdict::Red => RED,
+        Verdict::Green => crate::lr::STATE_OK(),
+        Verdict::Yellow => crate::lr::STATE_WARN(),
+        Verdict::Red => RED(),
     };
     ui.horizontal_top(|ui| {
         let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
@@ -408,7 +415,7 @@ impl crate::App {
     /// (name preview, conflicts, progress) and "Export" (↩) stay at the bottom.
     pub(crate) fn export_dialog(&mut self, ctx: &egui::Context) {
         let n = self.export_count;
-        let title = if n == 1 { crate::tr("1 Bild exportieren").to_string() } else { crate::trf!("{a} exportieren", a = count(n, crate::tr("Bild"), crate::tr("Bilder"))) };
+        let title = if n == 1 { crate::tr("1 Foto exportieren").to_string() } else { crate::trf!("{a} exportieren", a = count(n, crate::tr("Foto"), crate::tr("Fotos"))) };
         // an earlier target inside an Apple Photos library or another program's package is never suggested
         if self.export_dir.as_deref().is_some_and(|d| library::write_target::check(d).is_err()) {
             self.export_dir = None;
@@ -476,7 +483,7 @@ mod tests {
                 |ui, part| match part {
                     Part::Body => {
                         if field {
-                            let r = ui.text_edit_singleline(&mut text);
+                            let r = crate::lr::edit_field(ui, egui::TextEdit::singleline(&mut text));
                             r.request_focus();
                         }
                         for i in 0..lines {

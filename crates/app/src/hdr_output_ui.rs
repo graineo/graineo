@@ -1,5 +1,5 @@
 //! HDR rendition of a photo (gain map on export, see `gainmap` and `rawdev::export::hdr_scene`):
-//! - the slider row "HDR-Leuchtkraft" under "Grundeinstellungen" (headroom in stops, switch right after the name);
+//! - the slider row "HDR-Leuchtkraft" at the end of "Tonwert" (headroom in stops, switch right after the name);
 //! - the map of the preview, computed in the background from the rendered preview like the export does: shown in EDR
 //!   on an HDR display (`photo_display`), otherwise as the overlay "Leuchtende Bereiche" (steps +0.5/+1/+2 EV).
 //!

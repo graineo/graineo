@@ -12,8 +12,10 @@ lensprof = { path = "../lensprof" }
 graineo-color = { path = "../color" }
 # rawler (dnglab), LGPL-2.1 – pinned exactly, the author says the API is not stable yet
 rawler = "=0.8.0"
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 rayon = "1"
+# lossy DNG: baseline JPEG tiles of the raw image (lossy_dng.rs)
+jpeg-decoder = "0.3"
 # read the lensfun extract (XML)
 roxmltree = "0.21"
 # local backup of the lens profiles in use (JSON, stored only on the local machine)

@@ -331,136 +331,140 @@ impl LibraryView {
                 }
             }
         }
-        ui.add_space(4.0);
-        // the same chip as in the filter row of the grid ("Ähnlich zu: …"): × (or Esc) goes back to the source before
+        // 1.7: the head is a surface like the filter block of the grid; the sums go to the bottom bar
         let mut leave = false;
-        ui.horizontal(|ui| {
-            let text = self.source_chip().unwrap_or_default();
-            let w = ui.painter().layout_no_wrap(text, egui::FontId::proportional(11.0), crate::lr::TEXT_STRONG()).size().x + 30.0;
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 22.0), egui::Sense::hover());
-            if let Some((_, true)) = self.paint_source_chip(ui, rect, rect.left(), ui.scope_id().with("duplikate-chip")) {
-                leave = true;
+        let mut out = None;
+        lr::surface(egui::Margin { bottom: lr::GAP_I, ..Default::default() }, egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let text = self.source_chip().unwrap_or_default();
+                let w = ui.painter().layout_no_wrap(text, egui::FontId::proportional(11.0), crate::lr::TEXT_STRONG()).size().x + 30.0;
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 22.0), egui::Sense::hover());
+                if let Some((_, true)) = self.paint_source_chip(ui, rect, rect.left(), ui.scope_id().with("duplikate-chip")) {
+                    leave = true;
+                }
+                crate::help::info(ui, "duplikate", "Duplikate", &crate::help::DUPLICATES);
+            });
+            if leave {
+                return;
             }
-            crate::help::info(ui, "duplikate", "Duplikate", &crate::help::DUPLICATES);
+            let plans: Arc<Vec<Plan>> = list.clone().unwrap_or_default();
+            let n_identical = plans.iter().filter(|p| p.kind == Kind::Identical).count();
+            let n_similar = plans.len() - n_identical;
+            let head = if let Some(e) = &error {
+                crate::trf!("Suche nicht möglich: {f}", f = e)
+            } else if searching {
+                crate::tr("Duplikate werden gesucht … (Größe, Aufnahmezeit und Prüfsumme, ähnliche über die Bildmerkmale)").to_string()
+            } else if list.is_none() || loading {
+                crate::tr("Gruppen werden zusammengestellt …").to_string()
+            } else if plans.is_empty() {
+                crate::tr("Keine Duplikate gefunden.").to_string()
+            } else {
+                crate::trf!(
+                    "{a} gleiche und {b} ähnliche Gruppen · {c}",
+                    a = thousands(n_identical),
+                    b = thousands(n_similar),
+                    c = crate::dialog::count(plans.iter().map(|p| p.members.len()).sum(), crate::tr("Foto"), crate::tr("Fotos"))
+                )
+            };
+            ui.horizontal(|ui| {
+                if searching || loading {
+                    ui.add(egui::Spinner::new().size(12.0));
+                }
+                ui.label(egui::RichText::new(head).color(lr::TEXT()));
+            });
+            if left_out > 0 {
+                ui.label(egui::RichText::new(crate::trf!("{a} nur mit Fotos aus Apple Fotos ausgeblendet (Apple Fotos wird nie verändert)", a = crate::dialog::count(left_out, crate::tr("Gruppe"), crate::tr("Gruppen")))).small().color(lr::TEXT_DIM()));
+            }
+            ui.add_space(6.0);
+            // filters
+            ui.horizontal_wrapped(|ui| {
+                let all = crate::trf!("Alle {a}", a = thousands(plans.len()));
+                let ident = crate::trf!("Gleich {a}", a = thousands(n_identical));
+                let sim = crate::trf!("Ähnlich {a}", a = thousands(n_similar));
+                lr::segmented(ui, &mut self.dupes.kind, &[(KindFilter::All, all.as_str()), (KindFilter::Identical, ident.as_str()), (KindFilter::Similar, sim.as_str())]);
+                ui.add_space(8.0);
+                lr::segmented(ui, &mut self.dupes.place, &[(Place::All, "Alle Orte"), (Place::Lightroom, "Lightroom-Ordner"), (Place::Own, "Eigene Ordner"), (Place::Network, "Netzlaufwerk")]);
+                ui.add_space(8.0);
+                let mut years: Vec<String> = plans.iter().map(year_of).filter(|y| !y.is_empty()).collect();
+                years.sort_unstable_by(|a, b| b.cmp(a));
+                years.dedup();
+                let label = self.dupes.year.clone().unwrap_or_else(|| crate::tr("Alle Jahre").into());
+                crate::lr::combo("dupes-jahr").selected_text(label).width(96.0).show_ui(ui, |ui| {
+                    if ui.selectable_label(self.dupes.year.is_none(), crate::tr("Alle Jahre")).clicked() {
+                        self.dupes.year = None;
+                    }
+                    for y in &years {
+                        if ui.selectable_label(self.dupes.year.as_ref() == Some(y), y.as_str()).clicked() {
+                            self.dupes.year = Some(y.clone());
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                let r = lr::switch_label(ui, &mut self.dupes.consequences, "Nur mit Folgen");
+                lr::hover_tip(ui, &r, crate::tr("Nur Gruppen, in denen mehr als ein Foto Bewertung, Stichwörter oder eine Entwicklung hat"));
+                ui.add_space(8.0);
+                lr::segmented(ui, &mut self.dupes.sort, &[(Sort::Space, "Nach Speicher"), (Sort::Date, "Nach Datum"), (Sort::Folder, "Nach Ordner")]);
+            });
+            ui.add_space(6.0);
+            let visible = self.dupes_visible(&plans);
+            let removals = self.dupes_removals(&plans, &visible);
+            let bytes: u64 = removals.iter().map(|r| r.remove.size.max(0) as u64).sum();
+            ui.horizontal(|ui| {
+                let label = if removals.is_empty() { crate::tr("In den Papierkorb …").to_string() } else { crate::trf!("{a} in den Papierkorb …", a = crate::dialog::count(removals.len(), crate::tr("Foto"), crate::tr("Fotos"))) };
+                let r = lr::main_button(ui, &label, !removals.is_empty() && !busy && !self.pairs_running());
+                lr::hover_tip(ui, &r, crate::tr("Die markierten Fotos der sichtbaren Gruppen in den Papierkorb legen; je Gruppe bleibt mindestens ein Foto"));
+                if r.clicked() {
+                    self.dupes.ask = Some(Ask::Confirm);
+                }
+                ui.add_space(8.0);
+                let r = ui.add_enabled(!visible.is_empty(), egui::Button::new(crate::tr("Vorschlag")));
+                lr::hover_tip(ui, &r, crate::tr("Markierungen der sichtbaren Gruppen auf den Vorschlag zurücksetzen"));
+                if r.clicked() {
+                    for &i in &visible {
+                        for (m, s) in plans[i].members.iter().zip(&plans[i].suggested) {
+                            if *s {
+                                self.dupes.marked.insert(m.image);
+                            } else {
+                                self.dupes.marked.remove(&m.image);
+                            }
+                        }
+                    }
+                }
+                let r = ui.add_enabled(!removals.is_empty(), egui::Button::new(crate::tr("Keine")));
+                lr::hover_tip(ui, &r, crate::tr("In den sichtbaren Gruppen nichts zum Entfernen markieren"));
+                if r.clicked() {
+                    for &i in &visible {
+                        for m in &plans[i].members {
+                            self.dupes.marked.remove(&m.image);
+                        }
+                    }
+                }
+                ui.add_space(8.0);
+                if ui.button(crate::tr("Als Raster")).clicked() {
+                    self.dupes.grid = true;
+                    self.refilter = true;
+                }
+                if ui.add_enabled(!searching && !loading && !busy, egui::Button::new(crate::tr("Neu suchen"))).clicked() {
+                    self.dupes_research();
+                }
+            });
+            out = Some((plans, visible, removals.len(), bytes));
         });
         if leave {
             self.leave_special_source();
             return;
         }
-        let plans: Arc<Vec<Plan>> = list.clone().unwrap_or_default();
-        let n_identical = plans.iter().filter(|p| p.kind == Kind::Identical).count();
-        let n_similar = plans.len() - n_identical;
-        let head = if let Some(e) = &error {
-            crate::trf!("Suche nicht möglich: {f}", f = e)
-        } else if searching {
-            crate::tr("Duplikate werden gesucht … (Größe, Aufnahmezeit und Prüfsumme, ähnliche über die Bildmerkmale)").to_string()
-        } else if list.is_none() || loading {
-            crate::tr("Gruppen werden zusammengestellt …").to_string()
-        } else if plans.is_empty() {
-            crate::tr("Keine Duplikate gefunden.").to_string()
-        } else {
+        let Some((plans, visible, n_remove, bytes)) = out else { return };
+        self.special_bar = Some((
+            crate::tr("Duplikate").to_string(),
             crate::trf!(
-                "{a} gleiche und {b} ähnliche Gruppen · {c}",
-                a = thousands(n_identical),
-                b = thousands(n_similar),
-                c = crate::dialog::count(plans.iter().map(|p| p.members.len()).sum(), crate::tr("Foto"), crate::tr("Fotos"))
-            )
-        };
-        ui.horizontal(|ui| {
-            if searching || loading {
-                ui.add(egui::Spinner::new().size(12.0));
-            }
-            ui.label(egui::RichText::new(head).color(lr::TEXT()));
-        });
-        if left_out > 0 {
-            ui.label(egui::RichText::new(crate::trf!("{a} nur mit Fotos aus Apple Fotos ausgeblendet (Apple Fotos wird nie verändert)", a = crate::dialog::count(left_out, crate::tr("Gruppe"), crate::tr("Gruppen")))).small().color(lr::TEXT_DIM()));
-        }
-        ui.add_space(6.0);
-        // filters
-        ui.horizontal_wrapped(|ui| {
-            let all = crate::trf!("Alle {a}", a = thousands(plans.len()));
-            let ident = crate::trf!("Gleich {a}", a = thousands(n_identical));
-            let sim = crate::trf!("Ähnlich {a}", a = thousands(n_similar));
-            lr::segmented(ui, &mut self.dupes.kind, &[(KindFilter::All, all.as_str()), (KindFilter::Identical, ident.as_str()), (KindFilter::Similar, sim.as_str())]);
-            ui.add_space(8.0);
-            lr::segmented(ui, &mut self.dupes.place, &[(Place::All, "Alle Orte"), (Place::Lightroom, "Lightroom-Ordner"), (Place::Own, "Eigene Ordner"), (Place::Network, "Netzlaufwerk")]);
-            ui.add_space(8.0);
-            let mut years: Vec<String> = plans.iter().map(year_of).filter(|y| !y.is_empty()).collect();
-            years.sort_unstable_by(|a, b| b.cmp(a));
-            years.dedup();
-            let label = self.dupes.year.clone().unwrap_or_else(|| crate::tr("Alle Jahre").into());
-            egui::ComboBox::from_id_salt("dupes-jahr").selected_text(label).width(96.0).show_ui(ui, |ui| {
-                if ui.selectable_label(self.dupes.year.is_none(), crate::tr("Alle Jahre")).clicked() {
-                    self.dupes.year = None;
-                }
-                for y in &years {
-                    if ui.selectable_label(self.dupes.year.as_ref() == Some(y), y.as_str()).clicked() {
-                        self.dupes.year = Some(y.clone());
-                    }
-                }
-            });
-            ui.add_space(8.0);
-            let r = lr::switch_label(ui, &mut self.dupes.consequences, "Nur mit Folgen");
-            lr::hover_tip(ui, &r, crate::tr("Nur Gruppen, in denen mehr als ein Foto Bewertung, Stichwörter oder eine Entwicklung hat"));
-            ui.add_space(8.0);
-            lr::segmented(ui, &mut self.dupes.sort, &[(Sort::Space, "Nach Speicher"), (Sort::Date, "Nach Datum"), (Sort::Folder, "Nach Ordner")]);
-        });
-        ui.add_space(6.0);
-        let visible = self.dupes_visible(&plans);
-        let removals = self.dupes_removals(&plans, &visible);
-        let bytes: u64 = removals.iter().map(|r| r.remove.size.max(0) as u64).sum();
-        ui.horizontal(|ui| {
-            let label = if removals.is_empty() { crate::tr("In den Papierkorb …").to_string() } else { crate::trf!("{a} in den Papierkorb …", a = crate::dialog::count(removals.len(), crate::tr("Foto"), crate::tr("Fotos"))) };
-            let r = lr::main_button(ui, &label, !removals.is_empty() && !busy && !self.pairs_running());
-            lr::hover_tip(ui, &r, crate::tr("Die markierten Fotos der sichtbaren Gruppen in den Papierkorb legen; je Gruppe bleibt mindestens ein Foto"));
-            if r.clicked() {
-                self.dupes.ask = Some(Ask::Confirm);
-            }
-            ui.add_space(8.0);
-            let r = ui.add_enabled(!visible.is_empty(), egui::Button::new(crate::tr("Vorschlag")));
-            lr::hover_tip(ui, &r, crate::tr("Markierungen der sichtbaren Gruppen auf den Vorschlag zurücksetzen"));
-            if r.clicked() {
-                for &i in &visible {
-                    for (m, s) in plans[i].members.iter().zip(&plans[i].suggested) {
-                        if *s {
-                            self.dupes.marked.insert(m.image);
-                        } else {
-                            self.dupes.marked.remove(&m.image);
-                        }
-                    }
-                }
-            }
-            let r = ui.add_enabled(!removals.is_empty(), egui::Button::new(crate::tr("Keine")));
-            lr::hover_tip(ui, &r, crate::tr("In den sichtbaren Gruppen nichts zum Entfernen markieren"));
-            if r.clicked() {
-                for &i in &visible {
-                    for m in &plans[i].members {
-                        self.dupes.marked.remove(&m.image);
-                    }
-                }
-            }
-            ui.add_space(8.0);
-            if ui.button(crate::tr("Als Raster")).clicked() {
-                self.dupes.grid = true;
-                self.refilter = true;
-            }
-            if ui.add_enabled(!searching && !loading && !busy, egui::Button::new(crate::tr("Neu suchen"))).clicked() {
-                self.dupes_research();
-            }
-        });
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(crate::trf!(
                 "{a} sichtbar · {b} zum Entfernen markiert · {c} würden frei",
                 a = crate::dialog::count(visible.len(), crate::tr("Gruppe"), crate::tr("Gruppen")),
-                b = crate::dialog::count(removals.len(), crate::tr("Foto"), crate::tr("Fotos")),
+                b = crate::dialog::count(n_remove, crate::tr("Foto"), crate::tr("Fotos")),
                 c = if bytes == 0 { "0 MB".to_string() } else { crate::dialog::size(bytes) }
-            ))
-            .small()
-            .color(lr::TEXT_DIM()),
-        );
-        ui.add_space(4.0);
-        ui.separator();
+            ),
+        ));
         self.dupes_groups(ui, &plans, &visible);
     }
 
@@ -525,7 +529,7 @@ impl LibraryView {
             Kind::Identical => (crate::tr("GLEICH?"), crate::tr("nicht erreichbar, nichts wird entfernt").to_string()),
             Kind::Similar => (crate::tr("ÄHNLICH"), crate::trf!("Bild {a} % gleich, gleicher Tag, nur von Hand", a = (p.score * 100.0).floor() as i32)),
         };
-        let kind_color = if p.kind == Kind::Identical { Color32::from_rgb(0x4c, 0xc2, 0x6a) } else { Color32::from_rgb(0xe0, 0xb0, 0x40) };
+        let kind_color = if p.kind == Kind::Identical { crate::lr::STATE_OK() } else { crate::lr::STATE_WARN() };
         let g = painter.layout_no_wrap(kind.to_string(), small.clone(), kind_color);
         let kw = g.size().x;
         painter.galley(egui::pos2(rect.left() + 4.0, rect.top() + 6.0), g, kind_color);
@@ -545,17 +549,17 @@ impl LibraryView {
                 // the staying photo of the group and what it has ahead of this one
                 let keep = p.members.iter().find(|k| !self.dupes.marked.contains(&k.image) && k.status == 0);
                 let adv = keep.map(|k| dc::decisive(k, m)).unwrap_or(None);
-                (crate::tr("ENTFERNEN").to_string(), crate::trf!("bleibendes: {a}", a = advantage(adv)), Color32::from_rgb(0xe0, 0x6c, 0x5c))
+                (crate::tr("ENTFERNEN").to_string(), crate::trf!("bleibendes: {a}", a = advantage(adv)), crate::lr::STATE_ERROR())
             } else if let Some(why) = m.not_removable().filter(|_| j > 0) {
                 (crate::tr("bleibt").to_string(), crate::menu::i18n::tr_msg(why).into_owned(), lr::TEXT())
             } else if j == 0 {
                 let adv = p.members.get(1).map(|o| dc::decisive(m, o)).unwrap_or(None);
-                (crate::tr("BLEIBT").to_string(), crate::trf!("Vorteil: {a}", a = advantage(adv)), Color32::from_rgb(0x4c, 0xc2, 0x6a))
+                (crate::tr("BLEIBT").to_string(), crate::trf!("Vorteil: {a}", a = advantage(adv)), crate::lr::STATE_OK())
             } else {
                 (crate::tr("bleibt").to_string(), String::new(), lr::TEXT())
             };
             if marked {
-                painter.rect_stroke(card, 0.0, egui::Stroke::new(1.5, Color32::from_rgb(0xb0, 0x50, 0x44)), egui::StrokeKind::Inside);
+                painter.rect_stroke(card, 0.0, egui::Stroke::new(1.5, crate::lr::STATE_ERROR()), egui::StrokeKind::Inside);
             }
             let thumb = egui::Rect::from_min_size(card.min + egui::vec2(6.0, 6.0), egui::vec2(CARD_W - 12.0, THUMB_H - 6.0));
             painter.rect_filled(thumb, 0.0, crate::lr::gray(0x16));

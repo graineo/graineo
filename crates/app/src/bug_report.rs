@@ -314,7 +314,7 @@ fn system_info() -> Vec<(String, String)> {
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = out;
-    let gpu = if pools::gpu_allowed() { rawdev::gpu::gpu().map_or_else(|| "none usable (CPU)".to_string(), |g| g.name.clone()) } else { "off (setting)".to_string() };
+    let gpu = if pools::gpu_allowed() { rawdev::gpu::gpu().map_or_else(|| "none usable (CPU)".to_string(), |g| g.name.clone()) } else if pools::software_render() { "off (without graphics card, software renderer)".to_string() } else { "off (setting)".to_string() };
     v.push(("GPU".into(), gpu));
     v.push(("Language".into(), format!("{:?}", crate::menu::i18n::language())));
     v

@@ -1180,7 +1180,7 @@ impl App {
 
     /// "MEHR": the groups that did not fit, one function per row.
     fn tool_more(&mut self, ui: &mut egui::Ui, c: &mut Compare, hidden: &[Tool], tour: bool) {
-        let resp = ui.add(egui::Button::new(crate::tr("MEHR")).min_size(egui::vec2(crate::toolbar_plan::MORE_W, lr::BAR_H)).fill(lr::GROUP_FILL()));
+        let resp = crate::lr::more_button(ui);
         egui::Popup::menu(&resp).align(egui::RectAlign::TOP_START).show(|ui| {
             ui.set_min_width(260.0);
             let key = |k: &str| crate::shortcuts::display(k);
@@ -1703,10 +1703,10 @@ impl App {
                 let text = crate::tr("Rechteck ziehen: Schärfe je Feld");
                 // above the fields (they are painted after this)
                 let p = ui.painter().clone().with_layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("cmp-measure-hint")));
-                let g = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(13.0), crate::lr::TEXT_STRONG());
+                let g = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(13.0), crate::lr::photo_chip_text());
                 let r = Rect::from_center_size(area.center(), g.size() + Vec2::new(24.0, 14.0));
-                p.rect_filled(r, 0.0, Color32::from_black_alpha(200));
-                p.galley(r.min + Vec2::new(12.0, 7.0), g, crate::lr::TEXT_STRONG());
+                p.rect_filled(r, 0.0, crate::lr::photo_chip_fill(true));
+                p.galley(r.min + Vec2::new(12.0, 7.0), g, crate::lr::photo_chip_text());
             }
         }
         if resp.drag_stopped() {
@@ -1904,22 +1904,22 @@ impl App {
                 words.push(crate::tr("Referenz"));
             }
             if c.suggested() == Some(f.image) {
-                icons.push((lr::Icon::Sparkle, crate::lr::TEXT_STRONG()));
+                icons.push((lr::Icon::Sparkle, crate::lr::photo_chip_text()));
                 words.push(crate::tr("Vorschlag"));
             }
             if editing {
-                icons.push((lr::Icon::Sliders, crate::lr::TEXT_STRONG()));
+                icons.push((lr::Icon::Sliders, crate::lr::photo_chip_text()));
                 words.push(crate::tr("wird bearbeitet"));
             }
         }
         let tag_rect = if single_ref {
             crate::compare_view::tag(&p, f.rect.min + Vec2::new(6.0, 6.0), &tag, false, false, f.rect.width() - 20.0)
         } else {
-            let g = p.layout_no_wrap(format!("{tag} ▾"), egui::FontId::monospace(11.0), crate::lr::TEXT_STRONG());
+            let g = p.layout_no_wrap(format!("{tag} ▾"), egui::FontId::monospace(11.0), crate::lr::photo_chip_text());
             let w = g.size().x + icons.len() as f32 * 17.0 + 14.0;
             let r = Rect::from_min_size(f.rect.min + Vec2::new(6.0, 6.0), Vec2::new(w, g.size().y + 8.0));
-            p.rect_filled(r, 0.0, Color32::from_black_alpha(180));
-            p.galley(r.min + Vec2::new(7.0, 4.0), g.clone(), crate::lr::TEXT_STRONG());
+            p.rect_filled(r, 0.0, crate::lr::photo_chip_fill(false));
+            p.galley(r.min + Vec2::new(7.0, 4.0), g.clone(), crate::lr::photo_chip_text());
             for (n, (ic, col)) in icons.iter().enumerate() {
                 let at = egui::pos2(r.min.x + 7.0 + g.size().x + 4.0 + n as f32 * 17.0, r.center().y);
                 lr::paint_icon(&p, Rect::from_min_size(egui::pos2(at.x, at.y - 6.5), Vec2::splat(13.0)), *ic, *col);
@@ -1979,16 +1979,16 @@ impl App {
                 FieldState::Fast => (crate::tr("schnelle Vorschau"), crate::tr("Die genaue Rechnung dieses Fotos ist gescheitert: das Feld zeigt die schnelle Vorschau mit mehr Rauschen")),
                 _ => (crate::tr("wird berechnet"), crate::tr("Das Feld wird mit seinen Einstellungen in voller Qualität entwickelt; bis dahin die Vorschau der Bibliothek")),
             };
-            let g = p.layout_no_wrap(text.to_string(), egui::FontId::monospace(10.5), crate::lr::TEXT_STRONG());
+            let g = p.layout_no_wrap(text.to_string(), egui::FontId::monospace(10.5), crate::lr::photo_chip_text());
             let spin = state == FieldState::Computing;
             let w = g.size().x + 12.0 + if spin { 16.0 } else { 0.0 };
             let r = Rect::from_min_size(egui::pos2(f.rect.right() - w - 8.0, f.rect.top() + 6.0), Vec2::new(w, g.size().y + 8.0));
-            p.rect_filled(r, 0.0, Color32::from_black_alpha(190));
+            p.rect_filled(r, 0.0, crate::lr::photo_chip_fill(false));
             if spin {
                 crate::spinner(&p, egui::pos2(r.left() + 11.0, r.center().y), 4.5, ui.input(|i| i.time), 1.0);
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
             }
-            p.galley(egui::pos2(r.right() - g.size().x - 6.0, r.top() + 4.0), g, if state == FieldState::Offline { Color32::from_rgb(0xe6, 0xa2, 0x3c) } else { crate::lr::TEXT_STRONG() });
+            p.galley(egui::pos2(r.right() - g.size().x - 6.0, r.top() + 4.0), g, if state == FieldState::Offline { crate::lr::info_box_text().2 } else { crate::lr::photo_chip_text() });
             let h = ui.interact(r, egui::Id::unique(("cmp-zustand", f.image)), egui::Sense::hover());
             lr::hover_tip(ui, &h, tip);
         }
@@ -2011,17 +2011,17 @@ impl App {
             };
             let single = if c.offsets.contains_key(&f.image) { format!("{} · ", crate::tr("einzeln")) } else { String::new() };
             let text = format!("{single}{pct:.0} % · {state}");
-            let g = p.layout_no_wrap(text, egui::FontId::monospace(10.5), crate::lr::TEXT_STRONG());
+            let g = p.layout_no_wrap(text, egui::FontId::monospace(10.5), crate::lr::photo_chip_text());
             let r = Rect::from_min_size(egui::pos2(f.rect.right() - g.size().x - 20.0, f.rect.top() + 6.0), g.size() + Vec2::new(12.0, 8.0));
-            p.rect_filled(r, 0.0, Color32::from_black_alpha(170));
+            p.rect_filled(r, 0.0, crate::lr::photo_chip_fill(false));
             if c.offsets.contains_key(&f.image) {
                 // a dashed frame: this field is moved on its own
-                let s = egui::Stroke::new(1.0, crate::lr::gray(0xd0));
+                let s = egui::Stroke::new(1.0, crate::lr::photo_chip_text());
                 for seg in egui::Shape::dashed_line(&[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()], s, 3.0, 3.0) {
                     p.add(seg);
                 }
             }
-            p.galley(r.min + Vec2::new(6.0, 4.0), g, crate::lr::TEXT_STRONG());
+            p.galley(r.min + Vec2::new(6.0, 4.0), g, crate::lr::photo_chip_text());
         }
         if c.checks.exif {
             self.compare_exif_line(ui, &c.fields, f.image, f.rect);

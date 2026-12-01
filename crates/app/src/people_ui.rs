@@ -790,7 +790,13 @@ pub fn view(ui: &mut egui::Ui, db: Option<&Db>) -> Outcome {
             command = Some(c);
         }
 
-        // ── Row 1: name search, view (grid / large photo), size
+        // 1.7: rows 1 to 3 are the head surface like the filter block of the grid; count and size are in the bottom
+        // bar ([`bottom_bar`])
+        let outer = ui;
+        let mut head = lr::surface(egui::Margin { bottom: lr::GAP_I, ..Default::default() }, egui::Margin::symmetric(8, 6)).begin(outer);
+        let ui = &mut head.content_ui;
+        ui.set_width(ui.available_width());
+        // ── Row 1: name search, view (grid / large photo)
         if let Some(c) = search_row(ui, z, &ctx) {
             command = Some(c);
         }
@@ -809,6 +815,8 @@ pub fn view(ui: &mut egui::Ui, db: Option<&Db>) -> Outcome {
         if let Some(c) = command_bar(ui, z) {
             command = Some(c);
         }
+        head.end(outer);
+        let ui = outer;
         // name field and merge question float below the command bar: the grid never moves
         let anchor = ui.cursor().min;
         if let Some(c) = name_field(z, &ctx, anchor) {
@@ -1011,10 +1019,10 @@ fn search_row(ui: &mut egui::Ui, z: &mut State, ctx: &egui::Context) -> Option<C
     let mut command = None;
     let photo = possible(z).photo;
     ui.horizontal(|ui| {
-        ui.set_height(24.0);
+        ui.set_height(28.0);
         let before = z.search.clone();
-        let edit = egui::TextEdit::singleline(&mut z.search).hint_text(crate::tr("Name suchen …")).desired_width(300.0);
-        let r = crate::lr::edit_field(ui, edit);
+        // 1.7: the quiet field of the design (like the library's search)
+        let r = crate::lr::quiet_field(ui, &mut z.search, egui::Id::new("people-name-search"), crate::tr("Name suchen …"), 300.0, 28.0, lr::UI_SIZE, false);
         lr::tip_key(ui, &r, "Person suchen", "search");
         if std::mem::take(&mut z.search_focus) {
             r.request_focus();
@@ -1068,11 +1076,6 @@ fn search_row(ui: &mut egui::Ui, z: &mut State, ctx: &egui::Context) -> Option<C
             }
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().slider_width = 110.0;
-            let r = crate::lr::slider_add(ui, egui::Slider::new(&mut z.size, 100.0..=260.0).show_value(false));
-            lr::hover_tip(ui, &r, crate::tr("Kachelgröße"));
-            ui.label(egui::RichText::new(crate::tr("Größe")).small().color(lr::TEXT_DIM()));
-            ui.add_space(14.0);
             // view: fixed place, both always visible ("Groß" needs one chosen face)
             ui.spacing_mut().item_spacing.x = 0.0;
             let big = ui.add_enabled(photo || z.big, egui::Button::new(crate::tr("Groß")).selected(z.big).corner_radius(0.0).min_size(egui::vec2(64.0, 22.0)));
@@ -1278,15 +1281,6 @@ fn command_bar(ui: &mut egui::Ui, z: &mut State) -> Option<Command> {
     left.set_clip_rect(left_rect.intersect(ui.clip_rect()));
     {
         let ui = &mut left;
-        let n = z.selection.len();
-        let count_text = if n > 0 { crate::trf!("{a} von {b} ausgewählt", a = n, b = crate::library_ui::thousands(z.built.tiles.len())) } else if z.built.tiles.is_empty() {
-            crate::tr("Nichts angezeigt").to_string()
-        } else {
-            crate::trf!("{n} angezeigt", n = crate::library_ui::thousands(z.built.tiles.len()))
-        };
-        let (r, _) = ui.allocate_exact_size(egui::vec2(160.0, 20.0), egui::Sense::hover());
-        let g = ui.painter().layout_no_wrap(count_text, egui::FontId::proportional(11.5), lr::TEXT_DIM());
-        ui.painter().with_clip_rect(r).galley(egui::pos2(r.left(), r.center().y - g.size().y / 2.0), g, lr::TEXT_DIM());
         let yes = lr::main_button_min(ui, "Ja", p.yes.is_some(), 56.0);
         lr::tip_key(ui, &yes, p.yes.unwrap_or("Ja: Vorschlag annehmen bzw. Stapel öffnen"), "people_yes");
         if yes.clicked() && p.yes.is_some() {
@@ -1315,6 +1309,38 @@ fn command_bar(ui: &mut egui::Ui, z: &mut State) -> Option<Command> {
         }
     }
     command
+}
+
+/// The bottom bar of the people view (1.7, like the grid's): "Personen", the count (or the selection) and on the right
+/// the tile size.
+pub fn bottom_bar(ui: &mut egui::Ui) {
+    Z.with(|zz| {
+        let mut guard = zz.borrow_mut();
+        let Some(z) = guard.as_mut().filter(|z| z.is_open) else { return };
+        let n = z.selection.len();
+        let count_text = if n > 0 {
+            crate::trf!("{a} von {b} ausgewählt", a = n, b = crate::library_ui::thousands(z.built.tiles.len()))
+        } else if z.built.tiles.is_empty() {
+            crate::tr("Nichts angezeigt").to_string()
+        } else {
+            crate::trf!("{n} angezeigt", n = crate::library_ui::thousands(z.built.tiles.len()))
+        };
+        let width = ui.available_width();
+        ui.allocate_ui_with_layout(egui::vec2(width, lr::TOOLBAR_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.set_max_width(width);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(8.0);
+            ui.spacing_mut().slider_width = 140.0;
+            let r = crate::lr::slider_add(ui, egui::Slider::new(&mut z.size, 100.0..=260.0).show_value(false));
+            lr::hover_tip(ui, &r, crate::tr("Kachelgröße"));
+            ui.add_space(8.0);
+            let (icon, _) = ui.allocate_exact_size(egui::vec2(14.0, 24.0), egui::Sense::hover());
+            lr::paint_icon(ui.painter(), egui::Rect::from_center_size(icon.center(), egui::vec2(12.0, 12.0)), lr::Icon::SquaresFour, lr::TEXT_DIM());
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                crate::library_ui::special_bar_text(ui, crate::tr("Personen"), &count_text);
+            });
+        });
+    });
 }
 
 fn open_name_field(z: &mut State) {
@@ -1519,7 +1545,7 @@ fn context_row(ui: &mut egui::Ui, z: &mut State) -> Option<Command> {
             z.message.clear();
         }
         let text = crate::menu::i18n::tr_msg(&z.message).to_string();
-        one_line(ui, &text, Color32::from_rgb(230, 120, 100));
+        one_line(ui, &text, crate::lr::STATE_ERROR());
     } else if z.newer.load(Ordering::Relaxed) && z.pending_writes == 0 {
         let b = ui.button(crate::tr("Aktualisieren"));
         lr::hover_tip(ui, &b, crate::tr("Die neuen Vorschläge übernehmen (die Ansicht ändert sich nicht von allein)"));
@@ -2002,10 +2028,10 @@ fn draw_tile(ui: &egui::Ui, z: &State, ix: &FaceIndex, t: &Tile, rect: egui::Rec
         }
     }
     if stack {
-        let g = p.layout_no_wrap(crate::library_ui::thousands(t.count), egui::FontId::proportional(10.5), crate::lr::TEXT_STRONG());
+        let g = p.layout_no_wrap(crate::library_ui::thousands(t.count), egui::FontId::proportional(10.5), crate::lr::photo_chip_text());
         let r = egui::Rect::from_min_size(egui::pos2(image_rect.right() - g.size().x - 10.0, image_rect.top() + 4.0), g.size() + egui::vec2(6.0, 2.0));
-        p.rect_filled(r, 2.0, Color32::from_black_alpha(170));
-        p.galley(r.min + egui::vec2(3.0, 1.0), g, crate::lr::TEXT_STRONG());
+        p.rect_filled(r, 2.0, crate::lr::photo_chip_fill(false));
+        p.galley(r.min + egui::vec2(3.0, 1.0), g, crate::lr::photo_chip_text());
     }
     let (title, sub, question) = tile_text(ix, t);
     let w = card.width() - 12.0;

@@ -17,9 +17,26 @@ static LOST: AtomicBool = AtomicBool::new(false);
 /// GPU errors caught so far (validation, out of memory) – a job that saw one discards its result.
 static ERRORS: AtomicU64 = AtomicU64::new(0);
 
+/// The window draws with a software renderer (setting "Grafikschnittstelle" → "Ohne Grafikkarte (Software)", or the
+/// last step of the automatic fallback): no computing path may open a GPU device either, so graineo never talks to
+/// the graphics driver. Set once at the start, before any GPU device.
+static SOFTWARE: AtomicBool = AtomicBool::new(false);
+
+/// Switch the software mode on for this session (see [`software_render`]); the setting "Grafikkarte verwenden" can
+/// not switch the GPU on again while it is on.
+pub fn set_software_render(on: bool) {
+    SOFTWARE.store(on, Ordering::Relaxed);
+}
+
+/// Does this session run without the graphics card (window on a software renderer, every computation on the
+/// processor)?
+pub fn software_render() -> bool {
+    SOFTWARE.load(Ordering::Relaxed)
+}
+
 /// May the GPU be used?
 pub fn gpu_allowed() -> bool {
-    if LOST.load(Ordering::Relaxed) {
+    if LOST.load(Ordering::Relaxed) || SOFTWARE.load(Ordering::Relaxed) {
         return false;
     }
     match STATE.load(Ordering::Relaxed) {
@@ -246,8 +263,14 @@ pub fn pick_chosen_adapter(adapters: &[(String, u32, u32)]) -> Option<usize> {
 }
 
 /// Every GPU device of graineo gets its card here: the chosen one when it is there, otherwise wgpu's
-/// high-performance choice (as before). `backends` = those of `instance`.
+/// high-performance choice (as before). `backends` = those of `instance`. In the software mode
+/// ([`software_render`]) no adapter is handed out at all (no backend is even asked), so a caller that forgot to ask
+/// [`gpu_allowed`] still computes on the processor.
 pub async fn request_adapter(instance: &wgpu::Instance, backends: wgpu::Backends) -> Result<wgpu::Adapter, wgpu::RequestAdapterError> {
+    if software_render() {
+        // no error variant says "refused"; the callers only log it and take the processor
+        return Err(wgpu::RequestAdapterError::EnvNotSet);
+    }
     if adapter_choice().is_some() {
         let mut list = instance.enumerate_adapters(backends).await;
         let keys: Vec<(String, u32, u32)> = list.iter().map(|a| a.get_info()).map(|i| (i.name, i.vendor, i.device)).collect();

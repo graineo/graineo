@@ -30,6 +30,19 @@ pub struct Template {
     pub image: ImageOptions,
     pub page: PageOptions,
     pub job: JobOptions,
+    /// photos fixed to cells (dragged from the filmstrip onto a cell), kept with the template and the session
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cells: Vec<CellPhoto>,
+}
+
+/// A cell (numbered across the pages, see `layout::assign_cells`) and its photo (library image id) or `None`: the cell
+/// is kept empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellPhoto {
+    pub cell: usize,
+    #[serde(default)]
+    pub image: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +204,27 @@ pub struct PhotoInfo {
     /// pattern for [`InfoMode::Custom`] with `{filename} {title} {date} {camera} {exposure}`
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    /// recording data added to the caption, in this order
+    #[serde(default, skip_serializing_if = "Exif::is_empty")]
+    pub exif: Exif,
+}
+
+/// Recording data (EXIF) shown after the caption, each on its own switch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Exif {
+    pub aperture: bool,
+    pub shutter: bool,
+    pub iso: bool,
+    pub lens: bool,
+    pub camera: bool,
+    pub date: bool,
+}
+
+impl Exif {
+    pub fn is_empty(&self) -> bool {
+        *self == Exif::default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -206,6 +240,9 @@ pub struct PageOptions {
     pub photo_info: PhotoInfo,
     /// print the darkroom border/film border with the photo (otherwise the page layout makes the border)
     pub darkroom_border: bool,
+    /// all text switched off (captions and page numbers; the switch of the section Text)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_off: bool,
 }
 
 fn yes() -> bool {
@@ -249,6 +286,17 @@ pub struct Sharpen {
 pub enum ColorMode {
     /// the page in an RGB space with embedded profile; the system/driver converts to printer and paper
     PrinterManaged,
+    /// graineo converts the page into the printer profile ([`ColorOptions::profile`]); the file carries that profile
+    Profile,
+}
+
+/// Rendering intent of the conversion into the printer profile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Intent {
+    #[default]
+    Perceptual,
+    Relative,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,14 +306,26 @@ pub enum PageSpace {
     Srgb,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ColorOptions {
     pub mode: ColorMode,
     pub space: PageSpace,
+    /// path of the printer profile (ICC) for [`ColorMode::Profile`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// printer model chosen in "Drucker" (its profiles found in the driver packages): with it the profile follows the
+    /// paper ([`Media`], [`crate::icc::pick_for_media`]); `None`: the profile was chosen by hand
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub printer: Option<String>,
+    #[serde(default)]
+    pub intent: Intent,
+    /// black point compensation (relative colorimetric)
+    #[serde(default = "yes")]
+    pub black_point: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobOptions {
     pub output: Output,
@@ -328,8 +388,9 @@ impl Template {
                 page_info: false,
                 crop_marks: false,
                 guides: true,
-                photo_info: PhotoInfo { mode: InfoMode::Off, size_pt: 8.0, text: String::new() },
+                photo_info: PhotoInfo { mode: InfoMode::Off, size_pt: 8.0, text: String::new(), exif: Exif::default() },
                 darkroom_border: false,
+                text_off: false,
             },
             job: JobOptions {
                 output: Output::Printer,
@@ -337,9 +398,10 @@ impl Template {
                 ppi: 300,
                 sharpen: Sharpen { amount: SharpenAmount::Standard, media: Media::Glossy },
                 bits16: false,
-                color: ColorOptions { mode: ColorMode::PrinterManaged, space: PageSpace::AdobeRgb },
+                color: ColorOptions { mode: ColorMode::PrinterManaged, space: PageSpace::AdobeRgb, profile: None, printer: None, intent: Intent::Perceptual, black_point: true },
                 jpeg_quality: 92,
             },
+            cells: Vec::new(),
         }
     }
 
@@ -347,6 +409,13 @@ impl Template {
     /// templates whose sheet orientation follows the photos.
     pub fn is_multi_photo_sheet(&self) -> bool {
         self.grid.rows * self.grid.columns > 1 && self.image.rotate_to_fit
+    }
+
+    /// A contact sheet: several cells per sheet, every frame upright as taken (the built-in "Kontaktbogen …" and
+    /// templates made from them). Its photos follow the rule of [`crate::layout`]'s caller: the selection when several
+    /// photos are selected, else the view from the active photo on.
+    pub fn is_contact_sheet(&self) -> bool {
+        self.grid.rows * self.grid.columns > 1 && !self.image.rotate_to_fit
     }
 
     /// Switch the sheet orientation and divide the cells anew: rows and columns, gaps and a fixed cell size swap,
@@ -364,6 +433,17 @@ impl Template {
         std::mem::swap(&mut self.grid.rows, &mut self.grid.columns);
         self.grid.gap_mm.swap(0, 1);
         self.grid.cell_mm.swap(0, 1);
+    }
+
+    /// The template as laid out: with the text switched off there are no captions and no page numbers.
+    pub fn effective(&self) -> Template {
+        let mut t = self.clone();
+        if t.page.text_off {
+            t.page.photo_info.mode = InfoMode::Off;
+            t.page.photo_info.exif = Exif::default();
+            t.page.page_numbers = false;
+        }
+        t
     }
 
     /// Read a template file (JSON). Unknown format or newer version: error.
@@ -437,28 +517,28 @@ pub fn builtin() -> Vec<Template> {
     v.push(Template::base("13 × 18, 5 mm Rand", "photo-5x7", Portrait, 5.0, 1, 1, 0.0));
     v.push(Template::base("2 Fotos, A4", "iso-a4", Portrait, 10.0, 2, 1, 6.0));
     v.push(Template::base("4 Fotos, A4", "iso-a4", Portrait, 10.0, 2, 2, 6.0));
-    let mut t = Template::base("Kontaktabzug A4 5 × 6", "iso-a4", Portrait, 10.0, 6, 5, 3.0);
+    let mut t = Template::base("Kontaktbogen A4 5 × 6", "iso-a4", Portrait, 10.0, 6, 5, 3.0);
     t.margins_mm.bottom = 15.0;
-    t.page.photo_info = PhotoInfo { mode: InfoMode::Filename, size_pt: 6.0, text: String::new() };
+    t.page.photo_info = PhotoInfo { mode: InfoMode::Filename, size_pt: 6.0, text: String::new(), exif: Exif::default() };
     t.page.page_numbers = true;
     t.page.page_info = true;
     t.job.sharpen.amount = SharpenAmount::Low;
     // a contact sheet shows every frame upright, as taken
     t.image.rotate_to_fit = false;
     v.push(t);
-    let mut t = Template::base("Kontaktabzug A3+ 6 × 8", "super-a3", Portrait, 12.0, 8, 6, 3.0);
+    let mut t = Template::base("Kontaktbogen A3+ 6 × 8", "super-a3", Portrait, 12.0, 8, 6, 3.0);
     t.margins_mm.bottom = 18.0;
-    t.page.photo_info = PhotoInfo { mode: InfoMode::Filename, size_pt: 7.0, text: String::new() };
+    t.page.photo_info = PhotoInfo { mode: InfoMode::Filename, size_pt: 7.0, text: String::new(), exif: Exif::default() };
     t.page.page_numbers = true;
     t.page.page_info = true;
     t.job.sharpen.amount = SharpenAmount::Low;
     // a contact sheet shows every frame upright, as taken
     t.image.rotate_to_fit = false;
     v.push(t);
-    let mut t = Template::base("Filmstreifen A4 (Kontaktabzug)", "iso-a4", Portrait, 10.0, 7, 6, 1.5);
+    let mut t = Template::base("Kontaktbogen", "iso-a4", Portrait, 10.0, 7, 6, 1.5);
     t.margins_mm.bottom = 15.0;
     t.page.background = Background::Black;
-    t.page.photo_info = PhotoInfo { mode: InfoMode::Filename, size_pt: 6.0, text: String::new() };
+    t.page.photo_info = PhotoInfo { mode: InfoMode::Filename, size_pt: 6.0, text: String::new(), exif: Exif::default() };
     t.page.page_numbers = true;
     t.job.sharpen.amount = SharpenAmount::Low;
     // a contact sheet shows every frame upright, as taken
@@ -467,8 +547,8 @@ pub fn builtin() -> Vec<Template> {
     v
 }
 
-/// Name of the built-in contact sheet in film strips (darkroom "Drucken …").
-pub const FILM_STRIP_TEMPLATE: &str = "Filmstreifen A4 (Kontaktabzug)";
+/// Name of the built-in contact sheet in film strips (darkroom "Kontaktbogen …").
+pub const CONTACT_SHEET_TEMPLATE: &str = "Kontaktbogen";
 
 /// File name of a template name: lower case, letters/digits, everything else "-".
 pub fn slug(name: &str) -> String {
@@ -571,7 +651,7 @@ mod tests {
 
     #[test]
     fn slugs() {
-        assert_eq!(slug("Kontaktabzug A4 5 × 6"), "kontaktabzug-a4-5-6");
+        assert_eq!(slug("Kontaktbogen A4 5 × 6"), "kontaktbogen-a4-5-6");
         assert_eq!(slug("Größe / Übersicht"), "groesse-uebersicht");
         assert_eq!(slug("  "), "template");
     }
@@ -612,7 +692,7 @@ mod tests {
         assert_eq!((q.grid.rows, q.grid.columns), (2, 2));
         assert_eq!(q.paper.size_mm(), (297.0, 210.0));
         assert!(q.is_multi_photo_sheet());
-        assert!(!builtin().into_iter().find(|t| t.name.starts_with("Kontaktabzug A4")).unwrap().is_multi_photo_sheet());
+        assert!(!builtin().into_iter().find(|t| t.name.starts_with("Kontaktbogen A4")).unwrap().is_multi_photo_sheet());
         assert!(!builtin()[0].is_multi_photo_sheet());
     }
 
@@ -630,5 +710,37 @@ mod tests {
     fn paper_orientation() {
         let p = Paper::known("super-a3", Orientation::Landscape).unwrap();
         assert_eq!(p.size_mm(), (483.0, 329.0));
+    }
+
+    /// A template saved by an earlier version (before Print became a module): no cells, no text switch, no EXIF, no
+    /// printer profile. It still loads, with the new values at their defaults.
+    #[test]
+    fn old_template_files_still_load() {
+        let old = r#"{
+  "format": "graineo-print-template", "version": 1, "name": "Mein Abzug", "style": "grid",
+  "paper": { "id": "iso-a4", "widthMm": 210.0, "heightMm": 297.0, "orientation": "portrait" },
+  "marginsMm": { "top": 10.0, "bottom": 12.0, "left": 10.0, "right": 10.0 },
+  "grid": { "rows": 2, "columns": 2, "gapMm": [6.0, 6.0], "cellMm": [0.0, 0.0] },
+  "image": { "fill": true, "rotateToFit": true, "repeatOnePerPage": false, "stroke": { "on": false, "widthPt": 0.5, "color": "black" } },
+  "page": { "background": "white", "pageNumbers": true, "pageInfo": false, "cropMarks": false, "guides": true,
+            "photoInfo": { "mode": "filename", "sizePt": 8.0 }, "darkroomBorder": false },
+  "job": { "output": "tiff", "draft": false, "ppi": 360, "sharpen": { "amount": "low", "media": "matte" }, "bits16": true,
+           "color": { "mode": "printerManaged", "space": "srgb" }, "jpegQuality": 90 }
+}"#;
+        let t = Template::from_json(old).unwrap();
+        assert_eq!(t.name, "Mein Abzug");
+        assert_eq!((t.grid.rows, t.grid.columns, t.job.ppi, t.margins_mm.bottom), (2, 2, 360, 12.0));
+        assert!(t.cells.is_empty() && !t.page.text_off && t.page.photo_info.exif.is_empty());
+        assert_eq!(t.job.color, ColorOptions { mode: ColorMode::PrinterManaged, space: PageSpace::Srgb, profile: None, printer: None, intent: Intent::Perceptual, black_point: true });
+        // and it is written back without the new keys while they are unused
+        let j = t.to_json();
+        assert!(!j.contains("cells") && !j.contains("textOff") && !j.contains("exif") && !j.contains("\"profile\""));
+        // the new values round-trip
+        let mut n = t.clone();
+        n.cells.push(CellPhoto { cell: 3, image: Some(42) });
+        n.cells.push(CellPhoto { cell: 1, image: None });
+        n.page.photo_info.exif.iso = true;
+        n.job.color = ColorOptions { mode: ColorMode::Profile, space: PageSpace::AdobeRgb, profile: Some("/x/p.icc".into()), printer: None, intent: Intent::Relative, black_point: false };
+        assert_eq!(Template::from_json(&n.to_json()).unwrap(), n);
     }
 }

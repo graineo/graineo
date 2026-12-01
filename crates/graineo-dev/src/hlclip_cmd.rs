@@ -11,6 +11,19 @@ pub fn run(args: &[String]) -> Result<()> {
     if args.first().map(String::as_str) == Some("--mask") {
         return mask(&args[1], &args[2]);
     }
+    // `--timing FILE`: time of the highlight stage (mosaic, full resolution) for both methods, 3 runs each
+    if args.first().map(String::as_str) == Some("--timing") {
+        let rf = raw::RawFile::open(&args[1]).map_err(|e| anyhow!("{e}"))?;
+        println!("{}x{} {:?}", rf.info.width, rf.info.height, rf.info.sensor);
+        for mode in [raw::highlights::Mode::Opposed, raw::highlights::Mode::Segments, raw::highlights::Mode::Opposed, raw::highlights::Mode::Segments, raw::highlights::Mode::Opposed, raw::highlights::Mode::Segments] {
+            rf.set_highlight_mode(mode);
+            rf.forget_prepared();
+            let b = rf.basis(raw::development::Demosaic::Auto, true, false, raw::development::Size::Preview(2048)).map_err(|e| anyhow!("{e}"))?;
+            let t = b.timings.iter().find(|(n, _)| *n == "Lichter").map(|(_, d)| d.as_secs_f64() * 1000.0).unwrap_or(0.0);
+            println!("{mode:?}\thighlights {t:.0} ms\tclipped photosites {}", b.clipped_frac);
+        }
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--base") {
         let rf = raw::RawFile::open(&args[1]).map_err(|e| anyhow!("{e}"))?;
         let b = rf.basis(raw::development::Demosaic::Auto, true, false, raw::development::Size::Full).map_err(|e| anyhow!("{e}"))?;

@@ -144,7 +144,8 @@ pub fn loaded_from_doc(doc: RawDoc, path: &Path, settings: &Settings, keep_going
     let previews = Previews {
         developed: plain.clone(),
         sensor: plain,
-        denoise_key: settings.denoise_key(),
+        own_key: develop::OwnKey::default(),
+        path: path.to_path_buf(),
         spp: None,
         raw: Arc::new(x3f::RawImage { columns: 0, rows: 0, planes: [Vec::new(), Vec::new(), Vec::new()] }),
         foreign: Some(doc.clone()),
@@ -166,6 +167,7 @@ pub fn loaded_from_doc(doc: RawDoc, path: &Path, settings: &Settings, keep_going
         path: path.to_path_buf(),
         kind: crate::image_kind::of(path),
         damage: None,
+        focal35: crate::wide_angle_ui::other_focal35(&doc),
     }
 }
 
@@ -607,38 +609,40 @@ pub fn lightroom_hint(ui: &mut egui::Ui, s: &mut Settings) {
     });
 }
 
-/// "Basic" section for RAWs. `wb_picker`: color picker active.
-pub fn defaults(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc, wb_picker: &mut bool) {
-    let d = Settings::default();
+/// Switch a section of the Edit tray on or off when its header switch moved (`was` → `now`), keeping older stored
+/// switch fields where they still apply (`Settings::set_section_off`).
+pub fn switch_section(s: &mut Settings, sec: develop::settings::Section, was: bool, now: bool) {
+    if was != now {
+        s.set_section_off(sec, now);
+    }
+}
+
+/// Summary of the white balance fine adjustment of a RAW or finished image while folded: the values of its sliders.
+fn wb_summary(doc: &RawDoc, s: &Settings) -> String {
+    let (t, g) = doc.temp_tint(s);
+    if doc.finished {
+        let (rt, rg) = rawdev::wb::relative_from(t, g);
+        format!("{:+.0} · {:+.0}", rt.round(), rg.round())
+    } else {
+        format!("{:.0} K · {:+.0}", t.round(), g.round())
+    }
+}
+
+/// "White balance" section for RAWs and finished images: the preset list with the picker, temperature and tint
+/// folded under "Feineinstellung". `wb_picker`: color picker active.
+pub fn white_balance(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc, wb_picker: &mut bool) {
+    use develop::settings::Section;
     let dr = develop::settings::RawAdjust::default();
-    let changed = s.monochrome != d.monochrome
-        || s.raw.wb_mode != dr.wb_mode
-        || s.exposure != d.exposure
-        || s.contrast != d.contrast
-        || s.highlight != d.highlight
-        || s.shadow != d.shadow
-        || s.raw.whites != 0.0
-        || s.raw.blacks != 0.0
-        || s.raw.texture != 0.0
-        || s.clarity != d.clarity
-        || s.vibrance != d.vibrance
-        || s.saturation != d.saturation
-        || s.dehaze != d.dehaze
-        || s.noise_brake != d.noise_brake
-        || s.hdr != d.hdr;
-    let mut bp = s.bypass;
-    let mut reset_tone = false;
-    let reset = lr::section_switch(ui, "Grundeinstellungen", true, changed, &mut bp.basic, |ui| {
-        // a single choice: no subheading of its own (reset via the section header)
-        lr::choice(ui, "", &mut s.monochrome, &[(false, crate::tr("Farbe")), (true, crate::tr("Schwarzweiß"))], "");
-        // White balance: one drop-down list of the presets with the picker beside it; temperature/tint absolute.
+    let changed = s.raw.wb_mode != dr.wb_mode;
+    let was = s.bypass.off(Section::WhiteBalance);
+    let mut off = was;
+    let summary = wb_summary(doc, s);
+    let reset = lr::section_switch(ui, "Weißabgleich", true, changed, &mut off, |ui| {
         // Finished images: only "As Shot" and "Auto" (illuminant presets make no sense there)
         let wb: Vec<&(&str, lr::Icon, &str)> = WB.iter().filter(|w| !doc.finished || matches!(w.0, "as_shot" | "auto")).collect();
         let items: Vec<(lr::Icon, &str)> = wb.iter().map(|(_, i, n)| (*i, *n)).collect();
         let selected = wb.iter().position(|(v, ..)| *v == s.raw.wb_mode);
-        let (_, (picked, picker)) = lr::subheading_help(ui, "Weißabgleich", "", |ui| {
-            lr::icon_select(ui, "wb-raw", "", &items, selected, (lr::Icon::Custom, "Eigener"), lr::Icon::Picker, *wb_picker, &lr::with_shortcut("Pipette: neutrale Bildstelle anklicken", "eyedropper"))
-        });
+        let (picked, picker) = lr::icon_select(ui, "wb-raw", "", &items, selected, (lr::Icon::Custom, "Eigener"), lr::Icon::Picker, *wb_picker, &lr::with_shortcut("Pipette: neutrale Bildstelle anklicken", "eyedropper"));
         if picker {
             *wb_picker = !*wb_picker;
         }
@@ -646,48 +650,66 @@ pub fn defaults(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc, wb_picker: &m
             s.raw.wb_mode = wb[i].0.to_string();
             *wb_picker = false;
         }
-        let (t, g) = doc.temp_tint(s);
-        // Moving one slider switches to "Eigener"; the other number keeps the exact current value (never the
-        // rounded or range-limited value of its slider).
-        if doc.finished {
-            // relative as in common photo apps for JPEG: −100 … +100 (cooler/warmer, greener/magenta)
-            let (rel_t, rel_g) = rawdev::wb::relative_from(t, g);
-            let (mut rt, mut rg) = (rel_t.round() as f64, rel_g.round() as f64);
-            if lr::slider_gradient(ui, "Temperatur", &mut rt, -100.0..=100.0, 0.0, 1.0, "Relativ: − kühler (blau), + wärmer (gelb)", lr::GRADIENT_TEMP) {
-                s.raw.wb_mode = "custom".into();
-                s.raw.temperature = rawdev::wb::relative_to(rt as f32, 0.0).0;
-                s.raw.tint = g;
-            }
-            if lr::slider_gradient(ui, "Tönung", &mut rg, -100.0..=100.0, 0.0, 1.0, "− grüner, + magenta", lr::GRADIENT_TINT) {
-                s.raw.wb_mode = "custom".into();
-                s.raw.temperature = t;
-                s.raw.tint = rawdev::wb::relative_to(0.0, rg as f32).1;
-            }
-        } else {
-            // usual range of the track; values beyond it (as-shot and auto up to 50000 K) stay as they are: the knob
-            // sits at the edge and the number shows the real value (the slider never clamps a value it only draws)
-            let k_range = 2000.0..=12000.0;
-            let mut tv = t as f64;
-            if lr::slider_gradient(ui, "Temperatur", &mut tv, k_range, doc.as_shot.0 as f64, 50.0, "Farbtemperatur in Kelvin: kleiner kühler (blau), größer wärmer (gelb)", lr::GRADIENT_TEMP) {
-                s.raw.wb_mode = "custom".into();
-                s.raw.temperature = tv as f32;
-                s.raw.tint = g;
-            }
-            let mut gv = g.round() as f64;
-            if lr::slider_gradient(ui, "Tönung", &mut gv, -150.0..=150.0, doc.as_shot.1.round() as f64, 1.0, "− grüner, + magenta", lr::GRADIENT_TINT) {
-                s.raw.wb_mode = "custom".into();
-                s.raw.temperature = t;
-                s.raw.tint = gv as f32;
-            }
-        }
-        (reset_tone, _) = lr::subheading_with(ui, "Tonwert", 110.0, |ui| {
-            // keep clear of the overlaid scroll bar at the right edge
-            ui.add_space(8.0);
-            let b = egui::Button::new(egui::RichText::new(crate::tr("Automatisch")).small()).min_size(egui::vec2(0.0, 18.0));
-            if ui.add(b).clicked() {
-                doc.auto_tone(s);
+        let custom = s.raw.wb_mode == "custom";
+        lr::fold_summary(ui, "wb-fine", "Feineinstellung", &summary, custom, |ui| {
+            let (t, g) = doc.temp_tint(s);
+            // Moving one slider switches to "Eigener"; the other number keeps the exact current value (never the
+            // rounded or range-limited value of its slider).
+            if doc.finished {
+                // relative as in common photo apps for JPEG: −100 … +100 (cooler/warmer, greener/magenta)
+                let (rel_t, rel_g) = rawdev::wb::relative_from(t, g);
+                let (mut rt, mut rg) = (rel_t.round() as f64, rel_g.round() as f64);
+                if lr::slider_gradient(ui, "Temperatur", &mut rt, -100.0..=100.0, 0.0, 1.0, "Relativ: − kühler (blau), + wärmer (gelb)", lr::GRADIENT_TEMP) {
+                    s.raw.wb_mode = "custom".into();
+                    s.raw.temperature = rawdev::wb::relative_to(rt as f32, 0.0).0;
+                    s.raw.tint = g;
+                }
+                if lr::slider_gradient(ui, "Tönung", &mut rg, -100.0..=100.0, 0.0, 1.0, "− grüner, + magenta", lr::GRADIENT_TINT) {
+                    s.raw.wb_mode = "custom".into();
+                    s.raw.temperature = t;
+                    s.raw.tint = rawdev::wb::relative_to(0.0, rg as f32).1;
+                }
+            } else {
+                // usual range of the track; values beyond it (as-shot and auto up to 50000 K) stay as they are: the
+                // knob sits at the edge and the number shows the real value (the slider never clamps a value it only
+                // draws)
+                let k_range = 2000.0..=12000.0;
+                let mut tv = t as f64;
+                if lr::slider_gradient(ui, "Temperatur", &mut tv, k_range, doc.as_shot.0 as f64, 50.0, "Farbtemperatur in Kelvin: kleiner kühler (blau), größer wärmer (gelb)", lr::GRADIENT_TEMP) {
+                    s.raw.wb_mode = "custom".into();
+                    s.raw.temperature = tv as f32;
+                    s.raw.tint = g;
+                }
+                let mut gv = g.round() as f64;
+                if lr::slider_gradient(ui, "Tönung", &mut gv, -150.0..=150.0, doc.as_shot.1.round() as f64, 1.0, "− grüner, + magenta", lr::GRADIENT_TINT) {
+                    s.raw.wb_mode = "custom".into();
+                    s.raw.temperature = t;
+                    s.raw.tint = gv as f32;
+                }
             }
         });
+    });
+    switch_section(s, Section::WhiteBalance, was, off);
+    if reset {
+        s.raw.wb_mode = dr.wb_mode.clone();
+    }
+}
+
+/// "Tone" section for RAWs and finished images, "Automatisch" in its header.
+pub fn tone(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc) {
+    use develop::settings::Section;
+    let d = Settings::default();
+    let changed = s.exposure != d.exposure
+        || s.contrast != d.contrast
+        || s.highlight != d.highlight
+        || s.shadow != d.shadow
+        || s.raw.whites != 0.0
+        || s.raw.blacks != 0.0
+        || s.hdr != d.hdr;
+    let was = s.bypass.off(Section::Tone);
+    let mut off = was;
+    lr::head_auto("Tonwert", crate::hist_block::Auto::Tone, "Tonwert automatisch");
+    let reset = lr::section_switch(ui, "Tonwert", true, changed, &mut off, |ui| {
         lr::slider_gradient(ui, "Belichtung", &mut s.exposure, -5.0..=5.0, 0.0, 0.01, "In Blendenstufen, linear vor der Tonkurve", lr::GRADIENT_EXPOSURE);
         let film_on = s.film.is_active();
         ui.add_enabled_ui(!film_on, |ui| {
@@ -695,49 +717,129 @@ pub fn defaults(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc, wb_picker: &m
         });
         slider100(ui, "Lichter", &mut s.highlight, "Helle Bildbereiche örtlich abdunkeln (−) oder aufhellen (+)", None);
         slider100(ui, "Tiefen", &mut s.shadow, "Dunkle Bildbereiche örtlich aufhellen (+) oder abdunkeln (−)", None);
-        // Noise brake right under Shadows; it acts when brightening with exposure, shadows or whites
-        // (rawdev::render::brake_active)
-        let lifted = s.exposure > 0.0 || s.shadow > 0.0 || s.raw.whites > 0.0;
-        noise_brake(ui, &mut s.noise_brake, lifted, "Wie stark Rauschen beim Aufhellen mitwächst.");
         slider100_f32(ui, "Weiß", &mut s.raw.whites, "Weißpunkt: hellste Töne heller (+) oder zurückgenommen (−)", None);
         slider100_f32(ui, "Schwarz", &mut s.raw.blacks, "Schwarzpunkt: tiefste Töne heller (+) oder satter (−)", None);
         crate::hdr_output_ui::section(ui, s, rawdev::export::hdr_auto(doc));
-        if lr::subheading(ui, "Präsenz") {
-            s.raw.texture = 0.0;
-            s.clarity = 0.0;
-            s.dehaze = d.dehaze;
-            s.vibrance = 0.0;
-            s.saturation = 0.0;
-        }
-        slider100_f32(ui, "Struktur", &mut s.raw.texture, "Feine Details betonen (+) oder glätten (−)", None);
-        slider100_f32(ui, "Klarheit", &mut s.clarity, "Lokaler Kontrast in den Mitteltönen", None);
-        slider100_f32(ui, "Dunst entfernen", &mut s.dehaze, "Dunst herausrechnen, negativ: hinzufügen", None);
-        ui.add_enabled_ui(!s.monochrome, |ui| {
-            slider100_f32(ui, "Dynamik", &mut s.vibrance, "Hebt blasse Farben stärker an als kräftige", Some(lr::GRADIENT_SAT));
-            slider100_f32(ui, "Sättigung", &mut s.saturation, "Alle Farben gleichmäßig kräftiger oder blasser", Some(lr::GRADIENT_SAT));
-        });
     });
-    s.bypass = bp;
-    if reset {
-        s.monochrome = d.monochrome;
-        s.raw.wb_mode = dr.wb_mode.clone();
-        s.raw.texture = 0.0;
-        s.clarity = 0.0;
-        s.dehaze = d.dehaze;
-        s.vibrance = 0.0;
-        s.saturation = 0.0;
-        // the HDR row has no group heading of its own: the section header resets it
-        s.hdr = d.hdr;
-        reset_tone = true;
+    if lr::head_action_clicked("Tonwert") {
+        doc.auto_tone(s);
     }
-    if reset_tone {
+    switch_section(s, Section::Tone, was, off);
+    if reset {
         s.exposure = 0.0;
         s.contrast = 0.0;
         s.highlight = 0.0;
         s.shadow = 0.0;
         s.raw.whites = 0.0;
         s.raw.blacks = 0.0;
-        s.noise_brake = d.noise_brake;
+        // the HDR row has no group heading of its own: the section header resets it
+        s.hdr = d.hdr;
+    }
+}
+
+/// "Presence" section for RAWs and finished images (1.7: a section of its own, pinned by default). Its switch also
+/// switches dehaze off (`Bypass::dehaze`).
+pub fn presence(ui: &mut egui::Ui, s: &mut Settings) {
+    use develop::settings::Section;
+    let d = Settings::default();
+    let changed = s.raw.texture != 0.0 || s.clarity != d.clarity || s.vibrance != d.vibrance || s.saturation != d.saturation || s.dehaze != d.dehaze || s.sky_protect != d.sky_protect;
+    let was = s.bypass.off(Section::Presence);
+    let mut off = was;
+    let reset = lr::section_switch(ui, "Präsenz", true, changed, &mut off, |ui| {
+        slider100_f32(ui, "Struktur", &mut s.raw.texture, "Feine Details betonen (+) oder glätten (−)", None);
+        slider100_f32(ui, "Klarheit", &mut s.clarity, "Lokaler Kontrast in den Mitteltönen", None);
+        slider100_f32(ui, "Dunst entfernen", &mut s.dehaze, "Dunst herausrechnen, negativ: hinzufügen", None);
+        let mut sp = (s.sky_protect as f64 * 100.0).round();
+        if lr::slider_hint(ui, "Himmel schützen", &mut sp, 0.0..=100.0, (develop::dehaze::SKY_PROTECT_DEFAULT as f64 * 100.0).round(), 1.0, "Dichten Dunst und Himmel schonen") {
+            s.sky_protect = (sp / 100.0) as f32;
+        }
+        ui.add_enabled_ui(!s.monochrome, |ui| {
+            slider100_f32(ui, "Dynamik", &mut s.vibrance, "Hebt blasse Farben stärker an als kräftige", Some(lr::GRADIENT_SAT));
+            slider100_f32(ui, "Sättigung", &mut s.saturation, "Alle Farben gleichmäßig kräftiger oder blasser", Some(lr::GRADIENT_SAT));
+        });
+    });
+    switch_section(s, Section::Presence, was, off);
+    if reset {
+        s.raw.texture = 0.0;
+        s.clarity = 0.0;
+        s.dehaze = d.dehaze;
+        s.sky_protect = d.sky_protect;
+        s.vibrance = 0.0;
+        s.saturation = 0.0;
+    }
+}
+
+/// Is there a reconstruction of blown highlights for this photo? Only in the mosaic graineo decodes itself
+/// (Bayer/X-Trans RAW).
+pub fn recovery_available(doc: &RawDoc) -> bool {
+    !doc.finished && doc.apple.is_none() && doc.merged.is_none() && matches!(doc.info.sensor, raw::Sensor::Bayer | raw::Sensor::XTrans)
+}
+
+/// The reconstruction choice (Standard · Große Flächen), in "Ausgebrannte Lichter".
+pub fn recovery(ui: &mut egui::Ui, s: &mut Settings) {
+    use develop::HighlightRecovery as H;
+    ui.horizontal(|ui| {
+        lr::field_label(ui, crate::tr("Rekonstruktion"));
+        lr::segmented_tips(
+            ui,
+            &mut s.raw.highlight_recovery,
+            &[(H::Standard, "Standard"), (H::Segments, "Große Flächen")],
+            &["Ausgebrannte Stellen aus den Nachbarfarben ergänzen", "Für große ausgebrannte Flächen wie Himmel, Sonne oder Lampen"],
+            6.0,
+        );
+    });
+    ui.add_space(6.0);
+}
+
+/// "Kalibrierung" of RAWs and finished images (primaries of the profile and shadow tint): in the Look tool below the
+/// intensity since 1.7, collapsed by default.
+pub fn calibration(ui: &mut egui::Ui, s: &mut Settings) {
+    let mut off = s.bypass.calibration;
+    let calib_changed = s.raw.calibration.iter().any(|v| *v != 0.0);
+    lr::remember_section("Kalibrierung");
+    let reset_calib = lr::section_switch(ui, "Kalibrierung", false, calib_changed, &mut off, |ui| {
+        let groups = [("Rot", 0usize, lr::GRADIENT_RED), ("Grün", 2, lr::GRADIENT_GREEN), ("Blau", 4, lr::GRADIENT_BLUE)];
+        for (name, i, grad) in groups {
+            lr::subheading(ui, name);
+            let mut h = s.raw.calibration[i] as f64;
+            if lr::slider_gradient(ui, "Farbton", &mut h, -1.0..=1.0, 0.0, 0.01, "Dreht diese Grundfarbe zur nächsten hin", grad) {
+                s.raw.calibration[i] = h as f32;
+            }
+            let mut v = s.raw.calibration[i + 1] as f64;
+            if lr::slider_gradient(ui, "Sättigung", &mut v, -1.0..=1.0, 0.0, 0.01, "Buntheit dieser Grundfarbe des Profils", grad) {
+                s.raw.calibration[i + 1] = v as f32;
+            }
+        }
+        ui.add_space((lr::SUBHEAD_GAP - ui.spacing().item_spacing.y).max(0.0));
+        let mut t = s.raw.calibration[6] as f64;
+        if lr::slider_gradient(ui, "Schatten-Tönung", &mut t, -1.0..=1.0, 0.0, 0.01, "Farbstich in den Tiefen: links grüner, rechts magenta", lr::GRADIENT_TINT) {
+            s.raw.calibration[6] = t as f32;
+        }
+    });
+    s.bypass.calibration = off;
+    if reset_calib {
+        s.raw.calibration = [0.0; 7];
+    }
+}
+
+/// "S/W-Mischung" of RAWs and finished images: brightness per colour range when converting to grey (1.7: a section of
+/// its own, as with Sigma).
+pub fn bw_mix(ui: &mut egui::Ui, s: &mut Settings, off: &mut bool) {
+    let changed = s.gray_mix.iter().any(|v| *v != 0.0);
+    lr::remember_section("S/W-Mischung");
+    let reset = lr::section_switch(ui, "S/W-Mischung", true, changed, off, |ui| {
+        let names = ["Rot", "Orange", "Gelb", "Grün", "Aquamarin", "Blau", "Lila", "Magenta"];
+        for (i, name) in names.iter().enumerate() {
+            let h = develop::look::HSL_CENTERS[i];
+            let col = |h: f32, sat: f32, v: f32| Color32::from(egui::ecolor::Hsva::new(h.rem_euclid(360.0) / 360.0, sat, v, 1.0));
+            let mut v = s.gray_mix[i] as f64;
+            if lr::slider_gradient(ui, name, &mut v, -1.0..=1.0, 0.0, 0.01, crate::tr("Helligkeit dieses Farbbereichs im Schwarzweißbild – z. B. Blau senken für einen dunkleren Himmel"), [col(h, 0.7, 0.25), col(h, 0.35, 0.95)]) {
+                s.gray_mix[i] = v as f32;
+            }
+        }
+    });
+    if reset {
+        s.gray_mix = [0.0; 8];
     }
 }
 
@@ -812,7 +914,7 @@ pub fn lens(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc, ident: Option<&cr
         }
     };
     ui.add_enabled_ui(on, |ui| {
-        ui.checkbox(&mut s.raw.lens_ca, crate::tr("Farbquerfehler entfernen"));
+        lr::switch_label(ui, &mut s.raw.lens_ca, "Farbquerfehler entfernen");
     });
     // 4.: fine adjustment, folded
     let d = develop::settings::RawAdjust::default();
@@ -904,7 +1006,7 @@ pub fn fine_fold(ui: &mut egui::Ui, changed: bool, add: impl FnOnce(&mut egui::U
         vec![t + egui::vec2(-2.5, -4.0), t + egui::vec2(3.0, 0.0), t + egui::vec2(-2.5, 4.0)]
     };
     p.add(egui::Shape::convex_polygon(tri, c, egui::Stroke::NONE));
-    let text_rect = rect.with_min_x(rect.left() + 16.0);
+    let text_rect = rect.with_min_x(rect.left() + lr::FOLD_INDENT);
     lr::subheading_paint(p, text_rect, "Feineinstellung", c);
     if changed {
         // at the right end of the hairline: something inside differs from the standard
@@ -916,7 +1018,7 @@ pub fn fine_fold(ui: &mut egui::Ui, changed: bool, add: impl FnOnce(&mut egui::U
         set_fine_open(open);
     }
     if open {
-        add(ui);
+        lr::fold_body(ui, lr::FOLD_INDENT, add);
     }
 }
 
@@ -937,7 +1039,7 @@ pub fn lens_label(maker: &str, model: &str, lens: Option<&str>) -> String {
 }
 
 /// Short profile text: one kind ("lensfun", "Kamera", "Adobe LCP" …) or two joined ("Kamera + lensfun").
-fn parts_short(g: Option<&str>, v: Option<&str>) -> String {
+pub(crate) fn parts_short(g: Option<&str>, v: Option<&str>) -> String {
     let mut kinds: Vec<&str> = Vec::new();
     for x in [g, v].into_iter().flatten() {
         let k = source_kind(x).0;
@@ -949,7 +1051,7 @@ fn parts_short(g: Option<&str>, v: Option<&str>) -> String {
 }
 
 /// Full breakdown for the tooltip: which part from which source, with the full profile name.
-fn parts_tip(g: Option<&str>, v: Option<&str>) -> String {
+pub(crate) fn parts_tip(g: Option<&str>, v: Option<&str>) -> String {
     let part = |label: &str, x: &str| match source_kind(x) {
         (k, Some(n)) => format!("{}: {} – {n}", crate::tr(label), crate::tr(k)),
         (k, None) => format!("{}: {}", crate::tr(label), crate::tr(k)),
@@ -1004,15 +1106,8 @@ fn manual(ui: &mut egui::Ui, s: &mut Settings) {
 /// Noise reduction (`crs:` sliders) – part of the "Detail" section; first the optional neural denoising
 /// ([`crate::ai_denoise_ui`]), then the classic sliders (they act on what it leaves).
 pub fn noise(ui: &mut egui::Ui, s: &mut Settings, possible: bool, xtrans: bool, doc: Option<&rawdev::RawDoc>) {
+    // the section header "Rauschen" resets these values (no subheading of its own, R4)
     let dr = develop::settings::RawAdjust::default();
-    if lr::subheading(ui, "Rauschminderung") {
-        s.raw.nr_luma = dr.nr_luma;
-        s.raw.nr_luma_detail = dr.nr_luma_detail;
-        s.raw.nr_color = dr.nr_color;
-        s.raw.nr_color_detail = dr.nr_color_detail;
-        s.raw.false_color = dr.false_color;
-        s.raw.ai_denoise = dr.ai_denoise;
-    }
     crate::ai_denoise_ui::section(ui, s, doc);
     ui.add_enabled_ui(possible, |ui| {
         let f = |ui: &mut egui::Ui, label: &str, v: &mut f32, default_value: f32, hint: &str, on: bool| {

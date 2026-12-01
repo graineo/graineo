@@ -10,7 +10,6 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::Mutex;
 
 use eframe::egui;
-use egui::Color32;
 
 use crate::lr;
 
@@ -144,13 +143,9 @@ pub fn show(
             let arrow = egui::Rect::from_min_size(egui::pos2(r.left() + 2.0 + row.depth as f32 * INDENT, r.top()), egui::vec2(ARROW_W, row_h));
             let over_arrow = row.has_children && resp.hover_pos().is_some_and(|p| arrow.contains(p));
             let p = ui.painter();
-            if is_on {
-                p.rect_filled(r, 0.0, crate::lr::gray(0x4a));
-            } else if resp.hovered() && !over_arrow {
-                p.rect_filled(r, 0.0, crate::lr::gray(0x2a));
-            }
+            super::paint_row_ground(p, r, is_on, resp.hovered() && !over_arrow);
             let dim = row.count == 0 || !row.hit;
-            let color = if dim && !is_on { crate::lr::gray(0x7a) } else if is_on || resp.hovered() { crate::lr::TEXT_STRONG() } else { lr::TEXT() };
+            let color = super::row_text(dim, is_on, resp.hovered());
             let font = egui::FontId::proportional(10.5);
             if row.has_children {
                 let c = if over_arrow { crate::lr::TEXT_STRONG() } else { crate::lr::gray(0x8a) };
@@ -159,8 +154,9 @@ pub fn show(
                 let pts = if row.open { vec![m + egui::vec2(-3.5, -2.0), m + egui::vec2(3.5, -2.0), m + egui::vec2(0.0, 2.5)] } else { vec![m + egui::vec2(-2.0, -3.5), m + egui::vec2(2.5, 0.0), m + egui::vec2(-2.0, 3.5)] };
                 p.add(egui::Shape::convex_polygon(pts, c, egui::Stroke::NONE));
             }
-            let right = r.right() - 2.0;
-            let count_galley = p.layout_no_wrap(crate::library_ui::thousands(row.count), font.clone(), lr::TEXT_DIM());
+            let right = r.right() - super::ROW_PAD;
+            let count_color = super::row_count(is_on);
+            let count_galley = p.layout_no_wrap(crate::library_ui::thousands(row.count), font.clone(), count_color);
             let space = egui::Rect::from_min_max(egui::pos2(arrow.right() + 2.0, r.top()), egui::pos2(right - count_galley.size().x - 4.0, r.bottom()));
             let name_galley = p.layout_no_wrap(name_of(row), font, color);
             let name_pos = egui::pos2(space.left(), r.center().y - name_galley.size().y / 2.0);
@@ -171,7 +167,7 @@ pub fn show(
                 let y = r.bottom() - 2.5;
                 p.with_clip_rect(space).line_segment([egui::pos2(name_pos.x, y), egui::pos2(name_pos.x + name_w, y)], egui::Stroke::new(1.0, crate::lr::gray(0xb0)));
             }
-            p.galley(egui::pos2(right - count_galley.size().x, r.center().y - count_galley.size().y / 2.0), count_galley, lr::TEXT_DIM());
+            p.galley(egui::pos2(right - count_galley.size().x, r.center().y - count_galley.size().y / 2.0), count_galley, count_color);
             if over_arrow {
                 let tip = if row.open { "Zuklappen (⌥-Klick: mit allen Unterbegriffen)" } else { "Aufklappen (⌥-Klick: mit allen Unterbegriffen)" };
                 lr::hover_tip(ui, &resp, crate::tr(tip));
@@ -208,7 +204,9 @@ impl super::Facets {
                 self.search[k] = t;
             }
         });
-        crate::lr::edit_field(ui, egui::TextEdit::singleline(&mut self.search[k]).hint_text(crate::tr("Suchen")).font(egui::FontId::proportional(10.5)).desired_width(w - 8.0).margin(egui::vec2(4.0, 1.0)));
+        let id = ui.scope_id().with(("bib-facette-suche", k));
+        super::column_search(ui, &mut self.search[k], id, w);
+        ui.add_space(6.0);
         let pattern = self.search[k].trim().to_lowercase();
         // selected values stay visible so they can be deselected
         let hits: Option<HashSet<u32>> =

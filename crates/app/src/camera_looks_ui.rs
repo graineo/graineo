@@ -837,9 +837,9 @@ fn list_ui(ui: &mut egui::Ui, w: &mut Window) {
     ui.spacing_mut().item_spacing.y = 4.0;
     lr::edit_field(ui, egui::TextEdit::singleline(&mut w.filter).hint_text(crate::tr("Kamera oder Bildstil suchen …")).desired_width(f32::INFINITY));
     ui.horizontal(|ui| {
-        let a = ui.checkbox(&mut w.only_learnable, crate::tr("nur lernbare"));
+        let a = crate::lr::checkbox(ui, &mut w.only_learnable, crate::tr("nur lernbare"));
         lr::hover_tip(ui, &a, crate::tr("Nur Bildstile zeigen, aus deren Fotos sich ein Look lernen lässt"));
-        let b = ui.checkbox(&mut w.only_without, crate::tr("nur ohne Look"));
+        let b = crate::lr::checkbox(ui, &mut w.only_without, crate::tr("nur ohne Look"));
         lr::hover_tip(ui, &b, crate::tr("Nur Bildstile ohne mitgelieferten und ohne gelernten Look"));
     });
     if !w.snap.complete() {

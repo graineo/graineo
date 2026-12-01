@@ -12,9 +12,15 @@
 //! Neighbouring images are preloaded, visited images are cached.
 
 mod work_step;
+mod strip_marks;
 mod guides_ui;
+mod wide_angle_ui;
 mod ui_overlap;
 mod edit_footer;
+mod hist_readout;
+mod section_dock;
+mod panel_zones;
+mod float_backdrop;
 mod assessment;
 mod curve_auto;
 mod panel_memory;
@@ -60,6 +66,7 @@ mod browse;
 mod view_folder;
 mod frame_watch;
 mod ui_watchdog;
+mod surface_recovery;
 mod grid_scroll_test;
 mod grid_bench;
 mod import_bench;
@@ -87,10 +94,14 @@ mod darkroom_lut;
 mod darkroom_compare;
 mod darkroom_contact;
 mod path_check;
-mod darkroom_print;
 mod darkroom_layout;
+mod darkroom_panel;
+mod film_groups;
 mod panel_buttons;
 mod toolbar_plan;
+mod photo_toolbar;
+mod info_bar;
+mod left_spine;
 mod darkroom_strip;
 mod darkroom_zones;
 mod darkroom_marker;
@@ -107,7 +118,10 @@ mod brand;
 mod camf_view;
 mod multi_edit;
 mod multi_apply;
+mod auto_multi;
 mod tone_eq_ui;
+mod ui_memory;
+mod panel_width;
 mod hdr_output_ui;
 mod menu;
 mod paste;
@@ -125,6 +139,7 @@ mod undo_order;
 mod jobs;
 mod lr;
 mod presets;
+mod process_ui;
 mod raw_app;
 mod ai_denoise_ui;
 mod hdr_auto;
@@ -134,12 +149,14 @@ mod rough_views;
 mod hdr_live;
 mod hdr_ui;
 mod mask_list_ui;
+mod mask_overlay;
 mod mask_parts;
 mod masks_ui;
 mod mask_sample;
 mod face_parts;
 mod subject_ui;
 mod depth_ui;
+mod hist_block;
 mod histogram_pin;
 mod analysis_progress;
 mod remove_ui;
@@ -170,9 +187,13 @@ mod apple_raw;
 #[cfg(test)] mod ui_test;
 #[cfg(test)] mod list_switch_test;
 #[cfg(test)] mod virtual_copy_open_test;
+mod autosave;
+#[cfg(test)] mod unsaved_change_test;
 #[cfg(test)] mod people_develop_test;
 #[cfg(test)] mod grid_selection_test;
 #[cfg(test)] mod view_folder_refresh_test;
+#[cfg(test)] mod view_folder_delete_test;
+#[cfg(test)] mod view_folder_add_test;
 #[cfg(test)] mod multi_edit_load_test;
 mod stress;
 mod shortcuts;
@@ -334,16 +355,25 @@ fn main() -> eframe::Result {
         let (w, h) = v.split_once('x')?;
         Some([w.trim().parse().ok()?, h.trim().parse().ok()?])
     });
+    // the window as it was left (ui_memory.rs); nothing stored: the whole screen
+    let remembered = if test_window.is_none() && !viewing { ui_memory::start_window() } else { None };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("graineo")
+        .with_inner_size(test_window.or(remembered.map(|w| [w.w, w.h])).unwrap_or([1500.0, 950.0]))
+        .with_min_inner_size([900.0, 600.0])
+        // As in common photo apps: use the whole screen at startup (without fullscreen mode), unless the window was
+        // left smaller
+        .with_maximized(test_window.is_none() && remembered.is_none_or(|w| w.maximized));
+    if let Some(w) = remembered {
+        viewport = viewport.with_position([w.x, w.y]).with_fullscreen(w.fullscreen);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("graineo")
-            .with_inner_size(test_window.unwrap_or([1500.0, 950.0]))
-            .with_min_inner_size([900.0, 600.0])
-            // As in common photo apps: use the whole screen at startup (without fullscreen mode)
-            .with_maximized(test_window.is_none())
+        viewport: viewport
             .with_icon(eframe::icon_data::from_png_bytes(brand::ICON_PNG).unwrap_or_default()),
         wgpu_options: {
             let mut w = eframe::egui_wgpu::WgpuConfiguration::default();
+            // an invalid or unconfigured surface gets a new one instead of skipping every frame (surface_recovery.rs)
+            w.on_surface_status = std::sync::Arc::new(surface_recovery::on_status);
             // the chosen graphics card (setting "Grafikkarte"); unset: egui-wgpu's high-performance choice
             if let (Some(select), eframe::egui_wgpu::WgpuSetup::CreateNew(c)) = (gpu_adapter::window_selector(), &mut w.wgpu_setup) {
                 c.native_adapter_selector = Some(select);
@@ -555,6 +585,8 @@ fn save_entry(e: &Entry) -> Result<(), String> {
 /// The currently opened image.
 struct Current {
     index: usize,
+    /// the photo's image id: its stable identity (the index changes when the list is rebuilt)
+    image: i64,
     loaded: Loaded,
     texture: Option<TextureHandle>,
     camera_jpeg: Option<TextureHandle>,
@@ -601,22 +633,11 @@ impl Current {
 }
 
 /// Width of the left panel (Library and Develop); 300 instead of 250 so that long folder names fit
-const SOURCES_W: f32 = 300.0;
-/// Zoom menu in a very narrow bar (only the percentage).
-const NARROW_ZOOM_W: f32 = 72.0;
-/// Width of the zoom buttons (fit, −, +), three cells of 30 pt.
-const ZOOM_BUTTONS_W: f32 = 94.0;
+use photo_toolbar::{PCT_W, STEPS_W};
 
 /// Text of the zoom menu: only the percentage, also when the photo is fit (the fit button shows that).
 fn zoom_label(fit: bool, fit_pct: f32, pct: f32) -> String {
     format!("{:.0} %", if fit { fit_pct } else { pct })
-}
-
-/// Fixed width of the zoom menu: enough for the longest value ("1600 %"); the monospaced font keeps every digit as wide,
-/// so the field never changes its width.
-fn zoom_field_width(ui: &egui::Ui) -> f32 {
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    ui.painter().layout_no_wrap("1600 %".to_string(), font, crate::lr::TEXT_STRONG()).size().x.ceil() + 40.0
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -765,6 +786,8 @@ struct App {
     export_as_print: bool,
     /// Limit the size on export (JPEG/TIFF) and to which size
     export_limit_size: bool,
+    /// "2× hochrechnen" on export (finished images; excludes the size limit, `develop::upscale`)
+    export_upscale: bool,
     export_resize: develop::resize::ResizeFilter,
     /// output sharpening of finished exports (stored as `exportSharpen`)
     export_sharpen: develop::output_sharpen::OutputSharpen,
@@ -813,8 +836,16 @@ struct App {
     scope: lr::Scope,
     /// Header of the Develop panel: 0 histogram, 1 RGB parade, 2 waveform, 3 vectorscope (remembered)
     dev_scope: u8,
-    /// Image info in single view (top right): 0 off, 1 short, 2 detailed (key I)
+    /// Info bar in the photo (info_bar.rs): 0 off, 1 one row, 2 two rows, 3 four rows (key I)
     info_level: u8,
+    /// the level before the bar's arrow opened all rows (it goes back there when closed)
+    info_level_before: u8,
+    /// floating fields the info bar gives way to (stage 3 fills it each frame before the photo is drawn)
+    pub(crate) info_bar_avoid: Vec<egui::Rect>,
+    /// where the info bar was drawn last (screenshots, tests)
+    info_bar_rect: Option<egui::Rect>,
+    /// this frame's photo and image area for the info bar (set while the photo is drawn)
+    info_bar_at: Option<(egui::Rect, egui::Rect)>,
     /// results of work: errors until closed, a short success for a few seconds (status in the title bar, activity.rs)
     notes: activity::Notes,
     /// running export: the photos and the failures so far (for the result and "Try again")
@@ -835,6 +866,12 @@ struct App {
     preview_full: Option<(bool, bool, bool, bool, bool)>,
     /// Side panels as last written to the settings (`panel_memory.rs`); `None` = not remembered (tests)
     panels_saved: Option<(bool, bool)>,
+    /// The rest of the interface as last written to the settings (`ui_memory.rs`); `None` = not remembered (tests)
+    interface_saved: Option<ui_memory::State>,
+    /// Side panel widths the user chose by dragging (`panel_width.rs`, kept in `interfaceState.panelWidths`)
+    panel_widths: panel_width::Widths,
+    /// The widths drawn in this frame: the chosen ones, narrowed in a small window (`panel_width::fit`)
+    panel_now: panel_width::Widths,
     /// Image area in the loupe (for "Lights out")
     image_rect: Option<egui::Rect>,
     /// Preset preview in the navigator: requested settings and finished image
@@ -861,6 +898,7 @@ struct App {
     geo_tool: align::GeoTool,
     /// "Lines" tool: guided perspective (guides_ui.rs)
     guides_ui: guides_ui::GuidesUi,
+    wide_ui: wide_angle_ui::WideUi,
     /// Guide lines over the crop
     crop_raster: align::Raster,
     /// Rotation in quarter turns when crop mode was opened (Cancel restores it)
@@ -897,6 +935,8 @@ struct App {
     /// What the sidecar holds per image (settings without the view, rating) as last read or written: leaving an
     /// unchanged image then touches no file (on the NAS each look at the sidecar took up to seconds in the UI thread)
     saved: HashMap<i64, (Settings, sidecar::Meta)>,
+    /// saving the open photo shortly after its last change (autosave.rs)
+    autosave: autosave::AutoSave,
     /// Sidecars of the neighbours read ahead in the background (image, settings, rating, own settings present?)
     sidecars_ahead: Arc<Mutex<Vec<(i64, Settings, sidecar::Meta, bool)>>>,
     /// images whose sidecar is being read ahead
@@ -909,11 +949,11 @@ struct App {
     peek: [bool; 4],
     peeks: [edge_peek::Peek; 4],
     panel_rects: [Option<egui::Rect>; 4],
+    /// the active symbol of the tool rail this frame 
+    pub(crate) rail_active_rect: Option<egui::Rect>,
     /// Loupe (O) active and last mouse movement
     loupe: bool,
     loupe_moved_at: f64,
-    /// "Copy section": title and settings at the time of copying
-    section_clip: Option<(String, Settings)>,
     /// Small previews per film, Sigma mode and look ("Film & Look", darkroom film shelf; film_previews.rs)
     film_previews: film_previews::FilmPreviews,
     profile_export: Option<film_profiles_ui::ExportCheck>,
@@ -933,6 +973,8 @@ struct App {
     favorites: std::collections::HashSet<String>,
     /// Horizontal position of the filmstrip (for the mouse wheel)
     strip_scroll: f32,
+    /// Marks on the filmstrip thumbnails (switch in the strip header, `strip_marks.rs`)
+    strip_info: bool,
     /// image of the filmstrip last scrolled into view
     /// Photo (image ID) the filmstrip was last aligned to; the ID rather than the position,
     /// so that a rebuild of the list (different position, same photo) does not jump again
@@ -944,10 +986,10 @@ struct App {
     /// Height of the filmstrip panel (dragged at its top edge, remembered as `filmstripHeight`)
     strip_height: f32,
     /// Cell positions of the filmstrip: (list version, entries, cell height bits) and the layout for it
-    strip_layout: Option<((u64, usize, u32), filmstrip_layout::Layout)>,
+    strip_layout: Option<((u64, usize, u32, bool), filmstrip_layout::Layout)>,
     /// Test hook: after loading, open crop, the About window or the preferences
     test_open: Option<&'static str>,
-    /// the print room (⌘P, `print_room.rs`)
+    /// the module Print (⌘P, `print_room.rs`)
     print_room: print_room::PrintRoom,
     /// the slideshow (⌘↩, `slideshow.rs`)
     slideshow: slideshow::Slideshow,
@@ -965,7 +1007,8 @@ struct App {
     fit_size: egui::Vec2,
     view_size: egui::Vec2,
     /// Values under the mouse pointer (for the line below the histogram)
-    readout: Option<String>,
+    /// pointer on the photo: its place as fractions of the shown image (`hist_readout` shows the pixel's values)
+    readout: Option<[f32; 2]>,
     /// White balance picker active (W)
     wb_picker: bool,
     /// size of its sample and the samples taken with ⇧-click
@@ -1047,6 +1090,8 @@ struct App {
     multi_base: Option<(i64, Settings)>,
     /// "Apply to the selection" in the background (multi_edit.rs, multi_apply.rs)
     multi: multi_edit::Multi,
+    /// the auto row for several selected photos (auto_multi.rs)
+    auto_multi: auto_multi::AutoMulti,
     /// Key of the most recent job for new previews after a multi-image edit
     thumbnails_valid: Arc<std::sync::atomic::AtomicU64>,
     /// Photos whose preview should be re-rendered after a multi-image edit (image ID)
@@ -1088,6 +1133,12 @@ impl App {
             gpu_guard::warm_up_later();
         }
         highlight_ui::apply_setting();
+        // lens lookups of Sigma photos (camera, lens, profile source) never read files on the UI thread
+        develop::lens::mark_no_file_io();
+        {
+            let ctx = ctx.clone();
+            develop::lens::set_wake(move || ctx.request_repaint());
+        }
         let worker = Worker::new(ctx.clone());
         let mut app = Self {
             egui_ctx: ctx.clone(),
@@ -1162,6 +1213,7 @@ impl App {
             export_options: serde_json::from_value(library::settings::value("exportOptions")).unwrap_or_default(),
             export_as_print: false,
             export_limit_size: library::settings::value("exportLimitSize").as_bool().unwrap_or(false),
+            export_upscale: library::settings::value("exportUpscale").as_bool().unwrap_or(false),
             export_resize: library::settings::value("exportResize").as_str().and_then(develop::resize::ResizeFilter::from_key).unwrap_or_default(),
             export_sharpen: serde_json::from_value(library::settings::value("exportSharpen")).unwrap_or_default(),
             export_size: develop::export::OutputSize::from_json(library::settings::value("exportSize")).unwrap_or(develop::export::OutputSize::LongEdge(2048)),
@@ -1199,7 +1251,11 @@ impl App {
                     "vectorscope" => 3,
                     _ => 0,
                 }),
-            info_level: 1,
+            info_level: 2,
+            info_level_before: 0,
+            info_bar_avoid: Vec::new(),
+            info_bar_rect: None,
+            info_bar_at: None,
             notes: activity::Notes::default(),
             export_items: Vec::new(),
             export_failures: Vec::new(),
@@ -1212,11 +1268,13 @@ impl App {
             screen_mode: 0,
             preview_full: None,
             panels_saved: None,
+            interface_saved: None,
+            panel_widths: Default::default(),
+            panel_now: Default::default(),
             image_rect: None,
             tab_pressed: None,
             loupe: false,
             loupe_moved_at: 0.0,
-            section_clip: None,
             film_previews: Default::default(),
             profile_export: None,
             export_probe: None,
@@ -1227,6 +1285,7 @@ impl App {
             profile_choice: film_look::State::load(),
             favorites: film_look::load_favorites(),
             strip_scroll: 0.0,
+            strip_info: strip_marks::remembered(),
             strip_active: None,
             strip_compared: 0,
             strip_source: 0,
@@ -1241,11 +1300,13 @@ impl App {
             peek: [false; 4],
             peeks: Default::default(),
             panel_rects: [None; 4],
+            rail_active_rect: None,
             spp_expected: SPP_EXPECTED_SECS,
             spp_wait: SPP_DELAY_SECS,
             refine_retries: 0,
             selected_at: None,
             saved: HashMap::new(),
+            autosave: Default::default(),
             sidecars_ahead: Arc::default(),
             sidecars_pending: std::collections::HashSet::new(),
             shown_at: 0.0,
@@ -1259,6 +1320,7 @@ impl App {
             right_line: Default::default(),
             geo_tool: Default::default(),
             guides_ui: Default::default(),
+            wide_ui: Default::default(),
             crop_raster: Default::default(),
             crop_rotate_start: None,
             show_toolbar: true,
@@ -1335,6 +1397,7 @@ impl App {
             scroll_trackpad: false,
             multi_base: None,
             multi: Default::default(),
+            auto_multi: Default::default(),
             thumbnails_valid: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             thumbnails_pending: std::collections::BTreeSet::new(),
             rough_views_checked: false,
@@ -1393,6 +1456,30 @@ impl App {
             }
         }
         app.restore_panels();
+        app.restore_interface();
+        // Test hook (own data folder only): GRAINEO_LIGHTS=1|2 starts with the lights dimmed / off (screenshots of the
+        // lights switch and its steps)
+        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
+            if let Some(l) = crate::env::var("GRAINEO_LIGHTS").ok().and_then(|v| v.parse::<u8>().ok()) {
+                app.lights = l.min(2);
+            }
+            // GRAINEO_INFO_LEVEL=0…3: the info bar's level at the start (screenshots of its rows)
+            if let Some(l) = crate::env::var("GRAINEO_INFO_LEVEL").ok().and_then(|v| v.parse::<u8>().ok()) {
+                app.info_level = l.min(3);
+            }
+            // GRAINEO_PANELS="left=0,right=0": side panels closed at the start (the left spine, the rail alone)
+            if let Ok(v) = crate::env::var("GRAINEO_PANELS") {
+                for part in v.split(',') {
+                    match part.trim() {
+                        "left=0" => app.show_left = false,
+                        "right=0" => app.show_right = false,
+                        _ => {}
+                    }
+                }
+                // a test start is not the user's choice: not written to the settings
+                app.panels_changed_by_the_app();
+            }
+        }
         // Test hook: start with the Sensor module or grid (GRAINEO_TAB=sensor|film|grid|crop|about|prefs|zoom|library|develop|darkroom…)
         match crate::env::var("GRAINEO_TAB").as_deref() {
             Ok("sensor") => app.tab = Tab::Sensor,
@@ -1401,6 +1488,7 @@ impl App {
             Ok("align") => { app.tab = Tab::Develop; app.test_open = Some("align"); }
             Ok("perspective") => { app.tab = Tab::Develop; app.test_open = Some("perspective"); }
             Ok("guides") => { app.tab = Tab::Develop; app.test_open = Some("guides"); }
+            Ok("wide") => { app.tab = Tab::Develop; app.test_open = Some("wide"); }
             Ok("about") => app.brand.show_about(),
             Ok("prefs") => app.test_open = Some("prefs"),
             Ok(t) if t.starts_with("prefs:") => prefs::open_section(&t[6..]),
@@ -1438,6 +1526,8 @@ impl App {
                 if let Ok(f) = crate::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
             }
             Ok("darkroom-border") => {
+                app.darkroom.tool = darkroom_panel::Tool::Print;
+                app.darkroom.test_scroll_border = true;
                 app.tab = Tab::Develop;
                 app.darkroom.active = true;
                 app.darkroom.on_paper = crate::env::var("GRAINEO_DARKROOM_ON_PAPER").is_ok_and(|v| v == "1");
@@ -1448,6 +1538,7 @@ impl App {
                 }
             }
             Ok("darkroom-dodge") => {
+                app.darkroom.tool = darkroom_panel::Tool::Dodge;
                 app.tab = Tab::Develop;
                 app.darkroom.active = true;
                 if let Ok(f) = crate::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
@@ -1465,7 +1556,7 @@ impl App {
             Ok("darkroom-contact") => {
                 app.tab = Tab::Develop;
                 app.darkroom.active = true;
-                app.contact_view(Some(crate::env::var("GRAINEO_DARKROOM_PRINT").is_ok_and(|v| v == "1")));
+                app.contact_view(true);
                 if let Ok(f) = crate::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
             }
             Ok("darkroom-card") => { app.tab = Tab::Develop; app.darkroom.active = true; app.darkroom.test_card("fujifilm_acros_100_ii"); }
@@ -1495,7 +1586,10 @@ impl App {
         }
         if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
             if crate::env::var("GRAINEO_DARKROOM_LEFT").as_deref() == Ok("1") {
-                app.darkroom.left_tab = darkroom_layout::LeftTab::Controls;
+                app.darkroom.tool = darkroom_panel::Tool::Negative;
+            }
+            if let Some(t) = crate::env::var("GRAINEO_DARKROOM_TOOL").ok().and_then(|v| darkroom_panel::Tool::from_key(&v)) {
+                app.darkroom.tool = t;
             }
             app.darkroom.recipes.drawer = crate::env::var("GRAINEO_DARKROOM_DRAWER").is_ok_and(|v| v == "1");
         }
@@ -1593,6 +1687,9 @@ impl App {
         if force || snapshot != self.source_version {
             let _t = frame_watch::section("develop list");
             self.source_version = snapshot;
+            // a change of the open photo not saved yet goes to the library before the list is rebuilt: the photo may
+            // not be in the new list (filter, interim reload during a sync), and its entry is dropped with the old list
+            self.save_if_unsaved();
             // "edited" marks of the photos not loaded in this session (read in the background)
             edit_marks::refresh(&self.egui_ctx);
             let list = self.lib.list();
@@ -1847,10 +1944,16 @@ impl App {
         self.spp_early = None;
         let now = self.now();
         // (not for Classic cameras: they open with the exact view, see `jobs::classic_exact_preview`)
+        if image_kind::of(&self.entries[index].path) == image_kind::ImageKind::Foveon {
+            // camera and lens (default lens rules) read in the background, never on this thread
+            develop::lens::prewarm(&self.entries[index].path);
+        }
         if perf_mode::plan().early_base
             && !self.browse.fast(now)
             && develop::Session::uses_spp(&self.entries[index].settings)
             && image_kind::of(&self.entries[index].path) == image_kind::ImageKind::Foveon
+            // the base key needs the lens rule of the photo: without it known yet the base starts after the dwell
+            && self.entries[index].settings.lens_key_ready(&self.entries[index].path)
             && self.spp_prefetching.as_ref().is_none_or(|(i, _)| *i != index)
             && !develop::quattro::is_classic_cached(&self.entries[index].path)
         {
@@ -1992,6 +2095,7 @@ impl App {
         }
         self.current = Some(Current {
             index,
+            image: self.entries[index].image,
             loaded,
             texture: None,
             camera_jpeg: None,
@@ -2077,8 +2181,9 @@ impl App {
         if self.stress.as_ref().is_some_and(|s| s.edits_enabled()) {
             return;
         }
-        if let Some(c) = &self.current {
-            let Some(e) = self.entries.get(c.index) else { return };
+        // the open photo by its image id, never only by an index of an older list
+        if let Some(i) = self.current_entry() {
+            let Some(e) = self.entries.get(i) else { return };
             if !e.loaded {
                 return;
             }
@@ -2116,6 +2221,10 @@ impl App {
         }
         // the view of the open photo for ⌘C (photo_copy.rs)
         let view = self.entries.get(index).filter(|_| self.current.as_ref().is_some_and(|c| c.index == index)).map(|e| photo_copy::remember_view(e.image, e.copy.clone(), width, height, &rgb));
+        // the blurred copy for the grounds of floating surfaces (float_backdrop.rs), off the frame
+        if let Some(px) = &view {
+            float_backdrop::request(ctx, index, width, height, px.clone());
+        }
         if let Some(c) = self.current.as_mut().filter(|c| c.index == index) {
             c.out_hist = Some(rgb_histogram(&rgb));
             // compute parade/waveform only in the Sensor module (a few ms)
@@ -2493,6 +2602,7 @@ impl App {
                     log(&format!("opened {index} prefetch={prefetch} (loading {:?}): {}", self.loading, loaded.kind.name()));
                     // the condition of the file is known now (also when opened ahead): info panel and grid see it
                     note_damage(&loaded);
+                    self.fill_wide_focal(index, &loaded);
                     if self.loading == Some(index) {
                         self.loading = None;
                         self.show(index, loaded);
@@ -2560,11 +2670,11 @@ impl App {
                     }
                     log(&format!("render {index}: not computed"));
                 }
-                JobResult::PrepareFailed { index, denoise_key } => {
+                JobResult::PrepareFailed { index, own_key } => {
                     self.preparing = false;
                     // the previews stay; marked as made for this noise state so that no loop of new attempts starts
                     if let Some(c) = self.current.as_mut().filter(|c| c.index == index) {
-                        c.loaded.previews.denoise_key = denoise_key;
+                        c.loaded.previews.own_key = own_key;
                     }
                     log(&format!("prepare {index}: not computed"));
                 }
@@ -2870,8 +2980,6 @@ impl App {
                         self.darkroom.contact.task_finished(key);
                     }
                 }
-                JobResult::Print { key, nr, image, end } => self.darkroom.contact.print.outcome(ctx, key, nr, image, end),
-                JobResult::PrintPreview { key, nr, image } => self.darkroom.contact.print.stand_in(ctx, key, nr, image),
                 JobResult::Thumbnail { image, file, rgb: (w, h, px) } => {
                     self.thumbnails_running.remove(&image);
                     // w = 0: the photo could not be rendered (its old preview stays)
@@ -3249,9 +3357,10 @@ impl App {
             return;
         }
         self.held_logged = None;
-        if let (Some(session), true) = (c.loaded.session.clone(), c.loaded.previews.denoise_key != s.denoise_key() && s.view == View::Developed) {
+        let own_key = s.own_key(&c.loaded.path);
+        if let (Some(session), true) = (c.loaded.session.clone(), c.loaded.previews.own_key != own_key && s.view == View::Developed) {
             self.preparing = true;
-            self.worker.send(Job::Prepare { index: c.index, session, settings: s });
+            self.worker.send(Job::Prepare { index: c.index, session, settings: s, own_key });
             return;
         }
         // the tone equalizer graph is shown without a zone histogram of this photo: render once more to collect it
@@ -3288,6 +3397,17 @@ impl App {
     /// them is ever made from the rough data; each asks again in a later frame.
     pub(crate) fn derived_waits(&self, s: &Settings) -> bool {
         self.current.as_ref().is_some_and(|c| self.holds_fast_preview(c, s))
+    }
+
+    /// A wide-angle correction pasted, synchronised or applied by a preset onto a photo whose field of view was not
+    /// known yet (`paste::merge` never copies it): take it from the photo's own file once it is open.
+    fn fill_wide_focal(&mut self, index: usize, loaded: &jobs::Loaded) {
+        let (Some(f), Some(e)) = (loaded.focal35, self.entries.get(index)) else { return };
+        if e.settings.wide_angle.on && e.settings.wide_angle.focal35 <= 0.0 {
+            let mut s = e.settings.clone();
+            s.wide_angle.focal35 = f;
+            self.set_settings(index, &s);
+        }
     }
 
     /// Compute Sigma's exact base for the current image in the background.
@@ -3614,6 +3734,11 @@ impl App {
                 let mut st = self.entries[i].settings.clone();
                 // The size limit only applies to finished images (JPEG/TIFF), DNG stays at full resolution
                 st.output_size = (self.export_limit_size && self.export_format.is_finished_image()).then_some(self.export_size);
+                // "2× hochrechnen" (finished images): doubling excludes the size limit
+                st.output_upscale = self.export_upscale && self.export_format.is_finished_image();
+                if st.output_upscale {
+                    st.output_size = None;
+                }
                 st.output_filter = self.export_resize;
                 st.output_sharpen = if self.export_format.is_finished_image() { self.export_sharpen } else { Default::default() };
                 tone_eq_ui::without_mask(&mut st);
@@ -3784,7 +3909,7 @@ impl App {
             log(&format!("menu command: {cmd:?}"));
         }
         let has = self.current.is_some();
-        // the print room only chooses what to print: deleting or removing from a collection does not belong there
+        // the module Print only chooses what to print: deleting or removing from a collection does not belong there
         if self.print_room.open && matches!(cmd, TrashSelected | DeleteRejected | RemoveFromCollection) {
             return;
         }
@@ -3809,7 +3934,7 @@ impl App {
                 prefs::open();
                 ctx.request_repaint();
             }
-            CheckUpdates => update_ui::check_now(ctx),
+            CheckUpdates => update_ui::check_from_menu(ctx),
             UiLarger => prefs::step_scale(ctx, 1),
             UiSmaller => prefs::step_scale(ctx, -1),
             UiReset => prefs::step_scale(ctx, 0),
@@ -3861,6 +3986,8 @@ impl App {
             }
             // ⌘Z / ⇧⌘Z: the most recent action of all kinds (undo_order.rs); the people view keeps its own
             Undo if self.in_grid() && people_ui::is_open() => people_ui::request(people_ui::Request::Undo),
+            // while marking a spot to remove: ⌘Z takes back the last brush stroke
+            Undo if remove_ui::undo_stroke(ctx) => {}
             Undo => self.undo_latest(),
             Redo if self.in_grid() && people_ui::is_open() => people_ui::request(people_ui::Request::Redo),
             Redo => self.redo_latest(),
@@ -3911,7 +4038,7 @@ impl App {
                         i.events.push(egui::Event::Key { key: egui::Key::A, physical_key: Some(egui::Key::A), pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
                     });
                 } else if self.print_room.open {
-                    // the print room: all photos of its filmstrip
+                    // the module Print: all photos of its filmstrip
                     if !ctx.memory(|m| m.top_modal_layer().is_some()) {
                         self.print_select_all();
                     }
@@ -3939,7 +4066,7 @@ impl App {
                 self.tab = Tab::Library;
                 self.lib.open_arrange(None);
             }
-            // in the print room ⌘P is its main button
+            // in the module Print ⌘P is its main button
             Print if self.print_room.open => self.print_room_main_key(ctx),
             Print => self.open_print_room(None, None),
             ContactPrint => self.open_contact_print(),
@@ -4017,7 +4144,7 @@ impl App {
         let (cmd, shift, alt) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift, i.modifiers.alt));
         let pressed = |k: egui::Key| ctx.input(|i| i.key_pressed(k));
         // Esc that ended the selection of a tone equalizer point (or arrives while the graph has the focus) does nothing else
-        if pressed(egui::Key::Escape) && (tone_eq_ui::took_escape() || tone_eq_ui::keyboard_focus()) {
+        if pressed(egui::Key::Escape) && (tone_eq_ui::took_escape() || tone_eq_ui::keyboard_focus(ctx)) {
             return;
         }
         // the tone equalizer's photo mode: Esc ends it first; T switches it in Develop, whatever tool is open
@@ -4028,6 +4155,10 @@ impl App {
             if let Some(index) = self.current.as_ref().map(|c| c.index) {
                 tone_eq_ui::toggle_adjust(ctx, index);
             }
+        }
+        // "Stelle entfernen" while marking: ↩ starts, [ / ] brush size (remove_ui.rs)
+        if remove_ui::keys(ctx) {
+            return;
         }
         // Esc back to the grid – only if no tool needs Esc for itself (state before anything else)
         if pressed(egui::Key::Escape) && (masks_ui::finish(ctx) | remove_ui::finish(ctx)) {
@@ -4058,7 +4189,7 @@ impl App {
         }
         // ←/→ and rating keys: in event order in `shortcuts_ordered` (wertung.rs);
         // here only if that did not take them (e.g. crop)
-        let arrows_free = !tone_eq_ui::keyboard_focus();
+        let arrows_free = !tone_eq_ui::keyboard_focus(ctx);
         if arrows_free && !cmd && pressed(egui::Key::ArrowRight) {
             self.step(true, alt);
         } else if arrows_free && !cmd && pressed(egui::Key::ArrowLeft) {
@@ -4076,7 +4207,7 @@ impl App {
         }
         // Common shortcuts: G = grid, E/↩ = loupe, D = Develop
         // Workspace: G = grid (Esc below), E/I = tabs (tasten_arbeitsbereich), D = Edit
-        if !cmd && pressed(egui::Key::G) {
+        if !cmd && !shift && pressed(egui::Key::G) {
             self.to_grid();
         }
         if !cmd && pressed(egui::Key::D) {
@@ -4086,7 +4217,7 @@ impl App {
         if cmd && pressed(egui::Key::Z) {
             if shift {
                 self.redo_latest();
-            } else {
+            } else if !remove_ui::undo_stroke(ctx) {
                 self.undo_latest();
             }
         }
@@ -4094,7 +4225,7 @@ impl App {
             self.copy_settings(alt);
         }
         // ⇧⌘V / ⌥⇧⌘V / ⌥⇧⌘R / ⇧⌘R are menu shortcuts (paste, transfer, reset, rotate): handled as menu commands only
-        if cmd && pressed(egui::Key::Slash) {
+        if shortcuts::pressed(ctx, "overview") {
             self.show_shortcuts = !self.show_shortcuts;
         }
         if shortcuts::pressed(ctx, "export") { self.open_export(); }
@@ -4177,11 +4308,12 @@ impl App {
         if shortcuts::pressed(ctx, shortcuts::RETOUCH) && self.current.is_some() {
             self.choose_tool(workspace::ToolTab::Retouch);
         }
-        if pressed(egui::Key::Backslash) {
+        if shortcuts::pressed(ctx, "before") {
             self.show_before = !self.show_before;
             self.end_look_compare();
             self.show_camera_jpeg = false;
         }
+        // V alone; ⇧V is before ↔ after
         if !shift && pressed(egui::Key::V) {
             if let Some(i) = self.current.as_ref().map(|c| c.index) {
                 let s = &mut self.entries[i].settings;
@@ -4204,23 +4336,14 @@ impl App {
         // tone curve auto (curve_auto.rs), same as the buttons in the curve section: one press = one ⌘Z
         let auto_rgb = shortcuts::pressed(ctx, "curve_auto_rgb");
         if auto_rgb || shortcuts::pressed(ctx, "curve_auto_brightness") {
-            if let Some(c) = self.current.as_ref() {
-                if let (Some(h), Some(e)) = (c.out_hist.as_ref(), self.entries.get_mut(c.index)) {
-                    let s = &mut e.settings;
-                    let acted = !s.bypass.curve;
-                    if auto_rgb {
-                        curve_auto::per_channel(&mut s.tone_curve, h, acted);
-                    } else if curve_auto::brightness(&mut s.tone_curve, h, acted) {
-                        self.curve_channel = 0;
-                    }
-                }
-            }
+            self.tone_curve_auto(auto_rgb);
+        }
+        // ⇧⌘U: white balance automatic, as the "WB" button of the auto row under the histogram (hist_block.rs)
+        if shortcuts::pressed(ctx, "wb_auto") {
+            self.run_auto(hist_block::Auto::WhiteBalance, ctx.input(|i| i.time));
         }
 
-        // L = lights out: dimmed → off → normal
-        if pressed(egui::Key::L) {
-            self.cycle_lights();
-        }
+        // L (lights) is handled in every view: workspace.rs `workspace_shortcuts`
         // F (in `workspace_shortcuts`): the whole app fullscreen. Panels independently with Tab/⇧Tab;
         // Esc first leaves fullscreen, then the single view. (The former ⇧F screen modes are gone.)
         if self.preview_full.is_some() && pressed(egui::Key::Escape) {
@@ -4655,7 +4778,11 @@ impl eframe::App for App {
             raw_input.dropped_files.clear();
         }
         let dropped: Vec<PathBuf> = raw_input.dropped_files.iter().map(|f| f.path().to_path_buf()).collect();
-        if !dropped.is_empty() && self.lib.import_store(ctx, &dropped) {
+        // dropped on a collection of the library's left panel: added in place into it, without the import window
+        if let Some(id) = (!dropped.is_empty()).then(|| self.lib.collection_under_drop(ctx)).flatten() {
+            self.lib.drop_files_on_collection(id, dropped.clone());
+            raw_input.dropped_files.clear();
+        } else if !dropped.is_empty() && self.lib.import_store(ctx, &dropped) {
             raw_input.dropped_files.clear();
         }
         // the rest: looks are checked in the background and added only after asking (never the settings by themselves)
@@ -4709,10 +4836,16 @@ impl eframe::App for App {
         gpu_guard::show_notice(ui.ctx());
         // the previous start ended inside the graphics driver: say once that another interface is used now
         graphics_api::show_notice(ui.ctx());
+        // the automatic chain ended at the software renderer: say so once in the title bar (no dialog), after the
+        // start screen and once no error holds the status (e.g. "Zuletzt unerwartet beendet" after the lost device)
+        let now = ui.input(|i| i.time);
+        if now > 2.0 && self.notes.faults.is_empty() && graphics_api::software_active() && graphics_api::take_software_notice() {
+            self.notes.done(graphics_api::software_notice_text(), now);
+        }
         // narrow window: collapse a side panel once when the window falls below the threshold
         if self.preview_full.is_none() {
             let dark = self.darkroom_active();
-            let (left, right) = if dark { (!self.darkroom.left_collapsed, !self.darkroom.right_closed) } else { (self.show_left, self.show_right) };
+            let (left, right) = if dark { (!self.darkroom.left_collapsed, self.darkroom_right_shown()) } else { (self.show_left, self.show_right) };
             match self.narrow.step(ui.ctx().content_rect().width(), left, right) {
                 Some(narrow_window::Side::Left) if dark => self.darkroom.left_collapsed = true,
                 Some(narrow_window::Side::Right) if dark => self.darkroom.right_closed = true,
@@ -4728,6 +4861,7 @@ impl eframe::App for App {
             }
         }
         self.remember_panels(ui.ctx());
+        self.remember_interface(ui.ctx());
         // closing while changes are still on their way into the library: wait visibly (quit.rs)
         {
             let pending = !self.lib.writes_finished() || library::store::saving() || library_turn::writing() || self.multi_busy() || subject_ui::storing();
@@ -4738,6 +4872,9 @@ impl eframe::App for App {
             }
             let ctx = ui.ctx().clone();
             quit::hold_close(&ctx, pending, library::store::unsaved(), || self.save_current());
+            // the open photo's change is saved shortly after it (not only when another photo opens or the app quits
+            // through its own path: a quit from the Dock, a crash or a forced quit lost it, autosave.rs)
+            self.autosave(&ctx);
         }
         // develop settings that could not be saved: visible, and tried again every half minute
         activity::watch_unsaved(&mut self.notes);
@@ -4883,12 +5020,13 @@ impl eframe::App for App {
         self.relieve_memory(&ctx);
         if self.current.is_some() && self.loading.is_none() {
             match self.test_open.take() {
-                Some(t @ ("crop" | "align" | "perspective" | "guides")) => {
+                Some(t @ ("crop" | "align" | "perspective" | "guides" | "wide")) => {
                     self.toggle_crop(true);
                     self.set_geo_tool(match t {
                         "align" => align::GeoTool::Align,
                         "perspective" => align::GeoTool::Perspective,
                         "guides" => align::GeoTool::Guides,
+                        "wide" => align::GeoTool::Wide,
                         _ => align::GeoTool::Crop,
                     });
                     // Test hook: GRAINEO_GUIDES="v:x0,y0,x1,y1;h:…" or "quad:…" sets guide lines (guides_ui.rs);
@@ -4901,6 +5039,14 @@ impl eframe::App for App {
                         self.guides_ui.quad_mode = g.quad.is_some();
                         self.set_guides(g);
                     }
+                    // Test hook: GRAINEO_WIDE_ANGLE="amount,direction(h|v|b),left,right,top,bottom[,focal35]" sets the wide-angle correction
+                    if let (Ok(v), Some(c)) = (crate::env::var("GRAINEO_WIDE_ANGLE"), self.current.as_ref()) {
+                        let ([fw, fh], cam, i) = (c.loaded.full_size, c.loaded.cal.orientation, c.index);
+                        let exif = self.wide_ui.focal_of(&c.loaded);
+                        let s = &mut self.entries[i].settings;
+                        s.wide_angle = wide_angle_ui::from_test_env(&v, exif);
+                        geometry::fit_crop(s, fw, fh, cam, self.guides_ui.whole);
+                    }
                     // Test hook: GRAINEO_PERSP="vertical,horizontal[,angle]" sets the perspective
                     if let (Ok(v), Some(c)) = (crate::env::var("GRAINEO_PERSP"), self.current.as_ref()) {
                         let n: Vec<f32> = v.split(',').filter_map(|t| t.trim().parse().ok()).collect();
@@ -4911,7 +5057,7 @@ impl eframe::App for App {
                 }
                 Some("about") => self.brand.show_about(),
                 Some("prefs") => prefs::open(),
-                // Test hook: GRAINEO_TAB=print opens the print room (GRAINEO_PRINT_TEMPLATE=<built-in name>, GRAINEO_PRINT_PAGE=<n>)
+                // Test hook: GRAINEO_TAB=print opens the module Print (GRAINEO_PRINT_TEMPLATE=<built-in name>, GRAINEO_PRINT_PAGE=<n>)
                 Some("print") => {
                     let name = crate::env::var("GRAINEO_PRINT_TEMPLATE").ok();
                     self.open_print_room(None, name.as_deref());
@@ -4965,7 +5111,7 @@ impl eframe::App for App {
             self.slideshow_ui(ui);
             return;
         }
-        // the print room takes the whole window (Esc goes back to the view before)
+        // the module Print (print_room.rs): its own top bar, panels and filmstrip
         if self.print_room.open {
             self.print_room_ui(ui);
             return;
@@ -4979,7 +5125,15 @@ impl eframe::App for App {
         let pointer = ctx.input(|i| i.pointer.hover_pos());
         let darkroom = self.darkroom_active();
         let edges = !full && !darkroom;
-        if edges {
+        // 1.7: the window ground behind all surfaces (the gaps and the top bar show it)
+        lr::paint_window_ground(&ctx);
+        // floating fields and their blurred ground (section_dock.rs, float_backdrop.rs): a new frame
+        section_dock::begin_frame();
+        // panels made of zones: the view whose arrangement is shown (none in the darkroom and the full preview)
+        panel_zones::begin_frame((!full).then(|| if darkroom { panel_zones::View::Darkroom } else if self.in_grid() { panel_zones::View::Library } else { panel_zones::View::Develop }));
+        float_backdrop::clear_mapping();
+        // the top edge strip only while the top bar is hidden (it is the gap above the panels then)
+        if edges && !self.show_top {
             let (show, peek) = (self.show_top, self.peek[0]);
             if edge_strip(ui, "edge-top", Edge::Top, show || peek) {
                 self.show_top = !show;
@@ -4992,16 +5146,12 @@ impl eframe::App for App {
             // same height as in Develop: narrow edge strip (without toggle) and the module bar in the
             // same panel as elsewhere – so nothing jumps when switching and the panels look the same everywhere
             // In the fullscreen preview (F) Develop has no edge strip either: the panel starts at the very top
-            if !full {
-                egui::Panel::top("dk-rand").show_separator_line(false).resizable(false).exact_size(12.0).frame(egui::Frame::new().fill(lr::PANEL_DARK())).show(ui, |_| {});
-            }
-            egui::Panel::top("top").resizable(false).show(ui, |ui| self.top_bar(ui));
+            egui::Panel::top("top").show_separator_line(false).resizable(false).exact_size(lr::HEADER_H).frame(egui::Frame::new()).show(ui, |ui| self.top_bar(ui));
         } else if self.show_top || self.peek[0] {
-            let r = egui::Panel::top("top").resizable(false).show(ui, |ui| self.top_bar(ui)).response.rect;
+            let r = egui::Panel::top("top").show_separator_line(false).resizable(false).exact_size(lr::HEADER_H).frame(egui::Frame::new()).show(ui, |ui| self.top_bar(ui)).response.rect;
             self.panel_rects[0] = Some(r);
         }
-        // a folder only being viewed (⌘O): fixed band below the navigation, the same place in grid, Develop and darkroom
-        self.lib.view_folder_band(ui, full, darkroom && self.darkroom.image_only);
+        // a folder only being viewed (⌘O): 1.7 the block "OFFENER ORDNER" at the top of the left panel (no band any more)
         // no status bar any more: image info in the image (I), messages and background work in the one status in the title bar,
         // export and shortcuts in the menu (File, Help)
         // update notice (overlay at the bottom right)
@@ -5031,25 +5181,39 @@ impl eframe::App for App {
         }
         let strip_shown = !no_strip && (self.show_filmstrip || self.peek[1]) && !(darkroom && self.darkroom.image_only);
         let t_strip = lr::slide(&ctx, "filmstrip", strip_shown);
+        // gap below the side panels: the filmstrip (its own gap above) or the bottom edge strip provide it, else the
+        // panels keep one themselves
+        let strip_bar = !no_strip && !full && !(darkroom && self.darkroom.image_only);
+        let bottom_gap: i8 = if strip_shown || strip_bar || (edges && !no_strip) || (darkroom && !full && !self.darkroom.image_only) { 0 } else { lr::GAP_I };
+        let strip_outer = egui::Margin { left: lr::GAP_I, right: lr::GAP_I, top: lr::GAP_I, bottom: 0 };
+        // collapsed: a slim bar stays at the bottom with the way back (⌃, F6); the sliding strip never gets lower than
+        // it, so collapsing and expanding glide without a jump
+        let bar_h = if strip_bar { filmstrip_layout::COLLAPSED_H + lr::GAP } else { 0.0 };
         if !no_strip && t_strip > 0.001 && t_strip < 0.999 {
-            egui::Panel::bottom("filmstrip-gleiten").resizable(false).exact_size(self.strip_height * t_strip).frame(egui::Frame::side_top_panel(ui.style())).show(ui, |_| {});
+            egui::Panel::bottom("filmstrip-gleiten").show_separator_line(false).resizable(false).exact_size((self.strip_height * t_strip).max(bar_h)).frame(lr::surface(strip_outer, egui::Margin::ZERO)).show(ui, |_| {});
+        } else if strip_bar && !strip_shown {
+            let frame = lr::surface(strip_outer, egui::Margin { left: 6, right: 6, top: 4, bottom: 3 });
+            egui::Panel::bottom("filmstrip-collapsed").show_separator_line(false).resizable(false).frame(frame).exact_size(bar_h).show(ui, |ui| self.filmstrip_collapsed(ui));
         } else if strip_shown {
             // Height adjustable by dragging the top edge, from a narrow row of photos (about 48 pt) to large
             // thumbnails; the height is remembered once the drag ends
-            let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 3 });
-            let r = egui::Panel::bottom("filmstrip")
-                .resizable(true)
+            // own grip in the gap above the strip (as the side panels: short mark, no line over the whole width);
+            // evaluated before the strip is laid out, from its fixed lower edge, so strip and mark move together
+            let frame = lr::surface(strip_outer, egui::Margin { left: 6, right: 6, top: 4, bottom: 3 });
+            if let Some(prev) = self.panel_rects[1] {
+                if panel_width::strip_grip(&ctx, prev.bottom(), prev.x_range().shrink(lr::GAP), &mut self.strip_height) {
+                    library::settings::set("filmstripHeight", serde_json::json!((self.strip_height * 2.0).round() / 2.0));
+                }
+            }
+            let r = egui::Panel::bottom("filmstrip-fixed")
+                .show_separator_line(false)
+                .resizable(false)
                 .frame(frame)
-                .default_size(self.strip_height)
-                .size_range(filmstrip_layout::PANEL_MIN..=filmstrip_layout::PANEL_MAX)
+                .exact_size(self.strip_height)
                 .show(ui, |ui| self.filmstrip(ui))
                 .response
                 .rect;
             self.panel_rects[1] = Some(r);
-            if (r.height() - self.strip_height).abs() > 0.5 && !ui.input(|i| i.pointer.any_down()) {
-                self.strip_height = r.height();
-                library::settings::set("filmstripHeight", serde_json::json!((r.height() * 2.0).round() / 2.0));
-            }
         }
         // Edge strips as in Develop: a click collapses and expands the left or right side of the darkroom
         let darkroom_edges = darkroom && !full && !self.darkroom.image_only;
@@ -5081,68 +5245,206 @@ impl eframe::App for App {
         }
         // Side panels with fixed bounds so they never push the image aside:
         // sources on the left, Info/Edit on the right
-        let column_w = darkroom_layout::column_width(ctx.content_rect().width());
-        self.darkroom.column_rects = [None, None];
-        let t_left = lr::slide(&ctx, "dk-left", darkroom && !self.darkroom.image_only && !self.darkroom.left_collapsed);
-        if darkroom && t_left > 0.001 {
-            let w = tool_rail::WIDTH + column_w;
-            let r = egui::Panel::left("dk-links").resizable(false).exact_size(w * t_left).frame(egui::Frame::new().fill(lr::PANEL())).show(ui, |ui| {
-                lr::slid(ui, egui::vec2(w, 0.0), true, |ui| {
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        let h = ui.available_height();
-                        let (rail, _) = ui.allocate_exact_size(egui::vec2(tool_rail::WIDTH, h), egui::Sense::hover());
-                        ui.painter().rect_filled(rail, 0.0, lr::PANEL_DARK());
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(rail).layout(egui::Layout::top_down(egui::Align::Min)), |ui| self.darkroom_left_rail(ui));
-                        let col = egui::Rect::from_min_size(egui::pos2(rail.right() + 8.0, rail.top() + 6.0), egui::vec2(column_w - 16.0, h - 12.0));
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(col).layout(egui::Layout::top_down(egui::Align::Min)), |ui| self.darkroom_left(ui));
-                    });
-                });
-            }).response.rect;
-            self.darkroom.column_rects[0] = Some(r);
+        // 1.7: panel widths – the ones dragged at the grips, narrowed in a small window (panel_width.rs)
+        self.fit_panels(&ctx, darkroom, full);
+        if !darkroom && !full && lr::slide(&ctx, "sources", self.show_left || self.peek[2]) >= 0.999 {
+            if let Some(r) = self.panel_rects[2] {
+                let cap = self.panel_cap(&ctx, panel_width::Panel::Left);
+                let y = egui::Rangef::new(r.top(), r.bottom() - bottom_gap as f32);
+                self.panel_now.left = panel_width::grip(&ctx, panel_width::Panel::Left, r.left(), 1.0, y, &mut self.panel_widths.left, self.panel_now.left, cap);
+            }
         }
-        let t_right = lr::slide(&ctx, "dk-right", darkroom && !self.darkroom.image_only && !self.darkroom.right_closed);
-        if darkroom && t_right > 0.001 {
-            let r = egui::Panel::right("dk-rechts").resizable(false).exact_size(column_w * t_right).show(ui, |ui| {
-                lr::slid(ui, egui::vec2(column_w - 16.0, 0.0), false, |ui| self.darkroom_right(ui));
-            }).response.rect;
-            self.darkroom.column_rects[1] = Some(r);
+        let sources_w = self.panel_now.left;
+        // 1.7: the darkroom's panel of sections (darkroom_panel.rs)
+        if darkroom {
+            self.darkroom_panels(ui, bottom_gap);
+        } else {
+            self.darkroom.column_rects = [None, None];
         }
         self.darkroom.handle_rect = None;
         if darkroom && !self.darkroom.image_only {
-            egui::Panel::top("dk-griff").show_separator_line(false).resizable(false).exact_size(darkroom_layout::HANDLE_H).show(ui, |ui| self.darkroom_handle(ui));
+            // handle and film-look strip form one surface above the photo (rounded as a whole, a gap below it)
             let strip_h = self.darkroom_strip_animated(&ctx);
-            if strip_h > 0.5 {
-                egui::Panel::top("dk-filmlooks").resizable(false).exact_size(strip_h).show(ui, |ui| self.darkroom_look_strip(ui));
+            let strip = strip_h > 0.5;
+            let r = lr::RADIUS_SURFACE as u8;
+            let inner = egui::Margin::symmetric(8, 2);
+            let handle = if strip {
+                lr::surface(egui::Margin::ZERO, inner).corner_radius(egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 })
+            } else {
+                lr::surface(egui::Margin { bottom: lr::GAP_I, ..Default::default() }, inner)
+            };
+            let handle_h = darkroom_layout::HANDLE_H + if strip { 0.0 } else { lr::GAP };
+            egui::Panel::top("dk-griff").show_separator_line(false).resizable(false).exact_size(handle_h).frame(handle).show(ui, |ui| self.darkroom_handle(ui));
+            if strip {
+                let looks = lr::surface(egui::Margin { bottom: lr::GAP_I, ..Default::default() }, inner).corner_radius(egui::CornerRadius { nw: 0, ne: 0, sw: r, se: r });
+                egui::Panel::top("dk-filmlooks").show_separator_line(false).resizable(false).exact_size(strip_h + lr::GAP).frame(looks).show(ui, |ui| self.darkroom_look_strip(ui));
             }
         }
         let t_sources = lr::slide(&ctx, "sources", !darkroom && (self.show_left || self.peek[2]));
         if !darkroom && t_sources > 0.001 {
-            let r = egui::Panel::left("quellen").resizable(false).exact_size(SOURCES_W * t_sources).show(ui, |ui| {
-                lr::slid(ui, egui::vec2(SOURCES_W - 16.0, 0.0), true, |ui| { lr::bounded(ui, |ui| self.lib.sources(ui)); });
+            // 1.7: the left column holds one or two surfaces: the block "OFFENER ORDNER" while a folder is viewed, and the
+            // library (BIBLIOTHEK, ORDNER, SAMMLUNGEN …), which then shrinks to its locked heading
+            let outer = egui::Margin { right: lr::GAP_I, bottom: bottom_gap, ..Default::default() };
+            let r = egui::Panel::left("quellen").show_separator_line(false).resizable(false).exact_size((sources_w + lr::GAP) * t_sources).frame(egui::Frame::new().outer_margin(outer)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let mut collapse = false;
+                lr::slid(ui, egui::vec2(sources_w, 0.0), true, |ui| {
+                    // 1.7, panels made of zones (panel_zones.rs): the library is the home zone; further zones below it
+                    // hold sections moved out of a tray (by default the history in Develop)
+                    let zones = panel_zones::layout(ui.ctx(), panel_zones::Side::Left, ui.max_rect());
+                    for (i, z) in zones.iter().enumerate().skip(1) {
+                        panel_zones::zone_surface(ui, panel_zones::Side::Left, i, *z, 6.0);
+                    }
+                    panel_zones::register(panel_zones::Side::Left, 0, zones[0], zones[0], ui.layer_id());
+                    let home = egui::UiBuilder::new().max_rect(zones[0]).layout(egui::Layout::top_down(egui::Align::Min));
+                    ui.scope_builder(home, |ui| {
+                    // 1.8 (user): while a folder is viewed the library stays open below its block (BIBLIOTHEK, ORDNER,
+                    // SAMMLUNGEN as in the library), no longer folded to a locked heading
+                    if self.lib.viewed_folder().is_some() {
+                        lr::surface(egui::Margin { bottom: lr::GAP_I, ..Default::default() }, egui::Margin { left: 0, right: 0, top: 8, bottom: 12 }).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            collapse |= self.lib.open_folder_block(ui);
+                        });
+                    }
+                    {
+                        let inner = egui::Margin { left: 6, right: 6, top: 6, bottom: 6 };
+                        lr::surface(egui::Margin::ZERO, inner).show(ui, |ui| {
+                            ui.set_min_size(ui.available_size());
+                            let top_right = ui.max_rect().right_top();
+                            lr::bounded(ui, |ui| self.lib.sources(ui));
+                            // the panel's own collapse button, at the right end of the first heading (BIBLIOTHEK), where
+                            // the "+" of the other headings sits (the left edge strip and the spine bring the panel back)
+                            // while a folder is viewed its block above carries the collapse chevron (not twice)
+                            if t_sources >= 0.999 && self.lib.viewed_folder().is_none() {
+                                let size = 22.0;
+                                let rect = egui::Rect::from_center_size(top_right + egui::vec2(-lr::SCROLL_BAND - 14.0, 14.0), egui::vec2(size, size));
+                                let r = ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| lr::ghost_icon_button(ui, lr::Icon::CaretLeft, size, lr::CHEVRON_GLYPH, false, true)).inner;
+                                lr::tip_key(ui, &r, "Leiste einklappen", "f7");
+                                // drawn after the list, it takes the clicks on its cell also while rows of a scrolled
+                                // list pass under the sticky heading there
+                                crate::ui_overlap::cover(ui.layer_id(), r.id);
+                                collapse |= r.clicked();
+                            }
+                        });
+                    }
+                    });
+                });
+                if collapse {
+                    self.show_left = false;
+                    self.peek[2] = false;
+                    self.peeks[2].reset();
+                }
                 if std::mem::take(&mut self.lib.export_requested) {
                     self.open_export();
                 }
             }).response.rect;
             self.panel_rects[2] = Some(r);
+        } else if !darkroom && !full {
+            // 1.7: the collapsed left panel as a narrow spine (design): the button that opens it, below it the folder
+            // being viewed and the first sources of the library; a click opens the panel (the edge strip still peeks)
+            let outer = egui::Margin { right: lr::GAP_I, bottom: bottom_gap, ..Default::default() };
+            egui::Panel::left("sources-spine").show_separator_line(false).resizable(false).exact_size(lr::RAIL_W + lr::GAP).frame(lr::surface(outer, egui::Margin::symmetric(0, 8))).show(ui, |ui| {
+                if self.left_spine(ui) {
+                    self.show_left = true;
+                }
+            });
         }
         let t_tools = lr::slide(&ctx, "tools", !darkroom && (self.show_right || self.peek[3]));
-        if !darkroom && t_tools > 0.001 && t_tools < 0.999 {
-            // while it glides only the frame moves; the panel content follows once it is in place
-            egui::Panel::right("rechts-gleiten").resizable(false).exact_size((340.0 + tool_rail::WIDTH) * t_tools).frame(egui::Frame::new().fill(lr::PANEL())).show(ui, |_| {});
-        } else if !darkroom && t_tools >= 0.999 {
-            let mut actions = Vec::new();
-            // the tool rail on the far right, the selected tool's panel to its left
-            let tool_rail = egui::Panel::right("rechts-schiene").show_separator_line(false)
+        let mut right_w = self.right_panel_width();
+        // 1.7: the tool rail stays when the tool panel is closed (a click on a tool opens it again); only the fullscreen
+        // preview (F) and the darkroom have none. It is drawn first (far right); the panel lies left of it.
+        self.rail_active_rect = None;
+        if !darkroom && !full {
+            let panel_open = t_tools >= 0.999;
+            let joined = t_tools > 0.001;
+            let r = lr::RADIUS_SURFACE as u8;
+            // 1.8: panel and rail are one surface (no gap, a hairline between them): with the panel there the rail's
+            // inner corners are square, the outer rounding belongs to the joint surface
+            let corners = egui::CornerRadius { nw: if joined { 0 } else { r }, sw: if joined { 0 } else { r }, ne: r, se: r };
+            // alone, the rail keeps the gap to the photo itself
+            let outer = egui::Margin { left: if t_tools <= 0.001 { lr::GAP_I } else { 0 }, bottom: bottom_gap, ..Default::default() };
+            let rail = egui::Panel::right("rechts-schiene").show_separator_line(false)
                 .resizable(false)
-                .exact_size(tool_rail::WIDTH)
-                .frame(egui::Frame::new().fill(lr::PANEL_DARK()).inner_margin(egui::Margin::symmetric(0, 0)))
+                .exact_size(tool_rail::WIDTH + outer.left as f32)
+                .frame(lr::surface(outer, egui::Margin::ZERO).corner_radius(corners))
                 .show(ui, |ui| self.tool_rail(ui))
                 .response
                 .rect;
-            let r = egui::Panel::right("rechts").resizable(false).exact_size(340.0).show(ui, |ui| actions = lr::bounded(ui, |ui| self.right_panel(ui))).response.rect;
-            self.panel_rects[3] = Some(r.union(tool_rail));
-            self.library_actions(actions);
+            let rail = egui::Rect::from_min_max(egui::pos2(rail.right() - tool_rail::WIDTH, rail.top()), egui::pos2(rail.right(), rail.bottom() - bottom_gap as f32));
+            // the grip of the tool panel: in the gap between photo and panel (the rail stays where it is)
+            if panel_open {
+                let which = if self.in_grid() { panel_width::Panel::Info } else { panel_width::Panel::Edit };
+                let cap = self.panel_cap(&ctx, which);
+                let shown = self.panel_now.get(which);
+                let now = panel_width::grip(&ctx, which, rail.left(), -1.0, rail.y_range(), self.panel_widths.get_mut(which), shown, cap);
+                *self.panel_now.get_mut(which) = now;
+                right_w = now;
+            }
+            if t_tools > 0.001 && t_tools < 0.999 {
+                // while it glides only the frame moves; the panel content follows once it is in place
+                let outer = egui::Margin { left: lr::GAP_I, bottom: bottom_gap, ..Default::default() };
+                let c = egui::CornerRadius { nw: r, sw: r, ne: 0, se: 0 };
+                egui::Panel::right("rechts-gleiten").show_separator_line(false).resizable(false).exact_size((right_w + lr::GAP) * t_tools).frame(lr::surface(outer, egui::Margin::ZERO).corner_radius(c)).show(ui, |_| {});
+                lr::rail_seam(&ctx.layer_painter(ui.layer_id()), rail);
+            } else if panel_open {
+                let mut actions = Vec::new();
+                let corners = egui::CornerRadius { ne: 0, se: 0, nw: r, sw: r };
+                let outer = egui::Margin { left: lr::GAP_I, bottom: bottom_gap, ..Default::default() };
+                let inner = egui::Margin { left: 8, right: 8, top: 6, bottom: 6 };
+                // where detached sections float: left of this panel, top-aligned (section_dock.rs)
+                {
+                    let content = ctx.content_rect();
+                    let panel_left = rail.left() - right_w;
+                    let top = rail.top();
+                    // a field is as wide as this panel (its controls get the same room as here)
+                    let w = right_w.max(lr::FLOAT_W);
+                    let stack_x = panel_left - lr::GAP - w;
+                    let photo_left = section_dock::photo_left().unwrap_or(content.left() + lr::GAP);
+                    // never over the toolbar below the photo: the fields end one gap above it (it was hidden
+                    // under two detached sections at 1280 pt)
+                    let toolbar_on = (self.show_toolbar || self.compare_shown()) && !raster && (self.loading.is_some() || self.current.is_some() || self.not_developable.is_some());
+                    let bottom = if toolbar_on { rail.bottom() - lr::TOOLBAR_H - lr::GAP } else { rail.bottom() };
+                    let bounds = egui::Rect::from_min_max(egui::pos2(content.left() + lr::GAP, top), egui::pos2(panel_left - lr::GAP, bottom));
+                    section_dock::set_geometry(section_dock::Geometry { anchors: section_dock::Anchors { stack_x, top, photo_left, w }, bounds });
+                }
+                // 1.7, panels made of zones (panel_zones.rs): the tray is the home zone; further zones below it hold
+                // sections moved out of a tray. With further zones each zone paints its own surface.
+                let zoned = panel_zones::split_shown(panel_zones::Side::Right);
+                let frame = if zoned { lr::surface(outer, inner).fill(Color32::TRANSPARENT) } else { lr::surface(outer, inner).corner_radius(corners) };
+                let p = egui::Panel::right("rechts").show_separator_line(false).resizable(false).exact_size(right_w + lr::GAP).frame(frame).show(ui, |ui| {
+                    let m = egui::vec2(inner.left as f32, inner.top as f32);
+                    let full = ui.max_rect().expand2(m);
+                    let zones = panel_zones::layout(ui.ctx(), panel_zones::Side::Right, full);
+                    let n = zones.len();
+                    if zoned {
+                        for (i, z) in zones.iter().enumerate() {
+                            // every zone touches the rail on its right: square corners there (one surface with the rail)
+                            let c = egui::CornerRadius { nw: r, sw: r, ne: 0, se: 0 };
+                            ui.painter().rect_filled(*z, c, lr::PANEL());
+                            if i > 0 {
+                                let inner_r = egui::Rect::from_min_max(z.min + egui::vec2(m.x, panel_zones::PAD), z.max - egui::vec2(m.x, panel_zones::PAD));
+                                panel_zones::register(panel_zones::Side::Right, i, *z, inner_r, ui.layer_id());
+                            }
+                        }
+                    }
+                    panel_zones::register(panel_zones::Side::Right, 0, zones[0], zones[0].shrink2(m), ui.layer_id());
+                    let home = egui::UiBuilder::new().max_rect(zones[0].shrink2(m)).layout(egui::Layout::top_down(egui::Align::Min));
+                    ui.scope_builder(home, |ui| actions = lr::bounded(ui, |ui| self.right_panel(ui)));
+                }).response.rect;
+                self.panel_rects[3] = Some(p.union(rail));
+                // the hairline between panel and rail (on the panels' layer, not clipped to what they leave of the window)
+                lr::rail_seam(&ctx.layer_painter(ui.layer_id()), rail);
+                self.library_actions(actions);
+            }
+        }
+        // trays whose moved sections are on screen but which were not drawn (another tool, panel closed): drawn
+        // invisibly, only those sections show; then the zones' own scrolling, lines and drop targets
+        if !darkroom && !full {
+            self.tray_passes(ui);
+        }
+        if !full {
+            panel_zones::test_scroll_once(&ctx);
+            panel_zones::end_frame(&ctx);
         }
         self.test_helpers(&ctx);
         self.multi_follow(&ctx);
@@ -5169,7 +5471,7 @@ impl eframe::App for App {
             let now = ctx.input(|i| i.time);
             let down = ctx.input(|i| i.pointer.any_down());
             let pinned = [self.show_top, self.show_filmstrip, self.show_left, self.show_right];
-            let extent = [self.panel_rects[0].map_or(90.0, |r| r.height()), self.strip_height, SOURCES_W, 340.0 + tool_rail::WIDTH];
+            let extent = [self.panel_rects[0].map_or(90.0, |r| r.height()), self.strip_height, sources_w + lr::GAP, right_w + lr::GAP + tool_rail::WIDTH];
             for k in 0..4 {
                 let strip = ctx.data_mut(|d| d.remove_temp::<Option<egui::Rect>>(egui::Id::new(("edge-rect", k)))).flatten();
                 let (Some(strip), true) = (strip, edges) else {
@@ -5192,8 +5494,13 @@ impl eframe::App for App {
         let toolbar_image = self.loading.or(self.current.as_ref().map(|c| c.index)).or(self.not_developable);
         // the comparison has its tools in the same bar, in the library too (photo_compare_ui.rs)
         let comparing = self.compare_shown();
-        if (comparing && !full) || (self.show_toolbar && !full && !raster && !(darkroom && self.darkroom.image_only) && toolbar_image.is_some()) {
-            egui::Panel::bottom("toolbar").resizable(false).frame(egui::Frame::new().fill(lr::PANEL()).inner_margin(egui::Margin::symmetric(10, 5))).show(ui, |ui| self.toolbar(ui));
+        // not under the open contact sheet: it covers the toolbar, whose controls would stay there hidden and overlapping
+        let sheet_open = darkroom && self.darkroom.contact.an;
+        if !sheet_open && ((comparing && !full) || (self.show_toolbar && !full && !raster && !(darkroom && self.darkroom.image_only) && toolbar_image.is_some())) {
+            let outer = egui::Margin { top: lr::GAP_I, bottom: bottom_gap, ..Default::default() };
+            // 1.7: exactly TOOLBAR_H over the full width of the photo area (photo_toolbar.rs), cells of 28 inside
+            let h = lr::TOOLBAR_H + lr::GAP + bottom_gap as f32;
+            egui::Panel::bottom("toolbar").show_separator_line(false).resizable(false).exact_size(h).frame(lr::surface(outer, egui::Margin::symmetric(4, 4))).show(ui, |ui| self.toolbar(ui));
         }
         // Sensor view (Bayer/X-Trans): operated in the "Sensor" tray of the tool rail, nothing above or below the image
         if raster {
@@ -5205,9 +5512,12 @@ impl eframe::App for App {
             let mut actions = Vec::new();
             if self.lib.compare_open() && !self.in_people() {
                 // the comparison instead of the grid (photo_compare_ui.rs)
-                egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(lr::IMAGE_BG()).inner_margin(egui::Margin::symmetric(8, 6))).show(ui, |ui| self.compare_center(ui));
+                let r = egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(lr::IMAGE_BG()).inner_margin(egui::Margin::symmetric(8, 6))).show(ui, |ui| self.compare_center(ui)).response.rect;
+                self.lib.lights_keep = Some(r);
             } else {
-                egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(lr::IMAGE_BG()).inner_margin(egui::Margin::symmetric(8, 6))).show(ui, |ui| actions = self.lib.grid_center(ui));
+                // the filter block is a surface of its own at the top (library_ui.rs), the grid lies on the window ground
+                let m = egui::Margin { bottom: bottom_gap, ..Default::default() };
+                egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(lr::IMAGE_BG()).inner_margin(m)).show(ui, |ui| actions = self.lib.grid_center(ui));
             }
             self.library_actions(actions);
             let a = self.lib.after(&ctx);
@@ -5228,13 +5538,24 @@ impl eframe::App for App {
         } else {
             egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(bg)).show(ui, |ui| self.viewer_framed(ui)).response.rect
         };
+        // the info bar in the photo, where the viewer placed it this frame (info_bar.rs); it keeps clear of the
+        // floating fields drawn by the right panel
+        section_dock::set_photo_left(central.left());
+        self.info_bar_avoid = section_dock::field_rects();
+        self.info_bar_rect = None;
+        if let Some((photo, clip)) = self.info_bar_at.take() {
+            self.info_bar(&ctx, photo, clip);
+        }
+        // the grounds of the floating surfaces, now that the photo is placed (float_backdrop.rs)
+        float_backdrop::flush(&ctx);
         // Lights out (L): dim or blacken everything except the image
+        panel_buttons::LIGHTS.store(self.lights, std::sync::atomic::Ordering::Relaxed);
         if self.lights > 0 {
-            let keep = self.image_rect.map_or(central, |r| r.intersect(central));
+            // library: the grid or its preview stays lit (library_ui.rs `grid_center`), elsewhere the photo
+            let keep = if raster { self.lib.lights_keep.unwrap_or(central) } else { self.image_rect.map_or(central, |r| r.intersect(central)) };
             let screen = ctx.content_rect();
-            let alpha = if self.lights == 1 { 205 } else { 255 };
-            // the theme's image background (dark, medium or light), not always black
-            let shade = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), alpha);
+            // 1.7: black in every theme (`--lights-dim`, `--lights-off`); the lights switch stays above it
+            let shade = if self.lights == 1 { lr::LIGHTS_DIM() } else { lr::LIGHTS_OFF() };
             let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("lights-out"));
             let p = ctx.layer_painter(layer);
             for r in [
@@ -5245,6 +5566,8 @@ impl eframe::App for App {
             ] {
                 p.rect_filled(r, 0.0, shade);
             }
+            // overlays on the photo that are no image information (floating fields, mini equalizer) fade out
+            // themselves with the lights dimmed or off (lr::section_floating, tone_eq_ui::mini)
         }
         // pale way-back button in the corner while the top bar is hidden or the lights are dimmed
         self.way_back_button(&ctx);
@@ -5300,6 +5623,7 @@ impl eframe::App for App {
         stack::test_helper();
         crash_log::test_panic(&ctx);
         crash_log::test_gpu_failures(&ctx);
+        surface_recovery::test_invalid_surface(&ctx);
         crash_log::check_device_lost();
         graphics_api::frame_drawn();
         bug_report::frame(&ctx);
@@ -5357,27 +5681,30 @@ impl eframe::App for App {
 
 impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
-        // Module selection on the right (takes precedence), tools on the left in the remaining space;
-        // in a narrow window the left side is clipped instead of overlapping.
-        let full = ui.available_rect_before_wrap().with_max_y(ui.available_rect_before_wrap().top() + 24.0);
-        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(full).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        {
-            let ui = &mut right;
-            // the switches for panels and lights at the very right, the module tabs to their left (fixed places)
-            self.panel_buttons(ui);
-            self.module_bar(ui);
-        }
-        let left_rect = full.with_max_x(right.min_rect().left() - 16.0);
+        // 1.7 top bar (40 pt, no surface of its own): logo, name, Import and Export on the left; the module tabs
+        // centred in the window; the switches for side panels, full screen and lights on the right (left of them the
+        // mark "Ohne Grafikkarte" while there is no graphics card, see graphics_api::badge). The left side is
+        // clipped before the tabs in a narrow window instead of overlapping them.
+        let full = ui.max_rect();
+        let centre_x = ui.ctx().content_rect().center().x;
+        let tabs = self.module_bar(ui, full, centre_x);
+        let right_rect = egui::Rect::from_min_max(egui::pos2(tabs.right() + 16.0, full.top()), egui::pos2(full.right() - 8.0, full.bottom()));
+        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(right_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        right.set_clip_rect(right_rect.intersect(ui.clip_rect()));
+        self.panel_buttons(&mut right);
+        let left_rect = egui::Rect::from_min_max(egui::pos2(full.left() + 16.0, full.top()), egui::pos2(tabs.left() - 16.0, full.bottom()));
         let mut left = ui.new_child(egui::UiBuilder::new().max_rect(left_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
         left.set_clip_rect(left_rect.intersect(ui.clip_rect()));
         {
             let ui = &mut left;
+            ui.spacing_mut().item_spacing.x = 12.0;
             self.brand.header(ui);
-            // one status for all work (running, done, failed), right next to the name (fixed width, empty when idle)
+            ui.add_space(16.0);
+            self.import_export_buttons(ui);
+            // one status for all work (running, done, failed), right after Import/Export (fixed width, empty when idle)
             self.activity_status(ui);
             // opened from the people view: the way back to it, at a fixed place (also Esc, G, double click)
             if !self.in_grid() && self.lib.people_pending() {
-                ui.add_space(12.0);
                 let b = ui.button(crate::tr("← Personen"));
                 lr::tip_key(ui, &b, "Zurück zu Personen: dieselbe Person, dasselbe Gesicht", "grid_esc");
                 if b.clicked() {
@@ -5386,12 +5713,42 @@ impl App {
             }
             // active colour proof or gamut warning: short note (no explanation, no gold; the ?-card is in the settings)
             if let Some(note) = proof::note() {
-                ui.add_space(12.0);
                 ui.label(egui::RichText::new(note).color(lr::TEXT()));
             }
             // no file or folder name here: the filmstrip header and the info box already show it
         }
         ui.allocate_rect(full, egui::Sense::hover());
+    }
+
+    /// Import and Export as borderless icon buttons of the top bar (they replace the text buttons at the bottom of the
+    /// left panel): the same actions, the same locks with their reasons as tooltips.
+    fn import_export_buttons(&mut self, ui: &mut egui::Ui) {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            // viewing a backup: importing is refused there, so the button is disabled, with the reason
+            let can_import = library::backup_view::active().is_none();
+            let r = lr::ghost_icon_button(ui, lr::Icon::TrayArrowDown, lr::HEADER_ICON_BUTTON, 20.0, false, can_import);
+            if can_import {
+                lr::tip_key(ui, &r, "Importieren …", "import");
+            } else {
+                lr::hover_tip(ui, &r, crate::tr("Gesperrt, solange du eine Sicherung ansiehst – erst zurück zur Bibliothek"));
+            }
+            if can_import && r.clicked() {
+                let ctx = ui.ctx().clone();
+                self.lib.open_import(&ctx);
+            }
+            // nothing to export in an empty library: disabled, with the reason
+            let can_export = self.lib.has_rows() || !self.entries.is_empty();
+            let r = lr::ghost_icon_button(ui, lr::Icon::Export, lr::HEADER_ICON_BUTTON, 20.0, false, can_export);
+            if can_export {
+                lr::tip_key(ui, &r, "Exportieren …", "export");
+            } else {
+                lr::hover_tip(ui, &r, crate::tr("Noch keine Fotos zum Exportieren"));
+            }
+            if can_export && r.clicked() {
+                self.open_export();
+            }
+        });
     }
 
     /// Left column: navigator and presets.
@@ -5405,7 +5762,7 @@ impl App {
             .flat_map(|c| c.presets.into_iter().map(move |p| (format!("{}/{}", c.name, p.name), p)))
             .chain(self.presets.iter().filter(|p| p.scope != presets::Scope::Film).map(|p| (format!("Eigene/{}", p.name), p.clone())))
             .collect();
-        let typing = ui.ctx().egui_wants_keyboard_input() || tone_eq_ui::keyboard_focus();
+        let typing = ui.ctx().egui_wants_keyboard_input() || tone_eq_ui::keyboard_focus(ui.ctx());
         let mut moved = false;
         if let (Some(key), false, false) = (self.preset_cursor.clone(), typing, self.grid) {
             let (up, down) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
@@ -5541,7 +5898,73 @@ impl App {
             self.entries[i].settings = s;
             self.hover_preset = None;
         }
-        self.history_section(ui);
+    }
+
+    /// The collapsed filmstrip: its header alone (same height and layout, ⌃ in the place of ⌄), so toggling only
+    /// shows or hides the thumbnails.
+    fn filmstrip_collapsed(&mut self, ui: &mut egui::Ui) {
+        let library = self.tab == Tab::Library;
+        let n = self.entries.len();
+        let sel = self.selection();
+        let active = if library {
+            self.lib.active_image().map(|b| self.lib.tile_for(b)).and_then(|b| self.entries.iter().position(|e| e.image == b))
+        } else {
+            self.loading.or(self.current.as_ref().map(|c| c.index)).or(self.not_developable)
+        };
+        self.filmstrip_header(ui, library, n, &sel, active, true);
+    }
+
+    /// Header row of the filmstrip (source, count, selection, active photo; collapse, filter, series, info on the
+    /// right). `collapsed`: the strip is folded away and this row alone stays, with ⌃ where ⌄ was.
+    fn filmstrip_header(&mut self, ui: &mut egui::Ui, library: bool, n: usize, sel: &[usize], active: Option<usize>, collapsed: bool) {
+        // Header: one compact row of fixed height (source, count, selection, active photo; filter on the right)
+        let header_w = ui.available_width();
+        ui.allocate_ui_with_layout(egui::vec2(header_w, filmstrip_layout::HEADER_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.set_min_size(egui::vec2(header_w, filmstrip_layout::HEADER_H));
+            ui.set_max_height(filmstrip_layout::HEADER_H);
+            // Filmstrip filter (on the right, with a funnel – unlike the flag below the
+            // image, which changes the photo itself); the same filter as in the library
+            ui.spacing_mut().item_spacing.x = 6.0;
+            // 1.7: the filmstrip's own collapse button at the right end (the bottom edge strip brings it back)
+            // collapsed (the header alone stays) the same place holds the way back
+            let (icon, tip) = if collapsed { (lr::Icon::CaretUp, "Filmstreifen ausklappen") } else { (lr::Icon::CaretDown, "Filmstreifen einklappen") };
+            let r = lr::ghost_icon_button(ui, icon, filmstrip_layout::HEADER_H.min(lr::ICON_BUTTON), lr::CHEVRON_GLYPH, false, true);
+            lr::tip_key(ui, &r, tip, "f6");
+            if r.clicked() {
+                self.show_filmstrip = collapsed;
+            }
+            let f = self.lib.flag_filter();
+            let cells = [
+                (lr::Cell::Flag(1), f & 1 != 0, "Filter: markierte zeigen"),
+                (lr::Cell::Flag(0), f & 2 != 0, "Filter: unmarkierte zeigen"),
+                (lr::Cell::Flag(-1), f & 4 != 0, "Filter: abgelehnte zeigen"),
+            ];
+            if let Some(k) = lr::cell_group_sized(ui, "streifen-filter", &cells, 26.0, filmstrip_layout::HEADER_H - 2.0).0 {
+                self.lib.toggle_flag_filter(k);
+            }
+            let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, filmstrip_layout::HEADER_H), egui::Sense::hover());
+            lr::paint_icon(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(13.0, 13.0)), lr::Icon::Funnel, if f != 0 { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
+            // expand / collapse all series (⇧S), the same button as above the grid (library_series.rs)
+            if library_ui::series_all_button(ui, self.lib.series_all(), 26.0, filmstrip_layout::HEADER_H - 2.0) {
+                self.lib.series_all_click();
+            }
+            if strip_marks::header_button(ui, self.strip_info, filmstrip_layout::HEADER_H - 2.0) {
+                self.toggle_strip_info();
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.spacing_mut().button_padding.y = 1.0;
+                self.strip_header_left(ui, library, n, sel);
+                if let Some(e) = active.and_then(|a| self.entries.get(a)) {
+                    ui.add(egui::Label::new(egui::RichText::new(format!("/ {}", e.name)).small().color(lr::TEXT_DIM())).truncate());
+                }
+            });
+        });
+    }
+
+    /// Switch "Infos im Filmstreifen" (header button, ⌥⌘I): marks on the thumbnails, remembered.
+    pub(crate) fn toggle_strip_info(&mut self) {
+        self.strip_info = !self.strip_info;
+        strip_marks::remember(self.strip_info);
     }
 
     /// Left part of the filmstrip header: source, count, delete rejected, selection.
@@ -5552,9 +5975,9 @@ impl App {
         let count = if let Some(t) = self.lib.not_in_catalog_strip() {
             t
         } else if n == 1 {
-            crate::menu::i18n::fill_names(crate::tr("{a} · 1 Bild"), &[("a", &title)])
+            crate::menu::i18n::fill_names(crate::tr("{a} · 1 Foto"), &[("a", &title)])
         } else {
-            crate::menu::i18n::fill_names(crate::tr("{a} · {b} Bilder"), &[("a", &title), ("b", &n.to_string())])
+            crate::menu::i18n::fill_names(crate::tr("{a} · {b} Fotos"), &[("a", &title), ("b", &n.to_string())])
         };
         ui.add(egui::Label::new(egui::RichText::new(count).small()).truncate());
         if let Some(t) = self.compare_strip_note() {
@@ -5564,7 +5987,7 @@ impl App {
             if rejected > 0 && n < 5000 && ui.small_button(crate::trf!("{rejected} abgelehnte löschen …", rejected = rejected)).clicked() {
                 self.confirm_delete = true;
             }
-            if sel.len() >= 2 && ui.small_button(crate::tr("Kontaktabzug erstellen …")).clicked() {
+            if sel.len() >= 2 && ui.small_button(crate::tr("Kontaktbogen …")).clicked() {
                 self.open_contact_print();
             }
             if sel.len() > 1 {
@@ -5598,46 +6021,16 @@ impl App {
         } else {
             self.loading.or(self.current.as_ref().map(|c| c.index)).or(self.not_developable)
         };
-        // Header: one compact row of fixed height (source, count, selection, active photo; filter on the right)
-        let header_w = ui.available_width();
-        ui.allocate_ui_with_layout(egui::vec2(header_w, filmstrip_layout::HEADER_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.set_min_size(egui::vec2(header_w, filmstrip_layout::HEADER_H));
-            ui.set_max_height(filmstrip_layout::HEADER_H);
-            // Filmstrip filter (on the right, with a funnel – unlike the flag below the
-            // image, which changes the photo itself); the same filter as in the library
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let f = self.lib.flag_filter();
-            let cells = [
-                (lr::Cell::Flag(1), f & 1 != 0, "Filter: markierte zeigen"),
-                (lr::Cell::Flag(0), f & 2 != 0, "Filter: unmarkierte zeigen"),
-                (lr::Cell::Flag(-1), f & 4 != 0, "Filter: abgelehnte zeigen"),
-            ];
-            if let Some(k) = lr::cell_group_sized(ui, "streifen-filter", &cells, 26.0, filmstrip_layout::HEADER_H - 2.0).0 {
-                self.lib.toggle_flag_filter(k);
-            }
-            let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, filmstrip_layout::HEADER_H), egui::Sense::hover());
-            lr::paint_icon(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(13.0, 13.0)), lr::Icon::Funnel, if f != 0 { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
-            // expand / collapse all series (⇧S), the same button as above the grid (library_series.rs)
-            if library_ui::series_all_button(ui, self.lib.series_all(), 26.0, filmstrip_layout::HEADER_H - 2.0) {
-                self.lib.series_all_click();
-            }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.spacing_mut().button_padding.y = 1.0;
-                self.strip_header_left(ui, library, n, &sel);
-                if let Some(e) = active.and_then(|a| self.entries.get(a)) {
-                    ui.add(egui::Label::new(egui::RichText::new(format!("/ {}", e.name)).small().color(lr::TEXT_DIM())).truncate());
-                }
-            });
-        });
+        self.filmstrip_header(ui, library, n, &sel, active, false);
         ui.add_space(2.0);
         let (cmd, shift) = { let m = click_mods::at_press(ui.ctx()); (m.command, m.shift) };
         let mut clicked: Option<usize> = None;
         // Cells as wide as the photo, their height from the filmstrip height; below a certain height only the photos
         // (no stars row). Positions as prefix sums, rebuilt only when the list or the height changes.
         let cells_h = (ui.available_height() - filmstrip_layout::SCROLLBAR).max(1.0);
-        let key = (self.source_version, n, cells_h.to_bits());
+        let key = (self.source_version, n, cells_h.to_bits(), self.strip_info);
         if self.strip_layout.as_ref().is_none_or(|(k, _)| *k != key) {
-            let layout = filmstrip_layout::Layout::new(self.entries.iter().map(|e| e.aspect), cells_h);
+            let layout = filmstrip_layout::Layout::with_info(self.entries.iter().map(|e| e.aspect), cells_h, self.strip_info);
             self.strip_layout = Some((key, layout));
         }
         let Some((_, layout)) = self.strip_layout.take() else { return };
@@ -5749,7 +6142,10 @@ impl App {
         // with a multiple selection the unselected thumbnails recede a little (three steps: active, selected, receding)
         // while comparing in the library the strip shows the grid's selection (it is the comparison's source)
         let lib_sel: std::collections::HashSet<i64> = if library && self.compare_shown() { self.lib.target_images().into_iter().collect() } else { Default::default() };
-        let multi = self.entries.iter().filter(|e| e.selected || lib_sel.contains(&e.image)).count() >= 2;
+        // the selection the strip head counts ("75 ausgewählt": the grid's selection, ⌘A, ⌘/⇧-clicks in the strip)
+        let sel_set: std::collections::HashSet<usize> = sel.iter().copied().collect();
+        let is_picked = |i: usize, e: &Entry| e.selected || lib_sel.contains(&e.image) || sel_set.contains(&i);
+        let multi = self.entries.iter().enumerate().filter(|(i, e)| is_picked(*i, e)).count() >= 2;
         // the strip keeps its own band below the cells for the bar (filmstrip_layout::SCROLLBAR), no extra one
         ui.spacing_mut().scroll.floating_allocated_width = 0.0;
         // position display: a very faint track shows the whole strip, the handle (a little more visible than in lists,
@@ -5775,15 +6171,17 @@ impl App {
                 let e = &self.entries[i];
                 seen.push((e.image, layout.x(i) - vp.min.x));
                 let is_active = active == Some(i);
-                let picked = e.selected || lib_sel.contains(&e.image);
-                // Selection as a ring with a gap to the photo, so it does not merge with the picture
-                let fill = if resp.hovered() && !is_active && !picked { crate::lr::gray(0x3c) } else { Color32::TRANSPARENT };
+                let picked = is_picked(i, e);
+                // three steps as in the grid cells: the active photo on ICON_BTN_ON with a strong ring, the other
+                // selected photos on HOVER_FILL with a thin ring, the pointer over an unselected one a fainter ground
+                // (`strip_cell_fill`); the ring keeps a gap to the photo, so it does not merge with the picture
+                let fill = strip_cell_fill(is_active, picked && (multi || !is_active), resp.hovered());
                 let recede = multi && !is_active && !picked && !resp.hovered();
                 ui.painter().rect_filled(r, 0.0, fill);
                 if is_active {
-                    ui.painter().rect_stroke(r.expand(1.0), 0.0, egui::Stroke::new(2.0, crate::lr::TEXT_STRONG()), egui::StrokeKind::Inside);
+                    ui.painter().rect_stroke(r.expand(1.0), 0.0, egui::Stroke::new(1.5, crate::lr::TEXT_STRONG()), egui::StrokeKind::Inside);
                 } else if picked {
-                    ui.painter().rect_stroke(r, 0.0, egui::Stroke::new(1.0, crate::lr::gray(0xc6)), egui::StrokeKind::Inside);
+                    ui.painter().rect_stroke(r, 0.0, egui::Stroke::new(1.0, crate::lr::STRIP_PICKED_RING()), egui::StrokeKind::Inside);
                     if self.strip_ext.is_some_and(|(anchor, head)| active == Some(anchor) && head == i) {
                         ui.painter().line_segment([r.left_bottom() + egui::vec2(3.0, -2.0), r.right_bottom() + egui::vec2(-3.0, -2.0)], egui::Stroke::new(2.0, crate::lr::gray(0xb0)));
                     }
@@ -5817,12 +6215,25 @@ impl App {
                             Color32::WHITE
                         };
                         library_turn::paint_image(ui.painter(), t.id(), ir, quarters, tint);
+                        // colour label: always a thin line below the photo (strip_marks.rs)
+                        strip_marks::paint_label(ui.painter(), ir, e.meta.label);
                         // merged photo (HDR): the same mark as in the grid
                         if e.state as i64 == library::merge::STATUS_VIRTUAL && thumb_h >= 40.0 {
                             hdr_live::paint_mark(ui.painter(), ir);
                         }
-                        if let Some(note) = library_ui::virtual_note(e.file, e.state as i64).filter(|_| resp.hovered()) {
-                            lr::hover_tip(ui, &resp, &format!("{} · {note}", e.name));
+                        // a viewed folder: the library mark of a photo that is in the library, as in the grid
+                        if thumb_h >= 40.0 && self.lib.in_library_mark(e.image) {
+                            let m = library_ui::view_folder_library::paint_library_mark(ui.painter(), ir);
+                            let tip = ui.interact(m, egui::Id::new(("streifen-bibliothek", e.image)), egui::Sense::hover());
+                            lr::hover_tip(ui, &tip, library_ui::view_folder_library::mark_tip());
+                        }
+                        if resp.hovered() {
+                            let m = strip_marks::Marks { rating: e.meta.rating, flag: e.meta.flag.as_i8(), label: e.meta.label, quick: self.lib.in_quick(e.image) };
+                            let tip = strip_marks::tip(&e.name, m);
+                            match library_ui::virtual_note(e.file, e.state as i64) {
+                                Some(note) => lr::hover_tip(ui, &resp, &format!("{tip} · {note}")),
+                                None => lr::hover_tip(ui, &resp, &tip),
+                            }
                         }
                         // not loaded in this session: from the stored settings of the library (`edit_marks`)
                         let edited_film = if e.loaded { binning_ui::edited(&e.settings).then(|| e.settings.film.is_active()) } else { edit_marks::get(e.file, e.copy.as_deref()) };
@@ -5863,7 +6274,8 @@ impl App {
                         }
                         // quick collection: plaque at the top right, only when in it (hover offers an empty ring for adding);
                         // a click toggles it like the circle in the grid
-                        if thumb_h >= 40.0 {
+                        // with the info bar the quick collection sits there instead (nothing twice)
+                        if thumb_h >= 40.0 && !self.strip_info {
                             let inside = self.lib.in_quick(e.image);
                             let badge = ui.interact(lr::quick_badge_rect(ir), ui.scope_id().with(("strip-quick", e.image)), egui::Sense::click());
                             // a photo of a viewed folder: no ring to add (the quick collection cannot hold it), the reason on hover
@@ -5887,23 +6299,23 @@ impl App {
                         ui.painter().text(img_area.center(), egui::Align2::CENTER_CENTER, &e.format, egui::FontId::proportional(10.0), crate::lr::gray(0x82));
                     }
                 }
-                // stars and flag only from a certain height on (the row grows in, see `filmstrip_layout::metrics`)
-                if meta_h >= filmstrip_layout::META - 3.0 {
-                    let y = img_area.bottom() + meta_h / 2.0 + 0.5;
-                    let text = crate::lr::gray(0xdd);
-                    // stars and flag in fixed zones; narrow cells "★5" (`cell_label.rs`)
-                    let zone = r.width() - 2.0 * pad - 2.0 - crate::cell_label::FLAG_W - crate::cell_label::GAP;
-                    if let Some(stars) = crate::cell_label::stars(e.meta.rating, zone, &crate::cell_label::measurer(ui.painter(), 10.0)) {
-                        ui.painter().text(egui::pos2(r.left() + pad + 2.0, y), egui::Align2::LEFT_CENTER, stars, egui::FontId::proportional(10.0), if e.meta.rating > 0 || is_active { text } else { crate::lr::gray(0x78) });
-                    }
-                    // flag: filled tick / cross, nothing without a flag
-                    let f = match e.meta.flag {
-                        sidecar::Flag::Pick => 1,
-                        sidecar::Flag::Reject => -1,
-                        sidecar::Flag::None => 0,
-                    };
-                    if f != 0 {
-                        lr::paint_flag(ui.painter(), egui::pos2(r.right() - pad - 7.0, y), 12.0, f, true, text);
+                // info bar below the photo (switch "Infos im Filmstreifen"): stars, flag, quick collection; its
+                // symbol size grows with the strip (filmstrip_layout::bar_icon)
+                if let Some(px) = filmstrip_layout::bar_icon(cells_h).filter(|_| self.strip_info && meta_h > filmstrip_layout::LABEL_BAND) {
+                    let bar = egui::Rect::from_min_max(egui::pos2(r.left() + pad + 2.0, img_area.bottom() + filmstrip_layout::LABEL_BAND), egui::pos2(r.right() - pad - 2.0, img_area.bottom() + meta_h));
+                    let m = strip_marks::Marks { rating: e.meta.rating, flag: e.meta.flag.as_i8(), label: e.meta.label, quick: self.lib.in_quick(e.image) };
+                    let possible = self.lib.quick_possible(e.image);
+                    let offer = possible && !m.quick && resp.hovered();
+                    let qr = strip_marks::paint_bar(ui.painter(), bar, px, m, is_active || picked || resp.hovered(), offer);
+                    // the quick symbol is a button as the plaque was (from 40 pt, where the plaque used to be one)
+                    if let Some(qr) = qr.filter(|_| thumb_h >= 40.0) {
+                        let q = ui.interact(qr.expand(2.0), ui.scope_id().with(("strip-quick-bar", e.image)), egui::Sense::click());
+                        if possible {
+                            lr::tip_key(ui, &q, if m.quick { "Aus der Schnellsammlung entfernen" } else { "Zur Schnellsammlung hinzufügen" }, "quick");
+                        }
+                        if q.clicked() && possible {
+                            quick_click = Some(i);
+                        }
                     }
                 }
                 // marks of the comparison (in it, reference, tournament)
@@ -5952,7 +6364,7 @@ impl App {
             for &(i, a) in &learned {
                 self.entries[i].aspect = a;
             }
-            let new = filmstrip_layout::Layout::new(self.entries.iter().map(|e| e.aspect), cells_h);
+            let new = filmstrip_layout::Layout::with_info(self.entries.iter().map(|e| e.aspect), cells_h, self.strip_info);
             scroll = (scroll + new.x(anchor) - layout.x(anchor)).clamp(0.0, (new.total() - view_w).max(0.0));
             self.strip_layout = Some((key, new));
             ui.ctx().request_repaint();
@@ -6056,7 +6468,7 @@ impl App {
     fn grid_view(&mut self, ui: &mut egui::Ui) {
         let vis = self.visible();
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::trf!("Raster · {a} von {b} Bildern", a = vis.len(), b = self.entries.len())).color(lr::TEXT_DIM()));
+            ui.label(egui::RichText::new(crate::trf!("Raster · {a} von {b} Fotos", a = vis.len(), b = self.entries.len())).color(lr::TEXT_DIM()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().slider_width = 120.0;
                 let r = crate::lr::slider_add(ui, egui::Slider::new(&mut self.grid_size, 120.0..=360.0).show_value(false));
@@ -6178,7 +6590,7 @@ impl App {
 
     /// Zoom of the preview of a photo whose original is not reachable: a click switches between fitted and the
     /// preview's own resolution (one preview pixel per screen pixel, never more), dragging moves it, a double click
-    /// goes back to the grid. Returns the image rectangle.
+    /// does the same as a click (1.7). Returns the image rectangle.
     #[allow(clippy::too_many_arguments)]
     fn offline_preview_zoom(&mut self, ui: &egui::Ui, resp: &egui::Response, avail: egui::Rect, fitted: egui::Rect, image: i64, s: egui::Vec2, fit: f32) -> egui::Rect {
         if self.offline_zoom.0 != image {
@@ -6191,10 +6603,16 @@ impl App {
         let (_, mut zoom, mut pan) = self.offline_zoom;
         match self.navigation.click.answer(resp, generation, free, avail) {
             Some(media_library::Geste::Raster) => {
+                // the first click of the double click had zoomed: back to the view before it
+                if let Some((z, p)) = self.navigation.click.take_before() {
+                    self.offline_zoom.1 = z;
+                    self.offline_zoom.2 = p;
+                }
                 self.to_grid();
                 return fitted;
             }
             Some(media_library::Geste::Zoom(p)) => {
+                self.navigation.click.remember(zoom, pan);
                 if zoom > 1.0 {
                     zoom = 1.0;
                     pan = egui::Vec2::ZERO;
@@ -6399,10 +6817,6 @@ impl App {
                 }
                 self.navigation.click.cancel();
             }
-            if self.info_level > 0 && shown.is_some() && !self.darkroom_covers_image() {
-                // the info box is there right away, also while the photo is still loading
-                self.info_overlay(&painter, avail);
-            }
             match fallback {
                 Some(thumb) => {
                     let s = thumb.size_vec2();
@@ -6416,6 +6830,8 @@ impl App {
                     }
                     // a stand-in is dimmed; the photo's own last picture keeps its brightness (no flicker)
                     painter.image(thumb.id(), rect, full_uv, if kept { Color32::WHITE } else { Color32::from_gray(200) });
+                    // the info bar is there right away, also while the photo is still loading
+                    self.info_bar_at = Some((rect, avail));
                     let loading_only = self.not_developable.filter(|_| self.loading.is_none()).is_none();
                     if loading_only {
                         // still loading: the same quiet spinner as for full resolution, no words
@@ -6430,13 +6846,14 @@ impl App {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                 }
                 None if shown.is_some() => {
+                    self.info_bar_at = Some((avail, avail));
                     quiet_spinner(&mut self.quiet_spinners[0], ui.ctx(), &painter, avail, true, None, now_t);
                     if self.quiet_spinners[0].0 > 0.0 {
                         work_step::spinner_tip(ui, avail);
                     }
                 }
                 None => {
-                    painter.text(avail.center(), egui::Align2::CENTER_CENTER, crate::tr("Kein Bild geöffnet"), egui::FontId::proportional(16.0), Color32::GRAY);
+                    painter.text(avail.center(), egui::Align2::CENTER_CENTER, crate::tr("Kein Foto geöffnet"), egui::FontId::proportional(16.0), Color32::GRAY);
                 }
             }
             return;
@@ -6638,8 +7055,17 @@ impl App {
         }
         let hit = egui::Rect::from_center_size(avail.center() + self.pan, img_size * fit * self.zoom).intersect(avail);
         match self.navigation.click.answer(&resp, generation, click_free, hit) {
-            Some(media_library::Geste::Raster) => { self.to_grid(); return; }
+            Some(media_library::Geste::Raster) => {
+                // the first click of the double click had zoomed: back to the view before it
+                if let Some((z, p)) = self.navigation.click.take_before() {
+                    self.navigation.zoom.cancel();
+                    (self.zoom, self.pan) = (z, p);
+                }
+                self.to_grid();
+                return;
+            }
             Some(media_library::Geste::Zoom(m)) => {
+                self.navigation.click.remember(self.zoom, self.pan);
                 let target = if self.zoom > 1.01 { (1.0,egui::Vec2::ZERO) } else {
                     let z=one_to_one.max(1.0);
                     // a click on the camera's focus area: 100 % centred on it
@@ -6670,7 +7096,7 @@ impl App {
         let dim = self.crop_mode.is_some();
         if let Some(b) = &mut sheet {
             // the image info box keeps its place free of perforation and edge print
-            b.free_zone = self.info_zone(&painter, avail);
+            b.free_zone = self.info_zone(ui.ctx(), rect, avail);
             b.background(&painter, avail, rect);
         }
         let tint = sheet.as_ref().map_or(Color32::WHITE, |b| b.tint());
@@ -6725,7 +7151,13 @@ impl App {
             self.darkroom.compare.draw(&painter, avail, rect, full_src, &frame, &self.entries[c.index].settings, None, tint);
             self.darkroom.zones.draw(&painter, avail, rect, &frame, c.loaded.full_size, ui.input(|i| i.pointer.hover_pos()));
         }
+        // zoomed (design): the photo fills the area between info bar and toolbar with the corners of a surface
+        if self.zoom > 1.01 && self.crop_mode.is_none() && sheet.is_none() {
+            lr::paint_corner_masks(&painter, rect.intersect(avail), lr::RADIUS_SURFACE, bg_of_view(self.preview_full.is_some()));
+        }
         self.image_rect = Some(rect.intersect(avail));
+        // the blurred ground of floating surfaces follows the photo exactly (zoom, pan, crop, rotation)
+        float_backdrop::set_mapping(ui.ctx(), Some(float_backdrop::Mapping { index: c.index, frame, full: [fw_px as f32, fh_px as f32], photo: rect, visible: rect.intersect(avail) }));
         photo_display::note_image_rect(rect.intersect(avail), ui.ctx().pixels_per_point());
         if self.show_faces && self.crop_mode.is_none() && !self.show_camera_jpeg && !self.show_before {
             if let Some((_, _, faces)) = &self.faces_cache {
@@ -7063,7 +7495,7 @@ impl App {
                 painter.rect_stroke(lens.expand(2.0), 0.0, egui::Stroke::new(1.0, Color32::from_black_alpha(160)), egui::StrokeKind::Outside);
                 // Step at the bottom left of the loupe, shortly after switching on also the hint
                 let pill = |at: egui::Pos2, align: egui::Align2, text: &str, alpha: f32| {
-                    let g = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(11.5), crate::lr::overlay((235.0 * alpha) as u8));
+                    let g = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(11.5), Color32::from_white_alpha((235.0 * alpha) as u8));
                     let r = align.anchor_size(at, g.size());
                     painter.rect_filled(r.expand2(egui::vec2(6.0, 3.0)), 0.0, Color32::from_black_alpha((150.0 * alpha) as u8));
                     painter.galley(r.min, g, crate::lr::TEXT_STRONG());
@@ -7084,14 +7516,13 @@ impl App {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
             }
         }
-        if self.info_level > 0 && !self.darkroom_covers_image() {
-            // in the corner of the image area, not in the photo
-            self.info_overlay(&painter, avail);
-        }
+        // 1.7: the info bar at the top left in the photo (info_bar.rs)
+        self.info_bar_at = Some((rect, avail));
 
         // the photo is shown: the loading spinner fades out
         quiet_spinner(&mut self.quiet_spinners[0], ui.ctx(), &painter, rect.intersect(avail), false, None, now);
-        // Full resolution still loading: a small, quiet spinner at the top left of the image area – only after 300 ms,
+        // Full resolution still loading: a small, quiet spinner at the bottom left of the photo ([`spinner_spot`]) –
+        // only after 300 ms,
         // faded in and out (the image getting sharper is the actual signal; short loads show nothing)
         let area = rect.intersect(avail);
         {
@@ -7100,20 +7531,21 @@ impl App {
             let a = (self.detail_spinner.0 + if want { dt / 0.25 } else { -dt / 0.2 }).clamp(0.0, 1.0);
             self.detail_spinner = (a, now);
             if a > 0.0 {
-                spinner(&painter, area.left_top() + egui::vec2(18.0, 18.0), 6.5, now, a);
+                spinner(&painter, spinner_spot(area, &spinner_avoid(ui.ctx())), 6.5, now, a);
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
             } else if detail_loading && self.zoom > 1.05 {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             }
             // Test hook GRAINEO_SPINNER_TEST=1 (only with GRAINEO_DATA_DIR): the spinner on very light, mid-grey and
-            // very dark patches and on the image itself, for screenshots of its visibility
+            // very dark patches and at its place on the image, for screenshots of its visibility and place
             if crate::env::var_os("GRAINEO_SPINNER_TEST").is_some() && crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
                 for (i, g) in [250u8, 128, 8].into_iter().enumerate() {
                     let c = area.left_top() + egui::vec2(18.0 + 40.0 * (i as f32 + 1.0), 18.0);
                     painter.rect_filled(egui::Rect::from_center_size(c, egui::vec2(36.0, 36.0)), 0.0, crate::lr::gray(g));
                     spinner(&painter, c, 6.5, now, 1.0);
                 }
-                spinner(&painter, area.center(), 6.5, now, 1.0);
+                // and at its real place (bottom left, clear of the mini equalizer and floating fields)
+                spinner(&painter, spinner_spot(area, &spinner_avoid(ui.ctx())), 6.5, now, 1.0);
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
             }
         }
@@ -7152,7 +7584,7 @@ impl App {
             }
         }
 
-        // Values under the mouse pointer → line below the histogram
+        // Place of the mouse pointer → values in the display at the top of the tray (hist_readout.rs)
         self.readout = None;
         if let Some(pos) = resp.hover_pos().filter(|p| rect.contains(*p) && self.crop_mode.is_none()) {
             let u = (pos - rect.min) / rect.size();
@@ -7160,14 +7592,7 @@ impl App {
             let p = &c.loaded.previews.sensor;
             let (px, py) = ((src[0] / fw_px as f32 * p.lin.width as f32) as usize, (src[1] / fh_px as f32 * p.lin.height as f32) as usize);
             if px < p.lin.width && py < p.lin.height {
-                let v = p.lin.pixel(px, py);
-                let sat = c.loaded.saturation;
-                self.readout = Some(if c.loaded.previews.foreign.is_some() {
-                    // Camera RGB (white-balanced as shot), percent of the white point
-                    format!("R {:>5.1} %  G {:>5.1} %  B {:>5.1} %  · {}, {}", v[0] * 100.0, v[1] * 100.0, v[2] * 100.0, px * p.factor, py * p.factor)
-                } else {
-                    crate::trf!("unten {a}  Mitte {b}  oben {c}  · {d}, {e}", a = format!("{:>4.0}", v[0] * sat), b = format!("{:>4.0}", v[1] * sat), c = format!("{:>4.0}", v[2] * sat), d = px * p.factor, e = py * p.factor)
-                });
+                self.readout = Some([u.x, u.y]);
                 if self.wb_picker {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
                     let index = c.index;
@@ -7223,7 +7648,7 @@ impl App {
             let (c2, a2) = Frame { angle, ..crop }.constrain().to_settings();
             s.crop = c2;
             s.crop_angle = a2;
-            self.upright_msg = Some((crate::trf!("Begradigt: {a2}°", a2 = format!("{:+.2}", a2)), ui.input(|i| i.time)));
+            self.upright_msg = Some((crate::trf!("Begradigt: {a2}°", a2 = format!("{:+.2}", a2).de_comma()), ui.input(|i| i.time)));
         }
         if !line.suppress_menu {
             resp.context_menu(|ui| self.image_context_menu(ui));
@@ -7264,7 +7689,7 @@ impl App {
         if self.crop_mode.is_none() && !self.compare && !self.show_before && !self.show_camera_jpeg && !self.measure && !self.wb_picker {
             let index=self.current.as_ref().unwrap().index;
             masks_ui::overlay(ui,&resp,&painter,rect,&frame,[fw_px as f32,fh_px as f32],&mut self.entries[index].settings.local,index);
-            { let st = &mut self.entries[index].settings; retouch_ui::overlay(ui,&resp,&painter,rect,&frame,[fw_px as f32,fh_px as f32],&mut st.spots,&mut st.red_eyes,index); remove_ui::overlay(ui,&resp,&painter,rect,&frame,[fw_px as f32,fh_px as f32],&mut st.removals); }
+            { let st = &mut self.entries[index].settings; retouch_ui::overlay(ui,&resp,&painter,rect,&frame,[fw_px as f32,fh_px as f32],&mut st.spots,&mut st.red_eyes,index); remove_ui::overlay(ui,&resp,&painter,rect,&frame,[fw_px as f32,fh_px as f32],&mut st.removals,index); }
             if let Some(mi) = self.merge_info() { hdr_paint::overlay(ui,&resp,&painter,rect,&frame,[fw_px as f32,fh_px as f32],&mi,avail); }
         }
         // Navigator: the whole photo small at the bottom right while it is larger than the view (navigator.rs)
@@ -7289,7 +7714,8 @@ impl App {
         }
         surface.show(ui, |ui| crate::sticky::scope(ui, |ui| match self.tab {
             Tab::Develop => self.develop_controls(ui, workspace::ToolTab::Edit),
-            Tab::Sensor => self.sensor_controls(ui),
+            // concept B also in the sensor tray (section_dock.rs)
+            Tab::Sensor => section_dock::scope(ui, "sensor", |ui| self.sensor_controls(ui)),
             Tab::Export => {
                 self.export_controls(ui, false);
             }
@@ -7299,7 +7725,7 @@ impl App {
 
     fn develop_controls(&mut self, ui: &mut egui::Ui, split: workspace::ToolTab) {
         if self.current.is_none() {
-            ui.label(crate::tr("Kein Bild geöffnet"));
+            ui.label(crate::tr("Kein Foto geöffnet"));
             return;
         }
         // Film & Look shows the selection right away (without an intermediate step with histogram and card)
@@ -7307,7 +7733,14 @@ impl App {
             self.profile_browser_ui(ui);
             return;
         }
-        self.develop_sections(ui, split);
+        // concept B: the tray's sections can be pinned, re-sorted and detached (section_dock.rs)
+        let panel = match split {
+            workspace::ToolTab::Edit => "edit",
+            workspace::ToolTab::Masks => "masks",
+            workspace::ToolTab::Retouch => "retouch",
+            _ => "other",
+        };
+        section_dock::scope(ui, panel, |ui| self.develop_sections(ui, split));
         // the metadata of the file are in the Info panel ("Aufnahmedetails"), not repeated here
     }
 
@@ -7324,6 +7757,13 @@ impl App {
         // Film & Look: profile cards and – for film – its fine sliders; in "Edit" only one line
         if split == ToolTab::Edit {
             self.profile_row(ui);
+            // 1.7: colour or black & white as a fixed row right below the look (it decides which sections appear)
+            if let Some(c) = &self.current {
+                let s = &mut self.entries[c.index].settings;
+                // the whole width; the name "Behandlung" lives on in the tooltips
+                lr::segmented_full_with_tips(ui, &mut s.monochrome, &[(false, crate::tr("Farbe")), (true, crate::tr("Schwarzweiß"))], &["Behandlung: Farbe", "Behandlung: Schwarzweiß"]);
+                ui.add_space(6.0);
+            }
         }
         let Some(c) = &self.current else { return };
 
@@ -7353,33 +7793,8 @@ impl App {
                 let (maker, model, lens) = doc.lens_identity();
                 Some(lens_assign::Identity::new(maker, model, lens))
             }
-            None if lens_ok => Some(lens_assign::Identity::foveon(&c.loaded.cal.camera)),
-            None => None,
+            None => Some(lens_assign::Identity::foveon(&c.loaded.cal.camera, &lens_path)),
         };
-        // Context menu of a section header: copy or paste only this section
-        if let Some((title, act)) = ui.ctx().data_mut(|d| d.remove_temp::<(String, u8)>(egui::Id::unique(lr::SECTION_ACTION))) {
-            if let Some(g) = paste::for_section(&title) {
-                match act {
-                    1 => self.section_clip = Some((title, self.entries[index].settings.clone())),
-                    _ => {
-                        if let Some((t, src)) = &self.section_clip {
-                            if *t == title {
-                                self.entries[index].settings = paste::merge(&self.entries[index].settings, src, &g);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let clip_title = self.section_clip.as_ref().map(|(t, _)| t.clone());
-        ui.ctx().data_mut(|d| match clip_title {
-            Some(t) => {
-                d.insert_temp(egui::Id::unique(lr::SECTION_CLIP), t);
-            }
-            None => {
-                d.remove::<String>(egui::Id::unique(lr::SECTION_CLIP));
-            }
-        });
         let s = &mut self.entries[index].settings;
         if let Some((region, dx)) = hist_drag {
             let delta = region.slider_delta(dx as f64);
@@ -7415,106 +7830,99 @@ impl App {
             let path = self.entries[index].path.clone();
             let s = &mut self.entries[index].settings;
             retouch_ui::panel(ui, &mut s.spots, &mut s.red_eyes, index);
-            if let Some(i) = remove_ui::panel(ui, &mut s.removals, &path) {
+            if let Some(i) = remove_ui::panel(ui, &mut s.removals, &path, index) {
                 remove_ui::start(ui.ctx(), &path, s, i);
             }
             return;
         }
-        lr::category(ui, crate::tr("Licht & Farbe"));
+        // 1.7 (reordered tray): white balance, tone, presence; no category bands (sections move freely)
         let mut bp = s.bypass;
         if let Some(doc) = &foreign {
-            // Non-Sigma RAW: own basic settings (Lightroom-compatible sliders), note about initial values
+            // Non-Sigma RAW: own sections (Lightroom-compatible sliders), note about initial values
             raw_app::lightroom_hint(ui, s);
-            raw_app::defaults(ui, s, doc, &mut wb_picker);
+            raw_app::white_balance(ui, s, doc, &mut wb_picker);
+            raw_app::tone(ui, s, doc);
+            raw_app::presence(ui, s);
             bp = s.bypass;
         } else {
-            let basic_changed = s.monochrome != d.monochrome
-                || !s.wb_is_default()
-                || s.color_mode != d.color_mode
-                || s.profile_amount != d.profile_amount
-                || s.exposure != d.exposure
+            use develop::settings::Section;
+            let wb_changed = !s.wb_is_default();
+            let tone_changed = s.exposure != d.exposure
                 || s.contrast != d.contrast
                 || s.highlight != d.highlight
                 || s.shadow != d.shadow
                 || s.fill_light != d.fill_light
-                || s.dehaze != d.dehaze
-                || s.noise_brake != d.noise_brake
-                || s.vibrance != d.vibrance
-                || s.clarity != d.clarity
-                || s.saturation != d.saturation
                 || s.hdr != d.hdr;
-            let mut reset_tone = false;
-            let reset_basic = lr::section_switch(ui, "Grundeinstellungen", true, basic_changed, &mut bp.basic, |ui| {
-                // a single choice: no subheading of its own (reset via the section header)
-                lr::choice(ui, "", &mut s.monochrome, &[(false, crate::tr("Farbe")), (true, crate::tr("Schwarzweiß"))], "");
-                // White balance: one drop-down list (as shot, camera presets) with the picker beside it
-                {
-                    let label = |n: &str| -> &'static str { match n {
-                        "Auto" => crate::tr("Automatisch"),
-                        "AutoLSP" => crate::tr("Automatisch (natürlich)"),
-                        "Sunlight" => crate::tr("Tageslicht"),
-                        "Shade" => crate::tr("Schatten"),
-                        "Overcast" => crate::tr("Bewölkt"),
-                        "Incandescent" => crate::tr("Glühlampe"),
-                        "Fluorescent" => crate::tr("Leuchtstofflampe"),
-                        "Flash" => crate::tr("Blitz"),
-                        "Custom" => crate::tr("Eigener Weißabgleich (Kamera)"),
-                        _ => "",
-                    } };
-                    let icon = |n: &str| -> lr::Icon { match n {
-                        "Auto" | "AutoLSP" => lr::Icon::Auto,
-                        "Sunlight" => lr::Icon::Sun,
-                        "Shade" => lr::Icon::Shade,
-                        "Overcast" => lr::Icon::Cloud,
-                        "Incandescent" => lr::Icon::Bulb,
-                        "Fluorescent" => lr::Icon::Tube,
-                        "Flash" => lr::Icon::Flash,
-                        _ => lr::Icon::Custom,
-                    } };
-                    let custom = s.wb_mult != [1.0; 3];
-                    let shot = crate::trf!("Wie Aufnahme ({a})", a = match label(&wb_shot) { "" => wb_shot.as_str(), l => l });
-                    let mut items: Vec<(lr::Icon, &str)> = vec![(lr::Icon::Camera, shot.as_str())];
-                    for n in &wb_names {
-                        items.push((icon(n), match label(n) { "" => n.as_str(), l => l }));
-                    }
-                    let selected = if custom {
-                        None
-                    } else {
-                        match &s.white_balance {
-                            None => Some(0),
-                            Some(n) => wb_names.iter().position(|m| m == n).map(|i| i + 1),
-                        }
-                    };
-                    let (_, (picked, picker)) = lr::subheading_help(ui, "Weißabgleich", "", |ui| {
-                        lr::icon_select(ui, "wb", "", &items, selected, (lr::Icon::Picker, "Eigener"), lr::Icon::Picker, wb_picker, &lr::with_shortcut("Pipette: neutrale Bildstelle anklicken", "eyedropper"))
-                    });
-                    if picker {
-                        wb_picker = !wb_picker;
-                    }
-                    if let Some(i) = picked {
-                        s.white_balance = if i == 0 { None } else { Some(wb_names[i - 1].clone()) };
-                        s.wb_mult = [1.0; 3];
-                        wb_picker = false;
-                    }
+            let presence_changed = s.dehaze != d.dehaze || s.sky_protect != d.sky_protect || s.vibrance != d.vibrance || s.clarity != d.clarity || s.saturation != d.saturation;
+            // White balance: one drop-down list (as shot, camera presets) with the picker beside it; temperature and
+            // tint folded under "Feineinstellung"
+            let was = bp.off(Section::WhiteBalance);
+            let mut off = was;
+            let wb_summary = format!("{} · {}", signed2(s.wb_temp), signed2(s.wb_tint));
+            let reset_wb = lr::section_switch(ui, "Weißabgleich", true, wb_changed, &mut off, |ui| {
+                let label = |n: &str| -> &'static str { match n {
+                    "Auto" => crate::tr("Automatisch"),
+                    "AutoLSP" => crate::tr("Automatisch (natürlich)"),
+                    "Sunlight" => crate::tr("Tageslicht"),
+                    "Shade" => crate::tr("Schatten"),
+                    "Overcast" => crate::tr("Bewölkt"),
+                    "Incandescent" => crate::tr("Glühlampe"),
+                    "Fluorescent" => crate::tr("Leuchtstofflampe"),
+                    "Flash" => crate::tr("Blitz"),
+                    "Custom" => crate::tr("Eigener Weißabgleich (Kamera)"),
+                    _ => "",
+                } };
+                let icon = |n: &str| -> lr::Icon { match n {
+                    "Auto" | "AutoLSP" => lr::Icon::Auto,
+                    "Sunlight" => lr::Icon::Sun,
+                    "Shade" => lr::Icon::Shade,
+                    "Overcast" => lr::Icon::Cloud,
+                    "Incandescent" => lr::Icon::Bulb,
+                    "Fluorescent" => lr::Icon::Tube,
+                    "Flash" => lr::Icon::Flash,
+                    _ => lr::Icon::Custom,
+                } };
+                let custom = s.wb_mult != [1.0; 3];
+                let shot = crate::trf!("Wie Aufnahme ({a})", a = match label(&wb_shot) { "" => wb_shot.as_str(), l => l });
+                let mut items: Vec<(lr::Icon, &str)> = vec![(lr::Icon::Camera, shot.as_str())];
+                for n in &wb_names {
+                    items.push((icon(n), match label(n) { "" => n.as_str(), l => l }));
                 }
-                let mut t = s.wb_temp as f64;
-                if lr::slider_gradient(ui, "Temperatur", &mut t, -1.0..=1.0, 0.0, 0.01, "− kühler, + wärmer", lr::GRADIENT_TEMP) {
-                    s.wb_temp = t as f32;
+                let selected = if custom {
+                    None
+                } else {
+                    match &s.white_balance {
+                        None => Some(0),
+                        Some(n) => wb_names.iter().position(|m| m == n).map(|i| i + 1),
+                    }
+                };
+                let (picked, picker) = lr::icon_select(ui, "wb", "", &items, selected, (lr::Icon::Picker, "Eigener"), lr::Icon::Picker, wb_picker, &lr::with_shortcut("Pipette: neutrale Bildstelle anklicken", "eyedropper"));
+                if picker {
+                    wb_picker = !wb_picker;
                 }
-                let mut g = s.wb_tint as f64;
-                if lr::slider_gradient(ui, "Tönung", &mut g, -1.0..=1.0, 0.0, 0.01, "− grüner, + magenta – z. B. gegen den Merrill-Grünstich in Hauttönen", lr::GRADIENT_TINT) {
-                    s.wb_tint = g as f32;
+                if let Some(i) = picked {
+                    s.white_balance = if i == 0 { None } else { Some(wb_names[i - 1].clone()) };
+                    s.wb_mult = [1.0; 3];
+                    wb_picker = false;
                 }
-                // Heading on the left, "Auto" to the right of it as in common photo apps (fixed place)
-                (reset_tone, _) = lr::subheading_with(ui, "Tonwert", 110.0, |ui| {
-                    // keep clear of the overlaid scroll bar at the right edge
-                    ui.add_space(8.0);
-                    let b = egui::Button::new(egui::RichText::new(crate::tr("Automatisch")).small()).min_size(egui::vec2(0.0, 18.0));
-                    let auto = ui.add(b);
-                    if auto.clicked() {
-                        auto_tone(&auto_src.0, &auto_src.1, s);
+                let fine = s.wb_temp != 0.0 || s.wb_tint != 0.0;
+                lr::fold_summary(ui, "wb-fine", "Feineinstellung", &wb_summary, fine, |ui| {
+                    let mut t = s.wb_temp as f64;
+                    if lr::slider_gradient(ui, "Temperatur", &mut t, -1.0..=1.0, 0.0, 0.01, "− kühler, + wärmer", lr::GRADIENT_TEMP) {
+                        s.wb_temp = t as f32;
+                    }
+                    let mut g = s.wb_tint as f64;
+                    if lr::slider_gradient(ui, "Tönung", &mut g, -1.0..=1.0, 0.0, 0.01, "− grüner, + magenta – z. B. gegen den Merrill-Grünstich in Hauttönen", lr::GRADIENT_TINT) {
+                        s.wb_tint = g as f32;
                     }
                 });
+            });
+            section_switched(s, &mut bp, Section::WhiteBalance, was, off);
+            // Tone: "Automatisch" in the header (fixed place)
+            let was = bp.off(Section::Tone);
+            let mut off = was;
+            lr::head_auto("Tonwert", crate::hist_block::Auto::Tone, "Tonwert automatisch");
+            let reset_tone = lr::section_switch(ui, "Tonwert", true, tone_changed, &mut off, |ui| {
                 lr::slider_gradient(ui, "Belichtung", &mut s.exposure, -3.0..=3.0, 0.0, 0.05, "In Blendenstufen – verschiebt die Tonkurve der Kamera", lr::GRADIENT_EXPOSURE);
                 // With film, the film curve replaces Sigma's tone curve: contrast, highlights, shadows have no effect
                 let film_on = s.film.is_active();
@@ -7527,17 +7935,18 @@ impl App {
                 if lr::slider_hint(ui, "Fill Light (Retinex)", &mut fill, -2.0..=2.0, 0.0, 0.05, "Hebt dunkle Bildteile lokal an, Lichter bleiben") {
                     s.fill_light = fill as f32;
                 }
-                // Sigma brakes the noise only when brightening with Fill Light (develop: brake with fill_light > 0)
-                let lifted = s.fill_light > 0.0;
-                raw_app::noise_brake(ui, &mut s.noise_brake, lifted, "");
                 // HDR rendition: gain map on export (the Foveon preview stays SDR); automatic with "HDR-Leuchtkraft automatisch an" (X3F always reaches past white)
                 hdr_output_ui::section(ui, s, develop::HdrOutput::default_on());
-                if lr::subheading(ui, "Präsenz") {
-                    s.clarity = d.clarity;
-                    s.dehaze = d.dehaze;
-                    s.vibrance = d.vibrance;
-                    s.saturation = d.saturation;
-                }
+            });
+            if lr::head_action_clicked("Tonwert") {
+                auto_tone(&auto_src.0, &auto_src.1, s);
+            }
+            section_switched(s, &mut bp, Section::Tone, was, off);
+            // Presence: a section of its own (1.7, concept B: pinned below tone by default); its switch also
+            // switches dehaze off
+            let was = bp.off(Section::Presence);
+            let mut off = was;
+            let reset_presence = lr::section_switch(ui, "Präsenz", true, presence_changed, &mut off, |ui| {
                 let mut cl = s.clarity as f64;
                 if lr::slider_hint(ui, "Klarheit", &mut cl, -1.0..=1.0, 0.0, 0.01, "Lokaler Kontrast in den Mitteltönen") {
                     s.clarity = cl as f32;
@@ -7545,6 +7954,10 @@ impl App {
                 let mut dh = s.dehaze as f64;
                 if lr::slider_hint(ui, "Dunst entfernen", &mut dh, -1.0..=1.0, 0.0, 0.01, "Dunst herausrechnen, negativ: hinzufügen") {
                     s.dehaze = dh as f32;
+                }
+                let mut sp = s.sky_protect as f64;
+                if lr::slider_hint(ui, "Himmel schützen", &mut sp, 0.0..=1.0, develop::dehaze::SKY_PROTECT_DEFAULT as f64, 0.01, "Dichten Dunst und Himmel schonen") {
+                    s.sky_protect = sp as f32;
                 }
                 ui.add_enabled_ui(!s.monochrome, |ui| {
                     let mut v = s.vibrance as f64;
@@ -7557,22 +7970,20 @@ impl App {
                     }
                 });
             });
+            section_switched(s, &mut bp, Section::Presence, was, off);
 
-            if reset_basic {
-                s.monochrome = d.monochrome;
-                s.color_mode = d.color_mode.clone();
-                s.profile_amount = d.profile_amount;
+            if reset_presence {
+                s.dehaze = d.dehaze;
+                s.sky_protect = d.sky_protect;
+                s.vibrance = d.vibrance;
+                s.saturation = d.saturation;
+                s.clarity = d.clarity;
+            }
+            if reset_wb {
                 s.white_balance = None;
                 s.wb_mult = d.wb_mult;
                 s.wb_temp = 0.0;
                 s.wb_tint = 0.0;
-                reset_tone = true;
-                s.dehaze = d.dehaze;
-                s.vibrance = d.vibrance;
-                s.saturation = d.saturation;
-                s.clarity = d.clarity;
-                // the HDR row has no group heading of its own: the section header resets it
-                s.hdr = d.hdr;
             }
             if reset_tone {
                 s.exposure = d.exposure;
@@ -7580,31 +7991,13 @@ impl App {
                 s.highlight = d.highlight;
                 s.shadow = d.shadow;
                 s.fill_light = d.fill_light;
-                s.noise_brake = d.noise_brake;
+                // the HDR row has no group heading of its own: the section header resets it
+                s.hdr = d.hdr;
             }
         }
 
-        // Colour casts: corrective, therefore right after the basic settings and before the creative tone curve
-        // (in the processing they also act before the curve). Collapsed by default.
-        // (only the Sigma path has neutral highlights; other cameras have no colour-cast section)
-        let casts_changed = s.highlight_neutralize != d.highlight_neutralize || s.highlight_colour != d.highlight_colour || s.highlight_structure != d.highlight_structure;
-        let reset_casts = foreign.is_none() && lr::section_switch(ui, "Farbstiche", crate::env::var_os("GRAINEO_CASTS_OPEN").is_some(), casts_changed, &mut bp.casts, |ui| {
-            ui.add_enabled_ui(!s.monochrome, |ui| {
-                let mut hn = s.highlight_neutralize as f64;
-                if lr::slider_hint(ui, "Lichter neutral", &mut hn, 0.0..=1.0, 0.0, 0.05, "Entfärbt sehr helle Bereiche (Highlight-Neutralisierung), gegen farbige Säume in ausgebrannten Lichtern.") {
-                    s.highlight_neutralize = hn as f32;
-                }
-            });
-            crate::highlight_ui::sliders(ui, s, &lens_path);
-        });
-        if reset_casts {
-            s.highlight_neutralize = d.highlight_neutralize;
-            s.highlight_colour = d.highlight_colour;
-            s.highlight_structure = d.highlight_structure;
-        }
-
         // Tone equalizer: exposure per brightness zone (all cameras), before the creative tone curve
-        tone_eq_ui::section(ui, s, c.index);
+        tone_eq_ui::section(ui, s, c.index, &mut bp.tone_eq);
 
         // Tone curve (point curve) on the output values
         let curve_changed = !s.tone_curve.is_identity() || s.tone_curve != d.tone_curve;
@@ -7612,7 +8005,12 @@ impl App {
         let out_hist = c.out_hist.as_ref();
         let curve_acted = !bp.curve;
         let reset_curve = lr::section_switch(ui, "Gradationskurve", crate::env::var_os("GRAINEO_CURVE_OPEN").is_some(), curve_changed, &mut bp.curve, |ui| {
-            lr::choice(ui, "Kanal", &mut ch, &[(0, "RGB"), (1, "Rot"), (2, crate::tr("Grün")), (3, "Blau")], "");
+            // R1: the label in the row of the segments
+            ui.horizontal(|ui| {
+                lr::field_label(ui, crate::tr("Kanal"));
+                lr::segmented_full(ui, &mut ch, &[(0, "RGB"), (1, "Rot"), (2, crate::tr("Grün")), (3, "Blau")]);
+            });
+            ui.add_space(4.0);
             lr::tone_curve(ui, &mut s.tone_curve, ch, out_hist);
             // automatic black and white point from the histogram (curve_auto.rs); one click = one ⌘Z
             ui.horizontal(|ui| {
@@ -7646,9 +8044,79 @@ impl App {
             s.tone_curve = d.tone_curve.clone();
         }
 
-        if s.monochrome && foreign.is_none() {
+        // Blown highlights (formerly "Farbstiche"): Sigma's neutral highlights, highlight colour and detail; the
+        // reconstruction of other RAWs. Collapsed by default; not for finished images (nothing to reconstruct).
+        let recovery = foreign.as_ref().is_some_and(|doc| raw_app::recovery_available(doc));
+        if foreign.is_none() || recovery {
+            use develop::settings::Section;
+            let dr = develop::settings::RawAdjust::default();
+            let casts_changed = s.highlight_neutralize != d.highlight_neutralize
+                || s.highlight_colour != d.highlight_colour
+                || s.highlight_structure != d.highlight_structure
+                || s.raw.highlight_recovery != dr.highlight_recovery;
+            let was = bp.off(Section::Highlights);
+            let mut off = was;
+            let reset_casts = lr::section_switch(ui, "Ausgebrannte Lichter", crate::env::var_os("GRAINEO_CASTS_OPEN").is_some(), casts_changed, &mut off, |ui| {
+                if recovery {
+                    raw_app::recovery(ui, s);
+                } else {
+                    ui.add_enabled_ui(!s.monochrome, |ui| {
+                        let mut hn = s.highlight_neutralize as f64;
+                        if lr::slider_hint(ui, "Lichter neutral", &mut hn, 0.0..=1.0, 0.0, 0.05, "Entfärbt sehr helle Bereiche (Highlight-Neutralisierung), gegen farbige Säume in ausgebrannten Lichtern.") {
+                            s.highlight_neutralize = hn as f32;
+                        }
+                    });
+                    crate::highlight_ui::sliders(ui, s, &lens_path);
+                }
+            });
+            section_switched(s, &mut bp, Section::Highlights, was, off);
+            if reset_casts {
+                s.highlight_neutralize = d.highlight_neutralize;
+                s.highlight_colour = d.highlight_colour;
+                s.highlight_structure = d.highlight_structure;
+                s.raw.highlight_recovery = dr.highlight_recovery;
+            }
+        }
+
+        if !s.monochrome {
+            let hsl_changed = s.hsl.iter().flatten().any(|&v| v != 0.0);
+            let mut tab = self.hsl_tab;
+            let reset_hsl = lr::section_switch(ui, "Farbmischer", false, hsl_changed, &mut bp.mixer, |ui| {
+                lr::segmented_full(ui, &mut tab, &[(0, "Farbton"), (1, crate::tr("Sättigung")), (2, "Luminanz")]);
+                ui.add_space(4.0);
+                let names = ["Rot", "Orange", "Gelb", "Grün", "Aquamarin", "Blau", "Lila", "Magenta"];
+                let hint = match tab {
+                    0 => crate::tr("Verschiebt den Farbton dieses Bereichs (± 30°)"),
+                    1 => crate::tr("Sättigung nur dieses Farbbereichs – z. B. Aquamarin/Grün senken gegen Farbreflexe auf Haut"),
+                    _ => crate::tr("Helligkeit nur dieses Farbbereichs – z. B. Blau senken für dunkleren Himmel"),
+                };
+                for (i, name) in names.iter().enumerate() {
+                    let h = develop::look::HSL_CENTERS[i];
+                    let col = |h: f32, s: f32, v: f32| Color32::from(egui::ecolor::Hsva::new(h.rem_euclid(360.0) / 360.0, s, v, 1.0));
+                    let grad = match tab {
+                        0 => [col(h - 30.0, 0.7, 0.75), col(h + 30.0, 0.7, 0.75)],
+                        1 => [crate::lr::gray(0x70), col(h, 0.8, 0.8)],
+                        _ => [col(h, 0.7, 0.25), col(h, 0.35, 0.95)],
+                    };
+                    let mut v = s.hsl[i][tab] as f64;
+                    if lr::slider_gradient(ui, name, &mut v, -1.0..=1.0, 0.0, 0.01, hint, grad) {
+                        s.hsl[i][tab] = v as f32;
+                    }
+                }
+            });
+            self.hsl_tab = tab;
+            if reset_hsl {
+                s.hsl = d.hsl;
+            }
+            // skin tones right after the colour mixer (a section of its own)
+            skin_ui::section(ui, s, &d, &mut bp.skin);
+        } else if foreign.is_some() {
+            // Black & white mix of other cameras: a section of its own since 1.7, as with Sigma
+            raw_app::bw_mix(ui, s, &mut bp.bw_mix);
+        } else {
             let mix_changed = s.mix != d.mix;
-            let reset_mix = lr::section_reset(ui, "S/W-Mischung (Sensorschichten)", true, mix_changed, |ui| {
+            lr::remember_section("S/W-Mischung");
+            let reset_mix = lr::section_switch(ui, "S/W-Mischung", true, mix_changed, &mut bp.bw_mix, |ui| {
                 // Triangle as in SPP: one point sets all three shares (sum 1), snaps to corners, edge midpoints, centre and edges
                 mix_triangle::show(ui, &mut s.mix);
                 ui.add_space(4.0);
@@ -7690,82 +8158,8 @@ impl App {
             }
         }
 
-        if !s.monochrome {
-            let hsl_changed = s.hsl.iter().flatten().any(|&v| v != 0.0);
-            let mut tab = self.hsl_tab;
-            let reset_hsl = lr::section_switch(ui, "Farbmischer", false, hsl_changed, &mut bp.mixer, |ui| {
-                lr::segmented_full(ui, &mut tab, &[(0, "Farbton"), (1, crate::tr("Sättigung")), (2, "Luminanz")]);
-                ui.add_space(4.0);
-                let names = ["Rot", "Orange", "Gelb", "Grün", "Aquamarin", "Blau", "Lila", "Magenta"];
-                let hint = match tab {
-                    0 => crate::tr("Verschiebt den Farbton dieses Bereichs (± 30°)"),
-                    1 => crate::tr("Sättigung nur dieses Farbbereichs – z. B. Aquamarin/Grün senken gegen Farbreflexe auf Haut"),
-                    _ => crate::tr("Helligkeit nur dieses Farbbereichs – z. B. Blau senken für dunkleren Himmel"),
-                };
-                for (i, name) in names.iter().enumerate() {
-                    let h = develop::look::HSL_CENTERS[i];
-                    let col = |h: f32, s: f32, v: f32| Color32::from(egui::ecolor::Hsva::new(h.rem_euclid(360.0) / 360.0, s, v, 1.0));
-                    let grad = match tab {
-                        0 => [col(h - 30.0, 0.7, 0.75), col(h + 30.0, 0.7, 0.75)],
-                        1 => [crate::lr::gray(0x70), col(h, 0.8, 0.8)],
-                        _ => [col(h, 0.7, 0.25), col(h, 0.35, 0.95)],
-                    };
-                    let mut v = s.hsl[i][tab] as f64;
-                    if lr::slider_gradient(ui, name, &mut v, -1.0..=1.0, 0.0, 0.01, hint, grad) {
-                        s.hsl[i][tab] = v as f32;
-                    }
-                }
-            });
-            self.hsl_tab = tab;
-            if reset_hsl {
-                s.hsl = d.hsl;
-            }
-            skin_ui::section(ui, s, &d);
-        } else if foreign.is_some() {
-            // Black & white mixer: brightness per colour range when converting to grey
-            if lr::subheading(ui, crate::tr("Schwarzweiß-Mischer")) {
-                s.gray_mix = [0.0; 8];
-            }
-            let names = ["Rot", "Orange", "Gelb", "Grün", "Aquamarin", "Blau", "Lila", "Magenta"];
-            for (i, name) in names.iter().enumerate() {
-                let h = develop::look::HSL_CENTERS[i];
-                let col = |h: f32, sat: f32, v: f32| Color32::from(egui::ecolor::Hsva::new(h.rem_euclid(360.0) / 360.0, sat, v, 1.0));
-                let mut v = s.gray_mix[i] as f64;
-                if lr::slider_gradient(ui, name, &mut v, -1.0..=1.0, 0.0, 0.01, crate::tr("Helligkeit dieses Farbbereichs im Schwarzweißbild – z. B. Blau senken für einen dunkleren Himmel"), [col(h, 0.7, 0.25), col(h, 0.35, 0.95)]) {
-                    s.gray_mix[i] = v as f32;
-                }
-            }
-        }
-
-        // Calibration (only RAWs of other cameras): primaries of the profile and shadow tint
-        if foreign.is_some() {
-            let calib_changed = s.raw.calibration.iter().any(|v| *v != 0.0);
-            let reset_calib = lr::section_reset(ui, "Kalibrierung", false, calib_changed, |ui| {
-                let groups = [("Rot", 0usize, lr::GRADIENT_RED), ("Grün", 2, lr::GRADIENT_GREEN), ("Blau", 4, lr::GRADIENT_BLUE)];
-                for (name, i, grad) in groups {
-                    lr::subheading(ui, name);
-                    let mut h = s.raw.calibration[i] as f64;
-                    if lr::slider_gradient(ui, "Farbton", &mut h, -1.0..=1.0, 0.0, 0.01, "Dreht diese Grundfarbe zur nächsten hin", grad) {
-                        s.raw.calibration[i] = h as f32;
-                    }
-                    let mut v = s.raw.calibration[i + 1] as f64;
-                    if lr::slider_gradient(ui, "Sättigung", &mut v, -1.0..=1.0, 0.0, 0.01, "Buntheit dieser Grundfarbe des Profils", grad) {
-                        s.raw.calibration[i + 1] = v as f32;
-                    }
-                }
-                ui.add_space((lr::SUBHEAD_GAP - ui.spacing().item_spacing.y).max(0.0));
-                let mut t = s.raw.calibration[6] as f64;
-                if lr::slider_gradient(ui, "Schatten-Tönung", &mut t, -1.0..=1.0, 0.0, 0.01, "Farbstich in den Tiefen: links grüner, rechts magenta", lr::GRADIENT_TINT) {
-                    s.raw.calibration[6] = t as f32;
-                }
-            });
-            if reset_calib {
-                s.raw.calibration = [0.0; 7];
-            }
-        }
-
-        let grade_changed = s.grade_shadows[1] > 0.0 || s.grade_midtones[1] > 0.0 || s.grade_highlights[1] > 0.0 || s.grade_balance != 0.0;
-        let reset_grade = lr::section_switch(ui, "Color Grading", false, grade_changed, &mut bp.grading, |ui| {
+        let grade_changed = s.grade_shadows[1] > 0.0 || s.grade_midtones[1] > 0.0 || s.grade_highlights[1] > 0.0 || s.grade_balance != 0.0 || !s.grade_fine.is_default();
+        let reset_grade = lr::section_switch(ui, "Farbtonung", false, grade_changed, &mut bp.grading, |ui| {
             let w = ((ui.available_width() - 16.0) / 3.0).min(110.0);
             ui.horizontal(|ui| {
                 lr::color_wheel(ui, "Schatten", &mut s.grade_shadows, w);
@@ -7776,15 +8170,19 @@ impl App {
             if lr::slider_hint(ui, "Balance", &mut b, -1.0..=1.0, 0.0, 0.01, "− mehr Schatten-Tonung, + mehr Lichter-Tonung") {
                 s.grade_balance = b as f32;
             }
+            // process 2 only: brilliance and saturation per tonal range, transition of the masks (develop::color_balance)
+            if develop::process::modern(s) {
+                crate::process_ui::grade_fine(ui, &mut s.grade_fine);
+            }
         });
         if reset_grade {
             s.grade_shadows = d.grade_shadows;
             s.grade_midtones = d.grade_midtones;
             s.grade_highlights = d.grade_highlights;
             s.grade_balance = 0.0;
+            s.grade_fine = d.grade_fine;
         }
 
-        lr::category(ui, crate::tr("Gestaltung"));
         let fx_changed = s.fade != 0.0 || s.vignette != 0.0 || s.grain_amount != 0.0;
         let reset_fx = lr::section_switch(ui, "Effekte", false, fx_changed, &mut bp.effects, |ui| {
             let mut v = s.vignette as f64;
@@ -7799,7 +8197,9 @@ impl App {
             });
             ui.add_space(2.0);
             let mut g = s.grain_amount as f64;
-            if lr::slider_hint(ui, "Korn", &mut g, 0.0..=1.0, 0.0, 0.01, "Filmkorn – am besten in 100 % beurteilen") {
+            // with a film its own grain acts as well: say so (the effect stays, old edits look the same)
+            let grain_tip = if s.film.is_active() { "Zusätzlich zum Filmkorn – am besten in 100 % beurteilen" } else { "Filmkorn – am besten in 100 % beurteilen" };
+            if lr::slider_hint(ui, "Korn", &mut g, 0.0..=1.0, 0.0, 0.01, grain_tip) {
                 s.grain_amount = g as f32;
             }
             ui.add_enabled_ui(s.grain_amount > 0.0, |ui| {
@@ -7860,7 +8260,7 @@ impl App {
                         }
                     }
                     let sum = (m[row].iter().sum::<f32>() * 100.0).round();
-                    ui.label(egui::RichText::new(crate::trf!("Summe {sum} %", sum = format!("{:.0}", sum))).small().color(if sum == 100.0 { lr::TEXT_DIM() } else { Color32::from_rgb(0xe0, 0xb0, 0x60) }));
+                    ui.label(egui::RichText::new(crate::trf!("Summe {sum} %", sum = format!("{:.0}", sum))).small().color(if sum == 100.0 { lr::TEXT_DIM() } else { lr::STATE_WARN() }));
                     if changed && on {
                         s.layer_matrix = Some(m);
                     }
@@ -7878,14 +8278,14 @@ impl App {
             || s.defringe_purple_hue != d.defringe_purple_hue
             || s.defringe_green_amount != d.defringe_green_amount
             || s.defringe_green_hue != d.defringe_green_hue;
-        lr::category(ui, crate::tr("Optik & Details"));
         // Lens corrections as in SIGMA Photo Pro: for Foveon cameras only chromatic
         // aberration (lens profile or manual red/blue).
         // Applies in the SPP base (recomputation ≈ 3 s), hence fixed rows without jumps.
         let lens_changed = s.ca_mode != d.ca_mode || s.ca_profile != d.ca_profile || s.ca_red != d.ca_red || s.ca_blue != d.ca_blue
             || s.raw.lens != d.raw.lens || s.raw.lens_distortion != d.raw.lens_distortion || s.raw.lens_vignette != d.raw.lens_vignette || s.raw.lens_ca != d.raw.lens_ca || s.raw.lens_image != d.raw.lens_image || s.raw.lens_profile != d.raw.lens_profile
             || s.raw.lens_manual_distortion != d.raw.lens_manual_distortion || s.raw.lens_manual_ca_red != d.raw.lens_manual_ca_red || s.raw.lens_manual_ca_blue != d.raw.lens_manual_ca_blue;
-        let reset_lens = lr::section_reset(ui, "Objektivkorrekturen", crate::env::var_os("GRAINEO_LENS_OPEN").is_some(), lens_changed || fringe_changed, |ui| {
+        let mut lens_off = s.bypass.lens;
+        let reset_lens = lr::section_switch(ui, "Objektivkorrekturen", crate::env::var_os("GRAINEO_LENS_OPEN").is_some(), lens_changed || fringe_changed, &mut lens_off, |ui| {
             if let Some(doc) = &foreign {
                 raw_app::lens(ui, s, doc, lens_ident.as_ref());
             } else {
@@ -7904,13 +8304,61 @@ impl App {
                         None => (crate::tr("Kein Profil gefunden").to_string(), crate::tr("Sigma-Objektivdaten nicht gefunden").to_string(), false),
                     }
                 };
+                // distortion and vignetting from a lens profile (lensfun, Adobe, own; every Foveon camera, applied to the
+                // base: develop::lens::correct_base); off unless switched on or a profile is assigned
+                let geo_pin = match &lens_ident {
+                    Some(id) => lensprof::assign::effective(&id.maker, &id.model, id.lens.as_deref(), s.raw.lens_profile.as_deref()),
+                    None => s.raw.lens_profile.clone(),
+                };
+                let geo_src = develop::lens::geometry_source(&lens_path, &develop::lens::GeoKey { pin: geo_pin.clone(), distortion: 100, vignette: 100, ca: true });
+                let geo_on = s.lens_geo_key_at(&lens_path).is_some() && geo_src.is_some();
+                let (line, tip, found) = match &geo_src {
+                    Some(src) => {
+                        let hand = match lens_ident.as_ref().map(|id| lensprof::assign::source(&id.maker, &id.model, id.lens.as_deref(), s.raw.lens_profile.as_deref())) {
+                            Some(lensprof::assign::Source::Photo(p)) if !p.is_empty() => format!(" · {}", crate::tr("von Hand")),
+                            Some(lensprof::assign::Source::Rule(p)) if !p.is_empty() => format!(" · {}", crate::tr("Vorgabe")),
+                            _ => String::new(),
+                        };
+                        let short = raw_app::parts_short(Some(src), Some(src));
+                        let tip = if lens_ok { format!("{}\n{tip}", raw_app::parts_tip(Some(src), Some(src))) } else { raw_app::parts_tip(Some(src), Some(src)) };
+                        (format!("{}: {short}{hand}", crate::tr("Profil")), tip, true)
+                    }
+                    None => (line, tip, found),
+                };
                 let sigma_lens = raw_app::lens_label("SIGMA", &c.loaded.cal.camera, lens_ident.as_ref().and_then(|i| i.lens.as_deref()));
                 raw_app::lens_head(ui, &sigma_lens, &line, &tip, found, lens_ident.is_some());
-                ui.add_enabled_ui(lens_ok && !s.monochrome, |ui| {
-                    lr::choice(ui, "Korrektur", &mut s.ca_mode, &[(CaMode::Off, "Aus"), (CaMode::Profile, crate::tr("Profil")), (CaMode::Manual, "Manuell")], "");
+                let mut on = geo_on;
+                ui.add_enabled_ui(geo_src.is_some(), |ui| {
+                    if lr::choice(ui, "Profil", &mut on, &[(false, "Aus"), (true, "An")], "") {
+                        s.raw.lens_image = Some(on);
+                    }
                 });
-                let fine_changed = s.ca_profile != d.ca_profile || s.ca_red != d.ca_red || s.ca_blue != d.ca_blue;
+                if lens_ok {
+                    // Merrill: Sigma's own correction of the colour fringes (lateral chromatic aberration)
+                    ui.add_enabled_ui(!s.monochrome, |ui| {
+                        lr::choice(ui, "Korrektur", &mut s.ca_mode, &[(CaMode::Off, "Aus"), (CaMode::Profile, crate::tr("Profil")), (CaMode::Manual, "Manuell")], "");
+                    });
+                } else {
+                    ui.add_enabled_ui(geo_on, |ui| {
+                        lr::switch_label(ui, &mut s.raw.lens_ca, "Farbquerfehler entfernen");
+                    });
+                }
+                let rd = develop::settings::RawAdjust::default();
+                let fine_changed = s.ca_profile != d.ca_profile || s.ca_red != d.ca_red || s.ca_blue != d.ca_blue || s.raw.lens_distortion != rd.lens_distortion || s.raw.lens_vignette != rd.lens_vignette;
                 raw_app::fine_fold(ui, fine_changed, |ui| {
+                    ui.add_enabled_ui(geo_on, |ui| {
+                        let mut v = (s.raw.lens_distortion * 100.0).round() as f64;
+                        if lr::slider_hint(ui, "Verzeichnung", &mut v, 0.0..=200.0, 100.0, 1.0, "Stärke der Verzeichnungskorrektur in Prozent des Profils") {
+                            s.raw.lens_distortion = v as f32 / 100.0;
+                        }
+                        let mut g = (s.raw.lens_vignette * 100.0).round() as f64;
+                        if lr::slider_hint(ui, "Vignettierung", &mut g, 0.0..=200.0, 100.0, 1.0, "Stärke der Aufhellung der Bildecken in Prozent des Profils") {
+                            s.raw.lens_vignette = g as f32 / 100.0;
+                        }
+                    });
+                    if !lens_ok {
+                        return;
+                    }
                     ui.add_enabled_ui(lens_ok && !s.monochrome, |ui| {
                     ui.add_enabled_ui(s.ca_mode == CaMode::Profile, |ui| {
                         let mut v = s.ca_profile as f64;
@@ -7959,6 +8407,7 @@ impl App {
                 });
             });
         });
+        s.bypass.lens = lens_off;
         if reset_lens {
             s.defringe_purple_amount = d.defringe_purple_amount;
             s.defringe_purple_hue = d.defringe_purple_hue;
@@ -7979,14 +8428,14 @@ impl App {
             s.raw.lens_manual_ca_blue = d.raw.lens_manual_ca_blue;
         }
 
-        let nr_changed = s.denoise != d.denoise || s.detail_fine != d.detail_fine || s.detail_structure != d.detail_structure || s.nr_luma != d.nr_luma || s.nr_chroma != d.nr_chroma || s.quattro_detail != d.quattro_detail || s.binning != binning_default || s.sharpen != d.sharpen || s.sigma_sharpness != d.sigma_sharpness
-            || s.raw.nr_luma != d.raw.nr_luma || s.raw.nr_luma_detail != d.raw.nr_luma_detail || s.raw.nr_color != d.raw.nr_color || s.raw.nr_color_detail != d.raw.nr_color_detail || s.raw.false_color != d.raw.false_color || s.raw.ai_denoise != d.raw.ai_denoise;
+        // Details split in two sections (1.7): sharpening (collapsed) and noise (open; with Foveon the more frequent
+        // topic). Both have their own switch; an edit stored with the former "Details" switch keeps it.
+        use develop::settings::Section;
         let raw_nr = foreign.as_ref().map(|doc| doc.preview.profile.is_some());
-        let reset_nr = lr::section_reset(ui, "Details", true, nr_changed, |ui| {
-            if lr::subheading(ui, "Schärfen") {
-                s.sharpen = 0.0;
-                s.sigma_sharpness = 0.0;
-            }
+        let sharpen_changed = s.sharpen != d.sharpen || s.sigma_sharpness != d.sigma_sharpness || s.sharpen_radius != d.sharpen_radius || s.sharpen_mask != d.sharpen_mask;
+        let was = s.bypass.off(Section::Sharpening);
+        let mut off = was;
+        let reset_sharpen = lr::section_switch(ui, "Schärfen", false, sharpen_changed, &mut off, |ui| {
             let sharp_row = ui.add_enabled_ui(sigma_sharp_ok, |ui| {
                 if raw_nr.is_some() {
                     return;
@@ -8019,13 +8468,32 @@ impl App {
                     s.sharpen_mask = m as f32;
                 }
             });
-            ui.add_space(4.0);
+        });
+        raw_app::switch_section(s, Section::Sharpening, was, off);
+        if reset_sharpen {
+            s.sigma_sharpness = d.sigma_sharpness;
+            s.sharpen = d.sharpen;
+            s.sharpen_radius = d.sharpen_radius;
+            s.sharpen_mask = d.sharpen_mask;
+        }
+
+        let nr_changed = s.denoise != d.denoise || s.detail_fine != d.detail_fine || s.detail_structure != d.detail_structure || s.nr_luma != d.nr_luma || s.nr_chroma != d.nr_chroma || s.quattro_detail != d.quattro_detail || s.binning != binning_default
+            || s.raw.nr_luma != d.raw.nr_luma || s.raw.nr_luma_detail != d.raw.nr_luma_detail || s.raw.nr_color != d.raw.nr_color || s.raw.nr_color_detail != d.raw.nr_color_detail || s.raw.false_color != d.raw.false_color || s.raw.ai_denoise != d.raw.ai_denoise
+            || s.noise_brake != d.noise_brake;
+        let was = s.bypass.off(Section::Noise);
+        let mut off = was;
+        let reset_nr = lr::section_switch(ui, "Rauschen", true, nr_changed, &mut off, |ui| {
             if let Some(possible) = raw_nr {
-                raw_app::noise(ui, s, possible, foreign.as_ref().is_some_and(|d| d.info.sensor == raw::Sensor::XTrans), foreign.as_deref());
+                // marker of the path for the test matrix (test_matrix.rs; recorded only there)
+                lr::remember_section("Rauschminderung");
+                // finished images: no noise reduction of their own (already developed data), only the noise brake
+                if possible || !foreign.as_ref().is_some_and(|doc| doc.finished) {
+                    raw_app::noise(ui, s, possible, foreign.as_ref().is_some_and(|d| d.info.sensor == raw::Sensor::XTrans), foreign.as_deref());
+                }
             } else {
                 // Sigma's "noise reduction" is also Sigma's detail level (base and detail layer,
                 // base sharpness) – switching it off therefore also removes the typical Merrill sharpness
-                lr::subheading(ui, "Rauschen & Foveon-Detail");
+                lr::remember_section("Rauschen & Foveon-Detail");
                 // two band sliders instead of the switch (detail_ui.rs); photos stored with the switch off keep it
                 if !crate::detail_ui::sliders(ui, s) {
                     ui.horizontal(|ui| {
@@ -8057,12 +8525,17 @@ impl App {
                 // neural denoising after Sigma's noise reduction (ai_denoise_ui.rs)
                 crate::ai_denoise_ui::section_sigma(ui, s, &lens_path);
             }
+            // Noise brake as the last row (1.7, formerly under Shadows): it acts only when brightening (Sigma: Fill
+            // Light; other cameras: exposure, shadows or whites, rawdev::render::brake_active), dimmed until then
+            let (lifted, hint) = if foreign.is_some() {
+                (s.exposure > 0.0 || s.shadow > 0.0 || s.raw.whites > 0.0, "Wie stark Rauschen beim Aufhellen mitwächst.")
+            } else {
+                (s.fill_light > 0.0, "")
+            };
+            raw_app::noise_brake(ui, &mut s.noise_brake, lifted, hint);
         });
+        raw_app::switch_section(s, Section::Noise, was, off);
         if reset_nr {
-            s.sigma_sharpness = d.sigma_sharpness;
-            s.sharpen = d.sharpen;
-            s.sharpen_radius = d.sharpen_radius;
-            s.sharpen_mask = d.sharpen_mask;
             s.denoise = d.denoise;
             s.detail_fine = d.detail_fine;
             s.detail_structure = d.detail_structure;
@@ -8076,6 +8549,11 @@ impl App {
             s.raw.nr_color_detail = d.raw.nr_color_detail;
             s.raw.false_color = d.raw.false_color;
             s.raw.ai_denoise = d.raw.ai_denoise;
+            s.noise_brake = d.noise_brake;
+        }
+        // an edit computed with older kernels: offer the current ones at the end of the tray (process_ui.rs)
+        if split == ToolTab::Edit {
+            crate::process_ui::update_button(ui, s, index);
         }
 
         self.wb_picker = wb_picker;
@@ -8128,245 +8606,6 @@ impl App {
         }
     }
 
-    /// Toolbar below the image: view, flag, rating, overlays.
-    /// Same building blocks as the library's filter bar (`lr::cell_group`, height `lr::BAR_H`,
-    /// 10 px between groups) and the same order: flags before stars.
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        use lr::Cell;
-        if self.compare_shown() {
-            self.compare_toolbar(ui);
-            return;
-        }
-        use toolbar_plan::{Group, GAP};
-        let Some(i) = self.loading.or(self.current.as_ref().map(|c| c.index)).or(self.not_developable).filter(|&i| i < self.entries.len()) else { return };
-        // view, rotation and zoom need the loaded image: dimmed until it is there (same places)
-        let loaded = self.loading.is_none() && self.current.as_ref().is_some_and(|c| c.index == i);
-        let darkroom = self.darkroom_active();
-        let darkroom_comparing = darkroom && self.darkroom.compare.mode != crate::darkroom_compare::Mode::Off;
-        // One measured width rule: only the zoom menu always stays, the others give way whole, in a fixed rank;
-        // widths are those measured in the last frame (estimates only for the very first one)
-        let available = ui.available_width();
-        let notices: Vec<help::NoticeItem> = self.photo_notices(i).into_iter().map(|n| help::NoticeItem { title: n.title, text: n.detail, layers: n.layers }).collect();
-        let measured = |app: &Self, g: Group, guess: f32| app.toolbar_widths.get(g.key()).copied().unwrap_or(guess);
-        // very narrow: the menu shows only the percentage, so menu and "MEHR" still fit
-        let wide_combo = if darkroom { 116.0 } else { 140.0 };
-        let notice_w = self.toolbar_widths.get("notice").copied().unwrap_or(24.0);
-        let wide_combo = self.toolbar_widths.get("zoom-menu").copied().unwrap_or(wide_combo);
-        self.zoom_narrow = available - 20.0 < wide_combo + notice_w + toolbar_plan::MORE_W + 2.0 * GAP;
-        let combo = if self.zoom_narrow { NARROW_ZOOM_W } else { self.toolbar_widths.get("zoom-menu").copied().unwrap_or(wide_combo) };
-        // the condition mark always keeps its place (nothing moves when it appears)
-        let fixed = [combo, self.toolbar_widths.get("notice").copied().unwrap_or(24.0)];
-        let mut groups = vec![
-            (Group::View, measured(self, Group::View, 120.0)),
-            (Group::ZoomButtons, measured(self, Group::ZoomButtons, 56.0)),
-            (Group::Flag, measured(self, Group::Flag, 60.0)),
-            (Group::Stars, measured(self, Group::Stars, 110.0)),
-            (Group::Labels, measured(self, Group::Labels, 110.0)),
-            (Group::Rotate, measured(self, Group::Rotate, 60.0)),
-            (Group::Overlays, measured(self, Group::Overlays, 120.0)),
-        ];
-        if darkroom {
-            let guess = self.darkroom_tools_width(ui);
-            groups.push((Group::Darkroom, measured(self, Group::Darkroom, guess)));
-        }
-        // a small reserve for spacing egui adds itself (e.g. around the zoom menu)
-        let shown = toolbar_plan::plan(available - 20.0, &fixed, &groups);
-        let hidden: Vec<Group> = groups.iter().map(|g| g.0).filter(|g| !shown.contains(g)).collect();
-        let has = |g: Group| shown.contains(&g);
-        self.zoom_compact = !has(Group::ZoomButtons);
-        let mut widths: Vec<(&'static str, f32)> = Vec::new();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
-            let comparing_photos = self.compare_in_develop();
-            let view = if comparing_photos { 4 } else if darkroom_comparing || self.compare { 1 } else if self.show_before { 2 } else if self.show_camera_jpeg { 3 } else { 0 };
-            let left = if loaded { self.before_pane().1.label } else { crate::tr("Standardentwicklung").to_string() };
-            let key = |k: &str| crate::shortcuts::display(k);
-            // fifth cell: the photo comparison (photo_compare_ui.rs), from 2 photos selected in the filmstrip
-            let can_compare = comparing_photos || self.selection().len() >= 2;
-            let compare_tip = if comparing_photos { lr::with_shortcut("Vergleich beenden", "compare_open") } else if can_compare { lr::with_shortcut("Mit den gewählten Fotos vergleichen", "compare_open") } else { crate::tr("Im Filmstreifen weitere Fotos mit ⌘-Klick wählen").to_string() };
-            let tips = [crate::tr("Aktuell").to_string(), format!("{left} | {} ({})", crate::tr("Aktuell"), key("compare")), format!("{left} ({})", key("before")), lr::with_shortcut("Kamera-JPEG", "camera_jpeg"), compare_tip];
-            let icons: &[lr::Icon] = if darkroom { &[lr::Icon::Image, lr::Icon::SplitH, lr::Icon::Before, lr::Icon::Camera] } else { &[lr::Icon::Image, lr::Icon::SplitH, lr::Icon::Before, lr::Icon::Camera, lr::Icon::SquaresFour] };
-            let cells: Vec<_> = icons
-                .iter()
-                .enumerate()
-                .map(|(n, ic)| (Cell::Symbol(*ic, if n == 4 && !can_compare { crate::lr::gray(0x60) } else { lr::TEXT() }), n == view, tips[n].as_str()))
-                .collect();
-            let view_click = if has(Group::View) {
-                let r = ui.add_enabled_ui(loaded, |ui| {
-                    if !loaded {
-                        ui.multiply_opacity(lr::DIM_OPACITY());
-                    }
-                    lr::cell_group(ui, "ansicht", &cells, 30.0)
-                });
-                widths.push((Group::View.key(), r.response.rect.width()));
-                r.inner
-            } else {
-                None
-            };
-            if view_click == Some(4) {
-                if comparing_photos {
-                    self.compare_close_back();
-                } else if can_compare {
-                    self.compare_open_with(Default::default());
-                }
-            } else if let Some(v) = view_click {
-                if comparing_photos {
-                    self.compare_close();
-                }
-                if darkroom && (v == 1) != darkroom_comparing {
-                    self.darkroom_choose_view(1);
-                }
-                if v != view {
-                    self.compare = v == 1 && !darkroom;
-                    self.show_before = v == 2;
-                    if v == 1 || v == 2 {
-                        self.end_look_compare();
-                    }
-                    if (v == 3) != self.show_camera_jpeg {
-                        self.toggle_camera_jpeg();
-                    }
-                }
-            }
-            let flag = self.entries[i].meta.flag;
-            let rating = self.entries[i].meta.rating;
-            let label = self.entries[i].meta.label;
-            let color = |e: u8| { let c = library::label::COLORS[e as usize]; Color32::from_rgb(c[0], c[1], c[2]) };
-            let names: Vec<String> = [crate::tr("Etikett Rot"), crate::tr("Etikett Gelb"), crate::tr("Etikett Grün"), crate::tr("Etikett Blau"), crate::tr("Etikett Lila")]
-                .iter()
-                .enumerate()
-                .map(|(i, n)| if i < 4 { format!("{n} ({})", i + 6) } else { n.to_string() })
-                .collect();
-            let (t_pick, t_rej) = (lr::with_shortcut("Als Auswahl markieren", "pick"), lr::with_shortcut("Als abgelehnt markieren", "reject"));
-            if has(Group::Flag) {
-                let cells = [
-                    (Cell::Flag(1), flag == sidecar::Flag::Pick, t_pick.as_str()),
-                    (Cell::Flag(-1), flag == sidecar::Flag::Reject, t_rej.as_str()),
-                ];
-                let (c, r) = lr::cell_group_rect(ui, "markierung", &cells, 30.0);
-                widths.push((Group::Flag.key(), r.width()));
-                match c {
-                    Some(0) => self.toolbar_flag(flag, sidecar::Flag::Pick),
-                    Some(_) => self.toolbar_flag(flag, sidecar::Flag::Reject),
-                    None => {}
-                }
-            }
-            if has(Group::Stars) {
-                let star_tips: Vec<String> = (1..=5u8).map(|n| format!("{} ({n})", if n == 1 { crate::tr("1 Stern").to_string() } else { crate::trf!("{n} Sterne", n = n) })).collect();
-                let cells: Vec<_> = (1..=5u8)
-                    .map(|n| {
-                        let an = n <= rating;
-                        (Cell::Text(if an { "★" } else { "☆" }, 14.0, if an { Color32::from_rgb(0xe8, 0xc5, 0x5a) } else { crate::lr::gray(0x8a) }), false, star_tips[n as usize - 1].as_str())
-                    })
-                    .collect();
-                let (c, r) = lr::cell_group_rect(ui, "sterne", &cells, 22.0);
-                widths.push((Group::Stars.key(), r.width()));
-                if let Some(k) = c {
-                    let n = k as u8 + 1;
-                    self.rate(rating::Change::Stars(if rating == n { 0 } else { n }), false);
-                }
-            }
-            if has(Group::Labels) {
-                let cells: Vec<_> = (1..=5u8).map(|e| (Cell::Color(color(e)), label == e, names[e as usize - 1].as_str())).collect();
-                let (c, r) = lr::cell_group_rect(ui, "etiketten", &cells, 22.0);
-                widths.push((Group::Labels.key(), r.width()));
-                if let Some(k) = c {
-                    let e = k as u8 + 1;
-                    self.rate(rating::Change::Label(if label == e { 0 } else { e }), false);
-                }
-            }
-            let left_end = ui.cursor().left();
-            let right = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = GAP;
-                let zoom = ui.add_enabled_ui(loaded, |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if !loaded {
-                        ui.multiply_opacity(lr::DIM_OPACITY());
-                    }
-                    self.zoom_menu(ui);
-                });
-                // measured: the menu alone, and the − / + buttons as their own group
-                let zw = zoom.response.rect.width();
-                if self.zoom_narrow {
-                    // the narrow width is fixed, nothing to learn
-                } else if self.zoom_compact {
-                    widths.push(("zoom-menu", zw));
-                } else {
-                    widths.push(("zoom-menu", (zw - ZOOM_BUTTONS_W).max(60.0)));
-                    widths.push((Group::ZoomButtons.key(), ZOOM_BUTTONS_W));
-                }
-                if has(Group::Rotate) {
-                    let (t_l, t_r) = (lr::with_shortcut("Nach links drehen", "rotate_left"), lr::with_shortcut("Nach rechts drehen", "rotate_right"));
-                    let cells = [(Cell::Symbol(lr::Icon::RotCcw, lr::TEXT()), false, t_l.as_str()), (Cell::Symbol(lr::Icon::RotCw, lr::TEXT()), false, t_r.as_str())];
-                    let r = ui.add_enabled_ui(loaded, |ui| {
-                        if !loaded {
-                            ui.multiply_opacity(lr::DIM_OPACITY());
-                        }
-                        lr::cell_group(ui, "drehen", &cells, 30.0)
-                    });
-                    widths.push((Group::Rotate.key(), r.response.rect.width()));
-                    match r.inner {
-                        Some(0) => self.rotate_image(false),
-                        Some(_) => self.rotate_image(true),
-                        None => {}
-                    }
-                }
-                // Conditions of this photo (damaged, Sigma-exact unavailable …): a yellow mark; a click explains them.
-                let before = ui.cursor().right();
-                help::notice_mark(ui, "werkzeugleiste", &self.entries[i].name, &notices, photo_state::YELLOW);
-                widths.push(("notice", (before - ui.cursor().right() - GAP).max(0.0)));
-                help::test_card(ui.ctx());
-                if has(Group::Overlays) {
-                    let has_hdr = self.toolbar_has_hdr();
-                    let t_info = lr::with_shortcut("Bildinfos im Bild: kurz → ausführlich → aus", "info_overlay");
-                    let t_clip = lr::with_shortcut("Clipping-Warnung", "clipping");
-                    // HDR display: normal ↔ glowing; without one: the overlay "Leuchtende Bereiche"
-                    let edr = self.hdr_edr();
-                    let t_hdr = match (has_hdr, edr) {
-                        (false, _) => String::new(),
-                        (true, true) => lr::with_shortcut("HDR-Anzeige", hdr_output_ui::SHORTCUT),
-                        (true, false) => lr::with_shortcut("Leuchtende Bereiche zeigen", hdr_output_ui::SHORTCUT),
-                    };
-                    let hdr_active = has_hdr && if edr { self.display.hdr_on } else { self.hdr_out.show_glow };
-                    let t_focus = lr::with_shortcut("Fokusfeld der Kamera zeigen", "focus_frame");
-                    let t_assess = lr::with_shortcut("Beurteilungsrahmen", assessment::SHORTCUT);
-                    let cells = [
-                        (Cell::Symbol(lr::Icon::ImageSquare, lr::TEXT()), assessment::on(), t_assess.as_str()),
-                        (Cell::Symbol(lr::Icon::Smiley, lr::TEXT()), self.show_faces, "Gesichter anzeigen"),
-                        (Cell::Symbol(lr::Icon::Crosshair, lr::TEXT()), self.show_focus, t_focus.as_str()),
-                        (Cell::Symbol(lr::Icon::Warning, lr::TEXT()), self.show_clipping, t_clip.as_str()),
-                        (Cell::Symbol(lr::Icon::Sun, if has_hdr { lr::TEXT() } else { crate::lr::gray(0x50) }), hdr_active, t_hdr.as_str()),
-                        (Cell::Symbol(lr::Icon::Info, lr::TEXT()), self.info_level > 0, t_info.as_str()),
-                    ];
-                    let (c, r) = lr::cell_group_rect(ui, "anzeigen", &cells, 30.0);
-                    widths.push((Group::Overlays.key(), r.width()));
-                    match c {
-                        Some(0) => assessment::set_on(!assessment::on()),
-                        Some(1) => self.show_faces = !self.show_faces,
-                        Some(2) => self.toggle_focus(),
-                        Some(3) => self.show_clipping = !self.show_clipping,
-                        Some(4) if has_hdr => self.toggle_hdr_view(),
-                        Some(5) => self.info_next(),
-                        _ => {}
-                    }
-                }
-                if has(Group::Darkroom) {
-                    let r = ui.horizontal(|ui| self.darkroom_tools(ui));
-                    widths.push((Group::Darkroom.key(), r.response.rect.width()));
-                }
-                if !hidden.is_empty() {
-                    self.toolbar_more(ui, i, &hidden);
-                }
-            });
-            self.toolbar_gap = right.response.rect.left() - left_end;
-            for (k, w) in widths {
-                self.toolbar_widths.insert(k, w);
-            }
-            if darkroom {
-                self.darkroom.top_gap = self.toolbar_gap;
-            }
-        });
-    }
-
     /// The open photo has HDR on (its preview has an HDR rendition; Sigma photos only on export).
     fn toolbar_has_hdr(&self) -> bool {
         self.current.as_ref().is_some_and(|c| {
@@ -8398,7 +8637,7 @@ impl App {
     /// "MEHR": the hidden groups, one function per row with symbol and name; switched-on toggles get a check mark.
     fn toolbar_more(&mut self, ui: &mut egui::Ui, i: usize, hidden: &[toolbar_plan::Group]) {
         use toolbar_plan::Group;
-        let resp = ui.add(egui::Button::new(crate::tr("MEHR")).min_size(egui::vec2(toolbar_plan::MORE_W, lr::BAR_H)).fill(lr::GROUP_FILL()));
+        let resp = lr::more_button(ui);
         egui::Popup::menu(&resp).align(egui::RectAlign::TOP_START).show(|ui| {
             ui.set_min_width(230.0);
             let item = |ui: &mut egui::Ui, icon: Option<lr::Icon>, swatch: Option<Color32>, name: &str, on: bool| -> bool {
@@ -8440,8 +8679,7 @@ impl App {
                     Group::Labels => {
                         let names = [crate::tr("Etikett Rot"), crate::tr("Etikett Gelb"), crate::tr("Etikett Grün"), crate::tr("Etikett Blau"), crate::tr("Etikett Lila")];
                         for e in 1..=5u8 {
-                            let c = library::label::COLORS[e as usize];
-                            if item(ui, None, Some(Color32::from_rgb(c[0], c[1], c[2])), names[e as usize - 1], meta.label == e) {
+                            if item(ui, None, Some(lr::LABEL(e)), names[e as usize - 1], meta.label == e) {
                                 self.rate(rating::Change::Label(if meta.label == e { 0 } else { e }), false);
                             }
                         }
@@ -8471,7 +8709,7 @@ impl App {
                         if self.toolbar_has_hdr() && item(ui, Some(lr::Icon::Sun), None, crate::tr(label), on) {
                             self.toggle_hdr_view();
                         }
-                        if item(ui, Some(lr::Icon::Info), None, crate::tr("Bildinfos im Bild"), self.info_level > 0) {
+                        if item(ui, Some(lr::Icon::Info), None, crate::tr("Infoleiste im Foto"), self.info_level > 0) {
                             self.info_next();
                         }
                     }
@@ -8504,6 +8742,11 @@ impl App {
                 }
                 ui.separator();
             }
+            if develop::process::outdated(&self.entries[i].settings) {
+                if item(ui, Some(lr::Icon::ArrowsH), None, crate::tr("Bildberechnung aktualisieren"), false) {
+                    self.update_process_one(i);
+                }
+            }
         });
     }
 
@@ -8517,7 +8760,7 @@ impl App {
     /// The zoom group; `comparing`: the comparison's own toolbar draws it (it holds the comparison taken out of the
     /// library meanwhile, so `compare_shown()` would say no – QA 5: "100 %" while every field was being computed).
     pub(crate) fn zoom_menu_in(&mut self, ui: &mut egui::Ui, comparing: bool) {
-        use lr::Cell;
+        use lr::{Cell, CellOn};
         let o = self.one_to_one.max(1e-3);
         let pct = self.zoom / o * 100.0;
         let fit_pct = 100.0 / o;
@@ -8529,37 +8772,67 @@ impl App {
             }
             Some(p) => app.set_zoom((o * p / 100.0).max(1.0)),
         };
-        // right to left: [fit − +] | menu – menu and buttons as two fields 4 px apart (fit is its own
-        // button, highlighted while the photo is fit; the menu shows only the percentage at a fixed width)
-        let fit_tip = lr::with_shortcut("Einpassen", "zoom");
+        // 1.7: fit, −, the percentage (a click: fit ↔ 100 % like Z; the arrow lists the steps), + – one group of a
+        // fixed width at a fixed place, laid out left to right whatever the surrounding layout
+        let compact = self.zoom_compact;
+        let (group, _) = ui.allocate_exact_size(egui::vec2(photo_toolbar::zoom_group_width(compact), lr::BAR_CELL), egui::Sense::hover());
+        let cell = |x: f32, w: f32| egui::Rect::from_min_size(egui::pos2(x, group.top()), egui::vec2(w, lr::BAR_CELL));
+        let mut x = group.left();
+        let fit_tip = lr::with_shortcut("Einpassen", "image_zoom_fit");
         let (out_tip, in_tip) = (lr::with_shortcut("Verkleinern", "image_zoom_out"), lr::with_shortcut("Vergrößern", "image_zoom_in"));
-        let cells = [(Cell::Symbol(lr::Icon::FrameCorners, lr::TEXT()), self.zoom <= 1.001, fit_tip.as_str()), (Cell::Symbol(lr::Icon::ZoomOut, lr::TEXT()), false, out_tip.as_str()), (Cell::Symbol(lr::Icon::ZoomIn, lr::TEXT()), false, in_tip.as_str())];
-        let zoom_tip = lr::with_shortcut("Einpassen ↔ 100 %", "zoom");
-        match if self.zoom_compact { None } else { lr::cell_group(ui, "zoom", &cells, 30.0) } {
-            Some(0) => self.zoom_step(0),
-            Some(1) => self.zoom_step(-1),
-            Some(_) => self.zoom_step(1),
-            None => {}
-        }
-        if !self.zoom_compact {
-            ui.add_space(-4.0);
+        let cells_at = |ui: &mut egui::Ui, x: f32, salt: &str, c: (Cell, bool, &str), style: CellOn| -> bool {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(cell(x, lr::BAR_CELL)), |ui| lr::bar_cells(ui, salt, &[c], &[], lr::BAR_CELL, style).0.is_some()).inner
+        };
+        if !compact {
+            if cells_at(ui, x, "zoom-fit", (Cell::Symbol(lr::Icon::FrameCorners, lr::TEXT()), self.zoom <= 1.001, fit_tip.as_str()), CellOn::Fill) {
+                self.zoom_step(0);
+            }
+            x += lr::BAR_CELL + lr::BAR_CELL_GAP;
+            if cells_at(ui, x, "zoom-out", (Cell::Symbol(lr::Icon::ZoomOut, lr::TEXT()), false, out_tip.as_str()), CellOn::Fill) {
+                self.zoom_step(-1);
+            }
+            x += lr::BAR_CELL + lr::BAR_CELL_GAP;
         }
         // the comparison: fitted, the focused field's own scale ("–" while it is being computed)
         let label = if comparing && self.zoom <= 1.001 { self.cmp.fit_pct.map_or_else(|| "– %".to_string(), |p| format!("{p:.0} %")) } else { zoom_label(self.zoom <= 1.001, fit_pct, pct) };
-        ui.scope(|ui| {
-            lr::field_style(ui);
-            let r = egui::ComboBox::from_id_salt("zoom-menu").selected_text(label).width(if self.zoom_narrow { NARROW_ZOOM_W - 12.0 } else { zoom_field_width(ui) }).show_ui(ui, |ui| {
-                if ui.selectable_label(self.zoom <= 1.001, crate::trf!("Einpassen ({a} %)", a = format!("{fit_pct:.0}"))).clicked() {
-                    to(self, None);
+        let pct_rect = cell(x, PCT_W);
+        let resp = ui.interact(pct_rect, ui.scope_id().with("zoom-pct"), egui::Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(pct_rect, lr::RADIUS_INNER, lr::HOVER_FILL());
+        }
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        ui.painter().text(pct_rect.center(), egui::Align2::CENTER_CENTER, &label, font, if resp.hovered() { lr::TEXT_STRONG() } else { lr::TEXT() });
+        lr::hover_tip(ui, &resp, &lr::with_shortcut("Einpassen ↔ 100 %", "zoom"));
+        if resp.clicked() {
+            if comparing {
+                if self.zoom > 1.001 { to(self, None) } else { to(self, Some(100.0)) }
+            } else if !self.zoom_to_focus() {
+                self.toggle_zoom();
+            }
+        }
+        x += PCT_W;
+        // the steps: a small arrow next to the percentage
+        let steps_rect = cell(x, STEPS_W);
+        let sresp = ui.interact(steps_rect, ui.scope_id().with("zoom-steps"), egui::Sense::click());
+        if sresp.hovered() {
+            ui.painter().rect_filled(steps_rect, lr::RADIUS_INNER, lr::HOVER_FILL());
+        }
+        lr::paint_icon(ui.painter(), egui::Rect::from_center_size(steps_rect.center(), egui::vec2(10.0, 10.0)), lr::Icon::CaretDown, if sresp.hovered() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
+        lr::hover_tip(ui, &sresp, crate::tr("Zoomstufen"));
+        egui::Popup::menu(&sresp).align(egui::RectAlign::TOP_END).show(|ui| {
+            if ui.selectable_label(self.zoom <= 1.001, crate::trf!("Einpassen ({a} %)", a = format!("{fit_pct:.0}"))).clicked() {
+                to(self, None);
+            }
+            for p in &steps {
+                if ui.selectable_label((pct - p).abs() < 0.5, format!("{p:.0} %")).clicked() {
+                    to(self, Some(*p));
                 }
-                for p in &steps {
-                    if ui.selectable_label((pct - p).abs() < 0.5, format!("{p:.0} %")).clicked() {
-                        to(self, Some(*p));
-                    }
-                }
-            });
-            lr::hover_tip(ui, &r.response, &zoom_tip);
+            }
         });
+        x += STEPS_W + lr::BAR_CELL_GAP;
+        if !compact && cells_at(ui, x, "zoom-in", (Cell::Symbol(lr::Icon::ZoomIn, lr::TEXT()), false, in_tip.as_str()), CellOn::Fill) {
+            self.zoom_step(1);
+        }
     }
 
     /// Crop mode: frame with rule-of-thirds grid and handles. Dragging inside moves, at corners
@@ -8719,9 +8992,9 @@ impl App {
                 if long {
                     let w = align::line_angles(a, b);
                     let center = scr(a).lerp(p, 0.5) + egui::vec2(0.0, -12.0);
-                    let g = painter.layout_no_wrap(format!("{w:+.1}°").de_comma(), egui::FontId::proportional(12.0), crate::lr::TEXT_STRONG());
-                    painter.rect_filled(egui::Rect::from_center_size(center, g.size() + egui::vec2(8.0, 4.0)), 0.0, Color32::from_black_alpha(170));
-                    painter.galley(center - g.size() / 2.0, g, crate::lr::TEXT_STRONG());
+                    let g = painter.layout_no_wrap(format!("{w:+.1}°").de_comma(), egui::FontId::proportional(12.0), crate::lr::photo_chip_text());
+                    painter.rect_filled(egui::Rect::from_center_size(center, g.size() + egui::vec2(8.0, 4.0)), 0.0, crate::lr::photo_chip_fill(false));
+                    painter.galley(center - g.size() / 2.0, g, crate::lr::photo_chip_text());
                 }
                 let done = !just_set && ((self.straighten_drag && resp.drag_stopped()) || (!self.straighten_drag && (resp.clicked() || resp.drag_stopped())));
                 if done && long {
@@ -8733,7 +9006,7 @@ impl App {
                     s.crop = c2;
                     s.crop_angle = a2;
                     self.persp_grid_until = ui.input(|i| i.time) + 0.8;
-                    self.upright_msg = Some((crate::trf!("Begradigt: {a2}°", a2 = format!("{:+.2}", a2)), ui.input(|i| i.time)));
+                    self.upright_msg = Some((crate::trf!("Begradigt: {a2}°", a2 = format!("{:+.2}", a2).de_comma()), ui.input(|i| i.time)));
                     self.straighten_from = None;
                     self.straighten_drag = false;
                     self.straighten = false;
@@ -8855,10 +9128,10 @@ impl App {
         }
         if matches!(drag, CropDrag::Rotate { .. }) {
             let t = format!("{:+.1}°", angle).de_comma();
-            let g = painter.layout_no_wrap(t, egui::FontId::proportional(12.0), crate::lr::TEXT_STRONG());
+            let g = painter.layout_no_wrap(t, egui::FontId::proportional(12.0), crate::lr::photo_chip_text());
             let pos = p + egui::vec2(16.0, 14.0);
-            painter.rect_filled(egui::Rect::from_min_size(pos - egui::vec2(4.0, 2.0), g.size() + egui::vec2(8.0, 4.0)), 0.0, Color32::from_black_alpha(170));
-            painter.galley(pos, g, crate::lr::TEXT_STRONG());
+            painter.rect_filled(egui::Rect::from_min_size(pos - egui::vec2(4.0, 2.0), g.size() + egui::vec2(8.0, 4.0)), 0.0, crate::lr::photo_chip_fill(false));
+            painter.galley(pos, g, crate::lr::photo_chip_text());
         }
     }
 
@@ -8876,6 +9149,9 @@ impl App {
                     if let Some(g) = self.guides_ui.saved.take() {
                         s.perspective_guides = g;
                     }
+                    if let Some(w) = self.wide_ui.saved.take() {
+                        s.wide_angle = w;
+                    }
                     if let Some(r) = self.crop_rotate_start {
                         s.rotate = r;
                     }
@@ -8886,6 +9162,7 @@ impl App {
                 let s = &self.entries[i].settings;
                 self.crop_mode = Some((s.crop, s.crop_angle, [s.perspective_v, s.perspective_h]));
                 self.guides_ui.saved = Some(s.perspective_guides.clone());
+                self.wide_ui.saved = Some(s.wide_angle.clone());
                 self.crop_rotate_start = Some(s.rotate);
                 self.geo_tool = align::GeoTool::Crop;
                 self.upright_msg = None;
@@ -8945,6 +9222,36 @@ impl App {
         library_turn::turn_settings(&mut self.entries[i].settings, clockwise);
     }
 
+    /// Upright the open photo in `mode` (buttons of the Align tool, "Persp." of the auto row under the histogram):
+    /// lines found in the developed preview set angle and perspective. Returns the feedback, also shown under the
+    /// buttons, and whether it was set.
+    pub(crate) fn upright_current(&mut self, mode: develop::upright::Mode, now: f64) -> Option<(String, bool)> {
+        let c = self.current.as_ref()?;
+        let (index, [fw, fh]) = (c.index, c.loaded.full_size);
+        let cam = c.loaded.cal.orientation;
+        self.straighten = false;
+        let s = &self.entries[index].settings;
+        let base = Frame { angle: s.crop_angle, ..Frame::full_settings(s, fw, fh, cam) };
+        let t = std::time::Instant::now();
+        let segs = develop::upright::detect(&c.loaded.previews.developed.lin, &base);
+        let r = develop::upright::solve(&segs, &base, mode);
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        eprintln!("upright {mode:?}: {} lines, {ms:.0} ms → {r:?}", segs.len());
+        let (text, set) = match r {
+            Ok(u) => {
+                let s = &mut self.entries[index].settings;
+                // the automatic result replaces guide lines (they would otherwise override it)
+                s.perspective_guides = Default::default();
+                geometry::set_transform(s, u.angle, u.pv, u.ph, fw, fh, cam);
+                self.persp_grid_until = now + 1.2;
+                (upright_text(u.angle, u.pv, u.ph, u.lines), true)
+            }
+            Err(e) => (e.to_string(), false),
+        };
+        self.upright_msg = Some((text.clone(), now));
+        Some((text, set))
+    }
+
     /// Set the aspect ratio and adapt the crop to it (centre stays).
     fn set_crop_aspect(&mut self, aspect: Option<f32>) {
         self.crop_aspect = aspect;
@@ -9000,7 +9307,10 @@ impl App {
         let cam = c.loaded.cal.orientation;
         let active = self.crop_mode.is_some();
         let s = &self.entries[index].settings;
-        let changed = s.crop != Settings::default().crop || s.crop_angle != 0.0 || s.perspective_v != 0.0 || s.perspective_h != 0.0 || !s.perspective_guides.is_off();
+        let changed = s.crop != Settings::default().crop || s.crop_angle != 0.0 || s.perspective_v != 0.0 || s.perspective_h != 0.0 || !s.perspective_guides.is_off() || s.wide_angle.is_active();
+        let wide_exif = if self.crop_mode.is_some() && self.geo_tool == GeoTool::Wide { self.wide_ui.focal_of(&c.loaded) } else { None };
+        let mut wide_state = std::mem::take(&mut self.wide_ui);
+        let mut wide_change: Option<wide_angle_ui::Change> = None;
         let guides_on = !s.perspective_guides.is_off();
         let mut guides_new: Option<develop::guides::Guides> = None;
         let (mut g_margins, mut g_whole, mut g_quad) = (self.guides_ui.margins, self.guides_ui.whole, self.guides_ui.quad_mode);
@@ -9030,16 +9340,17 @@ impl App {
         let current_aspect = self.crop_aspect;
         let reset_hit = lr::panel(ui, |ui| {
             // Tools as an icon row, like the white balance presets; a click opens it and shows its settings below
-            let tools = [GeoTool::Crop, GeoTool::Align, GeoTool::Perspective, GeoTool::Guides];
+            let tools = [GeoTool::Crop, GeoTool::Align, GeoTool::Perspective, GeoTool::Guides, GeoTool::Wide];
             let items = [
                 (lr::Icon::Crop, crate::tr("Freistellen"), crate::tr("Ausschnitt und Format (R)")),
                 // "Ausrichten" alone means aligning exposures or fields elsewhere ("Align"); here it is the horizon
                 (lr::Icon::Ruler, crate::menu::i18n::german_or("Ausrichten", crate::tr("Ausrichten (Horizont)")), crate::tr("Horizont begradigen (A)")),
                 (lr::Icon::Perspective, crate::tr("Perspektive"), crate::tr("Stürzende Linien entzerren")),
                 (lr::Icon::Pencil, crate::tr("Linien"), crate::tr("Perspektive mit Hilfslinien")),
+                (lr::Icon::CornersOut, crate::tr("Weitwinkel"), crate::tr("Weitwinkel-Ausgleich: gedehnte Ränder stauchen")),
             ];
             let selected = active.then(|| tools.iter().position(|t| *t == tool)).flatten();
-            if let Some(i) = lr::icon_grid(ui, "geo-tool", &items, selected, 4) {
+            if let Some(i) = lr::icon_grid(ui, "geo-tool", &items, selected, 3) {
                 open_tool = Some(tools[i]);
             }
             ui.add_space(4.0);
@@ -9048,12 +9359,16 @@ impl App {
                 if changed {
                     let f = Frame::from_settings(s, fw, fh, cam);
                     let persp = if guides_on { crate::tr(" · Linien") } else if f.has_perspective() { crate::tr(" · Perspektive") } else { "" };
-                    ui.label(egui::RichText::new(format!("{:.0} × {:.0} px · {:+.1}°{persp}", f.w, f.h, f.angle)).small().color(lr::TEXT_DIM()));
+                    ui.label(egui::RichText::new(format!("{:.0} × {:.0} px · {}°{persp}", f.w, f.h, format!("{:+.1}", f.angle).de_comma())).small().color(lr::TEXT_DIM()));
                 }
                 return;
             }
             let settings_top = ui.cursor().top();
             match tool {
+                GeoTool::Wide => {
+                    wide_change = wide_angle_ui::panel(ui, &mut wide_state, &s.wide_angle, wide_exif, (ow, oh), &mut g_whole);
+                    ui.add_space(4.0);
+                }
                 GeoTool::Crop => {
                     // Aspect ratios as a grid (given in landscape), orientation via landscape/portrait
                     let norm = |r: f32| if r >= 1.0 { r } else { 1.0 / r };
@@ -9239,11 +9554,17 @@ impl App {
                     }
                 }
             }
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                reset = ui.button(crate::tr("Zurücksetzen")).clicked();
-                // shortcuts in the text instead of a hover tip; "Fertig" not gold (the window's main button is "Export")
-                cancel = ui.button(format!("{}  Esc", crate::tr("Abbrechen"))).clicked();
-                toggle = ui.button(format!("{}  ↩", crate::tr("Fertig"))).clicked();
+                // 1.7: "Fertig" is the main button of this view (the export in the top bar is a plain symbol now),
+                // "Abbrechen" a secondary one; resetting is the symbol in the panel's head
+                let _ = &mut reset;
+                let b = lr::secondary_button(ui, None, "Abbrechen");
+                lr::hover_tip(ui, &b, "Freistellen verwerfen (Esc)");
+                cancel = b.clicked();
+                let b = lr::main_button(ui, "Fertig", true);
+                lr::hover_tip(ui, &b, "Freistellen übernehmen (↩)");
+                toggle = b.clicked();
             });
             // A short panel (large UI scale, small window) scrolls: when a tool is opened, bring its settings into
             // view, otherwise its lower sliders (e.g. the second perspective slider) stay hidden below the edge
@@ -9254,9 +9575,18 @@ impl App {
                 ui.scroll_to_rect(r, Some(egui::Align::BOTTOM));
             }
         });
+        self.wide_ui = wide_state;
+        if let Some(ch) = wide_change {
+            let s = &mut self.entries[index].settings;
+            s.wide_angle = ch.wide;
+            if ch.refit {
+                geometry::fit_crop(s, fw, fh, cam, g_whole);
+            }
+        }
         if reset || reset_hit {
             let d = Settings::default();
             let s = &mut self.entries[index].settings;
+            s.wide_angle = Default::default();
             s.crop = d.crop;
             s.crop_angle = 0.0;
             s.perspective_v = 0.0;
@@ -9284,26 +9614,7 @@ impl App {
             self.straighten_drag = false;
         }
         if let Some(mode) = upright {
-            self.straighten = false;
-            let s = &self.entries[index].settings;
-            let base = Frame { angle: s.crop_angle, ..Frame::full_settings(s, fw, fh, cam) };
-            let t = std::time::Instant::now();
-            let segs = develop::upright::detect(&c.loaded.previews.developed.lin, &base);
-            let r = develop::upright::solve(&segs, &base, mode);
-            let ms = t.elapsed().as_secs_f64() * 1e3;
-            eprintln!("upright {mode:?}: {} lines, {ms:.0} ms → {r:?}", segs.len());
-            let text = match r {
-                Ok(u) => {
-                    let s = &mut self.entries[index].settings;
-                    // the automatic result replaces guide lines (they would otherwise override it)
-                    s.perspective_guides = Default::default();
-                    geometry::set_transform(s, u.angle, u.pv, u.ph, fw, fh, cam);
-                    self.persp_grid_until = now + 1.2;
-                    crate::trf!("{a}° · senkrecht {b} · waagerecht {c} ({d} Linien)", a = format!("{:+.1}", u.angle), b = format!("{:+.2}", u.pv), c = format!("{:+.2}", u.ph), d = u.lines)
-                }
-                Err(e) => e.to_string(),
-            };
-            self.upright_msg = Some((text, now));
+            self.upright_current(mode, now);
         }
         if angle_changed {
             self.persp_grid_until = now + 0.8;
@@ -9348,7 +9659,7 @@ impl App {
             self.apple_section(ui);
         }
         let Some(c) = &self.current else {
-            ui.label(crate::tr("Kein Bild geöffnet"));
+            ui.label(crate::tr("Kein Foto geöffnet"));
             return;
         };
         let index = c.index;
@@ -9379,9 +9690,7 @@ impl App {
         lr::section(ui, "Ansicht", true, |ui| {
             // One row of fixed height: `with_layout(right_to_left(Center))` would take the whole remaining height of the
             // sidebar (the "?" centred vertically in it) and push the list of views out of sight.
-            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 18.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                help::info(ui, "sensor-ansichten", "Ansichten", &help::SENSOR_VIEWS)
-            });
+            // the "?" of the views is in the tray's head (R4, tool_rail::tool_header)
             // Test hook for screenshots: GRAINEO_SENSOR_VIEW=top|middle|bottom|raw[,rescued] selects a view once, a few
             // seconds after the start (when the photo's own settings have been read)
             static VIEW_ENV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -9481,7 +9790,7 @@ impl App {
                 ui.label(egui::RichText::new(crate::tr(text)).small().color(lr::TEXT()));
                 let (note, exact) = develop::inspect::exactness(stage, has_spp, prepared);
                 let note = crate::tr(note);
-                let color = if exact { Color32::from_rgb(0x8c, 0xc8, 0x8c) } else { lr::TEXT_DIM() };
+                let color = if exact { lr::STATE_OK() } else { lr::TEXT_DIM() };
                 ui.label(egui::RichText::new(if exact { format!("● {note}") } else { format!("○ {note}") }).small().color(color));
             } else {
             }
@@ -9497,17 +9806,18 @@ impl App {
             histogram(ui, &hist, 96.0, true);
             ui.add_space(2.0);
             ui.label(egui::RichText::new(crate::tr("Reserve bis Sättigung")).color(lr::TEXT_DIM()));
-            egui::Grid::new("ettr").num_columns(3).spacing([18.0, 2.0]).show(ui, |ui| {
+            // one value column with the rest of the tray (labels as wide as a field label)
+            egui::Grid::new("ettr").num_columns(2).spacing([10.0, 2.0]).min_col_width(94.0).show(ui, |ui| {
                 for (c, name) in [(0, "unten"), (1, "Mitte"), (2, "oben")] {
                     let h = headroom[c];
                     let (text, color) = if h.is_nan() {
                         ("–".to_string(), lr::TEXT_DIM())
                     } else if h <= 0.05 {
-                        ("ausgebrannt".to_string(), Color32::from_rgb(0xe8, 0x70, 0x70))
+                        (crate::tr("ausgebrannt").to_string(), lr::STATE_ERROR())
                     } else {
-                        (format!("{h:+.1} EV"), if h < 0.5 { Color32::from_rgb(0xe8, 0xc0, 0x60) } else { lr::TEXT() })
+                        (format!("{h:+.1} EV"), if h < 0.5 { lr::STATE_WARN() } else { lr::TEXT() })
                     };
-                    ui.label(name);
+                    ui.label(egui::RichText::new(crate::tr(name)).color(lr::TEXT_DIM()));
                     ui.label(egui::RichText::new(text).color(color).monospace());
                     ui.end_row();
                 }
@@ -9588,7 +9898,7 @@ impl App {
                     .small()
                     .color(lr::TEXT_DIM()),
             );
-            ui.checkbox(&mut self.layers_flat, crate::tr("Flat-Field anwenden (Spatial Gain + Farbschatten)"));
+            crate::lr::checkbox(ui, &mut self.layers_flat, crate::tr("Flat-Field anwenden (Spatial Gain + Farbschatten)"));
             if ui.button(crate::tr("Schichten speichern …")).clicked() {
                 let start = path.parent().unwrap_or(std::path::Path::new("/")).to_path_buf();
                 file_dialog::target_folder(ui.ctx(), "schichten-speichern", move |d| d.set_directory(start));
@@ -9633,36 +9943,14 @@ enum Edge {
     Right,
 }
 
-/// Narrow edge strip with a triangle (points inwards when the panel is hidden).
-/// Click: toggle. Hovering a hidden panel for a while reports "show
-/// temporarily" via the context data. Returns: clicked.
-/// Fixed width, not resizable (otherwise egui shows a handle with a resize cursor at the edge).
-fn edge_strip(ui: &mut egui::Ui, id: &str, edge: Edge, shown: bool) -> bool {
-    let frame = egui::Frame::new().fill(lr::PANEL_DARK());
-    let size = 12.0;
-    let body = |ui: &mut egui::Ui| -> bool {
-        let rect = ui.available_rect_before_wrap();
-        let resp = ui.interact(rect, ui.scope_id().with(id), egui::Sense::click());
-        let hovered = resp.hovered();
-        let c = rect.center();
-        let s = 4.0;
-        // the triangle points in the direction the panel moves
-        let inward = !shown;
-        let (a, b, d) = match (edge, inward) {
-            (Edge::Left, true) | (Edge::Right, false) => (c + egui::vec2(-s * 0.6, -s), c + egui::vec2(-s * 0.6, s), c + egui::vec2(s * 0.6, 0.0)),
-            (Edge::Left, false) | (Edge::Right, true) => (c + egui::vec2(s * 0.6, -s), c + egui::vec2(s * 0.6, s), c + egui::vec2(-s * 0.6, 0.0)),
-            (Edge::Top, true) | (Edge::Bottom, false) => (c + egui::vec2(-s, -s * 0.6), c + egui::vec2(s, -s * 0.6), c + egui::vec2(0.0, s * 0.6)),
-            (Edge::Top, false) | (Edge::Bottom, true) => (c + egui::vec2(-s, s * 0.6), c + egui::vec2(s, s * 0.6), c + egui::vec2(0.0, -s * 0.6)),
-        };
-        // the dwell logic lives in edge_peek.rs; here only the place of the strip is recorded
-        let side = match edge { Edge::Top => 0, Edge::Bottom => 1, Edge::Left => 2, Edge::Right => 3 };
-        if id.starts_with("edge-") {
-            ui.data_mut(|d| d.insert_temp(egui::Id::new(("edge-rect", side)), Some(rect)));
-        }
-        let col = if hovered { crate::lr::gray(0x9a) } else { crate::lr::gray(0x3a) };
-        ui.painter().add(egui::Shape::convex_polygon(vec![a, b, d], col, egui::Stroke::NONE));
-        resp.clicked()
-    };
+/// Gap between the surfaces and the window edge (window ground, no surface of its own).
+/// 1.7 (user, 29.11.2026): no triangle and no click any more – the panels are shown and hidden with the
+/// buttons in the top bar and the module bar; only the distance to the window edge stays.
+/// Always returns false (nothing to toggle); the callers keep their toggle code for the old behaviour.
+fn edge_strip(ui: &mut egui::Ui, id: &str, edge: Edge, _shown: bool) -> bool {
+    let frame = egui::Frame::new();
+    let size = lr::GAP;
+    let body = |_: &mut egui::Ui| false;
     match edge {
         Edge::Top => egui::Panel::top(id).show_separator_line(false).resizable(false).exact_size(size).frame(frame).show(ui, body).inner,
         Edge::Bottom => egui::Panel::bottom(id).show_separator_line(false).resizable(false).exact_size(size).frame(frame).show(ui, body).inner,
@@ -9993,7 +10281,7 @@ fn quiet_spinner(state: &mut (f32, f64, Option<f64>), ctx: &egui::Context, paint
         let a = (alpha + if show { dt / 0.25 } else { -dt / 0.2 }).clamp(0.0, 1.0);
         *state = (a, now, since);
         if a > 0.0 {
-            let c = area.left_top() + egui::vec2(18.0, 18.0);
+            let c = spinner_spot(area, &spinner_avoid(ctx));
             spinner(painter, c, 6.5, now, a);
             if let Some(p) = progress {
                 let n = (40.0 * p.clamp(0.0, 1.0)) as usize;
@@ -10016,6 +10304,63 @@ fn quiet_spinner(state: &mut (f32, f64, Option<f64>), ctx: &egui::Context, paint
 /// Filmstrip cell height from which a series number is a button (smaller cells only show it).
 const STRIP_NUMBER_BUTTON_H: f32 = 56.0;
 
+/// Room a spinner takes with its progress ring (radius, points).
+const SPINNER_REACH: f32 = 12.0;
+
+/// What a loading spinner keeps clear of: the floating fields and the mini tone equalizer on the photo.
+fn spinner_avoid(ctx: &egui::Context) -> Vec<egui::Rect> {
+    let mut v = section_dock::field_rects();
+    v.extend(tone_eq_ui::mini_rect(ctx));
+    v
+}
+
+/// Centre of the loading spinner (1.7, user 29.11.2026): at the bottom left of the photo `area`, 6 pt from its edges
+/// (the info bar sits at the top left). Something in the way (`avoid`: the mini equalizer, a floating field) moves it
+/// up above that, 6 pt apart; if no place is free up there, it goes right of it. Never on top of either.
+fn spinner_spot(area: egui::Rect, avoid: &[egui::Rect]) -> egui::Pos2 {
+    let d = lr::GAP + SPINNER_REACH;
+    let at = |c: egui::Pos2| egui::Rect::from_center_size(c, egui::vec2(2.0 * SPINNER_REACH, 2.0 * SPINNER_REACH));
+    let hit = |c: egui::Pos2| avoid.iter().copied().find(|r| r.intersects(at(c)));
+    let mut c = area.left_bottom() + egui::vec2(d, -d);
+    // upwards past whatever is in the way
+    for _ in 0..avoid.len() + 1 {
+        match hit(c) {
+            Some(r) => c.y = r.top() - d,
+            None if c.y >= area.top() + d => return c,
+            None => break,
+        }
+    }
+    // no room above (or still covered): right of the things at the bottom left
+    let mut c = area.left_bottom() + egui::vec2(d, -d);
+    for _ in 0..avoid.len() + 1 {
+        match hit(c) {
+            Some(r) => c.x = r.right() + d,
+            None => return c,
+        }
+    }
+    c
+}
+
+#[cfg(test)]
+mod spinner_spot_tests {
+    use super::*;
+
+    #[test]
+    fn the_spinner_sits_bottom_left_and_gives_way() {
+        let area = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(800.0, 600.0));
+        let free = spinner_spot(area, &[]);
+        assert_eq!(free, egui::pos2(118.0, 632.0));
+        // the mini equalizer at the bottom left (14 pt in, 200 × 96): the spinner goes above it
+        let mini = egui::Rect::from_min_size(egui::pos2(114.0, 650.0 - 14.0 - 96.0), egui::vec2(200.0, 96.0));
+        let c = spinner_spot(area, &[mini]);
+        assert!(c.y + SPINNER_REACH <= mini.top() - lr::GAP + 0.01 && c.x == free.x, "{c:?}");
+        // a field covering the whole left side: right of it
+        let field = egui::Rect::from_min_max(egui::pos2(100.0, 50.0), egui::pos2(420.0, 650.0));
+        let c = spinner_spot(area, &[field]);
+        assert!(c.x - SPINNER_REACH >= field.right() + lr::GAP - 0.01 && c.y == free.y, "{c:?}");
+    }
+}
+
 fn spinner(painter: &egui::Painter, center: egui::Pos2, radius: f32, now: f64, alpha: f32) {
     let dark = |a: f32| Color32::from_black_alpha((255.0 * a * alpha) as u8);
     let light = |a: f32| crate::lr::overlay((255.0 * a * alpha) as u8);
@@ -10037,6 +10382,11 @@ fn region_with_margin(r: [usize; 4], share: f32, size: [usize; 2]) -> [usize; 4]
     let (x0, y0) = (r[0].saturating_sub(mx), r[1].saturating_sub(my));
     let (x1, y1) = ((r[0] + r[2] + mx).min(size[0]), (r[1] + r[3] + my).min(size[1]));
     [x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1)]
+}
+
+/// Ground around the photo: black in the full screen preview, else the window ground.
+fn bg_of_view(full: bool) -> Color32 {
+    if full { Color32::BLACK } else { lr::IMAGE_BG() }
 }
 
 fn paint_src_quad(painter: &egui::Painter, tex: egui::TextureId, src: [f32; 4], frame: &Frame, rect: egui::Rect, tint: Color32) {
@@ -10210,7 +10560,8 @@ fn badge(painter: &egui::Painter, area: egui::Rect, text: &str, progress: Option
 }
 
 fn badge_alpha(painter: &egui::Painter, area: egui::Rect, text: &str, progress: Option<f32>, alpha: f32) -> egui::Rect {
-    let galley = painter.layout_no_wrap(crate::menu::i18n::tr_msg(text).into_owned(), egui::FontId::proportional(12.5), crate::lr::overlay((235.0 * alpha) as u8));
+    // light text on the fixed dark plaque in every theme (`overlay` is black in Light)
+    let galley = painter.layout_no_wrap(crate::menu::i18n::tr_msg(text).into_owned(), egui::FontId::proportional(12.5), Color32::from_white_alpha((235.0 * alpha) as u8));
     let pad = egui::vec2(10.0, 6.0);
     let bar = if progress.is_some() { 5.0 } else { 0.0 };
     let size = galley.size() + pad * 2.0 + egui::vec2(0.0, bar);
@@ -10224,7 +10575,7 @@ fn badge_alpha(painter: &egui::Painter, area: egui::Rect, text: &str, progress: 
             egui::pos2(rect.left() + pad.x, rect.bottom() - pad.y - 2.0),
             egui::pos2(rect.right() - pad.x, rect.bottom() - pad.y + 1.0),
         );
-        painter.rect_filled(track, 0.0, crate::lr::overlay((50.0 * alpha) as u8));
+        painter.rect_filled(track, 0.0, Color32::from_white_alpha((50.0 * alpha) as u8));
         let done = egui::Rect::from_min_max(track.min, egui::pos2(track.left() + track.width() * p.clamp(0.0, 1.0), track.bottom()));
         painter.rect_filled(done, 0.0, Color32::from_rgba_unmultiplied(120, 170, 255, (230.0 * alpha) as u8));
     }
@@ -10246,6 +10597,36 @@ fn clipping_mask(rgb: &[u8], width: usize, height: usize) -> ColorImage {
         })
         .collect();
     ColorImage { size: [width, height], source_size: egui::vec2(width as f32, height as f32), pixels }
+}
+
+/// Result of the automatic upright for the status: angle, vertical and horizontal perspective in the number format of
+/// the interface language ("-1,4° · senkrecht +0,12 …" in German).
+fn upright_text(angle: f32, pv: f32, ph: f32, lines: usize) -> String {
+    crate::trf!(
+        "{a}° · senkrecht {b} · waagerecht {c} ({d} Linien)",
+        a = format!("{angle:+.1}").de_comma(),
+        b = format!("{pv:+.2}").de_comma(),
+        c = format!("{ph:+.2}").de_comma(),
+        d = lines
+    )
+}
+
+#[cfg(test)]
+mod upright_text_tests {
+    use crate::menu::i18n::{locale::TestLanguage, Language};
+
+    #[test]
+    fn upright_text_uses_the_decimal_mark_of_the_language() {
+        let _de = TestLanguage::set(Language::De);
+        let t = super::upright_text(-1.4, 0.12, -0.05, 17);
+        assert!(t.starts_with("-1,4°"), "{t}");
+        assert!(t.contains("+0,12") && t.contains("-0,05") && t.contains("17"), "{t}");
+        assert!(!t.contains("1.4"), "{t}");
+        drop(_de);
+        let _en = TestLanguage::set(Language::En);
+        let t = super::upright_text(-1.4, 0.12, -0.05, 17);
+        assert!(t.starts_with("-1.4°") && t.contains("+0.12"), "{t}");
+    }
 }
 
 /// Histogram of the 8-bit preview image per channel.
@@ -10434,6 +10815,22 @@ fn log(msg: &str) {
 }
 
 /// Apply the automatic look to `s` (SPP preview if the settings use it).
+/// A section switch of the Edit tray moved (`was` → `now`) while the tray works on the copy `bp` of the switches: apply it
+/// to the settings (older stored switch fields kept where they still apply, `Settings::set_section_off`) and the copy.
+fn section_switched(s: &mut Settings, bp: &mut develop::settings::Bypass, sec: develop::settings::Section, was: bool, now: bool) {
+    if was != now {
+        s.bypass = *bp;
+        s.set_section_off(sec, now);
+        *bp = s.bypass;
+    }
+}
+
+/// A value −1 … +1 with sign and two places in the language of the interface (folded white balance of Sigma).
+fn signed2(v: f32) -> String {
+    let t = crate::menu::i18n::format::decimal(crate::menu::i18n::language(), (v as f64).abs(), 2);
+    if v < 0.0 { format!("−{t}") } else { format!("+{t}") }
+}
+
 fn auto_tone(previews: &jobs::Previews, cal: &develop::Calibration, s: &mut Settings) -> bool {
     let preview = match &previews.spp {
         Some(spp) if develop::Session::uses_spp(s) => spp,
@@ -10451,7 +10848,9 @@ fn auto_tone(previews: &jobs::Previews, cal: &develop::Calibration, s: &mut Sett
 /// Shooting data as a two-column list (name dimmed, value on the right), values copyable.
 fn info_grid(ui: &mut egui::Ui, info: &[(String, String)]) {
     for (k, v) in info {
-        lr::kv_row(ui, crate::tr(k), crate::tr(v), false);
+        // other cameras: the exposure comes from rawdev with a decimal point ("f/7.1")
+        let v = if k == "Belichtung" { v.de_comma() } else { crate::tr(v).to_string() };
+        lr::kv_row(ui, crate::tr(k), &v, false);
     }
 }
 
@@ -10545,7 +10944,7 @@ mod view_tests {
 
     #[test]
     fn tilted_frame_is_upright_in_crop_view() {
-        let f = Frame { cx: 300.0, cy: 200.0, w: 400.0, h: 250.0, angle: 12.0, q: 0, sw: 800.0, sh: 500.0, pv: 0.0, ph: 0.0, hom: None };
+        let f = Frame { cx: 300.0, cy: 200.0, w: 400.0, h: 250.0, angle: 12.0, q: 0, sw: 800.0, sh: 500.0, pv: 0.0, ph: 0.0, hom: None, wide: None };
         let view_rect = ViewTransform::new(egui::pos2(400.0, 250.0), f.angle);
         let c = f.corners_ori().map(|p| view_rect.forward(egui::pos2(p[0], p[1])));
         assert!((c[0].y - c[1].y).abs() < 1e-3 && (c[3].y - c[2].y).abs() < 1e-3, "top/bottom horizontal: {c:?}");
@@ -10573,6 +10972,20 @@ mod mix_tests {
 }
 
 /// Windows: identifier (HWND) of the main window for the menu bar; none elsewhere.
+/// Ground of a filmstrip cell: active photo [`lr::ICON_BTN_ON`], selected [`lr::HOVER_FILL`], pointer over an
+/// unselected one [`lr::STRIP_HOVER`] (fainter than a selection, so hovering never reads as selecting), else nothing.
+fn strip_cell_fill(active: bool, picked: bool, hovered: bool) -> Color32 {
+    if active {
+        lr::ICON_BTN_ON()
+    } else if picked {
+        lr::HOVER_FILL()
+    } else if hovered {
+        lr::STRIP_HOVER()
+    } else {
+        Color32::TRANSPARENT
+    }
+}
+
 fn native_window_handle(cc: &eframe::CreationContext) -> Option<isize> {
     #[cfg(windows)]
     {
@@ -10629,31 +11042,23 @@ mod cmd_click_tests {
     }
 }
 
-/// The zoom field shows only the percentage and keeps one width at every zoom step.
+/// The zoom percentage shows only the number, and the longest one ("1600 %") fits its fixed field (1.7 toolbar).
 #[cfg(test)]
 mod zoom_field_tests {
     use super::*;
 
     #[test]
-    fn zoom_field_keeps_its_width_at_every_step() {
+    fn zoom_percentage_fits_its_field_at_every_step() {
         let ctx = egui::Context::default();
         lr::apply_theme(&ctx);
-        let mut widths = Vec::new();
         for (fit, fit_pct, pct) in [(true, 23.0, 23.0), (true, 7.0, 7.0), (false, 23.0, 100.0), (false, 23.0, 400.0), (false, 23.0, 1600.0)] {
             let label = zoom_label(fit, fit_pct, pct);
             assert!(!label.contains(crate::tr("Einpassen")), "{label}");
-            let mut w = 0.0;
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 200.0))), ..Default::default() };
             let _ = crate::ui_test::run(&ctx, input, |ui| {
-                lr::field_style(ui);
-                let field = zoom_field_width(ui);
-                let r = egui::ComboBox::from_id_salt("zoom-test").selected_text(label.clone()).width(field).show_ui(ui, |_| {});
-                w = r.response.rect.width();
-                let text = ui.painter().layout_no_wrap(label.clone(), egui::TextStyle::Button.resolve(ui.style()), crate::lr::TEXT_STRONG()).size().x;
-                assert!(text + 16.0 <= field, "{label} does not fit {field}");
+                let text = ui.painter().layout_no_wrap(label.clone(), egui::TextStyle::Body.resolve(ui.style()), crate::lr::TEXT_STRONG()).size().x;
+                assert!(text + 6.0 <= PCT_W, "{label} does not fit {PCT_W}");
             });
-            widths.push(w);
         }
-        assert!(widths.windows(2).all(|p| (p[0] - p[1]).abs() < 0.5), "{widths:?}");
     }
 }

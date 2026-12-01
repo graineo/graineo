@@ -26,7 +26,7 @@ pub struct Identity {
     pub model: String,
     /// lens name from the file; `None` = none (manual lens, adapter)
     pub lens: Option<String>,
-    /// Sigma X3F: the profile is stored, its effect in the Sigma development follows later
+    /// Sigma X3F (distortion and vignetting act on the Foveon base, `develop::lens::correct_base`)
     pub foveon: bool,
 }
 
@@ -36,9 +36,12 @@ impl Identity {
         Identity { maker, model, lens, foveon: false }
     }
 
-    pub fn foveon(camera: &str) -> Self {
-        let model = camera.trim().to_string();
-        let lens = library::exif::fixed_lens(&model).map(str::to_string);
+    /// A Sigma X3F: camera and lens as the file names them (`develop::lens::foveon_lens`: PROP lens ID or range of the
+    /// SD cameras, EXIF LensModel of the sd Quattro), the fixed lens of a compact camera; `camera` when unreadable.
+    pub fn foveon(camera: &str, path: &std::path::Path) -> Self {
+        let found = develop::lens::foveon_lens(path);
+        let model = found.as_ref().map_or_else(|| camera.trim().to_string(), |f| f.model.clone());
+        let lens = found.and_then(|f| f.lens).or_else(|| library::exif::fixed_lens(&model).or_else(|| library::exif::fixed_lens(camera.trim())).map(str::to_string));
         Identity { maker: "SIGMA".into(), model, lens, foveon: true }
     }
 
@@ -284,9 +287,6 @@ pub fn ui(ctx: &egui::Context) -> Option<Applied> {
                 if d.scope == Scope::Rule {
                     dialog::hint(ui, "Gilt auch für künftige Importe. Ein Foto mit eigener Zuweisung behält sie.");
                 }
-                if d.ident.foveon {
-                    dialog::hint(ui, "Sigma-X3F: Die Zuweisung wird gemerkt; die Wirkung im Foveon-Pfad folgt in einer späteren Fassung.");
-                }
             },
             Buttons::confirm("Zuweisen", true),
         );
@@ -327,7 +327,7 @@ fn database_choice(ui: &mut egui::Ui, d: &mut Dialog) {
     ui.horizontal(|ui| {
         ui.add_sized([70.0, 18.0], egui::Label::new(egui::RichText::new("lensfun").small().color(lr::TEXT_DIM())));
         let shown = pin_lf.clone().unwrap_or_else(|| "–".into());
-        egui::ComboBox::from_id_salt("lens-assign-lensfun").selected_text(shown).width(ui.available_width()).height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+        crate::lr::combo("lens-assign-lensfun").selected_text(shown).width(ui.available_width()).height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
             lr::list_menu(ui, "lens-assign-lensfun", lists.lensfun.len(), |ui, f| {
                 for (n, mounts, fits) in lists.lensfun.iter().filter(|(n, m, _)| f.shows(n) || f.shows(m)) {
                     let text = if *fits { n.clone() } else { format!("{n}    ({mounts})") };
@@ -343,7 +343,7 @@ fn database_choice(ui: &mut egui::Ui, d: &mut Dialog) {
         ui.add_sized([70.0, 18.0], egui::Label::new(egui::RichText::new("Adobe").small().color(lr::TEXT_DIM())));
         let shown = pin_lcp.as_ref().map(|f| lists.lcp.iter().find(|(x, _)| x == f).map_or(f.clone(), |(_, l)| l.clone())).unwrap_or_else(|| "–".into());
         ui.add_enabled_ui(!lists.lcp.is_empty(), |ui| {
-            egui::ComboBox::from_id_salt("lens-assign-lcp").selected_text(shown).width(ui.available_width()).height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+            crate::lr::combo("lens-assign-lcp").selected_text(shown).width(ui.available_width()).height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
                 lr::list_menu(ui, "lens-assign-lcp", lists.lcp.len(), |ui, f| {
                     for (file, label) in lists.lcp.iter().filter(|(_, l)| f.shows(l)) {
                         if ui.selectable_label(pin_lcp.as_deref() == Some(file), label).clicked() || f.take_enter() {

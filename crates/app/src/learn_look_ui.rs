@@ -63,7 +63,7 @@ pub fn panel_section(ui: &mut egui::Ui, doc: Option<&rawdev::RawDoc>) -> bool {
             lr::category(ui, crate::tr("Gelernter Look"));
             let label = learned_label(key, &camera_name, meta.as_ref());
             let mut on = e.enabled;
-            let r = ui.checkbox(&mut on, label);
+            let r = crate::lr::checkbox(ui, &mut on, label);
             lr::hover_tip(ui, &r, crate::tr("Als Standard dieser Kamera und dieses Bildstils verwenden (aus: eingebaute Entwicklung)"));
             let mut v = (e.amount * 100.0).round() as f64;
             let moved = ui.add_enabled_ui(on, |ui| lr::slider_hint(ui, crate::tr("Stärke"), &mut v, 0.0..=100.0, 100.0, 1.0, crate::tr("Stärke des gelernten Looks"))).inner;

@@ -411,9 +411,9 @@ mod tests {
         let texts: Vec<String> = out.shapes.iter().filter_map(|s| match &s.shape { egui::Shape::Text(t) => Some(t.galley.text().to_string()), _ => None }).collect();
         assert!(texts.iter().any(|t| t == "65 mm · f/4,0 · 1/125 s · ISO 400"), "{texts:?}");
         assert!(texts.iter().any(|t| t == "Canon EOS RP"), "{texts:?}");
-        // cell height: square plus two lines
+        // cell height: the 3:2 photo area plus two lines
         let (_, r) = b.test_cells[0];
-        assert!((r.height() - r.width() - crate::cell_info::extra_height(2)).abs() < 0.01, "{r:?}");
+        assert!((r.height() - crate::library_ui::cell_height(r.width(), crate::cell_info::extra_height(2))).abs() < 0.01, "{r:?}");
         // the png has no shooting data: tried once, its lines stay empty
         assert!(b.view_exif.cache.get(&root.join("d.png")).is_some_and(|c| c.as_ref().is_none_or(|c| c.camera.is_none())));
         // the folder chosen again: values at once from the cache, nothing read again
@@ -433,7 +433,7 @@ mod tests {
             frame(&mut b);
         }
         let (_, r) = b.test_cells[0];
-        assert!((r.height() - r.width()).abs() < 0.01, "{r:?}");
+        assert!((r.height() - crate::library_ui::cell_height(r.width(), 0.0)).abs() < 0.01, "{r:?}");
         assert!(!b.view_exif.cache.contains_key(&other.join("x.jpg")), "nothing needs the data: not read");
         assert!(b.rows.iter().find(|z| z.name == "x.jpg").unwrap().camera.is_none());
         crate::cell_info::set_for_test(None);

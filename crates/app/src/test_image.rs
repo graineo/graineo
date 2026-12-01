@@ -59,7 +59,19 @@ pub fn step(ctx: &egui::Context) {
 fn finish(ctx: &egui::Context) {
     static START: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     if let Some(s) = crate::env::var("GRAINEO_QUIT").ok().and_then(|v| v.parse::<f64>().ok()) {
+        let first = START.lock().unwrap().is_none();
         let start = *START.lock().unwrap().get_or_insert_with(std::time::Instant::now);
+        if first {
+            // macOS delivers no frames to a window that is fully covered (another window, a locked screen): the close
+            // below would never run and the test run would hang. A thread ends the process 20 s after the due time
+            // unless the normal close got there first.
+            let limit = std::time::Duration::from_secs_f64(s.max(0.0) + 20.0);
+            let _ = std::thread::Builder::new().name("quit-guard".into()).spawn(move || {
+                std::thread::sleep(limit);
+                crate::log("quit: no frame since the due time (window covered?) – ending the test run");
+                std::process::exit(0);
+            });
+        }
         if start.elapsed().as_secs_f64() > s {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }

@@ -188,6 +188,19 @@ pub fn open_failed(error: &str) -> Notice {
             )
         };
     }
+    if error.contains(raw::UNSUPPORTED_FORMAT) {
+        // an intact file in a format variant the decoder does not read yet: not "damaged"; the exact reason in the card
+        return Notice {
+            spec: Spec::OpenFailed(error.to_string()),
+            ..Notice::new(
+                Kind::OpenFailed,
+                crate::tr("Format wird noch nicht unterstützt – Vorschau aus der Datei"),
+                crate::tr("Format noch nicht unterstützt – Vorschau aus der Datei"),
+                crate::tr("Format wird noch nicht unterstützt"),
+                crate::trf!("graineo kann diese Variante des Formats noch nicht entwickeln; die Datei selbst ist in Ordnung. Gezeigt wird die Vorschau aus der Datei. Grund: {a}", a = unsupported_reason(error)),
+            )
+        };
+    }
     if let Some(camera) = raw::unknown_camera(error) {
         // a camera newer than the decoder: not a broken file, and there is a way out today
         return Notice {
@@ -204,6 +217,13 @@ pub fn open_failed(error: &str) -> Notice {
     Notice { spec: Spec::OpenFailed(error.to_string()), ..Notice::new(Kind::OpenFailed, crate::tr("Lässt sich nicht öffnen"), crate::tr("lässt sich nicht öffnen"), crate::tr("Foto lässt sich nicht öffnen"), crate::menu::i18n::tr_msg(error)) }
 }
 
+/// The decoder's own words after [`raw::UNSUPPORTED_FORMAT`] (developer text, untranslated), e.g. "ljpeg: sof.precision 8".
+fn unsupported_reason(error: &str) -> &str {
+    let rest = error.find(raw::UNSUPPORTED_FORMAT).map_or(error, |i| &error[i + raw::UNSUPPORTED_FORMAT.len()..]);
+    let rest = rest.trim_start_matches([':', ' ']);
+    rest.rsplit("possibly corrupt image: ").next().unwrap_or(rest)
+}
+
 /// What to do until graineo knows a new camera.
 pub fn unknown_camera_advice() -> String {
     crate::tr("Bis zum nächsten Update: mit dem kostenlosen Adobe DNG Converter in DNG umwandeln – DNG öffnet graineo sofort.").to_string()
@@ -217,6 +237,7 @@ pub fn unsupported_text(path: &Path) -> Option<String> {
     v.iter().find_map(|n| match &n.spec {
         Spec::OpenFailed(t) if t.contains(raw::NIKON_HE) => Some(crate::tr("NEF-Kompression „Hohe Effizienz“ – noch nicht unterstützt").to_string()),
         Spec::Unreadable(t) if t.contains(raw::DAMAGED) => Some(crate::tr("Datei beschädigt oder unvollständig").to_string()),
+        Spec::OpenFailed(t) if t.contains(raw::UNSUPPORTED_FORMAT) => Some(crate::tr("Format wird noch nicht unterstützt – Vorschau aus der Datei").to_string()),
         Spec::OpenFailed(t) => raw::unknown_camera(t).map(|c| format!("{}\n{}", crate::trf!("Diese Kamera ({a}) wird noch nicht unterstützt.", a = c), unknown_camera_advice())),
         _ => None,
     })

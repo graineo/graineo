@@ -31,6 +31,11 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use image::RgbImage;
 
+mod workarounds;
+use workarounds::{any_tiff_jpeg, cr3_fast, dng_fast, iiq_fast, nef_fast, orf_fast, srw_fast};
+#[cfg(test)]
+use workarounds::iiq_preview_bytes;
+
 /// Choices of the small level (grid, filmstrip, search). Earlier choice 256 is read as 512.
 pub const SMALL_CHOICES: [u32; 2] = [512, 1024];
 /// Largest small level: everything above it is a large level (offline copy).
@@ -850,44 +855,6 @@ fn x3f_preview(path: &Path, max: u32) -> Result<RgbImage, String> {
     Ok(rotate_quarter(img, q))
 }
 
-/// CR3: take the preview JPEG (PRVW, usually 1620 × 1080) directly from the start of the file, without
-/// decoding the whole ISO BMFF structure (rawler decodes the large JPEG for this, ~10× slower).
-/// Layout: box size (4 bytes), `PRVW`, 12-byte header (incl. width/height), JPEG length (4 bytes), JPEG.
-fn cr3_header(path: &Path) -> Option<(Vec<u8>, std::ops::Range<usize>)> {
-    use std::io::Read;
-    // PRVW usually sits at ~90 KB: read 768 KB first, continue up to 4 MB only if needed
-    // (on a memory card every megabyte read counts)
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut header: Vec<u8> = Vec::new();
-    for limit in [768usize << 10, 4 << 20] {
-        let old = header.len();
-        header.resize(limit, 0);
-        let mut read_result = old;
-        while read_result < header.len() {
-            match f.read(&mut header[read_result..]) {
-                Ok(0) | Err(_) => break,
-                Ok(k) => read_result += k,
-            }
-        }
-        header.truncate(read_result);
-        let found = (|| {
-            let pos = header.windows(4).position(|w| w == b"PRVW")?;
-            let soi = pos + header[pos..].windows(3).position(|w| w == [0xff, 0xd8, 0xff])?;
-            let length = u32::from_be_bytes(header.get(soi - 4..soi)?.try_into().ok()?) as usize;
-            Some((soi, length, soi.checked_add(length)?))
-        })();
-        if let Some((soi, length, end)) = found {
-            if length > 1000 && end <= header.len() {
-                return Some((header, soi..end));
-            }
-        }
-        if read_result < limit {
-            break;
-        }
-    }
-    None
-}
-
 /// TIFF block (CMT1/CMT2 of a CR3): value of an entry in the first IFD – number (SHORT/LONG) or text.
 fn tiff_value(t: &[u8], tag: u16) -> Option<Result<u32, String>> {
     let le = t.get(0..2)? == b"II";
@@ -977,47 +944,6 @@ impl<'a> Tiff<'a> {
     }
 }
 
-/// DNG: the preview JPEGs often sit behind the raw data at the end of the file. The directory at the
-/// start gives their location; only the start and the block of the best-fitting preview
-/// (the smallest that reaches `min`) are read instead of the whole file (~30 MB).
-fn dng_fast(path: &Path, min: u32) -> Option<(RgbImage, Meta)> {
-    use std::io::{Read, Seek, SeekFrom};
-    let (header, _) = read_header(path, 1 << 20)?;
-    let t = Tiff::new(&header)?;
-    let ifd0 = t.u32_(4)? as usize;
-    // candidates: IFD0 and its SubIFDs with a reduced image (NewSubFileType 1) as JPEG (Compression 6/7, 8 bit)
-    let mut ifds = vec![ifd0];
-    ifds.extend(t.numbers(ifd0, 330).unwrap_or_default().into_iter().map(|o| o as usize));
-    let mut best: Option<(u32, u64, usize)> = None;
-    for ifd in ifds {
-        let kind = t.number(ifd, 254).unwrap_or(0);
-        let compression = t.number(ifd, 259).unwrap_or(0);
-        let bits = t.number(ifd, 258).unwrap_or(8);
-        let (Some(off), Some(len)) = (t.numbers(ifd, 273), t.numbers(ifd, 279)) else { continue };
-        if kind & 1 == 0 || !matches!(compression, 6 | 7) || bits != 8 || off.len() != 1 || len.len() != 1 {
-            continue;
-        }
-        let w = t.number(ifd, 256).unwrap_or(0).max(t.number(ifd, 257).unwrap_or(0));
-        let better = match best {
-            None => true,
-            Some((bw, _, _)) => (w >= min && (bw < min || w < bw)) || (bw < min && w > bw),
-        };
-        if better {
-            best = Some((w, off[0] as u64, len[0] as usize));
-        }
-    }
-    let (w, off, len) = best?;
-    if w < min || len > 40 << 20 {
-        return None;
-    }
-    let mut f = std::fs::File::open(path).ok()?;
-    f.seek(SeekFrom::Start(off)).ok()?;
-    let mut jpeg = vec![0u8; len];
-    f.read_exact(&mut jpeg).ok()?;
-    let img = jpeg_downscaled(&jpeg, min)?;
-    Some(tiff_finish(&t, ifd0, img))
-}
-
 /// Orientation, camera and capture time from IFD0 of a TIFF-based RAW, applied to the preview `img`.
 fn tiff_finish(t: &Tiff, ifd0: usize, img: RgbImage) -> (RgbImage, Meta) {
     let o = t.number(ifd0, 0x0112).unwrap_or(1);
@@ -1028,34 +954,6 @@ fn tiff_finish(t: &Tiff, ifd0: usize, img: RgbImage) -> (RgbImage, Meta) {
         crate_exif_date(&s)
     });
     (orient(img, o as u16), Meta { width: None, height: None, capture, camera })
-}
-
-/// NEF/NRW: the previews are JPEGs (JPEGInterchangeFormat 0x0201/0x0202) in IFD0 and its SubIFDs: a full-size one
-/// and, on newer cameras, a medium one (about 1 MB). The RAW reader decodes the full-size JPEG (up to 45 MP) for every
-/// thumbnail, which took seconds per photo. Here only the smallest JPEG that reaches `min` is read and decoded
-/// downscaled. This also works for NEF compressions the RAW reader cannot decode (High Efficiency).
-fn nef_fast(path: &Path, min: u32) -> Option<(RgbImage, Meta)> {
-    let (header, _) = read_header(path, 1 << 20)?;
-    let t = Tiff::new(&header)?;
-    let ifd0 = t.u32_(4)? as usize;
-    let jpegs = tiff_jpegs(&t, ifd0);
-    smallest_jpeg(path, &t, ifd0, jpegs, min)
-}
-
-/// Last resort of [`raw_preview`] for a TIFF-based RAW the RAW reader refuses: the smallest embedded JPEG that
-/// reaches `min`, else the largest one, with the whole file read (Sony ARW keeps IFD0 at the end of the file, out of
-/// reach of the header that [`nef_fast`] reads). Rare, so the full read does not matter.
-fn any_tiff_jpeg(path: &Path, min: u32) -> Option<(RgbImage, Meta)> {
-    let b = std::fs::read(path).ok()?;
-    let t = Tiff::new(&b)?;
-    let ifd0 = t.u32_(4)? as usize;
-    let jpegs = tiff_jpegs(&t, ifd0);
-    smallest_jpeg(path, &t, ifd0, jpegs.clone(), min).or_else(|| {
-        // none reaches `min`: the largest, as large as it is
-        let (o, l) = jpegs.into_iter().filter(|&(_, l)| l > 1000).max_by_key(|&(_, l)| l)?;
-        let img = jpeg_downscaled(b.get(o as usize..(o as usize).checked_add(l)?)?, min)?;
-        Some(tiff_finish(&t, ifd0, img))
-    })
 }
 
 /// JPEG previews (offset, length) of IFD0 and its SubIFDs: JPEGInterchangeFormat 0x0201/0x0202 with Compression 6 or
@@ -1102,151 +1000,6 @@ fn smallest_jpeg(path: &Path, t: &Tiff, ifd0: usize, mut jpegs: Vec<(u64, usize)
         return Some(tiff_finish(t, ifd0, img));
     }
     None
-}
-
-/// Samsung SRW: IFD0 has the full-size JPEG in its first SubIFD (without a Compression entry) and, in the maker note,
-/// a medium one (1616 px on the NX series, 640 px on the EX1) that PreviewIFD (maker note tag 0x0035, offset relative
-/// to the maker note) points to. The RAW reader offers neither. A 400 px tile takes the medium one (about 0.8 MB)
-/// instead of developing the sensor data (0.4-1.4 s); the large level decodes the full-size JPEG downscaled.
-fn srw_fast(path: &Path, min: u32) -> Option<(RgbImage, Meta)> {
-    let (header, _) = read_header(path, 1 << 20)?;
-    let t = Tiff::new(&header)?;
-    let ifd0 = t.u32_(4)? as usize;
-    let mut jpegs = tiff_jpegs(&t, ifd0);
-    let note = (|| {
-        let exif = t.number(ifd0, 0x8769)? as usize;
-        let note = t.u32_(t.field(exif, 0x927C)?)? as usize;
-        let preview = note + t.number(note, 0x0035)? as usize;
-        Some((note as u64 + t.number(preview, 0x0201)? as u64, t.number(preview, 0x0202)? as usize))
-    })();
-    jpegs.extend(note);
-    smallest_jpeg(path, &t, ifd0, jpegs, min)
-}
-
-/// Bytes of an uncompressed 8-bit RGB thumbnail of `w × h` in a file of `len` bytes; `None` when the size is empty,
-/// overflows, is larger than a thumbnail ever is ([`IIQ_PREVIEW_MAX_EDGE`]) or than the file itself.
-fn iiq_preview_bytes(w: usize, h: usize, len: u64) -> Option<usize> {
-    if w == 0 || h == 0 || w > IIQ_PREVIEW_MAX_EDGE || h > IIQ_PREVIEW_MAX_EDGE {
-        return None;
-    }
-    let bytes = w.checked_mul(h)?.checked_mul(3)?;
-    (bytes as u64 <= len).then_some(bytes)
-}
-
-/// Longest edge accepted for the thumbnail of an IIQ file (the cameras write a few hundred pixels).
-const IIQ_PREVIEW_MAX_EDGE: usize = 8192;
-
-/// Phase One / Leaf IIQ: the TIFF directory sits at the end of the file (pointer in the header). IFD0 holds an
-/// uncompressed 8-bit RGB thumbnail (296 px on the P65+, 608 px on the Credo 40), already upright, with tone curve and
-/// white balance applied. Only that end piece is read. A thumbnail shorter than 70 % of `min` is not used (the large
-/// level is developed from the sensor data).
-fn iiq_fast(path: &Path, min: u32) -> Option<(RgbImage, Meta)> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut head = [0u8; 8];
-    f.read_exact(&mut head).ok()?;
-    if &head[..4] != b"II*\0" {
-        return None;
-    }
-    let ifd0 = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as u64;
-    let len = f.metadata().ok()?.len();
-    if ifd0 < 8 || ifd0 >= len || len - ifd0 > 1 << 20 {
-        return None;
-    }
-    f.seek(SeekFrom::Start(ifd0)).ok()?;
-    let mut tail = Vec::with_capacity((len - ifd0) as usize);
-    f.read_to_end(&mut tail).ok()?;
-    let t = Tiff { b: &tail, le: true, base: ifd0 as usize };
-    let ifd0 = ifd0 as usize;
-    let (w, h) = (t.number(ifd0, 0x0100)? as usize, t.number(ifd0, 0x0101)? as usize);
-    let bytes = iiq_preview_bytes(w, h, len)?;
-    let uncompressed_rgb = t.number(ifd0, 0x0103) == Some(1)
-        && t.number(ifd0, 0x0106) == Some(2)
-        && t.numbers(ifd0, 0x0102).as_deref() == Some(&[8, 8, 8])
-        && t.number(ifd0, 0x011c).unwrap_or(1) == 1
-        && t.number(ifd0, 0x0117).map(|n| n as usize) == Some(bytes);
-    if !uncompressed_rgb || (w.max(h) as u32) * 10 < min * 7 {
-        return None;
-    }
-    let off = t.number(ifd0, 0x0111)? as u64;
-    if off.checked_add(bytes as u64).is_none_or(|end| end > len) {
-        return None;
-    }
-    f.seek(SeekFrom::Start(off)).ok()?;
-    let mut px = vec![0u8; bytes];
-    f.read_exact(&mut px).ok()?;
-    let img = RgbImage::from_raw(w as u32, h as u32, px)?;
-    Some(tiff_finish(&t, ifd0, downscale(img, min)))
-}
-
-/// ORF (Olympus, OM System): the preview JPEG lies in the maker note (CameraSettings 0x2020, PreviewImageStart 0x0101
-/// and PreviewImageLength 0x0102), which the RAW reader does not offer, so ORF thumbnails stayed empty. The file starts
-/// with its own TIFF magic ("IIRO", "IIRS", "MMOR"). Maker note headers: "OLYMPUS\0II" and "OM SYSTEM\0\0\0II" (IFD
-/// after 12 or 16 bytes, offsets relative to the maker note), old "OLYMP\0" (IFD after 8 bytes, offsets relative to the
-/// TIFF header). The preview is returned even if it is smaller than `min`: there is no larger embedded image.
-fn orf_fast(path: &Path, min: u32) -> Option<(RgbImage, Meta)> {
-    use std::io::{Read, Seek, SeekFrom};
-    let (header, _) = read_header(path, 1 << 20)?;
-    let le = match header.get(0..4)? {
-        b"IIRO" | b"IIRS" | b"II*\0" => true,
-        b"MMOR" | b"MM\0*" => false,
-        _ => return None,
-    };
-    let t = Tiff { b: &header, le, base: 0 };
-    // entry of an IFD: position of its 4-byte value field (offset or inline value), for any type
-    let field = |t: &Tiff, ifd: usize, tag: u16| -> Option<usize> { (0..t.u16_(ifd)? as usize).map(|i| ifd + 2 + i * 12).find(|&e| t.u16_(e) == Some(tag)).map(|e| e + 8) };
-    let ifd0 = t.u32_(4)? as usize;
-    let exif = t.number(ifd0, 0x8769)? as usize;
-    let note = t.u32_(field(&t, exif, 0x927C)?)? as usize;
-    let head = header.get(note..note + 16)?;
-    let (ifd, base) = if head.starts_with(b"OM SYSTEM") {
-        (note + 16, note)
-    } else if head.starts_with(b"OLYMPUS") {
-        (note + 12, note)
-    } else if head.starts_with(b"OLYMP") {
-        (note + 8, 0)
-    } else {
-        return None;
-    };
-    // byte order of the maker note: its own marker in the new headers, otherwise that of the file
-    let le_note = match head.get(if base == 0 { 0..0 } else { ifd - note - 4..ifd - note - 2 }) {
-        Some(b"II") => true,
-        Some(b"MM") => false,
-        _ => le,
-    };
-    let n = Tiff { b: &header, le: le_note, base: 0 };
-    let settings = base + n.u32_(field(&n, ifd, 0x2020)?)? as usize;
-    if n.number(settings, 0x0100) == Some(0) {
-        return None;
-    }
-    let (start, len) = (base as u64 + n.number(settings, 0x0101)? as u64, n.number(settings, 0x0102)? as usize);
-    if len < 1000 || len > 40 << 20 {
-        return None;
-    }
-    let mut f = std::fs::File::open(path).ok()?;
-    f.seek(SeekFrom::Start(start)).ok()?;
-    let mut jpeg = vec![0u8; len];
-    f.read_exact(&mut jpeg).ok()?;
-    let img = jpeg_downscaled(&jpeg, min)?;
-    Some(tiff_finish(&t, ifd0, img))
-}
-
-/// CR3 without the RAW reader: preview JPEG (PRVW), orientation, camera and capture time are all
-/// in the first scant megabyte (CMT1 = IFD0, CMT2 = EXIF). The RAW reader, in contrast, maps the whole
-/// file (~25 MB) into memory and lets the system read ahead – on a memory card
-/// that cost many times more per thumbnail.
-fn cr3_fast(path: &Path, min: u32) -> Option<(RgbImage, Meta)> {
-    let (header, jpeg) = cr3_header(path)?;
-    let img = jpeg_or_full(&header[jpeg], min).ok()?;
-    if img.width().max(img.height()) < min {
-        return None;
-    }
-    let block = |name: &[u8]| header.windows(4).position(|w| w == name).map(|p| &header[p + 4..]);
-    let cmt1 = block(b"CMT1");
-    let o = cmt1.and_then(|t| tiff_value(t, 0x0112)).and_then(|v| v.ok()).unwrap_or(1);
-    let camera = cmt1.and_then(|t| tiff_value(t, 0x0110)).and_then(|v| v.err()).filter(|s| !s.is_empty());
-    let capture = block(b"CMT2").and_then(|t| tiff_value(t, 0x9003)).and_then(|v| v.err()).and_then(|d| crate_exif_date(&d));
-    Some((orient(img, o as u16), Meta { width: None, height: None, capture, camera }))
 }
 
 /// Embedded preview of a RAW via rawler (only the header and preview JPEG are read,
@@ -1318,6 +1071,10 @@ fn decoded_preview(src: &rawler::rawsource::RawSource, min: u32) -> Result<(RgbI
     let run = || -> Result<(RgbImage, Meta), String> {
         let dec = rawler::get_decoder(src).map_err(|e| e.to_string())?;
         let p = RawDecodeParams::default();
+        let probe = dec.raw_image(src, &p, true).map_err(|e| e.to_string())?;
+        if !probe.width.checked_mul(probe.height).is_some_and(|n| n > 0 && n <= MAX_RAW_PIXELS) {
+            return Err("implausible image size".to_string());
+        }
         let raw = dec.raw_image(src, &p, false).map_err(|e| e.to_string())?;
         let meta = dec.raw_metadata(src, &p).ok();
         let steps = [
@@ -1373,13 +1130,20 @@ fn exif_model(src: &rawler::rawsource::RawSource) -> Option<String> {
     tiff_value(b, 0x0110)?.err().filter(|s| !s.is_empty())
 }
 
+/// Largest sensor raster decoded for a preview (same ceiling as `raw::MAX_RAW_PIXELS`).
+const MAX_RAW_PIXELS: usize = 400_000_000;
+
 fn from_source(src: &rawler::rawsource::RawSource, min: u32) -> Result<(RgbImage, Meta), String> {
     use rawler::decoders::RawDecodeParams;
     let dec = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rawler::get_decoder(src))).map_err(|_| "Leser abgestürzt".to_string())?.map_err(|e| e.to_string())?;
     let p = RawDecodeParams::default();
+    // header only (no pixel data): a damaged or hostile size would allocate gigabytes in `full_image`, which is
+    // skipped then (embedded previews and thumbnails are still tried)
+    let size_ok = matches!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dec.raw_image(src, &p, true))),
+        Ok(Ok(r)) if r.width.checked_mul(r.height).is_some_and(|n| n > 0 && n <= MAX_RAW_PIXELS));
     let meta = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dec.raw_metadata(&src, &p))).ok().and_then(|m| m.ok());
     let mut best: Option<image::DynamicImage> = None;
-    let attempts: [&dyn Fn() -> rawler::Result<Option<image::DynamicImage>>; 3] = [&|| dec.preview_image(&src, &p), &|| dec.full_image(&src, &p), &|| dec.thumbnail_image(&src, &p)];
+    let attempts: [&dyn Fn() -> rawler::Result<Option<image::DynamicImage>>; 3] = [&|| dec.preview_image(&src, &p), &|| if size_ok { dec.full_image(&src, &p) } else { Ok(None) }, &|| dec.thumbnail_image(&src, &p)];
     for v in attempts {
         if best.as_ref().is_some_and(|b| b.width().max(b.height()) >= min) {
             break;

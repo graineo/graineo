@@ -1,6 +1,6 @@
 //! Section "Tonwert-Equalizer" in Edit (category "Licht & Farbe"): the main slider "Ausgleich" (highlights are never
 //! touched when brightening, deep shadows never when darkening), below it a graph of the nine zones −8 … 0 EV, a value
-//! row for the selected zone and a narrow row with the mask settings (smoothing, edges, "Maske"). Calculation in
+//! row for the selected zone and a block with the mask settings (smoothing, edges, exposure, contrast, "Maske"). Calculation in
 //! `develop::tone_eq`; acts for Sigma and all other cameras alike.
 //!
 //! The graph shows the correction that acts: the base shape of the main slider plus the zone curve, drawn exactly as
@@ -55,14 +55,14 @@ const EDGES_HINT: &str = "Wie eng die Maske Kanten folgt – höher: weniger Lic
 const MASK_EXPOSURE_HINT: &str = "Maskenhelligkeit verschieben";
 const MASK_CONTRAST_HINT: &str = "Maskenhelligkeit um −4 EV spreizen";
 
-/// The section (the same for Sigma and other cameras).
-pub fn section(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
+/// The section (the same for Sigma and other cameras). `off`: its on/off switch (`Bypass::tone_eq`).
+pub fn section(ui: &mut egui::Ui, s: &mut Settings, index: usize, off: &mut bool) {
     debug_assert_eq!(ZONE_EV.len(), ZONES);
     let d = ToneEq::default();
     test_preset(s);
     let changed = s.tone_eq != d || s.tone_eq_mask;
     let open = crate::env::var_os("GRAINEO_TONE_EQ_OPEN").is_some();
-    let reset = lr::section_reset(ui, TITLE, open, changed, |ui| {
+    let reset = lr::section_switch(ui, TITLE, open, changed, off, |ui| {
         let mut a = s.tone_eq.amount as f64;
         if lr::slider_hint(ui, "Ausgleich", &mut a, -2.0..=2.0, 0.0, 0.05, BALANCE_HINT) {
             s.tone_eq.amount = a as f32;
@@ -70,8 +70,7 @@ pub fn section(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
         ui.add_space(4.0);
         graph(ui, s, index);
         ui.add_space(4.0);
-        mask_row(ui, s, &d, index);
-        compensation_row(ui, s, &d, index);
+        mask_rows(ui, s, &d, index);
     });
     if reset {
         s.tone_eq = d;
@@ -79,50 +78,43 @@ pub fn section(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
     }
 }
 
-/// Narrow row below the graph: smoothing and edge sharpness of the mask (short sliders, name above the track, value
-/// to the right of the name) and "Maske" (show the mask). Their explanation is in the help card of the section.
-fn mask_row(ui: &mut egui::Ui, s: &mut Settings, d: &ToneEq, index: usize) {
+/// The mask block below the graph (user, 30.11.2026): left a 2 × 2 grid of four equally long short sliders (smoothing
+/// | edges, mask exposure | contrast; name above the track, value right-aligned), right a narrow column with the two
+/// symbol buttons "Tonwerte am Bild einstellen" (T) and "Maske zeigen" side by side, level with the first slider row,
+/// and "Anpassen" (fit exposure and contrast to the photo's zone histogram, one ⌘Z) as wide as both below them, level
+/// with the second row. Their explanation is in the help card of the section.
+fn mask_rows(ui: &mut egui::Ui, s: &mut Settings, d: &ToneEq, index: usize) {
     let width = ui.available_width();
-    let toggle_w = ui.fonts_mut(|f| f.layout_no_wrap(crate::tr("Maske").to_owned(), egui::FontId::proportional(lr::UI_SIZE), crate::lr::TEXT_STRONG()).size().x) + 18.0;
     let gap = 10.0;
-    let slider_w = ((width - toggle_w - ADJUST_BUTTON.x - 3.0 * gap) / 2.0).max(40.0);
-    let (row, _) = ui.allocate_exact_size(egui::vec2(width, MASK_ROW_HEIGHT), egui::Sense::hover());
-    let a = egui::Rect::from_min_size(row.min, egui::vec2(slider_w, MASK_ROW_HEIGHT));
-    let b = egui::Rect::from_min_size(egui::pos2(a.right() + gap, row.top()), egui::vec2(slider_w, MASK_ROW_HEIGHT));
-    if mini_slider(ui, a, "Glättung", &mut s.tone_eq.smoothing, 1.0..=25.0, d.smoothing, 0.5, 1, SMOOTHING_HINT) {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let fit_w = ui.fonts_mut(|f| f.layout_no_wrap(crate::tr("Anpassen").to_owned(), font, lr::TEXT()).size().x) + 20.0;
+    let col_w = (2.0 * ICON_BUTTON.x + ICON_GAP).max(fit_w);
+    let icon_w = (col_w - ICON_GAP) / 2.0;
+    let slider_w = ((width - col_w - 3.0 * gap) / 2.0).max(40.0);
+    let (block, _) = ui.allocate_exact_size(egui::vec2(width, 2.0 * MASK_ROW_HEIGHT), egui::Sense::hover());
+    let cell = |col: usize, row: usize| egui::Rect::from_min_size(egui::pos2(block.left() + col as f32 * (slider_w + gap), block.top() + row as f32 * MASK_ROW_HEIGHT), egui::vec2(slider_w, MASK_ROW_HEIGHT));
+    if mini_slider(ui, cell(0, 0), "Glättung", &mut s.tone_eq.smoothing, 1.0..=25.0, d.smoothing, 0.5, 1, SMOOTHING_HINT) {
         s.tone_eq.smoothing = (s.tone_eq.smoothing / 0.5).round() * 0.5;
     }
-    mini_slider(ui, b, "Kanten", &mut s.tone_eq.edges, 0.0..=1.0, d.edges, 0.01, 2, EDGES_HINT);
-    let t = egui::Rect::from_min_max(egui::pos2(row.right() - toggle_w, row.center().y - 11.0), egui::pos2(row.right(), row.center().y + 11.0));
-    // "Tonwerte am Bild einstellen": the photo mode (left of "Maske")
-    let k = egui::Rect::from_center_size(egui::pos2(t.left() - gap - ADJUST_BUTTON.x / 2.0, row.center().y), ADJUST_BUTTON);
+    mini_slider(ui, cell(1, 0), "Kanten", &mut s.tone_eq.edges, 0.0..=1.0, d.edges, 0.01, 2, EDGES_HINT);
+    mini_slider(ui, cell(0, 1), "Belichtung", &mut s.tone_eq.mask_exposure, -6.0..=6.0, d.mask_exposure, 0.05, 2, MASK_EXPOSURE_HINT);
+    mini_slider(ui, cell(1, 1), "Kontrast", &mut s.tone_eq.mask_contrast, develop::tone_eq::MASK_CONTRAST_MIN..=develop::tone_eq::MASK_CONTRAST_MAX, d.mask_contrast, 0.01, 2, MASK_CONTRAST_HINT);
+    let col_x = block.right() - col_w;
+    // the symbols: their top on the line of the first slider row's top
+    let size = egui::vec2(icon_w, ICON_BUTTON.y);
+    let k = egui::Rect::from_min_size(egui::pos2(col_x, block.top()), size);
     let tip = lr::with_shortcut("Tonwerte am Bild einstellen", ADJUST_SHORTCUT);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(k));
-    if lr::icon_button_sized(&mut child, lr::Icon::Target, adjust_on(), &tip, ADJUST_BUTTON, 15.0) {
+    if lr::icon_button_sized(&mut child, lr::Icon::Target, adjust_on(), &tip, size, 15.0) {
         toggle_adjust(ui.ctx(), index);
     }
-    let mut on = s.tone_eq_mask;
-    let r = ui.put(t, egui::Button::new(crate::tr("Maske")).selected(on));
-    if r.clicked() {
-        on = !on;
+    let m = egui::Rect::from_min_size(egui::pos2(k.right() + ICON_GAP, block.top()), size);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(m));
+    if lr::icon_button_sized(&mut child, lr::Icon::CircleHalf, s.tone_eq_mask, "Maske zeigen: Zonen als Graustufen, Schwarz = −8 EV, Weiß = 0 EV", size, 15.0) {
+        s.tone_eq_mask = !s.tone_eq_mask;
     }
-    s.tone_eq_mask = on;
-    lr::hover_tip(ui, &r, "Maske zeigen: Zonen als Graustufen, Schwarz = −8 EV, Weiß = 0 EV");
-}
-
-/// Second mask row: mask exposure and contrast, and "Anpassen" (fit both to the photo's zone histogram, one ⌘Z).
-fn compensation_row(ui: &mut egui::Ui, s: &mut Settings, d: &ToneEq, index: usize) {
-    let width = ui.available_width();
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let button_w = ui.fonts_mut(|f| f.layout_no_wrap(crate::tr("Anpassen").to_owned(), font, lr::TEXT()).size().x) + 20.0;
-    let gap = 10.0;
-    let slider_w = ((width - button_w - 2.0 * gap) / 2.0).max(40.0);
-    let (row, _) = ui.allocate_exact_size(egui::vec2(width, MASK_ROW_HEIGHT), egui::Sense::hover());
-    let a = egui::Rect::from_min_size(row.min, egui::vec2(slider_w, MASK_ROW_HEIGHT));
-    let b = egui::Rect::from_min_size(egui::pos2(a.right() + gap, row.top()), egui::vec2(slider_w, MASK_ROW_HEIGHT));
-    mini_slider(ui, a, "Belichtung", &mut s.tone_eq.mask_exposure, -6.0..=6.0, d.mask_exposure, 0.05, 2, MASK_EXPOSURE_HINT);
-    mini_slider(ui, b, "Kontrast", &mut s.tone_eq.mask_contrast, develop::tone_eq::MASK_CONTRAST_MIN..=develop::tone_eq::MASK_CONTRAST_MAX, d.mask_contrast, 0.01, 2, MASK_CONTRAST_HINT);
-    let t = egui::Rect::from_min_max(egui::pos2(row.right() - button_w, row.center().y - 12.0), egui::pos2(row.right(), row.center().y + 12.0));
+    // "Anpassen": its top on the line of the second slider row's top
+    let t = egui::Rect::from_min_size(egui::pos2(col_x, block.top() + MASK_ROW_HEIGHT), egui::vec2(col_w, 24.0));
     let hist = state().hist.as_ref().filter(|(i, _)| *i == index).map(|(_, h)| h.clone());
     // test aid (own data folder only): GRAINEO_TONE_EQ_FIT=<s> presses the button once after s seconds
     static HOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -130,7 +122,11 @@ fn compensation_row(ui: &mut egui::Ui, s: &mut Settings, d: &ToneEq, index: usiz
         && crate::env::var("GRAINEO_TONE_EQ_FIT").ok().and_then(|v| v.parse::<f64>().ok()).is_some_and(|sec| ui.input(|i| i.time) >= sec)
         && hist.is_some()
         && !HOOK.swap(true, Ordering::Relaxed);
-    let r = ui.add_enabled_ui(hist.is_some(), |ui| ui.put(t, |ui: &mut egui::Ui| lr::secondary_button(ui, None, "Anpassen"))).inner;
+    let r = ui
+        .add_enabled_ui(hist.is_some(), |ui| {
+            ui.put(t, |ui: &mut egui::Ui| lr::secondary_button_min(ui, None, "Anpassen", col_w))
+        })
+        .inner;
     lr::hover_tip(ui, &r, if hist.is_some() { "Maske an den Helligkeitsumfang des Fotos anpassen" } else { "Wartet auf das Histogramm des Fotos" });
     if r.clicked() || hook {
         if let Some((e, c)) = hist.as_deref().and_then(|h| develop::tone_eq::fit_mask(h, &s.tone_eq)) {
@@ -164,12 +160,13 @@ fn mini_slider(ui: &mut egui::Ui, rect: egui::Rect, label: &str, value: &mut f32
     let painter = ui.painter_at(rect);
     let font = egui::FontId::proportional(lr::UI_SIZE - 1.0);
     let val = number(*value, decimals);
-    let val_g = painter.layout_no_wrap(val, font.clone(), lr::TEXT_DIM());
+    // name and value coloured like every slider: dimmed, brighter when adjusted, bright on hover and drag
+    let color = lr::slider_text_color(ui.is_enabled(), resp.hovered() || resp.dragged(), (*value - default).abs() > step * 0.05);
+    let val_g = painter.layout_no_wrap(val, font.clone(), color);
     let name_w = (rect.width() - val_g.size().x - 6.0).max(10.0);
-    let name = lr::middle_ellipsis_font(&painter, &crate::tr(label).to_uppercase(), &font, name_w);
-    let color = if resp.hovered() || resp.dragged() { crate::lr::gray(0xe6) } else { lr::CATEGORY_LABEL() };
+    let name = lr::middle_ellipsis_font(&painter, crate::tr(label), &font, name_w);
     painter.text(egui::pos2(rect.left(), rect.top() + 7.0), egui::Align2::LEFT_CENTER, name, font, color);
-    painter.galley(egui::pos2(rect.right() - val_g.size().x, rect.top() + 7.0 - val_g.size().y / 2.0), val_g, lr::TEXT_DIM());
+    painter.galley(egui::pos2(rect.right() - val_g.size().x, rect.top() + 7.0 - val_g.size().y / 2.0), val_g, color);
     painter.hline(x0..=x1, track_y, Stroke::new(2.0, crate::lr::gray(0x44)));
     let x = x0 + (*value - lo) / (hi - lo) * (x1 - x0);
     painter.rect_filled(egui::Rect::from_center_size(egui::pos2(x, track_y), egui::vec2(3.0, 10.0)), 1.0, crate::lr::gray(0xd8));
@@ -328,19 +325,25 @@ fn zone_at(ev: f32) -> usize {
     ((ev - ZONE_EV[0]).round().max(0.0) as usize).min(ZONES - 1)
 }
 
-/// When the graph last had the keyboard focus (milliseconds since [`clock`]; 0 = never).
-static FOCUS_MS: AtomicU64 = AtomicU64::new(0);
-
 fn clock() -> u64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
-/// Does the graph have the keyboard focus (drawn with focus in the last half second)? Then the arrow keys belong to
-/// it: the global arrow shortcuts (next/previous photo, preset cursor) leave them alone.
-pub fn keyboard_focus() -> bool {
-    let f = FOCUS_MS.load(Ordering::Relaxed);
-    f != 0 && clock().saturating_sub(f) < 500
+/// Does the graph have the keyboard focus (drawn with focus in this pass or the previous one)? Then the arrow keys
+/// belong to it: the global arrow shortcuts (next/previous photo, preset cursor) leave them alone. Counted in passes:
+/// a pause of the user draws no frames and must not hand the arrow keys back.
+pub fn keyboard_focus(ctx: &egui::Context) -> bool {
+    let f = FOCUS_PASS.load(Ordering::Relaxed);
+    f != 0 && drawn_last_pass(f, ctx.cumulative_pass_nr())
+}
+
+/// Pass in which the graph last had the keyboard focus (0 = never or not in its last drawing).
+static FOCUS_PASS: AtomicU64 = AtomicU64::new(0);
+
+/// Was something drawn in pass `drawn` still on screen in pass `now` (the same or the previous pass)?
+fn drawn_last_pass(drawn: u64, now: u64) -> bool {
+    now.saturating_sub(drawn) <= 1
 }
 
 /// When Esc last ended the selection of a point (milliseconds since [`clock`]; 0 = never).
@@ -382,7 +385,14 @@ fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
     // the selected point lives only as long as the graph keeps the keyboard focus (or its number field is open), for
     // this photo, and while the graph stays on screen (a collapsed section or another view ends it)
     let prev: Option<Selection> = ui.data(|d| d.get_temp(sel_id));
-    let seen = state().drawn.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
+    // "stayed on screen": drawn in the previous pass. Counted in passes, not in time: egui draws no frame while nothing
+    // happens, so a pause of the user (holding a point still, resting before an arrow key) is no gap (EricDN, 1.6.x:
+    // holding the button still dropped the point)
+    let pass = ui.ctx().cumulative_pass_nr();
+    let seen = {
+        let st = state();
+        st.drawn.is_some() && drawn_last_pass(st.graph_pass, pass)
+    };
     {
         let mut st = state();
         st.drawn = Some(Instant::now());
@@ -393,7 +403,9 @@ fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
     }
     // the pixel under the pointer over the photo (zone brightness as the equalizer sees it)
     let photo_ev = pointer_ev(ui.ctx(), index);
-    let mut sel: Option<usize> = prev.and_then(|p| p.keep(index, seen));
+    // a point held with the button down stays selected from the press to the release
+    let held = resp.dragged() || resp.drag_stopped() || resp.is_pointer_button_down_on();
+    let mut sel: Option<usize> = prev.and_then(|p| p.keep(index, seen, held));
     if let Some(z) = test_select() {
         // test aid: what a click on the point does (select it, focus the graph)
         sel = Some(z);
@@ -483,8 +495,8 @@ fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
         ui.data_mut(|d| d.remove::<([f32; ZONES], f32)>(drag_id));
     }
     // keyboard (only while the graph has the focus): ↑/↓ step the selected zone, ←/→ select the neighbour, Esc ends
+    FOCUS_PASS.store(if resp.has_focus() { pass.max(1) } else { 0 }, Ordering::Relaxed);
     if resp.has_focus() {
-        FOCUS_MS.store(clock(), Ordering::Relaxed);
         ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: true, ..Default::default() }));
         let mut step = 0.0;
         let mut solo = false;
@@ -669,9 +681,10 @@ struct Selection {
 }
 
 impl Selection {
-    /// Does the selection survive into this frame? Only for the same photo and while the graph stayed on screen.
-    fn keep(self, index: usize, seen: bool) -> Option<usize> {
-        (self.index == index && seen).then_some(self.zone.min(ZONES - 1))
+    /// Does the selection survive into this frame? Only for the same photo and while the graph stayed on screen, or
+    /// while its point is held with the button down (`held`: from press to release, however long the pause).
+    fn keep(self, index: usize, seen: bool, held: bool) -> Option<usize> {
+        (self.index == index && (seen || held)).then_some(self.zone.min(ZONES - 1))
     }
 }
 
@@ -756,7 +769,9 @@ fn test_select() -> Option<usize> {
 /// Shortcut of the photo mode (shortcuts.rs).
 pub const ADJUST_SHORTCUT: &str = "tone_eq_adjust";
 /// Size of the mode button in the mask row.
-const ADJUST_BUTTON: egui::Vec2 = egui::vec2(24.0, 22.0);
+/// Smallest symbol button of the mask block, and the gap between the two.
+const ICON_BUTTON: egui::Vec2 = egui::vec2(26.0, 24.0);
+const ICON_GAP: f32 = 4.0;
 /// One notch of a mouse wheel in the mode (EV), with ⇧.
 const WHEEL_STEP: f32 = 0.05;
 const WHEEL_FINE: f32 = 0.01;
@@ -767,7 +782,7 @@ const SWING_END: Duration = Duration::from_millis(450);
 /// Radius of the pointer ring in the mode.
 const RING: f32 = 12.0;
 /// Size of the mini equalizer on the photo and its distance from the edge.
-const MINI: egui::Vec2 = egui::vec2(200.0, 96.0);
+const MINI: egui::Vec2 = egui::vec2(200.0, 112.0);
 const MINI_MARGIN: f32 = 14.0;
 
 /// One change gesture in the mode: the zone it acts on (fixed when it starts), the zones at its start and how far it
@@ -823,6 +838,13 @@ pub fn toggle_adjust(ctx: &egui::Context, index: usize) {
     };
     crate::log(&format!("tone equalizer photo mode {}", if a.is_some() { "on" } else { "off" }));
     ctx.request_repaint();
+}
+
+/// End the photo mode from the mini equalizer's menu.
+fn end_adjust_menu() {
+    if adjust().take().is_some() {
+        crate::log("tone equalizer photo mode off (menu)");
+    }
 }
 
 /// End the photo mode (Esc). Returns whether it was on.
@@ -918,32 +940,94 @@ pub fn photo_mode(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter,
         painter.circle_stroke(p, RING, Stroke::new(1.5, Color32::from_white_alpha(220)));
     }
     let full = graph_seen(ctx, &state(), true);
-    if !full {
-        mini(painter, area, &s.tone_eq.zones, active.or(zone), ev);
+    // pinned (1.7): it stays on the photo also while the graph in the panel is visible
+    if !full || mini_pinned() {
+        mini(ui, painter, area, &s.tone_eq.zones, active.or(zone), ev);
     }
+}
+
+/// Key in `settings.json`: the mini equalizer is pinned.
+pub const MINI_PIN_KEY: &str = "toneEqMiniPinned";
+
+/// 0 = not read yet, 1 = off, 2 = on.
+static MINI_PIN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Is the mini equalizer pinned (stays visible beside the graph)? Stored per user, default off.
+pub fn mini_pinned() -> bool {
+    match MINI_PIN.load(Ordering::Relaxed) {
+        0 => {
+            let on = library::settings::value(MINI_PIN_KEY).as_bool().unwrap_or(false);
+            MINI_PIN.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+            on
+        }
+        v => v == 2,
+    }
+}
+
+pub fn set_mini_pinned(on: bool) {
+    MINI_PIN.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+    library::settings::set(MINI_PIN_KEY, serde_json::json!(on));
+}
+
+thread_local!(static MINI_SHOWN: std::cell::Cell<Option<(egui::Rect, u64)>> = const { std::cell::Cell::new(None) });
+
+/// Where the mini equalizer was drawn in this frame or the last one (the loading spinner keeps clear of it).
+pub fn mini_rect(ctx: &egui::Context) -> Option<egui::Rect> {
+    let (r, pass) = MINI_SHOWN.with(|m| m.get())?;
+    (ctx.cumulative_pass_nr().saturating_sub(pass) <= 1).then_some(r)
 }
 
 /// Mini equalizer in the lower left of the photo: the nine zones as bars from the middle line (±2 EV), the zone under
 /// the pointer (or the one being changed) lit, above them "−4 EV · +0,30" (zone and its value). Grounds and colours
 /// are those of the image info box ([`lr::info_box_fill`], [`lr::teq_bars`]), checked in `lr::contrast_tests`.
-fn mini(painter: &egui::Painter, area: egui::Rect, zones: &[f32; ZONES], zone: Option<usize>, ev: Option<f32>) {
+fn mini(ui: &egui::Ui, painter: &egui::Painter, area: egui::Rect, zones: &[f32; ZONES], zone: Option<usize>, ev: Option<f32>) {
     let rect = egui::Rect::from_min_size(egui::pos2(area.left() + MINI_MARGIN, area.bottom() - MINI_MARGIN - MINI.y), MINI);
     if rect.width() > area.width() || rect.height() > area.height() {
         return;
     }
-    painter.rect_filled(rect, 0.0, lr::info_box_fill());
-    let (text, _, _) = lr::info_box_text();
+    // lights dimmed or off: fades out (150 ms) like the floating fields
+    let gone = crate::panel_buttons::lights_off_fade(ui.ctx(), egui::Id::unique("tone-eq-mini"));
+    if gone >= 1.0 {
+        return;
+    }
+    let mut faded = painter.clone();
+    faded.multiply_opacity(1.0 - gone);
+    let painter = &faded;
+    MINI_SHOWN.with(|m| m.set(Some((rect, ui.ctx().cumulative_pass_nr()))));
+    // 1.7: a floating surface like the fields and the info bar ([`lr::PANEL_FLOAT`] over the blurred photo)
+    crate::float_backdrop::paint(painter, rect, lr::RADIUS_SURFACE);
+    let text = lr::TEXT_STRONG();
     let (bar, hot) = lr::teq_bars();
     let font = egui::FontId::proportional(lr::UI_SIZE - 1.0);
-    let head = match zone {
-        Some(z) => format!("{} · {}", ZONE_LABELS[z], signed(zones[z])),
-        None => "–".to_string(),
-    };
-    painter.text(egui::pos2(rect.left() + 8.0, rect.top() + 11.0), egui::Align2::LEFT_CENTER, head, font.clone(), text);
-    if let Some(e) = ev {
-        painter.text(egui::pos2(rect.right() - 8.0, rect.top() + 11.0), egui::Align2::RIGHT_CENTER, ev_text(e), font, bar);
+    let head = zone.map(|z| format!("{} · {}", ZONE_LABELS[z], signed(zones[z])));
+    // header like a floating field (1.7): title flush left, the menu ⋮ on the right (no pin, no bare "–")
+    let menu = egui::Rect::from_min_size(egui::pos2(rect.right() - 26.0, rect.top() + 2.0), egui::vec2(24.0, 22.0));
+    let title = lr::caps(painter, crate::tr("Tonwerte am Bild"), lr::semibold(lr::UI_SIZE), text);
+    painter.galley(egui::pos2(rect.left() + 8.0, menu.center().y - title.size().y / 2.0), title, text);
+    let r = ui.interact(menu, egui::Id::unique("tone-eq-mini-menu"), egui::Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r));
+    lr::head_button_paint(painter, menu, lr::Icon::DotsThreeVertical, r.hovered() || open);
+    lr::hover_tip(ui, &r, crate::tr("Weitere Aktionen"));
+    let on = mini_pinned();
+    egui::Popup::menu(&r).show(|ui| {
+        if lr::menu_item_icon(ui, if on { lr::Icon::PushPinSlash } else { lr::Icon::PushPin }, crate::tr(if on { "Nicht mehr festhalten" } else { "Festhalten: auch neben der großen Grafik zeigen" }), true) {
+            set_mini_pinned(!on);
+            ui.close();
+        }
+        if lr::menu_item_icon(ui, lr::Icon::X, &lr::with_shortcut("Tonwerte am Bild beenden", ADJUST_SHORTCUT), true) {
+            end_adjust_menu();
+            ui.close();
+        }
+    });
+    // the zone under the pointer (or being changed) and its value; the brightness at the pointer on the right
+    let small = egui::FontId::proportional(lr::UI_SIZE - 2.0);
+    if let Some(head) = head {
+        painter.text(egui::pos2(rect.left() + 8.0, rect.top() + 33.0), egui::Align2::LEFT_CENTER, head, small.clone(), lr::TEXT());
     }
-    let plot = egui::Rect::from_min_max(egui::pos2(rect.left() + 8.0, rect.top() + 24.0), egui::pos2(rect.right() - 8.0, rect.bottom() - 6.0));
+    if let Some(e) = ev {
+        painter.text(egui::pos2(rect.right() - 8.0, rect.top() + 33.0), egui::Align2::RIGHT_CENTER, ev_text(e), small, lr::TEXT_DIM());
+    }
+    let plot = egui::Rect::from_min_max(egui::pos2(rect.left() + 8.0, rect.top() + 42.0), egui::pos2(rect.right() - 8.0, rect.bottom() - 6.0));
     let mid = plot.center().y;
     let cell = plot.width() / ZONES as f32;
     for (i, &v) in zones.iter().enumerate() {
@@ -1011,9 +1095,27 @@ mod tests {
     #[test]
     fn selection_ends_with_photo_or_hidden_graph() {
         let s = Selection { index: 3, zone: 5 };
-        assert_eq!(s.keep(3, true), Some(5));
-        assert_eq!(s.keep(4, true), None);
-        assert_eq!(s.keep(3, false), None);
+        assert_eq!(s.keep(3, true, false), Some(5));
+        assert_eq!(s.keep(4, true, false), None);
+        assert_eq!(s.keep(3, false, false), None);
+    }
+
+    /// EricDN (DPReview, 1.6.x): holding a point with the button down and the pointer still dropped the selection. A
+    /// held point stays selected from the press to the release, even when the graph counts as unseen in between.
+    #[test]
+    fn a_held_point_stays_selected_until_release() {
+        let s = Selection { index: 3, zone: 5 };
+        assert_eq!(s.keep(3, false, true), Some(5));
+        // another photo still ends it
+        assert_eq!(s.keep(4, false, true), None);
+    }
+
+    /// The pause itself is no gap: the graph counts as seen when it was drawn in the previous pass, however long ago.
+    #[test]
+    fn a_pause_without_frames_keeps_the_graph_seen() {
+        assert!(drawn_last_pass(41, 42));
+        assert!(drawn_last_pass(42, 42));
+        assert!(!drawn_last_pass(40, 42));
     }
 
     #[test]

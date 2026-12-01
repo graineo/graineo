@@ -161,6 +161,12 @@ pub fn rule_for(maker: &str, model: &str, lens: Option<&str>) -> Option<String> 
     r.iter().filter(|r| r.matches(maker, model, lens)).max_by_key(|r| matches!(r, Rule::LensName { .. })).map(|r| r.profile().to_string())
 }
 
+/// Is there any rule for cameras of this maker (an empty maker in a rule matches every maker)? Lets callers skip
+/// reading the photo's camera and lens when no rule could apply.
+pub fn any_rule_for_maker(maker: &str) -> bool {
+    rules().iter().any(|r| r.maker().trim().is_empty() || first_word(r.maker()) == first_word(maker))
+}
+
 /// Effective assignment of a photo: its own (`Some`, `""` = none) before the rules.
 pub fn effective(maker: &str, model: &str, lens: Option<&str>, pinned: Option<&str>) -> Option<String> {
     match pinned {

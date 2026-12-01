@@ -16,6 +16,9 @@ use library::preview::{self, Job, Cache, Generator};
 use eframe::egui;
 use egui::{Color32, TextureHandle};
 
+/// `GRAINEO_LIBRARY_TEST` waiting for the folder opened from the command line (see `test_filter`).
+static VIEW_TEST_PENDING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 #[path = "not_in_catalog_ui.rs"]
 mod not_in_catalog_ui;
 #[path = "import_ui.rs"]
@@ -38,6 +41,8 @@ mod content_keywords_ui;
 mod collection_order_ui;
 #[path = "collection_drag.rs"]
 mod collection_drag;
+#[path = "collection_file_drop.rs"]
+mod collection_file_drop;
 #[path = "library_pairs.rs"]
 mod library_pairs;
 // Cleaning up duplicates (group view, suggestion, Trash)
@@ -80,6 +85,9 @@ pub mod view_folder_guard;
 pub use view_folder_guard::needs_library;
 #[path = "view_exif.rs"]
 mod view_exif;
+// "Ordner ansehen": photos of the viewed folder that are in the library, adding a selection, "Nicht in der Bibliothek"
+#[path = "view_folder_library.rs"]
+pub mod view_folder_library;
 #[cfg(test)]
 #[path = "library_rows_test.rs"]
 mod rows_test;
@@ -95,6 +103,7 @@ pub use library_series::StackMenu;
 pub use library_series::{paint_strip_number, series_all_button, strip_number_rect};
 pub use library_hdr::Doubt;
 use crate::library_filter::Facets;
+use library_view_memory::{CELL_MAX, CELL_MIN, CELL_STEP};
 
 /// Selection of the column filters and the filters themselves, kept across a rebuild (see `take_facets_state`).
 type FacetsState = (crate::library_filter::Remembered, Option<Box<Facets>>);
@@ -106,7 +115,7 @@ use library::search;
 pub enum Action {
     Selection,
     Export,
-    /// "Drucken …" from the context menu: the print room with the selection
+    /// "Drucken …" from the context menu: the module Print with the selection
     Print,
     /// open the active image in single-image view (double-click, Return, D)
     Develop,
@@ -125,6 +134,8 @@ pub enum Action {
     CopySettings(i64),
     /// paste the copied settings onto the selection (context menu)
     PasteSettings,
+    /// move the selection to the current process version (context menu, `develop::process`)
+    UpdateProcess,
     /// turn the selected photos by 90° (buttons above the grid; `true` = clockwise)
     Turn(bool),
     /// "Ordner" in the Info panel clicked: Bibliothek, source = the photo's folder, the photo active and in view
@@ -233,7 +244,7 @@ pub fn view_folder_sidecars() -> bool {
 pub const QUICK_REFUSED: &str = "Erst zur Bibliothek hinzufügen";
 
 /// Why rating is refused in a viewed folder (status line, tooltips).
-pub const RATING_REFUSED: &str = "Zum Bewerten zur Bibliothek hinzufügen oder oben im Streifen „Bewertungen als XMP“ einschalten";
+pub const RATING_REFUSED: &str = "Zum Bewerten zur Bibliothek hinzufügen oder im Menü ⋯ des offenen Ordners „Bewertungen als XMP“ einschalten";
 
 /// ID for a photo of a viewed folder (not in the library): negative and unique for the whole session. Numbered per
 /// folder (−2, −3 …) the photos of two viewed folders shared their IDs – the app then took the first folder's loaded
@@ -474,6 +485,8 @@ pub struct LibraryView {
     open_collections_saved: Option<HashSet<i64>>,
     /// dragging collections in the left panel (collection_drag.rs)
     collection_drag: collection_drag::DragState,
+    /// pass in which the collection rows taking dropped files were last drawn (collection_file_drop.rs)
+    file_drop_pass: u64,
     keywords: Vec<Keyword>,
     /// flat list of the visible keyword rows (depth, index), rebuilt on change
     last_run: Option<i64>,
@@ -491,6 +504,9 @@ pub struct LibraryView {
     /// column filters being built in the background (see `library_facets_job`)
     facets_job: Option<library_facets_job::FacetsJob>,
     columns_open: bool,
+    /// Where the lights stay on while they are dimmed (L): the grid or its preview below the filter block, set each
+    /// frame by [`Self::grid_center`] (the comparison sets its own area)
+    pub lights_keep: Option<egui::Rect>,
     /// search only in the selected folder/collection (default: whole library)
     search_in_source: bool,
     /// face detection in the background: status text, cancel, started?
@@ -532,6 +548,8 @@ pub struct LibraryView {
     sort_reversed: bool,
     /// view as last written to the settings (library_view_memory.rs); `None` until restored at startup
     remembered_view: Option<library_view_memory::ViewState>,
+    /// metadata column values remembered from the last session, for the first build of the filters
+    facets_startup: Option<crate::library_filter::Remembered>,
     /// version of the visible list (incremented on every refilter) – Develop syncs against it
     list_version: u64,
     /// fingerprint of the visible list as Develop sees it (see `list_fingerprint`)
@@ -547,6 +565,8 @@ pub struct LibraryView {
     viewed_listing: Option<crate::view_folder::Listing>,
     /// tree of the viewed folder (left panel), shown folder, refreshing
     view_tree: Option<view_folder_tree::ViewTree>,
+    /// the viewed folder's photos that are in the library (view_folder_library.rs)
+    view_lib: view_folder_library::Split,
     /// header data of the viewed photos, read on demand (view_exif.rs)
     view_exif: view_exif::ViewExif,
     /// width of the centre between the sidebars (grid and bars end there)
@@ -615,6 +635,8 @@ pub struct LibraryView {
     manage: library_manage::Manage,
     /// RAW+JPEG twice in the library, see `library_pairs`
     pairs: library_pairs::PairsState,
+    /// place and count for the bottom bar of a special view (set by the view each frame, 1.7)
+    special_bar: Option<(String, String)>,
     dupes: library_dupes::DupesState,
     /// series and stacks (library_series.rs)
     series: library_series::SeriesView,
@@ -968,6 +990,7 @@ impl LibraryView {
             open_collections: HashSet::new(),
             open_collections_saved: None,
             collection_drag: Default::default(),
+            file_drop_pass: 0,
             keywords: Vec::new(),
             last_run: None,
             catalog_counts: None,
@@ -980,7 +1003,9 @@ impl LibraryView {
             search_time_ms: 0.0,
             facets: None,
             facets_job: None,
-            columns_open: false,
+            // design: the filter block starts open (row 2 and the metadata columns)
+            columns_open: true,
+            lights_keep: None,
             search_in_source: false,
             people_status: Arc::new(Mutex::new(String::new())),
             people_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1005,6 +1030,7 @@ impl LibraryView {
             view_sort_chosen: false,
             sort_reversed: false,
             remembered_view: None,
+            facets_startup: None,
             centre_width: f32::INFINITY,
             list_version: 0,
             list_fingerprint: 0,
@@ -1014,6 +1040,7 @@ impl LibraryView {
             viewed: None,
             viewed_listing: None,
             view_tree: None,
+            view_lib: Default::default(),
             view_exif: Default::default(),
             smart_window: false,
             smart_name: String::new(),
@@ -1057,6 +1084,7 @@ impl LibraryView {
             can_paste: false,
             manage: Default::default(),
             pairs: Default::default(),
+            special_bar: None,
             dupes: Default::default(),
             series: Default::default(),
             compare: None,
@@ -1261,6 +1289,22 @@ impl LibraryView {
     /// Test aid `GRAINEO_LIBRARY_TEST="source=all;search=beach;columns=1;lens=EF20-35mm f/2.8L;aperture=1-4;folder=2024/;collection=Name;cell=240;active=12;sort=stars;loupe=1;quick=1;select=1+2;compare=1"`.
     fn test_filter(&mut self, ctx: &egui::Context) {
         let Ok(spec) = crate::env::var("GRAINEO_LIBRARY_TEST") else { return };
+        // photos of a folder opened from the command line: picked once that folder is shown (`view_open`)
+        if self.view_tree.is_none() && started_with_path() && (spec.contains("pick=") || spec.contains("onlynew=")) {
+            *VIEW_TEST_PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(spec);
+            return;
+        }
+        self.test_filter_spec(ctx, &spec);
+    }
+
+    /// The test aid of a folder opened from the command line, once it is shown.
+    pub(super) fn view_test_pending(&mut self) {
+        let Some(spec) = VIEW_TEST_PENDING.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        let Some(ctx) = self.quick_ctx.clone() else { return };
+        self.test_filter_spec(&ctx, &spec);
+    }
+
+    fn test_filter_spec(&mut self, ctx: &egui::Context, spec: &str) {
         for part in spec.split(';') {
             let Some((k, v)) = part.split_once('=') else { continue };
             match k.trim() {
@@ -1271,6 +1315,20 @@ impl LibraryView {
                 // Focus in the search field (suggestion list for screenshots)
                 "focus" => search_suggest::TEST_FOCUS.store(v == "1", Ordering::Relaxed),
                 "picked" => self.filter.flags = FLAG_PICKED,
+                // quick filters for screenshots of the filter block (1.7): flags=picked,none,rejected; stars=3;
+                // labels=1,3; hdr=1
+                "flags" => {
+                    for f in v.split(',') {
+                        self.filter.flags |= match f.trim() { "picked" => FLAG_PICKED, "none" => FLAG_NONE, "rejected" => FLAG_REJECTED, _ => 0 };
+                    }
+                }
+                "stars" => self.filter.stars_min = v.parse().unwrap_or(0).min(5),
+                "labels" => {
+                    for l in v.split(',').filter_map(|l| l.trim().parse::<u8>().ok()).filter(|l| (1..=5).contains(l)) {
+                        self.filter.labels |= 1 << l;
+                    }
+                }
+                "hdr" => self.filter.hdr = v == "1",
                 "kind" => self.kind = v.parse().unwrap_or(0).min(2),
                 "date" => {
                     for n in [4, 7] {
@@ -1351,6 +1409,22 @@ impl LibraryView {
                 // tree down to that folder and shows it (screenshots)
                 "subfolders" => self.view_set_subfolders(v != "0"),
                 "view" => self.view_test_select(v),
+                // a viewed folder: select photos by their place in the grid ("pick=2+5+9", from 0), the first active;
+                // "addpick=1" then opens the import like "Auswahl zur Bibliothek hinzufügen …"; "onlynew=1" chooses
+                // "Nicht in der Bibliothek" (screenshots)
+                "pick" => {
+                    self.apply_filter();
+                    let ids: Vec<i64> = v.split('+').filter_map(|t| t.trim().parse::<usize>().ok()).filter_map(|n| self.visible.get(n)).map(|&i| self.rows[i].image).collect();
+                    if let Some(&first) = ids.first() {
+                        self.active = Some(first);
+                        self.selection = if ids.len() > 1 { ids.iter().copied().collect() } else { HashSet::new() };
+                        self.nothing_selected = false;
+                    }
+                }
+                "addpick" if v == "1" => {
+                    let _ = self.add_target_to_library(ctx);
+                }
+                "onlynew" => self.set_view_only_new(v == "1"),
                 // the context menu of the active photo, drawn open next to it (screenshots)
                 "menu" => TEST_PHOTO_MENU.store(v == "1", Ordering::Relaxed),
                 // like ⌫ in a collection on the active photo
@@ -1372,6 +1446,7 @@ impl LibraryView {
                     let _ = self.quick_toggle(&target);
                 }
                 "import" => self.test_import_source(ctx, PathBuf::from(v)),
+                "filehover" | "filedrop" => self.file_drop_test(k.trim(), v),
                 "lr-window" => self.lr_window = true,
                 // "Metadaten neu einlesen" on the selection, as the menu does (screenshots of the question and the result)
                 "reread" if v == "1" => {
@@ -1412,7 +1487,8 @@ impl LibraryView {
             return;
         }
         let Some(path) = self.db.as_ref().map(|d| d.path.clone()) else { return };
-        self.start_facets((Default::default(), None), library_facets_job::Assignments::FromDb(path));
+        let remembered = self.facets_startup.take().unwrap_or_default();
+        self.start_facets((remembered, None), library_facets_job::Assignments::FromDb(path));
     }
 
     /// Start (or restart) the background build; the remembered selection is restored on the result, the previous
@@ -1723,6 +1799,16 @@ impl LibraryView {
         !self.search_in_source && !self.filter.text.trim().is_empty() && matches!(self.source, Source::Folder(..) | Source::Collection(_) | Source::Keyword(_))
     }
 
+    /// A source chosen at the collapsed left panel's spine (1 "Alle Fotos", 2 "Schnellsammlung", 3 "Zuletzt importiert").
+    pub fn choose_spine_source(&mut self, k: usize) {
+        match k {
+            1 => self.set_source(Source::All),
+            2 => self.set_source(Source::Quick),
+            3 => self.set_source(Source::Recent),
+            _ => {}
+        }
+    }
+
     fn set_source(&mut self, q: Source) {
         self.sel_ext = None;
         crate::people_ui::close();
@@ -1849,7 +1935,7 @@ impl LibraryView {
             let source_ok = match &self.source {
                 _ if search_global => z.folder != VIEW_FOLDER,
                 Source::All => z.folder != VIEW_FOLDER,
-                Source::Browse(_) => z.folder == VIEW_FOLDER,
+                Source::Browse(_) => self.view_shows(z),
                 Source::Recent => run.is_some() && z.run == run,
                 Source::Missing => z.status == 1,
                 Source::Offline => z.status == 2,
@@ -2740,7 +2826,7 @@ impl LibraryView {
                     return None;
                 }
                 let text = if v["kind"] == "index" {
-                    crate::trf!("Suchindex fertig ({a} Bilder, {b} ms)", a = v["index"]["images"], b = v["index"]["ms"])
+                    crate::trf!("Suchindex fertig ({a} Fotos, {b} ms)", a = v["index"]["images"], b = v["index"]["ms"])
                 } else if quiet {
                     let a = &v["sync"];
                     crate::menu::i18n::sync_status(a["existing"].as_u64(), a["missing"].as_u64(), a["newly_added"].as_u64())
@@ -3136,7 +3222,7 @@ impl LibraryView {
             return;
         }
         if cmd {
-            if p(egui::Key::Quote) {
+            if crate::shortcuts::pressed(ctx, "virtual_copy") {
                 self.menu(Menu::VirtualCopy, ctx, actions);
             }
             if p(egui::Key::Z) && !shift {
@@ -3151,7 +3237,8 @@ impl LibraryView {
             if p(egui::Key::A) {
                 self.select_all();
             }
-            if p(egui::Key::D) {
+            // not ⇧⌘D: that is a virtual copy
+            if p(egui::Key::D) && !shift {
                 self.clear_selection();
             }
             return;
@@ -3162,6 +3249,11 @@ impl LibraryView {
         if p(egui::Key::Escape) && !fullscreen && self.leave_special_source() {
         } else if p(egui::Key::Escape) && !self.nothing_selected && !fullscreen {
             self.clear_selection();
+        }
+        // ⇧F: the filter row open/closed (1.7; until the filter block of stage 4 it opens the metadata columns)
+        if crate::shortcuts::pressed(ctx, "filter_row") {
+            self.columns_open = !self.columns_open;
+            self.refilter = true;
         }
         // arrows and rating keys: in event order in `App::shortcuts_ordered`
         // ↩ on a collapsed stack opens it (the keyboard's double click of the filmstrip, library_series.rs); otherwise
@@ -3217,6 +3309,8 @@ impl LibraryView {
         self.view_poll(ctx, &mut actions);
         self.view_exif_poll(ctx);
         self.poll_facets();
+        // the view and its filters are remembered from every view (a filter can change in Develop too)
+        self.remember_view(ctx);
         {
             let _t = crate::frame_watch::section("library: textures");
             self.results(ctx);
@@ -3273,13 +3367,13 @@ impl LibraryView {
             // the library's own choice stays as it is (the grid finds it again when the people view closes)
             let kept = (self.active, std::mem::take(&mut self.selection), self.jump_request);
             self.active = shown;
-            self.right(ui, &mut actions);
+            self.right(ui, &mut actions, false);
             self.active = kept.0;
             self.selection = kept.1;
             self.jump_request = kept.2;
             return actions;
         }
-        self.right(ui, &mut actions);
+        self.right(ui, &mut actions, in_grid);
         actions
     }
 
@@ -3352,13 +3446,86 @@ impl LibraryView {
     pub fn grid_center(&mut self, ui: &mut egui::Ui) -> Vec<Action> {
         let mut actions = Vec::new();
         self.centre_width = ui.available_width();
+        self.lights_keep = Some(ui.max_rect());
         let clip = ui.clip_rect().intersect(ui.max_rect().expand2(egui::vec2(8.0, 6.0)));
         ui.set_clip_rect(clip);
         self.loupe = false;
+        if !self.pairs.open && !crate::people_ui::is_open() && std::mem::take(&mut self.people_stale) {
+            self.reload();
+        }
+        // special views instead of the photo grid (RAW+JPEG twice, people, not in the library, duplicates as groups):
+        // 1.7 gives them the same frame as the grid – their head as a surface like the filter block (drawn by each
+        // view) and the bottom bar with the place and a count
+        let special = self.pairs.open || crate::people_ui::is_open() || self.source == Source::NotInCatalog || (self.source == Source::Duplicates && !self.dupes.grid);
+        if special {
+            let avail = ui.available_rect_before_wrap();
+            let bar = egui::Rect::from_min_max(egui::pos2(avail.left(), avail.bottom() - lr::TOOLBAR_H), avail.max);
+            let body = egui::Rect::from_min_max(avail.min, egui::pos2(avail.right(), (bar.top() - lr::GAP).max(avail.top())));
+            self.lights_keep = Some(body);
+            let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
+            body_ui.set_clip_rect(body_ui.clip_rect().intersect(body.expand2(egui::vec2(8.0, 0.0))));
+            self.special_bar = None;
+            let people = self.special_center(&mut body_ui, &mut actions);
+            ui.painter().rect_filled(bar, lr::RADIUS_SURFACE, lr::PANEL());
+            let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(egui::vec2(4.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            bar_ui.set_clip_rect(bar);
+            if people {
+                crate::people_ui::bottom_bar(&mut bar_ui);
+            } else {
+                let (place, count) = self.special_bar.take().unwrap_or_default();
+                special_bar_text(&mut bar_ui, &place, &count);
+            }
+            ui.allocate_rect(avail, egui::Sense::hover());
+            return actions;
+        }
+        let spacing_y;
+        {
+            let _t = crate::frame_watch::section("library: filter bar");
+            // 1.7: the filter block is a surface of its own above the grid, exactly [`lr::GAP`] above the grid (no
+            // item spacing between its rows or after it; the grid keeps its own spacing below)
+            spacing_y = ui.spacing().item_spacing.y;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            lr::surface(egui::Margin { bottom: lr::GAP_I, ..Default::default() }, egui::Margin::symmetric(4, 0)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let w = self.centre_width;
+                self.centre_width = ui.available_width();
+                self.filter_bar(ui);
+                self.centre_width = w;
+            });
+        }
+        ui.spacing_mut().item_spacing.y = spacing_y;
+        // 1.7: the bottom bar (place, count, preview size, turn) is a surface of its own below the grid
+        let avail = ui.available_rect_before_wrap();
+        let bar = egui::Rect::from_min_max(egui::pos2(avail.left(), avail.bottom() - lr::TOOLBAR_H), avail.max);
+        let grid = egui::Rect::from_min_max(avail.min, egui::pos2(avail.right(), (bar.top() - lr::GAP).max(avail.top())));
+        ui.painter().rect_filled(bar, lr::RADIUS_SURFACE, lr::PANEL());
+        {
+            let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(egui::vec2(4.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            let w = self.centre_width;
+            self.centre_width = bar_ui.available_width();
+            self.bottom_bar(&mut bar_ui);
+            self.centre_width = w;
+        }
+        // the lights (L) leave the grid lit, not the filter block above it
+        self.lights_keep = Some(grid);
+        let mut grid_ui = ui.new_child(egui::UiBuilder::new().max_rect(grid).layout(egui::Layout::top_down(egui::Align::Min)));
+        grid_ui.set_clip_rect(grid_ui.clip_rect().intersect(grid.expand2(egui::vec2(8.0, 0.0))));
+        self.not_in_catalog_banner(&mut grid_ui);
+        self.dupes_banner(&mut grid_ui);
+        {
+            let _t = crate::frame_watch::section("library: grid");
+            self.raster(&mut grid_ui, &mut actions);
+        }
+        ui.allocate_rect(avail, egui::Sense::hover());
+        actions
+    }
+
+    /// The special views in the area above the bottom bar; `true` for the people view (it draws its own bar).
+    fn special_center(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) -> bool {
         // RAW+JPEG twice: own view instead of the photo grid
         if self.pairs.open {
             self.pairs_center(ui);
-            return actions;
+            return false;
         }
         // people: own view instead of the photo grid
         if crate::people_ui::is_open() {
@@ -3382,32 +3549,15 @@ impl LibraryView {
             if people.open.is_some() {
                 actions.push(Action::Develop);
             }
-            return actions;
-        }
-        if std::mem::take(&mut self.people_stale) {
-            self.reload();
+            return true;
         }
         if self.source == Source::NotInCatalog {
             self.not_in_catalog_center(ui);
-            return actions;
+            return false;
         }
         // Duplicates as groups side by side (library_dupes.rs); "Als Raster" shows the grid
-        if self.source == Source::Duplicates && !self.dupes.grid {
-            self.dupes_center(ui);
-            return actions;
-        }
-        {
-            let _t = crate::frame_watch::section("library: filter bar");
-            self.filter_bar(ui);
-        }
-        self.remember_view(ui.ctx());
-        self.not_in_catalog_banner(ui);
-        self.dupes_banner(ui);
-        {
-            let _t = crate::frame_watch::section("library: grid");
-            self.raster(ui, &mut actions);
-        }
-        actions
+        self.dupes_center(ui);
+        false
     }
 
     /// After drawing: windows and maintenance.
@@ -3521,7 +3671,7 @@ impl LibraryView {
     /// without a selection and for the single views.
     /// Context menu of a photo outside the grid (filmstrip, single image): the same entries as in the grid.
     pub fn photo_menu_for(&self, ui: &mut egui::Ui, image: i64, present: bool) -> Option<Menu> {
-        photo_menu(ui, self.quick_possible(image).then(|| self.quick.contains(&image)), present, self.can_paste, self.removable_collection().as_deref(), self.is_merged_image(image), self.compare_count(image))
+        photo_menu(ui, self.browse_menu(image), self.quick_possible(image).then(|| self.quick.contains(&image)), present, self.can_paste, self.removable_collection().as_deref(), self.is_merged_image(image), self.compare_count(image))
     }
 
     /// How many photos "Vergleichen" on `image` would compare: the selection if the photo belongs to it, else 1.
@@ -3602,23 +3752,21 @@ impl LibraryView {
     /// [`Self::list_row_icon`] with its own sense (collections: click and drag).
     #[allow(clippy::too_many_arguments)]
     fn list_row_sense(ui: &mut egui::Ui, sense: egui::Sense, icon: Option<lr::Icon>, text: &str, right: Option<String>, active: bool, depth: usize, open: Option<bool>, dimmed: bool) -> (bool, bool, egui::Response) {
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), sense);
+        // 1.7 (design): rows of 28 pt, the hover and the marked row a rounded fill in [`lr::HOVER_FILL`]
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), LIST_ROW_H), sense);
         if !ui.is_rect_visible(rect) {
             return (false, false, resp);
         }
-        let x0 = rect.left() + 4.0 + depth as f32 * 12.0;
+        let x0 = rect.left() + 8.0 + depth as f32 * 12.0;
         let triangle = egui::Rect::from_center_size(egui::pos2(x0 + 5.0, rect.center().y), egui::vec2(14.0, 18.0));
         let over_triangle = open.is_some() && resp.hover_pos().is_some_and(|p| triangle.contains(p));
         let painter = ui.painter();
-        if active {
-            painter.rect_filled(rect, 0.0, crate::lr::gray(0x4a));
-        } else if resp.hovered() {
-            painter.rect_filled(rect, 0.0, crate::lr::gray(0x2c));
+        if active || resp.hovered() {
+            painter.rect_filled(rect, lr::RADIUS_INNER, lr::HOVER_FILL());
         }
         if let Some(o) = open {
-            let c = triangle.center();
-            let pts = if o { vec![c + egui::vec2(-3.5, -2.0), c + egui::vec2(3.5, -2.0), c + egui::vec2(0.0, 2.5)] } else { vec![c + egui::vec2(-2.0, -3.5), c + egui::vec2(2.5, 0.0), c + egui::vec2(-2.0, 3.5)] };
-            painter.add(egui::Shape::convex_polygon(pts, if over_triangle { crate::lr::TEXT_STRONG() } else { crate::lr::gray(0x8a) }, egui::Stroke::NONE));
+            let c = egui::Rect::from_center_size(triangle.center(), egui::vec2(10.0, 10.0));
+            lr::paint_icon(painter, c, if o { lr::Icon::CaretDown } else { lr::Icon::CaretRight }, if over_triangle { lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
         }
         let color = if dimmed { crate::lr::DIMMED() } else if active || resp.hovered() { crate::lr::TEXT_STRONG() } else { lr::TEXT() };
         let font = egui::TextStyle::Body.resolve(ui.style());
@@ -3637,65 +3785,29 @@ impl LibraryView {
         let painter = ui.painter_at(egui::Rect::from_min_max(egui::pos2(tx, rect.top()), egui::pos2(tx + max_w.max(10.0), rect.bottom())));
         painter.galley(egui::pos2(tx, rect.center().y - galley.size().y / 2.0), galley, color);
         if let Some(t) = right {
-            ui.painter().text(rect.right_center() - egui::vec2(6.0, 0.0), egui::Align2::RIGHT_CENTER, t, egui::TextStyle::Small.resolve(ui.style()), lr::TEXT_DIM());
+            ui.painter().text(rect.right_center() - egui::vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, t, egui::FontId::proportional(lr::UI_SIZE), lr::TEXT_DIM());
         }
         let click = resp.clicked();
         (click && !over_triangle, click && over_triangle, resp)
     }
 
     fn left_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        // fixed at the bottom: Import (also "Add folder": there "Hinzufügen"). Importing from Lightroom is in the menu
-        // (File → Import from Lightroom …), on the tiles of the empty library and in the settings (Library).
-        egui::Panel::bottom("bib-links-unten").resizable(false).frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 8))).show(ui, |ui| {
-            // Import (the one gold button) and Export side by side, equally wide
-            let w = ((ui.available_width() - 6.0) / 2.0).floor();
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                // a view in place of the grid (People, RAW+JPEG twice) has its own gold button, and so has the band of
-                // a viewed folder ("Zur Bibliothek hinzufügen …")
-                // viewing a backup: importing is refused there, so the button is disabled (not gold), with the reason
-                let can_import = library::backup_view::active().is_none();
-                // the comparison has its own gold button too ("Weiter" / "Übernehmen"): one main button per view
-                let gold = can_import && !self.grid_replaced() && self.viewed_folder().is_none() && self.compare.is_none();
-                let r = ui.add_enabled_ui(can_import, |ui| lr::arrow_button_gold(ui, crate::tr("Importieren …"), w, true, gold)).inner;
-                if !can_import {
-                    // a disabled widget reports no hover: the reason on a hover area over the same place
-                    let reason = ui.interact(r.rect, r.id.with("reason"), egui::Sense::hover());
-                    lr::hover_tip(ui, &reason, crate::tr("Gesperrt, solange du eine Sicherung ansiehst – erst zurück zur Bibliothek"));
-                }
-                if can_import && r.clicked() {
-                    self.open_import(ctx);
-                }
-                // nothing to export in an empty library: disabled, with the reason
-                let can_export = !self.rows.is_empty();
-                let r = ui.add_enabled_ui(can_export, |ui| lr::arrow_button(ui, crate::tr("Exportieren …"), w, false)).inner;
-                if !can_export {
-                    // a disabled widget reports no hover: the reason on a hover area over the same place
-                    let reason = ui.interact(r.rect, r.id.with("grund"), egui::Sense::hover());
-                    lr::hover_tip(ui, &reason, crate::tr("Noch keine Fotos zum Exportieren"));
-                }
-                if can_export && r.clicked() {
-                    self.export_requested = true;
-                }
-            });
-        });
+        // 1.7: Import and Export are icon buttons of the top bar (main.rs `import_export_buttons`); importing from
+        // Lightroom is in the menu (File → Import from Lightroom …), on the tiles of the empty library and in the settings.
         let w = ui.available_width();
         let [n_recent, n_missing, n_offline] = self.catalog_counts();
-        egui::ScrollArea::vertical().id_salt("bib-links-scroll").auto_shrink([false; 2]).max_width(w).show(ui, |ui| crate::sticky::scope(ui, |ui| {
+        let out = egui::ScrollArea::vertical().id_salt("bib-links-scroll").auto_shrink([false; 2]).max_width(w).show(ui, |ui| crate::sticky::scope(ui, |ui| {
             // inside the scroll area: never wider than its viewport (it keeps a band free for the bar)
             ui.set_max_width(ui.available_width().min(w));
             self.collection_drag.content_top = ui.cursor().min.y;
             if let Some(f) = &self.error {
-                ui.label(egui::RichText::new(crate::menu::i18n::tr_msg(f)).color(Color32::from_rgb(230, 120, 100)));
+                ui.label(egui::RichText::new(crate::menu::i18n::tr_msg(f)).color(crate::lr::STATE_ERROR()));
             }
             // an empty library shows only what already means something (no rows of zeros); the fixed places return
             // with the first photo
             let empty = self.library_is_empty();
             let n_all = self.library_photo_count();
-            // a folder only being viewed (⌘O): its own section with the folder tree, above the library
-            self.view_section(ui);
-            // while the folder is only viewed, the library below stands back (still clickable: it leads out of the view)
-            let dim_top = self.viewed_folder().map(|_| ui.cursor().min.y);
+            // a folder only being viewed (⌘O): the block "OFFENER ORDNER" above, this list is then not drawn (main.rs)
             lr::section(ui, "Bibliothek", true, |ui| {
                 for (q, icon, name, n) in [
                     (Source::All, lr::Icon::SquaresFour, crate::tr("Alle Fotos"), n_all),
@@ -3799,15 +3911,10 @@ impl LibraryView {
                     }
                 });
             }
-            if let Some(top) = dim_top {
-                let view = ui.clip_rect();
-                if top < view.bottom() {
-                    let rect = egui::Rect::from_min_max(egui::pos2(view.left(), top.max(view.top())), view.right_bottom());
-                    // fade toward the panel color, as strong as dimmed text below still allows (≥ 3:1, every theme)
-                    ui.painter().rect_filled(rect, 0.0, lr::DIM_VEIL());
-                }
-            }
         }));
+        // what the library needs, for the heights of the zones of the left panel (panel_zones.rs)
+        crate::panel_zones::note_home(crate::panel_zones::Side::Left, out.inner_rect.top(), out.content_size.y);
+        crate::lr::panel_scroll_fades(ui, &out);
     }
 
     fn folder_node(&mut self, ui: &mut egui::Ui, k: usize, depth: usize, offline: bool) {
@@ -3880,6 +3987,28 @@ impl LibraryView {
                         }
                     }
                 }
+                // "Neue Fotos automatisch aufnehmen": off = fenced (only the photos in the library now, the sync takes in
+                // nothing new there, `library::manage::set_takes_new`); on again: the next sync takes in what is new
+                if let (Some(s), false) = (self.roots.iter().find(|x| x.id == root), apple) {
+                    let here = PathBuf::from(format!("{}{}", s.path, path).trim_end_matches('/'));
+                    if let Some(was) = self.db.as_ref().and_then(|db| library::manage::takes_new(db, &here)) {
+                        ui.separator();
+                        let mut on = was;
+                        let r = lr::switch_text(ui, &mut on, "Neue Fotos automatisch aufnehmen");
+                        lr::hover_tip(ui, &r, "Aus: nur die Fotos, die jetzt in der Bibliothek sind; neue Dateien in diesem Ordner und darunter kommen nicht dazu");
+                        if on != was {
+                            if let Some(db) = self.db.as_ref() {
+                                if let Err(e) = library::manage::set_takes_new(db, &here, on) {
+                                    eprintln!("folder {}: switching new photos failed: {e}", here.display());
+                                }
+                            }
+                            if on {
+                                self.start_job(ui.ctx(), "sync", None);
+                            }
+                            ui.close();
+                        }
+                    }
+                }
                 ui.separator();
                 // database only, the files stay; never for the Photos library (its sync brings everything back)
                 let free = !apple && !self.move_folder.busy() && !library::move_job::active();
@@ -3944,6 +4073,11 @@ impl LibraryView {
     }
 
     /// No photo in the library (the photos of a folder only being viewed do not count).
+    /// The grid has rows (something to export): the condition of the export button in the top bar.
+    pub fn has_rows(&self) -> bool {
+        !self.rows.is_empty()
+    }
+
     fn library_is_empty(&self) -> bool {
         !self.rows.iter().any(|z| z.folder != VIEW_FOLDER)
     }
@@ -4272,9 +4406,9 @@ impl LibraryView {
         }
     }
 
-    fn header_row(&mut self, ui: &mut egui::Ui) {
-        // fixed width (ends at the right panel): size/previews/work on the right, the
-        // text on the left truncated – nothing slides under the sidebar
+    /// Place and count of the grid for the bottom bar: the place ("Alle Fotos", the folder …) and the count text
+    /// ("21 Fotos", "4 von 21", with search time and selection).
+    fn place_and_count(&self) -> (String, String) {
         let place = if self.search_global() {
             crate::tr("Gesamte Bibliothek").to_string()
         } else if matches!(self.source, Source::All) {
@@ -4284,66 +4418,84 @@ impl LibraryView {
             self.source_name()
         };
         // count in the selected source; "of" only when a filter or the search hides something
-        let mut left_text = if self.first_loading() {
+        let mut count = if self.first_loading() {
             crate::tr("Bibliothek wird geladen …").to_string()
         } else if self.visible.len() == self.source_total && self.source_total == 1 {
             match self.kind {
-                1 => crate::menu::i18n::fill_names(crate::tr("{a} · 1 Video"), &[("a", &place)]),
-                2 => crate::menu::i18n::fill_names(crate::tr("{a} · 1 Medium"), &[("a", &place)]),
-                _ => crate::menu::i18n::fill_names(crate::tr("{a} · 1 Foto"), &[("a", &place)]),
+                1 => crate::tr("1 Video").to_string(),
+                2 => crate::tr("1 Medium").to_string(),
+                _ => crate::tr("1 Foto").to_string(),
             }
         } else if self.visible.len() == self.source_total {
             match self.kind {
-                1 => crate::menu::i18n::fill_names(crate::tr("{a} · {b} Videos"), &[("a", &place), ("b", &thousands(self.visible.len()))]),
-                2 => crate::menu::i18n::fill_names(crate::tr("{a} · {b} Medien"), &[("a", &place), ("b", &thousands(self.visible.len()))]),
-                _ => crate::menu::i18n::fill_names(crate::tr("{a} · {b} Fotos"), &[("a", &place), ("b", &thousands(self.visible.len()))]),
+                1 => crate::trf!("{n} Videos", n = thousands(self.visible.len())),
+                2 => crate::trf!("{n} Medien", n = thousands(self.visible.len())),
+                _ => crate::trf!("{n} Fotos", n = thousands(self.visible.len())),
             }
         } else {
-            crate::menu::i18n::fill_names(crate::tr("{a} · {b} von {c}"), &[("a", &place), ("b", &thousands(self.visible.len())), ("c", &thousands(self.source_total))])
+            crate::menu::i18n::fill_names(crate::tr("{b} von {c}"), &[("b", &thousands(self.visible.len())), ("c", &thousands(self.source_total))])
         };
         if self.search_job.busy() && !self.filter.text.trim().is_empty() {
-            left_text.push_str(crate::tr(" · sucht …"));
+            count.push_str(crate::tr(" · sucht …"));
         } else if self.query_matches.is_some() {
-            left_text.push_str(&crate::trf!(" · Suche {a} ms", a = format!("{:.0}", self.search_time_ms.max(1.0))));
+            count.push_str(&crate::trf!(" · Suche {a} ms", a = format!("{:.0}", self.search_time_ms.max(1.0))));
             if let Some(n1) = self.sem_from {
-                left_text.push_str(&crate::trf!(" · {a} Wort-Treffer, {b} ähnlich in der Bedeutung ({c} ms)", a = n1, b = self.visible.len() - n1, c = format!("{:.0}", self.sem_ms)));
+                count.push_str(&crate::trf!(" · {a} Wort-Treffer, {b} ähnlich in der Bedeutung ({c} ms)", a = n1, b = self.visible.len() - n1, c = format!("{:.0}", self.sem_ms)));
             } else if self.sem_loading {
-                left_text.push_str(crate::tr(" · Bedeutungssuche lädt …"));
+                count.push_str(crate::tr(" · Bedeutungssuche lädt …"));
             }
             if !self.sem_loading && self.sem_view.busy(&self.sem_for) {
-                left_text.push_str(crate::tr(" · Bedeutungssuche läuft …"));
+                count.push_str(crate::tr(" · Bedeutungssuche läuft …"));
             }
         }
         if self.selection.len() > 1 {
-            left_text.push_str(&crate::trf!(" · {a} ausgewählt", a = thousands(self.selection.len())));
+            count.push_str(&crate::trf!(" · {a} ausgewählt", a = thousands(self.selection.len())));
         }
-        let width = self.centre_width.min(ui.available_width());
-        ui.allocate_ui_with_layout(egui::vec2(width, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        (place, count)
+    }
+
+    /// The bottom bar of the grid (1.7, design, [`lr::TOOLBAR_H`]): place and "x von y" (with "save as smart
+    /// collection" while something filters) on the left; on the right the preview size (slider, − and + also as keys),
+    /// expand/collapse all series, jump to the selection, turn left/right.
+    fn bottom_bar(&mut self, ui: &mut egui::Ui) {
+        let (place, count) = self.place_and_count();
+        let width = ui.available_width();
+        ui.allocate_ui_with_layout(egui::vec2(width, lr::TOOLBAR_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.set_max_width(width);
-            // turn and jump act on the selection: right of the size slider (library_filter_bar.rs)
+            ui.spacing_mut().item_spacing.x = 0.0;
+            // turn and jump act on the selection (library_filter_bar.rs)
             self.selection_actions(ui);
             ui.add_space(4.0);
             // expand / collapse all series (⇧S): always in its place, greyed with the reason when there is nothing to do
             self.series_all_cell(ui);
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             if !self.loupe {
-                ui.spacing_mut().slider_width = 110.0;
-                let r = crate::lr::slider_add(ui, egui::Slider::new(&mut self.cell_size, 110.0..=380.0).show_value(false));
-                lr::hover_tip(ui, &r, crate::tr("Vorschaugröße"));
+                self.size_slider(ui);
             }
             // only the notice that previews are paused for lack of space (the progress is shown at the top in the title bar)
             if self.generator.as_ref().is_some_and(|e| e.cache().paused()) {
                 let w = (ui.available_width() * 0.4).clamp(60.0, 230.0);
+                ui.add_space(12.0);
                 ui.add_sized([w, 18.0], egui::Label::new(egui::RichText::new(crate::tr("Vorschauen pausiert: wenig Platz")).small().color(lr::TEXT_DIM())).truncate());
             }
-            if matches!(self.source, Source::Missing) && !self.visible.is_empty() && ui.add(egui::Button::new(egui::RichText::new(crate::tr("Einträge entfernen …")).small())).clicked() {
-                self.missing_confirm = true;
+            if matches!(self.source, Source::Missing) && !self.visible.is_empty() {
+                ui.add_space(12.0);
+                if lr::secondary_button(ui, None, crate::tr("Einträge entfernen …")).clicked() {
+                    self.missing_confirm = true;
+                }
             }
-            // background work (sync, faces …) shows only in the title bar next to the logo (activity.rs)
-            // count, and while something filters "Save these photos as a smart collection" (library_filter_bar.rs)
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| self.status_left(ui, left_text));
+            // place and count, and while something filters "Save these photos as a smart collection" (library_filter_bar.rs)
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add_space(8.0);
+                self.status_left(ui, place, count);
+            });
         });
-        ui.add_space(4.0);
+    }
+
+    /// Preview size in the bottom bar (design): grid symbol, a slider 140 wide, keys − and +.
+    fn size_slider(&mut self, ui: &mut egui::Ui) {
+        let tip = format!("{} (− / +)", crate::tr("Vorschaugröße"));
+        lr::size_slider(ui, &mut self.cell_size, CELL_MIN..=CELL_MAX, 140.0, &tip);
     }
 
     /// Is a sync/import of the library running right now? (Then states like "missing" may still be outdated.)
@@ -4452,7 +4604,6 @@ impl LibraryView {
     fn raster(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let t0 = std::time::Instant::now();
         self.heal_visible();
-        self.header_row(ui);
         // a viewed folder: the band below the navigation says so in every view (view_folder_band.rs)
         // "View folder" without photos: the reason below the header row (which keeps its place)
         if self.visible.is_empty() && !self.refilter && matches!(self.source, Source::Browse(_)) {
@@ -4476,17 +4627,33 @@ impl LibraryView {
         if crate::shortcuts::pressed(ui.ctx(), "jump_to_selection") {
             self.jump_request = true;
         }
+        // − and +: preview size in steps (bottom bar)
+        if crate::shortcuts::pressed(ui.ctx(), "grid_smaller") {
+            self.cell_size = (self.cell_size - CELL_STEP).max(CELL_MIN);
+        } else if crate::shortcuts::pressed(ui.ctx(), "grid_larger") || crate::shortcuts::pressed(ui.ctx(), "grid_larger_us") {
+            self.cell_size = (self.cell_size + CELL_STEP).min(CELL_MAX);
+        }
         // S, ⇧S, ⌘G, ⇧⌘G, N, ⌥ + rating key: series and stacks (library_series.rs)
         self.series_keys(ui.ctx(), actions);
         // ⌥⌘↑ / ⌥⌘↓: the collection shown moves within its level (collection_order_ui.rs)
         self.collection_order_keys(ui.ctx());
-        let width = self.centre_width.min(ui.available_width());
+        // The scroll bar takes its band ([`lr::SCROLL_BAND`]) off the content once the rows are taller than the view:
+        // the cells are laid out for the width that is left, so the last column is never cut off at the right
+        // (user 29.11.2026, the right card ran under the edge)
+        let full = self.centre_width.min(ui.available_width());
+        let info_rows = crate::cell_info::extra_height(crate::cell_info::shown().len());
+        let fits = |w: f32| {
+            let columns = ((w / self.cell_size).floor() as usize).max(1);
+            let rows = self.visible.len().div_ceil(columns) + if self.sem_from.is_some() { 2 } else { 0 };
+            rows as f32 * (cell_height(w / columns as f32, info_rows) + ui.spacing().item_spacing.y) <= ui.available_height()
+        };
+        let width = if fits(full) { full } else { (full - lr::SCROLL_BAND).max(1.0) };
         let columns = ((width / self.cell_size).floor() as usize).max(1);
         self.columns = columns;
         let cell = width / columns as f32;
         // info lines below the photo (cell_info.rs): the cell grows by their fixed height, only when on
         let info = crate::cell_info::shown();
-        let cell_h = cell + crate::cell_info::extra_height(info.len());
+        let cell_h = cell_height(cell, crate::cell_info::extra_height(info.len()));
         // rows: full-text hits, then (if any) a separator row and "Similar in meaning"
         let n1 = self.sem_from.unwrap_or(self.visible.len()).min(self.visible.len());
         let r1 = n1.div_ceil(columns);
@@ -4510,6 +4677,7 @@ impl LibraryView {
         let mut menu: Option<(Menu, i64)> = None;
         let mut stack_cmd: Option<(library_series::StackCmd, i64, bool)> = None;
         let mut quick_click: Option<i64> = None;
+        let mut star_click: Option<(i64, u8)> = None;
         let mut cell_hovered = false;
         let mut shown: Vec<usize> = Vec::new();
         #[cfg(test)]
@@ -4678,16 +4846,20 @@ impl LibraryView {
                             Some((b, t)) if *b == z.image => Some(t.clone()),
                             _ => self.texture(z.file, level),
                         };
-                        self.paint_series_ground(ui.painter(), rect, z.image);
-                        let badge = self.paint_cell(ui, rect, &resp, &z, tex.as_ref(), pos + 1, &info);
-                        if let Some(c) = self.paint_series_mark(ui, rect, &z, tex.as_ref()) {
+                        self.paint_series_ground(ui.painter(), rect, z.image, sp == 0, sp + 1 == columns);
+                        let hit = self.paint_cell(ui, rect, &resp, &z, tex.as_ref(), pos + 1, &info);
+                        let badge = hit.quick;
+                        if let Some(k) = hit.star {
+                            star_click = Some((z.image, k));
+                        }
+                        if let Some(c) = self.paint_series_mark(ui, rect, &z, tex.as_ref(), hit.ground) {
                             stack_cmd = Some((c, z.image, true));
                         }
                         // `contains_pointer`: also under the number button on the tile (a click there is no click on
                         // free space, which would clear the selection)
                         cell_hovered |= resp.contains_pointer() || resp.context_menu_opened();
                         resp.context_menu(|ui| {
-                            if let Some(m) = photo_menu(ui, (z.folder != VIEW_FOLDER).then(|| self.quick.contains(&z.image)), z.status == 0, self.can_paste, self.removable_collection().as_deref(), z.status as i64 == library::merge::STATUS_VIRTUAL, self.compare_count(z.image)) {
+                            if let Some(m) = photo_menu(ui, self.browse_menu(z.image), (z.folder != VIEW_FOLDER).then(|| self.quick.contains(&z.image)), z.status == 0, self.can_paste, self.removable_collection().as_deref(), z.status as i64 == library::merge::STATUS_VIRTUAL, self.compare_count(z.image)) {
                                 menu = Some((m, z.image));
                             }
                             if let Some(c) = self.series_menu(ui, z.image) {
@@ -4700,6 +4872,7 @@ impl LibraryView {
                         }
                         if badge {
                             quick_click = Some(z.image);
+                        } else if hit.star.is_some() {
                         } else if resp.double_clicked() {
                             double_click = Some(z.image);
                         } else if resp.clicked() {
@@ -4780,6 +4953,17 @@ impl LibraryView {
             if let Some(t) = self.quick_toggle(&target) {
                 actions.push(Action::Status(t));
             }
+        }
+        if let Some((b, k)) = star_click {
+            // a star on a card rates that photo (the selection, when the photo belongs to it), as the Info panel does
+            if !self.selection.contains(&b) {
+                self.selection.clear();
+            }
+            self.active = Some(b);
+            self.nothing_selected = false;
+            let now = self.index.get(&b).map_or(0, |&i| self.rows[i].stars);
+            self.rate(Some(if now == k { 0 } else { k }), None, None, actions);
+            actions.push(Action::Selection);
         }
         if let Some(b) = clicked.filter(|_| !band_busy) {
             self.click(b, cmd, shift);
@@ -4930,46 +5114,48 @@ impl LibraryView {
         }
     }
 
-    /// Returns: quick collection badge (circle above the image) clicked.
+    /// One grid cell (1.7): its ground after [`cell_look`] (plain by default, a card with `GRAINEO_CARD_STYLE=panel`;
+    /// series and HDR groups in their tone) and 6 pt padding; at the top number, name and flag, the quick-collection
+    /// circle at the right; the photo in its 3:2 area ([`cell_height`]) with [`lr::RADIUS_INNER`]; at the bottom
+    /// clickable stars and a small label square. The active photo has a quiet 1 pt frame, the selected ones a
+    /// lighter ground; a rejected photo is shown at 45 % opacity. Badges
+    /// (HDR, video length) sit small on the photo in [`lr::PANEL_FLOAT`]; series and stacks add theirs
+    /// (`paint_series_mark`). Returns what was clicked on the card's own buttons.
     #[allow(clippy::too_many_arguments)]
-    fn paint_cell(&self, ui: &egui::Ui, rect: egui::Rect, resp: &egui::Response, z: &Row, tex: Option<&TextureHandle>, number: usize, info: &[crate::cell_info::Field]) -> bool {
+    fn paint_cell(&self, ui: &egui::Ui, rect: egui::Rect, resp: &egui::Response, z: &Row, tex: Option<&TextureHandle>, number: usize, info: &[crate::cell_info::Field]) -> CellHit {
         let p = ui.painter();
-        let inner = rect.shrink(3.0);
+        let info_h = crate::cell_info::extra_height(info.len());
+        let parts = card_parts(rect, info_h);
+        let card = parts.card;
         // the active photo hidden in a collapsed stack: its tile is the active one
         let active = !self.nothing_selected && self.active.is_some_and(|a| a == z.image || self.tile_for(a) == z.image);
         let selected = !self.nothing_selected && self.selection.contains(&z.image);
-        // a tile of an expanded series keeps the tone of the group's ground (library_series.rs); active, selected and
-        // hovered make it lighter in the same tone, outside a group the greys as before
-        let fill = match self.group_tone(z.image) {
-            Some(t) => library_series::lighter(t, if active { 0.75 } else if selected { 0.45 } else if resp.hovered() { 0.2 } else { 0.0 }),
-            None if active => crate::lr::gray(0x4a),
-            None if selected => crate::lr::gray(0x36),
-            None if resp.hovered() => crate::lr::gray(0x26),
-            None => crate::lr::gray(0x1a),
-        };
-        let mut fill = fill;
-        // color label tints the cell
-        if z.label > 0 {
-            let c = library::label::COLORS[z.label as usize];
-            let mix = |a: u8, b: u8| ((a as u16 * 3 + b as u16) / 4) as u8;
-            let g = fill.r();
-            fill = Color32::from_rgb(mix(g, c[0]), mix(g, c[1]), mix(g, c[2]));
+        let look = cell_look(card_style(), self.group_tone(z.image), active, selected, self.selection.len() > 1, resp.hovered());
+        if let Some(f) = look.fill {
+            p.rect_filled(card, look.radius, f);
         }
-        p.rect_filled(inner, 0.0, fill);
-        if active {
-            p.rect_stroke(inner, 0.0, egui::Stroke::new(1.0, crate::lr::gray(0x9a)), egui::StrokeKind::Inside);
+        // the colour under the photo's corners (the corner masks round the photo on it)
+        let ground = look.ground;
+        // lighter ground (selected/active): empty stars and the dim marks in TEXT_DIM (contrast_tests)
+        let fill = if look.lifted { lr::ICON_BTN_ON() } else { ground };
+        if let Some(stroke) = look.stroke {
+            p.rect_stroke(card, look.radius, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
         } else if self.sel_ext.as_ref().is_some_and(|e| self.active == Some(e.anchor) && e.head == z.image && selected) {
-            p.line_segment([inner.left_bottom() + egui::vec2(3.0, -2.0), inner.right_bottom() + egui::vec2(-3.0, -2.0)], egui::Stroke::new(2.0, crate::lr::gray(0xb0)));
+            p.line_segment([card.left_bottom() + egui::vec2(6.0, -2.0), card.right_bottom() + egui::vec2(-6.0, -2.0)], egui::Stroke::new(2.0, lr::TEXT_DIM()));
         }
-        // Fixed header row outside the photo area (`cell_label.rs`): state and number on the left, the
-        // name with its marks in the middle, quick collection on the right in its own zone; nothing overlaps.
-        let header = egui::Rect::from_min_size(inner.min + egui::vec2(5.0, 1.0), egui::vec2(inner.width() - 10.0, 22.0));
+        // Header row (`cell_label.rs`): state and number on the left, the name with its marks, the flag, the quick
+        // collection at the right in its own zone; nothing overlaps.
+        let header = parts.header;
+        // the photo leads (user, 01.12.2026): at rest number, name, stars and the quick-collection disc step back
+        // (TILE_HEAD / TEXT_DIM, ≥ 3:1, contrast_tests); hovered, active or selected they take the bright values
+        let lit = active || selected || ui.rect_contains_pointer(card);
         let warning = matches!(z.status, 1 | 2);
-        let number_x = header.left() + 2.0 + if warning { 20.0 } else { 0.0 };
+        let number_x = header.left() + if warning { 18.0 } else { 0.0 };
+        let flag_w = if z.flag != 0 { crate::cell_label::FLAG_W } else { 0.0 };
         {
             use crate::cell_label as cl;
             let measure = cl::measurer(p, cl::SIZE);
-            let zone_right = header.right() - cl::QUICK_W - cl::GAP;
+            let zone_right = header.right() - cl::QUICK_W - cl::GAP - flag_w;
             let number_text = number.to_string();
             let number_w = measure(&number_text).max(12.0);
             let score = self.sem_view.score.get(&z.file).filter(|_| self.sem_from.is_some_and(|n1| number > n1)).copied();
@@ -4983,14 +5169,14 @@ impl LibraryView {
             let h = cl::header(zone_right - number_x, number_w + score_w, &name, copy_w, pair_w, &measure);
             let mut x = number_x;
             if h.number {
-                p.text(egui::pos2(number_x, header.center().y), egui::Align2::LEFT_CENTER, number_text, egui::FontId::proportional(cl::SIZE), crate::lr::gray(0x8c));
+                p.text(egui::pos2(number_x, header.center().y), egui::Align2::LEFT_CENTER, number_text, egui::FontId::proportional(cl::SIZE), if lit { lr::TEXT_DIM() } else { lr::TILE_HEAD() });
                 if let Some(pc) = score.filter(|_| score_w > 0.0) {
                     crate::semantic_ui::cell_value(ui, header, number_x + number_w, pc);
                 }
                 x += number_w + score_w + cl::GAP;
             }
             if let Some(n) = &h.name {
-                let color = if active { crate::lr::gray(0xd0) } else { crate::lr::gray(0xa0) };
+                let color = if active { lr::TEXT_STRONG() } else if lit { lr::TEXT() } else { lr::TEXT_DIM() };
                 let g = p.text(egui::pos2(x, header.center().y), egui::Align2::LEFT_CENTER, n, egui::FontId::proportional(cl::SIZE), color);
                 if h.shortened {
                     let tip = ui.interact(g, egui::Id::unique(("zellname", z.image)), egui::Sense::hover());
@@ -4999,96 +5185,120 @@ impl LibraryView {
                 x = g.right() + cl::GAP;
             }
             if h.copy {
-                let r = cl::paint_copy(p, egui::pos2(x, header.center().y), copy_no.flatten(), crate::lr::gray(0xb8));
+                let r = cl::paint_copy(p, egui::pos2(x, header.center().y), copy_no.flatten(), lr::TEXT_DIM());
                 let tip = ui.interact(r.expand(2.0), egui::Id::unique(("zellkopie", z.image)), egui::Sense::hover());
                 lr::hover_tip(ui, &tip, &cl::copy_tip(z.copy.as_deref().unwrap_or_default()));
                 x = r.right() + cl::GAP;
             }
             if h.pair {
-                let g = p.text(egui::pos2(x, header.center().y), egui::Align2::LEFT_CENTER, "+JPG", egui::FontId::proportional(cl::SIZE), crate::lr::gray(0x8a));
+                let g = p.text(egui::pos2(x, header.center().y), egui::Align2::LEFT_CENTER, "+JPG", egui::FontId::proportional(cl::SIZE), lr::TEXT_DIM());
                 let tip = ui.interact(g, egui::Id::unique(("zellpaar", z.image)), egui::Sense::hover());
                 lr::hover_tip(ui, &tip, "RAW+JPEG zusammen (ein Foto)");
             }
+            // flag: tick for a pick (strong), cross for a rejected one (dim), right before the quick collection
+            if z.flag != 0 {
+                let at = egui::pos2(zone_right + cl::GAP + flag_w / 2.0, header.center().y);
+                lr::paint_flag(p, at, 13.0, z.flag as i8, false, if z.flag == 1 { lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
+                let tip = ui.interact(egui::Rect::from_center_size(at, egui::vec2(16.0, 16.0)), egui::Id::unique(("zellflagge", z.image)), egui::Sense::hover());
+                lr::hover_tip(ui, &tip, &if z.flag == 1 { lr::with_shortcut("Als Auswahl markieren", "pick") } else { lr::with_shortcut("Ablehnen", "reject") });
+            }
         }
-        let info_h = crate::cell_info::extra_height(info.len());
-        let image = egui::Rect::from_min_max(inner.min + egui::vec2(8.0, 25.0), inner.max - egui::vec2(8.0, 22.0 + info_h));
+        let image = parts.image;
         self.paint_info_lines(ui, egui::Rect::from_min_max(egui::pos2(image.left(), image.bottom() + 2.0), egui::pos2(image.right(), image.bottom() + info_h)), z, info);
+        // no box behind the photo (user 29.11.2026): a photo of another shape than 3:2 sits on the cell's own ground
         match tex {
             Some(t) => {
                 // a photo just turned shows the turn at once, until its re-rendered preview arrives
                 let quarters = self.turned.quarters(z.image);
                 let s = crate::library_turn::turned_size(t.size_vec2(), quarters);
-                let k = (image.width() / s.x).min(image.height() / s.y);
-                let r = egui::Rect::from_center_size(image.center(), s * k);
-                p.rect_filled(r.expand(1.0), 0.0, crate::lr::gray(0x10));
-                // rejected photos dimmed (translucent), as in the filmstrip
+                let stacked = self.stacked_tile(z.image);
+                let r = photo_rect(image, s, stacked);
+                // rejected photos at 45 % (design); missing files greyed
                 let tint = if z.flag == -1 {
-                    Color32::WHITE.gamma_multiply(0.3)
+                    Color32::WHITE.gamma_multiply(0.45)
                 } else if z.status == 1 || z.status == 2 {
                     Color32::from_gray(110)
                 } else {
                     Color32::WHITE
                 };
                 crate::library_turn::paint_image(p, t.id(), r, quarters, tint);
-                // video: duration at the bottom left of the image ("▶ 0:42")
+                let top_right = if stacked { lr::STACK_PLATE() } else { ground };
+                lr::paint_corner_masks_each(p, r, lr::RADIUS_INNER, [ground, top_right, ground, ground]);
+                // video: duration at the bottom left of the photo
                 if z.format == "VIDEO" {
-                    let text = library::video::duration(&self.path_of(z)).map_or("▶".to_string(), |d| format!("▶ {}", library::video::duration_text(d)));
-                    let g = p.layout_no_wrap(text, egui::FontId::proportional(10.5), crate::lr::TEXT_STRONG());
-                    let field = egui::Rect::from_min_size(r.left_bottom() + egui::vec2(4.0, -g.size().y - 8.0), g.size() + egui::vec2(8.0, 4.0));
-                    p.rect_filled(field, 0.0, Color32::from_black_alpha(170));
-                    p.galley(field.min + egui::vec2(4.0, 2.0), g, crate::lr::TEXT_STRONG());
+                    let text = library::video::duration(&self.path_of(z)).map_or("▶".to_string(), |d| library::video::duration_text(d));
+                    paint_badge(p, r, &text, true);
                 }
-                // merged photo (HDR): a small mark at the bottom left of the image
+                // merged photo (HDR): the badge at the bottom left of the photo
                 if z.status as i64 == library::merge::STATUS_VIRTUAL {
-                    crate::hdr_live::paint_mark(p, r);
+                    paint_badge(p, r, "HDR", true);
                     if let Some(note) = virtual_note(z.file, z.status as i64).filter(|_| resp.hovered()) {
                         lr::hover_tip(ui, resp, &format!("{} · {note}", display_name(z)));
                     }
                 }
-                // virtual copy: folded corner at the bottom left
+                // virtual copy: folded corner at the top left
                 if z.copy.is_some() {
-                    let c = r.left_bottom();
-                    p.add(egui::Shape::convex_polygon(vec![c, c + egui::vec2(0.0, -12.0), c + egui::vec2(12.0, 0.0)], crate::lr::gray(0xd8), egui::Stroke::NONE));
+                    let c = r.left_top();
+                    p.add(egui::Shape::convex_polygon(vec![c, c + egui::vec2(12.0, 0.0), c + egui::vec2(0.0, 12.0)], lr::TEXT(), egui::Stroke::NONE));
+                }
+                // a photo of a viewed folder that is in the library: the library mark at the top right
+                if self.in_library_mark(z.image) {
+                    let m = view_folder_library::paint_library_mark(p, r);
+                    let tip = ui.interact(m, egui::Id::unique(("zellbibliothek", z.image)), egui::Sense::hover());
+                    lr::hover_tip(ui, &tip, view_folder_library::mark_tip());
                 }
             }
             None => {
-                let placeholder = egui::Rect::from_center_size(image.center(), egui::vec2(image.width() * 0.8, image.width() * 0.55).min(image.size()));
-                p.rect_filled(placeholder, 0.0, crate::lr::gray(0x22));
                 let t = if z.status != 0 { "" } else { "…" };
-                p.text(placeholder.center(), egui::Align2::CENTER_CENTER, t, egui::FontId::proportional(11.0), crate::lr::gray(0x82));
+                p.text(image.center(), egui::Align2::CENTER_CENTER, t, egui::FontId::proportional(11.0), lr::TEXT_DIM());
             }
         }
         // state: missing / volume missing
         let badge = match z.status {
-            1 => Some(Color32::from_rgb(220, 110, 90)),
-            2 => Some(Color32::from_rgb(200, 160, 90)),
+            1 => Some(lr::STATE_MISSING()),
+            2 => Some(lr::STATE_OFFLINE()),
             _ => None,
         };
         if let Some(c) = badge {
-            let at = egui::pos2(header.left() + 8.0, header.center().y);
+            let at = egui::pos2(header.left() + 7.0, header.center().y);
+            // on a small disc of the panel colour: legible on a hovered or selected card as well
+            p.circle_filled(at, 7.5, if look.lifted { lr::PANEL() } else { ground });
             p.circle_stroke(at, 6.0, egui::Stroke::new(1.0, c));
             p.text(at, egui::Align2::CENTER_CENTER, "!", egui::FontId::proportional(10.0), c);
         }
-        // bottom: stars on the left, flag on the right, each in its own zone (narrow: "★5")
-        let bottom = inner.left_bottom() + egui::vec2(8.0, -6.0);
-        let stars_w = inner.right() - 8.0 - crate::cell_label::FLAG_W - crate::cell_label::GAP - bottom.x;
-        if let Some(stars) = crate::cell_label::stars(z.stars, stars_w, &crate::cell_label::measurer(p, crate::cell_label::SIZE)) {
-            p.text(bottom, egui::Align2::LEFT_BOTTOM, stars, egui::FontId::proportional(crate::cell_label::SIZE), if z.stars > 0 { crate::lr::gray(0xdd) } else { crate::lr::gray(0x70) });
+        // bottom: stars (each a button, a click on the given number clears) and the label square at the right
+        let bottom = parts.bottom;
+        let mut hit = CellHit { ground, ..CellHit::default() };
+        let label_w = 16.0;
+        // empty stars: DIMMED, on the lighter ground of a selected card TEXT_DIM (contrast ≥ 3:1, contrast_tests)
+        let off_star = if fill == lr::ICON_BTN_ON() { lr::TEXT_DIM() } else { lr::DIMMED() };
+        // set stars at rest no brighter than the name
+        let on_star = if lit { lr::TEXT_STRONG() } else { lr::TEXT_DIM() };
+        if bottom.width() - label_w >= 5.0 * STAR_CELL {
+            for k in 1..=5u8 {
+                let r = egui::Rect::from_min_size(egui::pos2(bottom.left() + (k - 1) as f32 * STAR_CELL, bottom.top()), egui::vec2(STAR_CELL, bottom.height()));
+                let sr = ui.interact(r, egui::Id::unique(("zellstern", z.image, k)), egui::Sense::click());
+                let on = z.stars >= k;
+                lr::paint_icon(p, egui::Rect::from_center_size(r.center(), egui::vec2(11.0, 11.0)), lr::Icon::Star, if sr.hovered() { lr::TEXT_STRONG() } else if on { on_star } else { off_star });
+                lr::hover_tip(ui, &sr, &format!("{} ({k})", if k == 1 { crate::tr("1 Stern").to_string() } else { crate::trf!("{n} Sterne", n = k) }));
+                if sr.clicked() {
+                    hit.star = Some(k);
+                }
+            }
+        } else if let Some(stars) = crate::cell_label::stars(z.stars, bottom.width() - label_w, &crate::cell_label::measurer(p, crate::cell_label::SIZE)) {
+            p.text(bottom.left_center(), egui::Align2::LEFT_CENTER, stars, egui::FontId::proportional(crate::cell_label::SIZE), if z.stars > 0 { on_star } else { off_star });
         }
-        // flag: tick for a pick, cross for a rejected one (its image is dimmed), the dashed circle of
-        // "none" only under the pointer; at the bottom right, away from the quick-collection dot in the header
-        let flag_at = inner.right_bottom() + egui::vec2(-14.0, -12.0);
-        if z.flag != 0 || resp.hovered() {
-            lr::paint_flag(&p, flag_at, 15.0, z.flag as i8, z.flag != 0, if z.flag != 0 { crate::lr::gray(0xe8) } else { crate::lr::gray(0x80) });
+        if z.label > 0 {
+            let sq = egui::Rect::from_center_size(egui::pos2(bottom.right() - 5.0, bottom.center().y), egui::vec2(10.0, 10.0));
+            p.rect_filled(sq, 2.0, lr::LABEL(z.label));
         }
-        // quick collection: circle on the right of the fixed header row (filled = in, empty = not in)
+        // quick collection: circle on the right of the header row (filled = in, empty = not in)
         let inside = self.quick.contains(&z.image);
         let possible = z.folder != VIEW_FOLDER;
-        let click;
         {
-            let middle = egui::pos2(header.right() - 9.0, header.center().y);
+            let middle = egui::pos2(header.right() - 8.0, header.center().y);
             let matches = ui.interact(egui::Rect::from_center_size(middle, egui::vec2(20.0, 20.0)), egui::Id::unique(("schnell-plakette", z.image)), egui::Sense::click());
-            click = matches.clicked();
+            hit.quick = matches.clicked();
             if possible {
                 lr::tip_key(ui, &matches, if inside { "Aus der Schnellsammlung entfernen" } else { "Zur Schnellsammlung hinzufügen" }, "quick");
             } else {
@@ -5096,17 +5306,18 @@ impl LibraryView {
             }
             let hovered = matches.hovered() && possible;
             let p = ui.painter();
+            // always shown (user, 29.11.2026: "important information"): empty = a quiet ring (DIMMED, ≥ 3:1 on the
+            // card), brighter while the card or the circle is under the pointer; filled = a clear disc
             if !possible {
-                // a viewed folder: a faint dashed-looking ring, never white on hover
-                p.circle_stroke(middle, 6.0, egui::Stroke::new(1.0, crate::lr::gray(0x3a)));
+                // a viewed folder: a faint ring, never white on hover
+                p.circle_stroke(middle, 6.0, egui::Stroke::new(1.0, lr::RULE()));
             } else if inside {
-                p.circle_filled(middle, 6.0, if hovered { crate::lr::TEXT_STRONG() } else { crate::lr::gray(0xe4) });
-                p.circle_stroke(middle, 6.0, egui::Stroke::new(1.0, crate::lr::gray(0x20)));
+                p.circle_filled(middle, 6.0, if hovered { lr::TEXT_STRONG() } else if lit { lr::TEXT() } else { lr::TEXT_DIM() });
             } else {
-                p.circle_stroke(middle, 6.0, egui::Stroke::new(1.3, if hovered { crate::lr::TEXT_STRONG() } else if resp.hovered() { crate::lr::gray(0x90) } else { crate::lr::gray(0x58) }));
+                p.circle_stroke(middle, 5.5, egui::Stroke::new(1.0, if hovered { lr::TEXT_STRONG() } else if resp.hovered() { lr::TEXT_DIM() } else { lr::DIMMED() }));
             }
         }
-        click
+        hit
     }
 
     /// The info lines of a cell in `area` (one [`crate::cell_info::LINE_H`] each): small dim text, cut with "…",
@@ -5135,10 +5346,17 @@ impl LibraryView {
         }
     }
 
-    fn right(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    /// The Info panel: in the grid the photo on top (design), then the sections rating, metadata, AI, people,
+    /// keywords, collections – concept B (pin, re-sort, detach as floating fields) as in the Edit panel.
+    fn right(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>, preview: bool) {
         // content never wider than the panel (otherwise it grows to the left over the centre)
         let w = ui.available_width();
-        egui::ScrollArea::vertical().id_salt("bib-rechts-scroll").auto_shrink([false; 2]).max_width(w).show(ui, |ui| crate::sticky::scope(ui, |ui| {
+        let mut area = egui::ScrollArea::vertical().id_salt("bib-rechts-scroll").auto_shrink([false; 2]).max_width(w);
+        // test hook GRAINEO_SIDEBAR_SCROLL also scrolls the info panel (screenshots of its lower sections)
+        if let Some(px) = crate::scroll_hold::first_offset(ui, "library-info", !self.rows.is_empty()) {
+            area = area.vertical_scroll_offset(px);
+        }
+        let out = area.show(ui, |ui| crate::sticky::scope(ui, |ui| {
             // inside the scroll area: never wider than its viewport (it keeps a band free for the bar)
             ui.set_max_width(ui.available_width().min(w));
             let Some(&i) = self.active.and_then(|a| self.index.get(&a)) else {
@@ -5148,6 +5366,10 @@ impl LibraryView {
                 return;
             };
             let z = self.rows[i].clone();
+            if preview && self.info_preview(ui, &z) {
+                self.open(z.image, actions);
+            }
+            crate::section_dock::scope(ui, "info", |ui| {
             // a viewed folder: rating only with the switch of its bar; locked controls say why
             let locked = z.folder == VIEW_FOLDER && !view_folder_sidecars();
             lr::section(ui, "Bewertung", true, |ui| {
@@ -5157,11 +5379,13 @@ impl LibraryView {
                 ui.add_enabled_ui(!locked, |ui| {
                 ui.horizontal(|ui| {
                     lr::field_label(ui, crate::tr("Sterne"));
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     for n in 1..=5u8 {
                         let on = z.stars >= n;
-                        let r = ui.add(egui::Label::new(egui::RichText::new(if on { "★" } else { "☆" }).size(15.0).color(if on { crate::lr::gray(0xe8) } else { crate::lr::gray(0x90) })).selectable(false).sense(egui::Sense::click()));
-                        lr::hover_tip(ui, &r, &format!("{} ({n})", if n == 1 { crate::tr("1 Stern").to_string() } else { crate::trf!("{n} Sterne", n = n) }));
-                        if r.clicked() {
+                        let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 24.0), egui::Sense::click());
+                        lr::paint_icon(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(15.0, 15.0)), lr::Icon::Star, if on || resp.hovered() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
+                        lr::hover_tip(ui, &resp, &format!("{} ({n})", if n == 1 { crate::tr("1 Stern").to_string() } else { crate::trf!("{n} Sterne", n = n) }));
+                        if resp.clicked() {
                             self.rate(Some(if z.stars == n { 0 } else { n }), None, None, actions);
                         }
                     }
@@ -5171,7 +5395,7 @@ impl LibraryView {
                     // Tick / circle / cross, the active one filled on a light ground
                     let tips = [lr::with_shortcut("Als Auswahl markieren", "pick"), lr::with_shortcut("Markierung aufheben", "unflag"), lr::with_shortcut("Ablehnen", "reject")];
                     let cells = [(lr::Cell::Flag(1), z.flag == 1, tips[0].as_str()), (lr::Cell::Flag(0), z.flag == 0, tips[1].as_str()), (lr::Cell::Flag(-1), z.flag == -1, tips[2].as_str())];
-                    if let Some(k) = lr::cell_group_sized(ui, "info-markierung", &cells, 30.0, 24.0).0 {
+                    if let Some(k) = lr::seg_cells(ui, "info-markierung", &cells, &[28.0; 3], 28.0) {
                         let m = [1i8, 0, -1][k];
                         if m != z.flag {
                             self.rate(None, Some(m), None, actions);
@@ -5184,10 +5408,9 @@ impl LibraryView {
                     let names = ["Etikett Rot", "Etikett Gelb", "Etikett Grün", "Etikett Blau", "Etikett Lila"];
                     let tips: Vec<String> = (1..=5u8).map(|e| if e <= 4 { format!("{} ({})", crate::tr(names[e as usize - 1]), e + 5) } else { crate::tr(names[e as usize - 1]).to_string() }).collect();
                     let cells: Vec<_> = (1..=5u8).map(|e| {
-                        let c = library::label::COLORS[e as usize];
-                        (lr::Cell::Color(Color32::from_rgb(c[0], c[1], c[2])), z.label == e, tips[e as usize - 1].as_str())
+                        (lr::Cell::Color(lr::LABEL(e)), z.label == e, tips[e as usize - 1].as_str())
                     }).collect();
-                    if let Some(i) = lr::cell_group_sized(ui, "info-etikett", &cells, 26.0, 22.0).0 {
+                    if let Some(i) = lr::seg_cells(ui, "info-etikett", &cells, &[22.0; 5], 28.0) {
                         self.rate(None, None, Some(i as u8 + 1), actions);
                     }
                 });
@@ -5285,7 +5508,7 @@ impl LibraryView {
                 let state = self.similar_state.as_ref().map(|(_, s)| s.clone());
                 let waiting = matches!(state, Some(SimilarState::Load | SimilarState::Computing));
                 let viewed = view_folder_guard::viewed(z.image);
-                let r = ui.add_enabled(!waiting && !viewed, egui::Button::new(crate::tr("Ähnliche Fotos")));
+                let r = ui.add_enabled_ui(!waiting && !viewed, |ui| lr::secondary_button(ui, None, "Ähnliche Fotos")).inner;
                 if viewed {
                     view_folder_guard::why_tip(ui, &r);
                 }
@@ -5378,7 +5601,7 @@ impl LibraryView {
                 if n > 1 {
                     ui.label(egui::RichText::new(crate::trf!("Änderungen gelten für {n} Fotos", n = n)).small().color(lr::TEXT_DIM()));
                 }
-                if keywords.is_empty() && ai_kw.is_empty() {
+                if keywords.is_empty() && ai_kw.is_empty() && !kw_refused {
                     ui.label(egui::RichText::new(crate::tr("Keine")).color(lr::TEXT_DIM()));
                 }
                 // keyword chips with × to remove; keywords that are also words of the AI description come
@@ -5423,7 +5646,7 @@ impl LibraryView {
                     });
                     self.kw_pick = self.kw_pick.min(suggestions.len());
                 }
-                let r = crate::lr::edit_field(ui, egui::TextEdit::singleline(&mut self.kw_input).id(id).hint_text(crate::tr("Stichwort hinzufügen")).desired_width(ui.available_width() - 4.0));
+                let r = crate::lr::quiet_field(ui, &mut self.kw_input, id, crate::tr("Stichwort hinzufügen"), ui.available_width() - 4.0, 28.0, lr::UI_SIZE, true);
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.kw_input.trim().is_empty() {
                     match suggestions.get(self.kw_pick.wrapping_sub(1)) {
                         Some((id, path)) => kw_add = Some((Some(*id), path.replace('|', " › "))),
@@ -5454,7 +5677,7 @@ impl LibraryView {
                     ui.horizontal(|ui| {
                         lr::field_label(ui, crate::tr("Satz"));
                         let names: Vec<String> = self.kw_sets.iter().map(|x| x.0.clone()).collect();
-                        egui::ComboBox::from_id_salt("bib-sw-satz").selected_text(names.get(self.kw_set).cloned().unwrap_or_default()).width(150.0).height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+                        crate::lr::combo("bib-sw-satz").selected_text(names.get(self.kw_set).cloned().unwrap_or_default()).width(150.0).height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
                             lr::list_menu(ui, "bib-sw-satz", names.len(), |ui, f| {
                                 for (i, n) in names.iter().enumerate().filter(|(_, n)| f.shows(n)) {
                                     if ui.selectable_value(&mut self.kw_set, i, n).clicked() || f.take_enter() {
@@ -5483,6 +5706,7 @@ impl LibraryView {
                         }
                     });
                 }
+                ui.add_space(6.0);
                 if ui.add_enabled(!keywords.is_empty(), egui::Button::new(crate::tr("Als Stichwortsatz sichern …")).small()).clicked() {
                     let n = crate::trf!("Satz {a}", a = self.kw_sets.len() + 1);
                     self.kw_set_dialog = Some((n, keywords.iter().map(|(_, s)| s.replace(" › ", "|")).collect()));
@@ -5541,7 +5765,31 @@ impl LibraryView {
                     ui.label(s);
                 }
             });
+            });
         }));
+        // what the Info tray needs, for the heights of the zones of the right panel (panel_zones.rs)
+        crate::panel_zones::note_home(crate::panel_zones::Side::Right, out.inner_rect.top(), out.content_size.y);
+        crate::lr::panel_scroll_fades(ui, &out);
+    }
+
+    /// The photo at the top of the Info panel (design): 3:2 on the window ground, the photo fitted in with rounded
+    /// corners; a double click opens it in Develop like the grid.
+    fn info_preview(&mut self, ui: &mut egui::Ui, z: &Row) -> bool {
+        let w = ui.available_width();
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, (w / 1.5).round()), egui::Sense::click());
+        ui.painter().rect_filled(rect, lr::RADIUS_INNER, lr::IMAGE_BG());
+        let tex = self.texture(z.file, preview::small());
+        if let Some(t) = tex {
+            let quarters = self.turned.quarters(z.image);
+            let s = crate::library_turn::turned_size(t.size_vec2(), quarters);
+            let k = (rect.width() / s.x).min(rect.height() / s.y);
+            let r = egui::Rect::from_center_size(rect.center(), s * k);
+            crate::library_turn::paint_image(ui.painter(), t.id(), r, quarters, Color32::WHITE);
+            lr::paint_corner_masks(ui.painter(), r, lr::RADIUS_INNER, lr::IMAGE_BG());
+        }
+        lr::hover_tip(ui, &resp, crate::tr("Doppelklick: im Entwickeln öffnen"));
+        ui.add_space(8.0);
+        resp.double_clicked()
     }
 
     /// Confirmation and background run "remove missing entries" ("Missing photos" view).
@@ -6185,9 +6433,9 @@ fn lr_status_row(ui: &mut egui::Ui, verdict: Option<crate::dialog::Verdict>, tex
         let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
         if let Some(v) = verdict {
             let c = match v {
-                crate::dialog::Verdict::Green => Color32::from_rgb(0x4c, 0xc2, 0x6a),
-                crate::dialog::Verdict::Yellow => Color32::from_rgb(0xe0, 0xb0, 0x40),
-                crate::dialog::Verdict::Red => Color32::from_rgb(0xe0, 0x5c, 0x50),
+                crate::dialog::Verdict::Green => crate::lr::STATE_OK(),
+                crate::dialog::Verdict::Yellow => crate::lr::STATE_WARN(),
+                crate::dialog::Verdict::Red => crate::lr::STATE_ERROR(),
             };
             ui.painter().circle_filled(r.center(), 4.0, c);
         }
@@ -6222,7 +6470,7 @@ fn lr_progress(ui: &mut egui::Ui, fraction: Option<f32>, message: &str, cancella
             }
             let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
             ui.painter().rect_filled(r, 0.0, crate::lr::gray(0x33));
-            let blue = Color32::from_rgb(0x3b, 0x7d, 0xd8);
+            let blue = lr::BLUE();
             match fraction {
                 Some(f) => {
                     ui.painter().rect_filled(egui::Rect::from_min_size(r.min, egui::vec2(r.width() * f.clamp(0.0, 1.0), r.height())), 0.0, blue);
@@ -6396,7 +6644,7 @@ fn report_table(ui: &mut egui::Ui, v: &serde_json::Value) {
             row(crate::tr("Nicht verbunden"), if off.is_empty() { "–".into() } else { off });
             row(crate::tr("Neu von der Platte"), n(&a["newly_added"]));
             row(crate::tr("Begleit-JPEGs (RAW+JPEG)"), n(&a["sidecars"]));
-            row(crate::tr("Ordner nicht in der Bibliothek"), crate::trf!("{a} mit {b} Bildern", a = a["unknown_folders"].as_object().map_or(0, |o| o.len()), b = n(&a["unknown_folders_images"])));
+            row(crate::tr("Ordner nicht in der Bibliothek"), crate::trf!("{a} mit {b} Fotos", a = a["unknown_folders"].as_object().map_or(0, |o| o.len()), b = n(&a["unknown_folders_images"])));
             row(crate::tr("Begleitdateien"), crate::trf!("{a} neu geschrieben ({b} waren defekt) · {c} aus Datei übernommen · {d} in Datei geschrieben · {e} offen (Anlegen aus)", a = n(&a["sidecar_new"]), b = n(&a["sidecar_broken"]), c = n(&a["from_sidecar"]), d = n(&a["in_sidecar"]), e = n(&a["sidecar_would"])));
             row(crate::tr("Wieder verknüpft"), n(&a["relinked"]));
         }
@@ -6505,6 +6753,129 @@ fn chips_row(ui: &mut egui::Ui, words: &[String]) -> Option<String> {
     clicked
 }
 
+/// Height of a row of the left panel (design).
+pub(super) const LIST_ROW_H: f32 = 28.0;
+
+/// What was clicked on a grid card's own buttons.
+#[derive(Default)]
+struct CellHit {
+    /// the quick-collection circle
+    quick: bool,
+    /// a star (1–5)
+    star: Option<u8>,
+    /// the card's colour under the photo (stack plates)
+    ground: Color32,
+}
+
+/// Width of a star button at the bottom of a card.
+const STAR_CELL: f32 = 14.0;
+
+/// The parts of a grid card in cell `rect` (1.7, design): the card (3 pt in from the cell, so neighbours are 6 pt
+/// apart), its header row, the photo area and the bottom row (stars, label). `info_h`: height of the info lines
+/// below the photo (`cell_info`).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CardParts {
+    pub card: egui::Rect,
+    pub header: egui::Rect,
+    pub image: egui::Rect,
+    pub bottom: egui::Rect,
+}
+
+pub(super) fn card_parts(rect: egui::Rect, info_h: f32) -> CardParts {
+    // whole points (whole pixels at 1× and 2×): the card, its fills, frame and the series ground close exactly
+    let card = rect.shrink(3.0);
+    let card = egui::Rect::from_min_max(card.min.round(), card.max.round());
+    let header = egui::Rect::from_min_size(card.min + egui::vec2(6.0, 6.0), egui::vec2((card.width() - 12.0).max(0.0), 20.0));
+    let bottom = egui::Rect::from_min_max(egui::pos2(card.left() + 6.0, card.bottom() - 4.0 - 20.0), egui::pos2(card.right() - 6.0, card.bottom() - 4.0));
+    let image = egui::Rect::from_min_max(egui::pos2(card.left() + 6.0, header.bottom() + 4.0), egui::pos2(card.right() - 6.0, (bottom.top() - 2.0 - info_h).max(header.bottom() + 8.0)));
+    let image = egui::Rect::from_min_max(image.min.round(), image.max.round());
+    CardParts { card, header, image, bottom }
+}
+
+/// The photo inside the image area of a card: fitted and centred, on whole points. A collapsed stack (`stacked`)
+/// gives up the plates' offset at the top and right ([`lr::stack_plate_offset`]), so the plates stay inside the
+/// image area, apart from the header row and the neighbour; the tile keeps its size.
+pub(super) fn photo_rect(area: egui::Rect, size: egui::Vec2, stacked: bool) -> egui::Rect {
+    let area = if stacked {
+        let d = 2.0 * lr::stack_plate_offset(area);
+        egui::Rect::from_min_max(egui::pos2(area.left(), area.top() + d), egui::pos2(area.right() - d, area.bottom()))
+    } else {
+        area
+    };
+    let k = (area.width() / size.x).min(area.height() / size.y);
+    let r = egui::Rect::from_center_size(area.center(), size * k);
+    egui::Rect::from_min_max(r.min.round(), r.max.round())
+}
+
+/// Height of a grid cell `cell` wide: its photo area is 3:2 (landscape), so a typical 3:2 photo fills it without a
+/// border (user 29.11.2026); other shapes are fitted in on the cell's ground. `info_h`: the info lines below it.
+pub(super) fn cell_height(cell: f32, info_h: f32) -> f32 {
+    // card_parts: 33 pt above the photo (inset, padding, header, gap), 29 pt below it (gap, stars, padding, inset)
+    ((cell - 18.0).max(0.0) * 2.0 / 3.0 + 62.0 + info_h).round()
+}
+
+/// How the grid cards look: `Plain` (default since 1.7.0-test.2): no surface of its own, the cell stays calm on the
+/// grid's ground, hover and selection as a quiet fill, the active photo a little lighter with a fine frame (as before
+/// 1.7); `Panel` (test switch `GRAINEO_CARD_STYLE=panel`, for comparison): each card a rounded surface.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum CardStyle {
+    Plain,
+    Panel,
+}
+
+pub(super) fn card_style() -> CardStyle {
+    static STYLE: std::sync::OnceLock<CardStyle> = std::sync::OnceLock::new();
+    *STYLE.get_or_init(|| if crate::env::var("GRAINEO_CARD_STYLE").is_ok_and(|v| v == "panel") { CardStyle::Panel } else { CardStyle::Plain })
+}
+
+/// The look of one cell: its fill (none = the ground shows), the colour under the photo, the frame of the active
+/// photo, the corner radius and whether the ground is the lighter one of a selection.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct CellLook {
+    pub fill: Option<Color32>,
+    pub ground: Color32,
+    pub stroke: Option<Color32>,
+    pub radius: f32,
+    pub lifted: bool,
+}
+
+/// [`CellLook`] of a cell. `tone`: the cell belongs to an expanded series or HDR group – then it takes the group's
+/// tone (lighter when active, selected or hovered), so the whole group reads as one surface without grey cards in
+/// it (as before 1.7). `many`: more than one photo selected.
+pub(super) fn cell_look(style: CardStyle, tone: Option<Color32>, active: bool, selected: bool, many: bool, hovered: bool) -> CellLook {
+    let lifted = selected || (active && many);
+    if let Some(t) = tone {
+        let k = if active { 0.65 } else if selected { 0.45 } else if hovered { 0.2 } else { 0.0 };
+        // dark themes lift the tone towards light; on the light ground of the Light theme it goes darker instead
+        // (lighter there ran into a glaring near-white)
+        let light = t.r() as u16 + t.g() as u16 + t.b() as u16 > 3 * 128;
+        let f = if light { library_series::lighter(t, -0.3 * k) } else { library_series::lighter(t, k) };
+        return CellLook { fill: (k > 0.0).then_some(f), ground: f, stroke: active.then(lr::TILE_ACTIVE_RING), radius: lr::RADIUS_TILE, lifted: false };
+    }
+    match style {
+        CardStyle::Panel => {
+            let f = if lifted { lr::ICON_BTN_ON() } else if hovered { lr::HOVER_FILL() } else { lr::PANEL() };
+            CellLook { fill: Some(f), ground: f, stroke: active.then(lr::TILE_ACTIVE_RING), radius: lr::RADIUS_TILE, lifted }
+        }
+        CardStyle::Plain => {
+            let f = if active { Some(lr::TILE_ACTIVE()) } else if selected { Some(lr::HOVER_FILL()) } else if hovered { Some(lr::PANEL()) } else { None };
+            CellLook { fill: f, ground: f.unwrap_or_else(lr::IMAGE_BG), stroke: active.then(lr::TILE_ACTIVE_RING), radius: lr::RADIUS_TILE, lifted: active || selected }
+        }
+    }
+}
+
+/// A small badge on a photo (design): [`lr::PANEL_FLOAT`], 16 pt high, 10 pt text in [`lr::TEXT_STRONG`]; at the
+/// bottom left (`left`) or bottom right of `photo`, 4 pt in.
+pub(super) fn paint_badge(p: &egui::Painter, photo: egui::Rect, text: &str, left: bool) -> egui::Rect {
+    let g = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(10.0), lr::TEXT_STRONG());
+    let size = egui::vec2((g.size().x + 10.0).round(), 16.0);
+    let min = if left { photo.left_bottom() + egui::vec2(4.0, -4.0 - size.y) } else { photo.right_bottom() - size - egui::vec2(4.0, 4.0) };
+    let r = egui::Rect::from_min_size(min, size);
+    p.rect_filled(r, 2.0, lr::PANEL_FLOAT());
+    p.galley(r.center() - g.size() / 2.0, g, lr::TEXT_STRONG());
+    r
+}
+
 /// Display text of the selected flags ("Markiert · Ohne Flagge").
 fn flags_text(f: u8) -> String {
     let mut t = Vec::new();
@@ -6574,7 +6945,7 @@ impl LibraryView {
         egui::Area::new(egui::Id::new("test-photo-menu")).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.set_width(300.0);
-                let _ = photo_menu(ui, self.quick_possible(a).then(|| self.quick.contains(&a)), present, self.can_paste, self.removable_collection().as_deref(), self.is_merged_image(a), self.compare_count(a));
+                let _ = photo_menu(ui, self.browse_menu(a), self.quick_possible(a).then(|| self.quick.contains(&a)), present, self.can_paste, self.removable_collection().as_deref(), self.is_merged_image(a), self.compare_count(a));
             });
         });
     }
@@ -6612,6 +6983,7 @@ pub enum Menu {
     Time,
     CopySettings,
     PasteSettings,
+    UpdateProcess,
     /// remove from the library (database only, the files stay)
     RemoveFromLibrary,
     /// take out of the collection shown (the photo stays in the library)
@@ -6622,6 +6994,10 @@ pub enum Menu {
     CompareWith,
     /// read the shooting data of the selection again from the files (metadata_reread_ui.rs)
     Reread,
+    /// "Ordner ansehen": the import with the viewed photos of the selection checked (view_folder_library.rs)
+    AddToLibrary,
+    /// "Ordner ansehen": the photo's library folder, the photo active
+    ShowInLibrary,
 }
 
 /// Context menu of a photo (grid; the filmstrip and the single image use the same order): frequent at the top,
@@ -6629,9 +7005,26 @@ pub enum Menu {
 /// `collection`: name of the collection shown, if photos can be taken out of it (then ⌫ does that, ⌘⌫ the trash).
 /// `merged`: the photo is a merged one (HDR): its own entries come first.
 /// `selected`: photos "Vergleichen" would compare (the selection the photo belongs to; 1 = only this one).
-fn photo_menu(ui: &mut egui::Ui, in_quick: Option<bool>, present: bool, can_paste: bool, collection: Option<&str>, merged: bool, selected: usize) -> Option<Menu> {
+/// `browse`: the entry of a photo of a viewed folder (add it to the library, or show it there), at the top.
+#[allow(clippy::too_many_arguments)]
+fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>, in_quick: Option<bool>, present: bool, can_paste: bool, collection: Option<&str>, merged: bool, selected: usize) -> Option<Menu> {
     use crate::shortcuts::display;
     let mut chosen = None;
+    match &browse {
+        Some(view_folder_library::BrowseMenu::Add(text)) => {
+            if lr::menu_item(ui, text, "", true) {
+                chosen = Some(Menu::AddToLibrary);
+            }
+            ui.separator();
+        }
+        Some(view_folder_library::BrowseMenu::Show) => {
+            if lr::menu_item(ui, crate::tr("In der Bibliothek zeigen"), "", true) {
+                chosen = Some(Menu::ShowInLibrary);
+            }
+            ui.separator();
+        }
+        None => {}
+    }
     // `in_quick == None`: a photo of a viewed folder, entries that need the library are greyed with the reason
     let library = in_quick.is_some();
     let mut item = |ui: &mut egui::Ui, m: Menu, text: &str, key: String, enabled: bool| {
@@ -6672,6 +7065,7 @@ fn photo_menu(ui: &mut egui::Ui, in_quick: Option<bool>, present: bool, can_past
     item(ui, Menu::VirtualCopy, crate::tr("Virtuelle Kopie anlegen"), display("virtual_copy"), true);
     item(ui, Menu::CopySettings, crate::tr("Einstellungen kopieren …"), display("copy_settings"), true);
     item(ui, Menu::PasteSettings, crate::tr("Einstellungen einfügen"), display("paste_settings"), can_paste);
+    item(ui, Menu::UpdateProcess, crate::tr("Bildberechnung aktualisieren"), String::new(), true);
     ui.separator();
     item(ui, Menu::Similar, crate::tr("Ähnliche Fotos"), String::new(), true);
     item(ui, Menu::Time, crate::tr("Aufnahmezeit bearbeiten …"), String::new(), true);
@@ -6679,7 +7073,10 @@ fn photo_menu(ui: &mut egui::Ui, in_quick: Option<bool>, present: bool, can_past
     ui.separator();
     item(ui, Menu::Rename, crate::tr("Umbenennen …"), String::new(), present);
     item(ui, Menu::Move, crate::tr("Verschieben nach …"), String::new(), present);
-    item(ui, Menu::ShowFolder, crate::tr("Im Bibliotheksordner zeigen"), display("show_in_library_folder"), true);
+    // in a viewed folder "In der Bibliothek zeigen" at the top does the same (not offered twice)
+    if browse != Some(view_folder_library::BrowseMenu::Show) {
+        item(ui, Menu::ShowFolder, crate::tr("Im Bibliotheksordner zeigen"), display("show_in_library_folder"), true);
+    }
     item(ui, Menu::Finder, crate::system::show_label(), display("show_in_finder"), present);
     ui.separator();
     if let Some(name) = collection {
@@ -6699,7 +7096,15 @@ fn kw_sets_file() -> PathBuf {
 }
 
 fn load_kw_sets() -> Vec<(String, Vec<String>)> {
-    let v: serde_json::Value = std::fs::read_to_string(kw_sets_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::json!({}));
+    let p = kw_sets_file();
+    let v: serde_json::Value = match std::fs::read_to_string(&p) {
+        Ok(t) => serde_json::from_str(&t).unwrap_or_else(|_| {
+            // keep the broken file instead of overwriting it with the next save
+            let _ = library::files::set_aside_broken(&p);
+            serde_json::json!({})
+        }),
+        Err(_) => serde_json::json!({}),
+    };
     v["keywordSets"]
         .as_array()
         .map(|a| a.iter().filter_map(|x| Some((x["name"].as_str()?.to_string(), x["keywords"].as_array()?.iter().filter_map(|k| k.as_str().map(str::to_string)).collect()))).collect())
@@ -6708,19 +7113,29 @@ fn load_kw_sets() -> Vec<(String, Vec<String>)> {
 
 fn save_kw_sets(s: &[(String, Vec<String>)]) {
     let v = serde_json::json!({"keywordSets": s.iter().map(|(n, k)| serde_json::json!({"name": n, "keywords": k})).collect::<Vec<_>>()});
-    let _ = std::fs::write(kw_sets_file(), serde_json::to_string_pretty(&v).unwrap_or_default());
+    let p = kw_sets_file();
+    if std::fs::read_to_string(&p).is_ok_and(|t| serde_json::from_str::<serde_json::Value>(&t).is_err()) {
+        let _ = library::files::set_aside_broken(&p);
+    }
+    let _ = library::files::write_atomic(&p, serde_json::to_string_pretty(&v).unwrap_or_default().as_bytes());
 }
 
 /// Chip with × (remove keyword). Returns: × clicked.
 fn chip_remove(ui: &mut egui::Ui, text: &str, dim: bool) -> bool {
+    // design (1.7): 22 high on `WINDOW`, radius 3, text left 8, Phosphor ✕ in a 16-wide cell on the right; keywords
+    // that only come from the AI description stay dimmed on the quieter `GROUP_FILL`
     let colour = if dim { lr::TEXT_DIM() } else { lr::TEXT() };
-    let g = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(10.5), colour);
-    let (r, _) = ui.allocate_exact_size(g.size() + egui::vec2(24.0, 6.0), egui::Sense::hover());
-    let cross = egui::Rect::from_center_size(egui::pos2(r.right() - 9.0, r.center().y), egui::vec2(14.0, 14.0));
+    let g = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(lr::UI_SIZE), colour);
+    let (r, _) = ui.allocate_exact_size(egui::vec2(g.size().x + 8.0 + 4.0 + 16.0 + 4.0, 22.0), egui::Sense::hover());
+    let cross = egui::Rect::from_center_size(egui::pos2(r.right() - 4.0 - 8.0, r.center().y), egui::vec2(16.0, 16.0));
     let resp = ui.interact(cross, ui.scope_id().with(("sw-chip", text)), egui::Sense::click());
-    ui.painter().rect_filled(r, 0.0, if dim { crate::lr::gray(0x26) } else { crate::lr::gray(0x33) });
-    ui.painter().galley(r.min + egui::vec2(7.0, 3.0), g, colour);
-    ui.painter().text(cross.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(11.0), if resp.hovered() { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
+    ui.painter().rect_filled(r, lr::RADIUS_INNER, if dim { lr::GROUP_FILL() } else { lr::WINDOW() });
+    if resp.hovered() {
+        ui.painter().rect_filled(cross, lr::RADIUS_INNER, lr::HOVER_FILL());
+    }
+    ui.painter().galley(egui::pos2(r.left() + 8.0, r.center().y - g.size().y / 2.0), g, colour);
+    lr::paint_icon(ui.painter(), egui::Rect::from_center_size(cross.center(), egui::vec2(10.0, 10.0)), lr::Icon::X, if resp.hovered() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
+    lr::hover_tip(ui, &resp, crate::tr("Stichwort entfernen"));
     resp.clicked()
 }
 
@@ -6734,7 +7149,7 @@ impl LibraryView {
             parts.push(if t >= 0.5 { format!("{} s", ((t * 10.0).round() / 10.0).to_string().de_comma()) } else { format!("1/{} s", (1.0 / t).round()) });
         }
         if let Some(a) = r.aperture.filter(|a| *a > 0.0) {
-            parts.push(format!("f/{}", ((a * 10.0).round() / 10.0)));
+            parts.push(format!("f/{}", ((a * 10.0).round() / 10.0)).de_comma());
         }
         if let Some(iso) = r.iso.filter(|v| *v > 0) {
             parts.push(format!("ISO {iso}"));
@@ -6815,7 +7230,12 @@ impl LibraryView {
             Menu::Finder => {
                 crate::system::show(self.path_of(&z));
             }
-            Menu::ShowFolder => self.show_folder(z.image),
+            Menu::ShowFolder | Menu::ShowInLibrary => self.show_folder(z.image),
+            Menu::AddToLibrary => {
+                if let Some(t) = self.add_target_to_library(ctx) {
+                    actions.push(Action::Status(t));
+                }
+            }
             Menu::Quick => {
                 let target = self.target();
                 if let Some(t) = self.quick_toggle(&target) {
@@ -6827,6 +7247,7 @@ impl LibraryView {
             }
             Menu::CopySettings => actions.push(Action::CopySettings(z.image)),
             Menu::PasteSettings => actions.push(Action::PasteSettings),
+            Menu::UpdateProcess => actions.push(Action::UpdateProcess),
             Menu::RemoveFromLibrary => {
                 let target = self.target();
                 self.ask_remove_photos(target);
@@ -8304,8 +8725,11 @@ impl LibraryView {
     /// temporary source with the folder's images (not added to the library).
     /// `active`: activate this image.
     pub fn browse_folder(&mut self, dir: &std::path::Path, active: Option<&std::path::Path>) {
-        let target = format!("{}/", library::nfc(&dir.to_string_lossy()).trim_end_matches('/'));
-        let known = self.folder.iter().find(|o| self.folder_paths.get(&o.id).is_some_and(|p| library::nfc(p) == target)).map(|o| (o.root, o.path.clone()));
+        let target = view_folder_library::dir_key(&dir.to_string_lossy());
+        let known = self.folder.iter().find(|o| self.folder_paths.get(&o.id).is_some_and(|p| view_folder_library::dir_key(p) == target)).map(|o| (o.root, o.path.clone()));
+        // a partly added folder ("Auswahl zur Bibliothek hinzufügen") is viewed as a folder: its photos in the library
+        // with their entries, the others to look through and add later
+        let known = known.filter(|_| !self.db.as_ref().is_some_and(|db| library::manage::is_partial_dir(db, dir)));
         match known {
             Some((s, p)) => {
                 self.set_source(Source::Folder(s, p));
@@ -8341,6 +8765,7 @@ impl LibraryView {
         });
         Arc::make_mut(&mut self.folder_paths).insert(VIEW_FOLDER, format!("{}/", dir.display()));
         self.viewed = Some((dir.to_path_buf(), rows));
+        self.view_lib_update();
         // values read before (another folder of the tree and back, a refresh)
         self.view_exif_fill(dir);
         // column filters compute per row → rebuild (selection is kept via the names)
@@ -8695,7 +9120,7 @@ mod media_library_tests {
         );
         // After viewing another image, the real ScrollArea returns so that the active photo is in view.
         b.active = Some(ids[ids.len() - 1]);
-        b.grid_y = 310.0;
+        b.grid_y = 250.0;
         b.remember_grid();
         b.grid_y = 0.0;
         b.restore_grid();
@@ -8709,8 +9134,8 @@ mod media_library_tests {
                 egui::CentralPanel::default().show(root, |ui| b.raster(ui, &mut Vec::new()));
             },
         );
-        // the last photo lies below the remembered viewport: the grid keeps scrolling to it instead of stopping at 310
-        assert!(b.grid_y > 310.0, "raster_y = {}", b.grid_y);
+        // the last photo lies below the remembered viewport: the grid keeps scrolling to it instead of stopping at 250 (3:2 cells since 1.7: the end of the grid is near 300)
+        assert!(b.grid_y > 250.0, "raster_y = {}", b.grid_y);
         // If the active photo is not in view at the remembered position (the grid has changed),
         // the grid scrolls to it instead of staying at the wrong place.
         b.active = Some(ids[0]);
@@ -8745,7 +9170,7 @@ mod media_library_tests {
         let (cell, columns) = (b.grid_cell, b.columns);
         let dy = (6 / columns) as f32 * cell - b.grid_y;
         b.remember_grid();
-        b.cell_size = 290.0;
+        b.cell_size = 250.0; // two columns (with the scroll band 290 left only one)
         b.restore_grid();
         assert!(!b.to_active, "anchor instead of scrolling to the photo");
         for k in 0..6 {
@@ -9033,5 +9458,26 @@ mod completion_tests {
         assert!(!completes_capture_times(&[(1, meta(None)), (2, meta(None))]));
         assert!(completes_capture_times(&[(1, meta(None)), (3, meta(Some("2017-11-24T08:41:29")))]));
         assert!(!completes_capture_times(&[]));
+    }
+}
+
+/// The left part of the bottom bar of a special view (1.7): the place in `TEXT_STRONG`, the count dimmed, both cut short.
+pub(crate) fn special_bar_text(ui: &mut egui::Ui, place: &str, count: &str) {
+    let font = egui::FontId::proportional(lr::UI_SIZE);
+    ui.spacing_mut().item_spacing.x = 0.0;
+    ui.add_space(8.0);
+    let room = ui.available_width() - 8.0;
+    let place_w = ui.painter().layout_no_wrap(place.to_string(), font.clone(), lr::TEXT_STRONG()).size().x;
+    let place_room = place_w.min(room * 0.5).max(0.0) + 1.0;
+    ui.allocate_ui_with_layout(egui::vec2(place_room, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.add(egui::Label::new(egui::RichText::new(place).font(font.clone()).color(lr::TEXT_STRONG())).truncate());
+    });
+    let rest = room - place_room - 12.0;
+    if rest > 20.0 && !count.is_empty() {
+        ui.add_space(12.0);
+        ui.allocate_ui_with_layout(egui::vec2(rest, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let r = ui.add(egui::Label::new(egui::RichText::new(count).font(font.clone()).color(lr::TEXT_DIM())).truncate());
+            lr::hover_tip(ui, &r, count);
+        });
     }
 }

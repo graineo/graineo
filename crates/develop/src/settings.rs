@@ -49,6 +49,14 @@ impl Binning {
 /// Steps of the Quattro detail slider on each side of the middle ([`Settings::quattro_detail`]).
 pub const QUATTRO_DETAIL_RANGE: i8 = 3;
 
+fn sky_protect_default() -> f32 {
+    crate::dehaze::SKY_PROTECT_DEFAULT
+}
+
+fn is_sky_protect_default(v: &f32) -> bool {
+    *v == crate::dehaze::SKY_PROTECT_DEFAULT
+}
+
 fn half() -> f32 {
     0.5
 }
@@ -145,11 +153,14 @@ pub struct SppKey {
     /// unchanged. Quattro and Classic: the same bands on the noise-reduced base ([`crate::foveon_texture`]).
     /// Neutral in monochrome.
     pub texture: [u8; 2],
+    /// Distortion and vignetting from a lens profile, applied to the finished base ([`crate::lens::correct_base`]);
+    /// `None` = off (the default for Foveon photos)
+    pub lens: Option<crate::lens::GeoKey>,
 }
 
 impl Default for SppKey {
     fn default() -> Self {
-        Self { mode: None, nr: (0, 0), detail: 0, ca: Default::default(), mono: false, mono_mix: [0; 3], prepared: false, binning: Default::default(), ai: 0, highlight: Default::default(), texture: TEXTURE_NEUTRAL }
+        Self { mode: None, nr: (0, 0), detail: 0, ca: Default::default(), mono: false, mono_mix: [0; 3], prepared: false, binning: Default::default(), ai: 0, highlight: Default::default(), texture: TEXTURE_NEUTRAL, lens: None }
     }
 }
 
@@ -195,13 +206,32 @@ impl SppKey {
     }
 }
 
+/// Color grading fine adjustment ([`crate::color_balance`], process 2): brilliance and saturation of shadows, midtones
+/// and highlights (−1 … +1 each, 0 = unchanged) and the transition between the tonal ranges (−1 soft … +1 hard, 0 =
+/// standard).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GradeFine {
+    pub brilliance: [f32; 3],
+    pub saturation: [f32; 3],
+    pub transition: f32,
+}
+
+impl GradeFine {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Sections whose effect is temporarily switched off (an eye or checkbox toggle per
 /// section); the slider values are kept.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bypass {
-    /// Basic settings: white balance fine adjustment, tone, Fill Light, presence
+    /// Basic settings: white balance fine adjustment, tone, Fill Light
     pub basic: bool,
+    /// Presence: clarity, vibrance, saturation (and texture of other cameras); a section of its own since 1.7
+    pub presence: bool,
     pub mixer: bool,
     pub grading: bool,
     pub effects: bool,
@@ -215,17 +245,226 @@ pub struct Bypass {
     pub layers: bool,
     /// Colour casts: neutralise shadows, neutral highlights
     pub casts: bool,
+    /// Skin tones ([`crate::skin`]); the switches below are left out of the stored JSON while on, so existing photos
+    /// stay byte-identical
+    #[serde(skip_serializing_if = "is_false")]
+    pub skin: bool,
+    /// Tone equalizer ([`crate::tone_eq`])
+    #[serde(rename = "toneEqualizer", skip_serializing_if = "is_false")]
+    pub tone_eq: bool,
+    /// Lens corrections switched off: no correction at all (profile of any source, Sigma's colour-fringe correction,
+    /// fringe removal, manual sliders), not the defaults
+    #[serde(skip_serializing_if = "is_false")]
+    pub lens: bool,
+    /// Details: sharpening and noise reduction (Foveon detail, neural denoising); the Quattro binning stays
+    #[serde(skip_serializing_if = "is_false")]
+    pub details: bool,
+    // Section switches of the reordered Edit tray (1.7). Each acts in addition to the older fields above (an edit
+    // stored with an older field keeps exactly its rendering); left out of the JSON while on, so edits without them
+    // stay byte-identical. See [`Section`] for which field switches which section off.
+    /// White balance: temperature, tint, preset (Sigma) and mode (other cameras)
+    #[serde(rename = "whiteBalance", skip_serializing_if = "is_false")]
+    pub white_balance: bool,
+    /// Tone: exposure, contrast, highlights, shadows, Fill Light, whites, blacks
+    #[serde(skip_serializing_if = "is_false")]
+    pub tone: bool,
+    /// Blown highlights: neutral highlights, highlight colour and detail (Sigma), reconstruction (other cameras)
+    #[serde(skip_serializing_if = "is_false")]
+    pub highlights: bool,
+    /// Sharpening: Foveon sharpness, amount, radius, masking
+    #[serde(skip_serializing_if = "is_false")]
+    pub sharpening: bool,
+    /// Noise: noise reduction, Foveon detail bands, neural denoising, noise brake (the Quattro binning stays)
+    #[serde(skip_serializing_if = "is_false")]
+    pub noise: bool,
+    /// Dehaze, switched off together with presence by the presence switch since 1.7 (the older `presence` field alone
+    /// leaves it on, as it always did)
+    #[serde(skip_serializing_if = "is_false")]
+    pub dehaze: bool,
+    /// Black & white mix: the layer mix of Sigma photos (`mix`) and the colour ranges of other cameras (`gray_mix`) at
+    /// neutral; left out of the JSON while on, like the fields above
+    #[serde(rename = "bwMix", skip_serializing_if = "is_false")]
+    pub bw_mix: bool,
+    /// Calibration of other cameras (primaries of the profile, shadow tint) at neutral
+    #[serde(skip_serializing_if = "is_false")]
+    pub calibration: bool,
+}
+
+/// A section of the Edit tray with an on/off switch that is made of more than one stored field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    WhiteBalance,
+    Tone,
+    Presence,
+    Highlights,
+    Sharpening,
+    Noise,
+}
+
+impl Bypass {
+    /// The section is switched off, by its own field or an older one that covers it.
+    pub fn off(&self, sec: Section) -> bool {
+        match sec {
+            Section::WhiteBalance => self.white_balance || self.basic,
+            Section::Tone => self.tone || self.basic,
+            Section::Presence => self.presence,
+            Section::Highlights => self.highlights || self.casts,
+            Section::Sharpening => self.sharpening || self.sharpen || self.details,
+            Section::Noise => self.noise || self.details,
+        }
+    }
+}
+
+impl Settings {
+    /// Switch a section on or off. Off sets its own field. On clears its own field and every older field that covers it;
+    /// an older field that also covers other sections is replaced by their own fields, but only if the rest of the image
+    /// stays exactly the same (compared on the settings in effect). Otherwise the older field stays and the section
+    /// remains off (nothing in the photo changes that was not asked for).
+    pub fn set_section_off(&mut self, sec: Section, off: bool) {
+        let b = &mut self.bypass;
+        if off {
+            match sec {
+                Section::WhiteBalance => b.white_balance = true,
+                Section::Tone => b.tone = true,
+                Section::Presence => {
+                    b.presence = true;
+                    b.dehaze = true;
+                }
+                Section::Highlights => b.highlights = true,
+                Section::Sharpening => b.sharpening = true,
+                Section::Noise => b.noise = true,
+            }
+            return;
+        }
+        match sec {
+            Section::WhiteBalance => b.white_balance = false,
+            Section::Tone => b.tone = false,
+            Section::Presence => {
+                b.presence = false;
+                b.dehaze = false;
+            }
+            Section::Highlights => b.highlights = false,
+            Section::Sharpening => b.sharpening = false,
+            Section::Noise => b.noise = false,
+        }
+        if !self.bypass.off(sec) {
+            return;
+        }
+        // an older field still covers it: try to replace it by the fields of the other sections it covers
+        let mut c = self.clone();
+        let cb = &mut c.bypass;
+        match sec {
+            Section::WhiteBalance | Section::Tone => {
+                cb.basic = false;
+                // `basic` also switched off highlight colour and detail; only exact when nothing else changes
+                if sec == Section::WhiteBalance {
+                    cb.tone = true;
+                } else {
+                    cb.white_balance = true;
+                }
+            }
+            Section::Highlights => cb.casts = false,
+            Section::Sharpening => {
+                cb.sharpen = false;
+                if cb.details {
+                    cb.details = false;
+                    cb.noise = true;
+                }
+            }
+            Section::Noise => {
+                if cb.details {
+                    cb.details = false;
+                    cb.sharpening = true;
+                }
+            }
+            Section::Presence => {}
+        }
+        // the rest of the image must stay: compare with this section's fields set from the candidate on both sides
+        let mut before = self.effective().into_owned();
+        let after = c.effective().into_owned();
+        section_fields_from(&mut before, &after, sec);
+        if before == after {
+            *self = c;
+        }
+    }
+}
+
+/// Copy the fields of section `sec` (as they are in effect) from `src` to `dst`, so two states can be compared on
+/// everything else.
+fn section_fields_from(dst: &mut Settings, src: &Settings, sec: Section) {
+    match sec {
+        Section::WhiteBalance => {
+            dst.wb_temp = src.wb_temp;
+            dst.wb_tint = src.wb_tint;
+            dst.white_balance = src.white_balance.clone();
+            dst.wb_mult = src.wb_mult;
+            dst.raw.wb_mode = src.raw.wb_mode.clone();
+        }
+        Section::Tone => {
+            dst.exposure = src.exposure;
+            dst.contrast = src.contrast;
+            dst.highlight = src.highlight;
+            dst.shadow = src.shadow;
+            dst.fill_light = src.fill_light;
+            dst.raw.whites = src.raw.whites;
+            dst.raw.blacks = src.raw.blacks;
+        }
+        Section::Presence => {
+            dst.vibrance = src.vibrance;
+            dst.saturation = src.saturation;
+            dst.clarity = src.clarity;
+            dst.dehaze = src.dehaze;
+            dst.sky_protect = src.sky_protect;
+            dst.raw.texture = src.raw.texture;
+        }
+        Section::Highlights => {
+            dst.highlight_neutralize = src.highlight_neutralize;
+            dst.highlight_colour = src.highlight_colour;
+            dst.highlight_structure = src.highlight_structure;
+            dst.raw.highlight_recovery = src.raw.highlight_recovery;
+        }
+        Section::Sharpening => {
+            dst.sharpen = src.sharpen;
+            dst.sharpen_radius = src.sharpen_radius;
+            dst.sharpen_mask = src.sharpen_mask;
+            dst.sigma_sharpness = src.sigma_sharpness;
+        }
+        Section::Noise => {
+            dst.detail_fine = src.detail_fine;
+            dst.detail_structure = src.detail_structure;
+            dst.nr_luma = src.nr_luma;
+            dst.nr_chroma = src.nr_chroma;
+            dst.quattro_detail = src.quattro_detail;
+            dst.noise_brake = src.noise_brake;
+            dst.raw.nr_luma = src.raw.nr_luma;
+            dst.raw.nr_luma_detail = src.raw.nr_luma_detail;
+            dst.raw.nr_color = src.raw.nr_color;
+            dst.raw.nr_color_detail = src.raw.nr_color_detail;
+            dst.raw.false_color = src.raw.false_color;
+            dst.raw.ai_denoise = src.raw.ai_denoise;
+        }
+    }
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 impl Bypass {
     pub fn any(&self) -> bool {
-        self.basic || self.mixer || self.grading || self.effects || self.sharpen || self.curve || self.film || self.layers || self.casts
+        self.basic || self.presence || self.mixer || self.grading || self.effects || self.sharpen || self.curve || self.film || self.layers || self.casts || self.skin || self.tone_eq || self.lens || self.details
+            || self.white_balance || self.tone || self.highlights || self.sharpening || self.noise || self.dehaze
+            || self.bw_mix || self.calibration
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, remote = "Self")]
 pub struct Settings {
+    /// Process version: which kernels render this edit ([`crate::process`]). Missing in stored edits → 1 (legacy), so
+    /// they render exactly as before; new edits get [`crate::process::CURRENT`]. Left out of the JSON while legacy.
+    #[serde(default = "crate::process::legacy", skip_serializing_if = "crate::process::is_legacy")]
+    pub process: u8,
     /// Temporarily disabled sections
     pub bypass: Bypass,
     pub monochrome: bool,
@@ -255,6 +494,9 @@ pub struct Settings {
     /// Dehaze −1 … +1 (0 = off), see [`crate::dehaze`]
     #[serde(skip_serializing_if = "is_zero")]
     pub dehaze: f32,
+    /// Sky protection of dehaze 0 … 1 (default [`crate::dehaze::SKY_PROTECT_DEFAULT`]); left out of the JSON at the default
+    #[serde(default = "sky_protect_default", skip_serializing_if = "is_sky_protect_default")]
+    pub sky_protect: f32,
     /// Tone equalizer: exposure per brightness zone with an edge-preserving mask, see [`crate::tone_eq`]. Left out of
     /// the stored JSON while neutral, so existing photos stay byte-identical.
     #[serde(rename = "toneEqualizer", default, skip_serializing_if = "crate::tone_eq::ToneEq::is_default")]
@@ -282,6 +524,10 @@ pub struct Settings {
     pub grade_highlights: [f32; 2],
     /// −1 … +1: shifts the boundary between shadow and highlight toning
     pub grade_balance: f32,
+    /// Color grading fine adjustment (brilliance and saturation per tonal range, transition); acts with process 2 only.
+    /// Left out of the stored JSON while neutral.
+    #[serde(rename = "gradeFine", default, skip_serializing_if = "GradeFine::is_default")]
+    pub grade_fine: GradeFine,
     /// Matte blacks (raised black point), 0 … 0.3
     pub fade: f32,
     /// Vignette −1 (dark) … +1 (bright) and midpoint 0 … 1
@@ -319,6 +565,10 @@ pub struct Settings {
     /// empty, so older edits stay byte-identical. When set, `perspective_v`/`perspective_h` are ignored.
     #[serde(default, skip_serializing_if = "crate::guides::Guides::is_default")]
     pub perspective_guides: crate::guides::Guides,
+    /// Wide-angle correction (General Pannini, per-side compression) after the perspective; left out of the stored
+    /// JSON while default, see [`crate::wide_angle`]
+    #[serde(default, skip_serializing_if = "crate::wide_angle::WideAngle::is_default")]
+    pub wide_angle: crate::wide_angle::WideAngle,
     /// Additional rotation in 90° steps clockwise (on top of the camera orientation), 0 … 3
     pub rotate: u8,
     /// Film grain: amount 0 … 1, size 0.5 … 3, roughness 0 … 1
@@ -408,6 +658,10 @@ pub struct Settings {
     /// Export only, never saved: output sharpening after scaling ([`crate::output_sharpen`])
     #[serde(skip)]
     pub output_sharpen: crate::output_sharpen::OutputSharpen,
+    /// Export only, never saved: double the resolution ([`crate::upscale`], "2× hochrechnen"); `output_size` is then
+    /// not applied (doubling and shrinking exclude each other)
+    #[serde(skip)]
+    pub output_upscale: bool,
 }
 
 /// HDR rendition of a photo: how far its highlights may shine above SDR white on an HDR display (gain map). The
@@ -510,6 +764,24 @@ pub struct MaskImportReport {
     pub unsupported: std::collections::BTreeMap<String, usize>,
 }
 
+/// Highlight reconstruction of non-Sigma RAWs ([`RawAdjust::highlight_recovery`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HighlightRecovery {
+    /// "inpaint opposed" (the standard)
+    #[default]
+    #[serde(rename = "standard")]
+    Standard,
+    /// segmentation based, for large blown areas (sky, sun, lamps)
+    #[serde(rename = "segments")]
+    Segments,
+}
+
+impl HighlightRecovery {
+    pub fn is_standard(&self) -> bool {
+        *self == Self::Standard
+    }
+}
+
 /// Sliders that exist only for non-Sigma RAWs (crate `rawdev`). Shared with the other
 /// fields of [`Settings`]: `exposure` (EV), `contrast`/`highlight`/`shadow`/`vibrance`/
 /// `saturation`/`clarity` (−1 … +1 = Lightroom XMP value ÷ 100), HSL, tone curve, sharpening, crop,
@@ -535,6 +807,10 @@ pub struct RawAdjust {
     pub nr_color_detail: f32,
     /// False colour suppression (X-Trans only), 0 … 1
     pub false_color: f32,
+    /// Highlight reconstruction of the mosaic (Bayer/X-Trans): standard or for large blown areas. Not part of the
+    /// process version; not written while standard, so existing photos stay byte-identical.
+    #[serde(rename = "highlightRecovery", default, skip_serializing_if = "HighlightRecovery::is_standard")]
+    pub highlight_recovery: HighlightRecovery,
     /// Neural denoising (`rawdev::ai_denoise`, RawNIND): share of the denoised image, 0 = off … 1 = full; for Sigma
     /// photos after Sigma's noise reduction ([`crate::ai_denoise`], key [`SppKey::ai`]). Not written
     /// while off, so the JSON of existing photos stays byte-identical; older versions ignore the field.
@@ -556,7 +832,8 @@ pub struct RawAdjust {
     pub lens_vignette: f32,
     pub lens_ca: bool,
     /// Finished images (JPEG/HEIC/TIFF): lensfun correction on/off; None = automatic (off as long as
-    /// it is not clear that the camera or phone has not already corrected)
+    /// it is not clear that the camera or phone has not already corrected). Sigma X3F: distortion and vignetting from
+    /// a lens profile on/off; None = on only with an assigned profile ([`Settings::lens_geo_key_at`])
     pub lens_image: Option<bool>,
     /// Manual lens corrections that act with or without a profile (sliders −100 … +100, 0 = no change; not written
     /// while 0, so the JSON of existing photos stays byte-identical): distortion (+ removes barrel distortion),
@@ -608,6 +885,7 @@ impl Default for RawAdjust {
             nr_color: 25.0,
             nr_color_detail: 50.0,
             false_color: 0.6,
+            highlight_recovery: HighlightRecovery::Standard,
             ai_denoise: 0.0,
             camera_profile: None,
             calibration: [0.0; 7],
@@ -643,20 +921,114 @@ impl<'de> serde::Deserialize<'de> for Settings {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let mut v = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
         legacy_names::settings_keys::upgrade_develop(&mut v);
+        presence_from_basic(&mut v);
         // the inherent function generated by `remote = "Self"` (no loop back into this impl)
         Settings::deserialize(v).map_err(serde::de::Error::custom)
     }
 }
 
+/// Presence (clarity, vibrance, saturation, texture) belonged to the basic settings until 1.7 and was switched off
+/// with them. A state stored before presence had a switch of its own (`bypass` without `presence`) keeps that: presence
+/// is off exactly when the basic settings were, so an old edit looks the same in the library, in XMP, in presets and
+/// when pasted.
+fn presence_from_basic(v: &mut serde_json::Value) {
+    if let Some(b) = v.get_mut("bypass").and_then(serde_json::Value::as_object_mut) {
+        if !b.contains_key("presence") {
+            let basic = b.get("basic").and_then(serde_json::Value::as_bool).unwrap_or(false);
+            b.insert("presence".into(), serde_json::Value::Bool(basic));
+        }
+    }
+}
+
+/// `readerFormat` written by this version when an edit uses something graineo 1.6 would lose or render differently:
+/// 1.6 refuses to overwrite a stored edit whose `readerFormat` is above 1, so it never replaces a 1.7 edit by its own
+/// reading of it.
+pub const READER_FORMAT: u64 = 2;
+
+impl Settings {
+    /// Does the stored edit need [`READER_FORMAT`]? Process 2 or a field new in 1.7 away from its default (colour
+    /// grading fine adjustment, wide-angle correction, highlight reconstruction mode, the section switches of 1.7, a
+    /// presence switch that differs from the basic one). Edits without them are stored exactly as before.
+    pub fn needs_reader_format(&self) -> bool {
+        let b = &self.bypass;
+        self.process > crate::process::LEGACY
+            || !GradeFine::is_default(&self.grade_fine)
+            || !self.wide_angle.is_default()
+            || !self.raw.highlight_recovery.is_standard()
+            || b.presence != b.basic
+            || b.skin
+            || b.tone_eq
+            || b.lens
+            || b.details
+            || b.white_balance
+            || b.tone
+            || b.highlights
+            || b.sharpening
+            || b.noise
+            || b.dehaze
+            || b.bw_mix
+            || b.calibration
+    }
+}
+
 impl serde::Serialize for Settings {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        Settings::serialize(self, s)
+        if !self.needs_reader_format() {
+            return Settings::serialize(self, s);
+        }
+        // the inherent function generated by `remote = "Self"`, behind `readerFormat`
+        struct Plain<'a>(&'a Settings);
+        impl serde::Serialize for Plain<'_> {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                Settings::serialize(self.0, s)
+            }
+        }
+        #[derive(Serialize)]
+        struct Stamped<'a> {
+            #[serde(rename = "readerFormat")]
+            reader_format: u64,
+            #[serde(flatten)]
+            settings: Plain<'a>,
+        }
+        Stamped { reader_format: READER_FORMAT, settings: Plain(self) }.serialize(s)
+    }
+}
+
+#[cfg(test)]
+mod reader_format_tests {
+    use super::*;
+
+    /// Old edits (no field of 1.7) are stored without `readerFormat`, byte for byte as before; process 2 or a new
+    /// field adds it, and it reads back to the same settings.
+    #[test]
+    fn reader_format_only_for_new_fields() {
+        let old: Settings = serde_json::from_str(r#"{"exposure":0.5,"bypass":{"basic":true}}"#).unwrap();
+        assert_eq!(old.process, crate::process::LEGACY);
+        let j = serde_json::to_string(&old).unwrap();
+        assert!(!j.contains("readerFormat"), "{j}");
+        let mut new = old.clone();
+        for change in 0..5 {
+            new = old.clone();
+            match change {
+                0 => new.process = crate::process::CURRENT,
+                1 => new.grade_fine.transition = 0.3,
+                2 => new.raw.highlight_recovery = HighlightRecovery::Segments,
+                3 => new.bypass.tone_eq = true,
+                _ => new.bypass.presence = false,
+            }
+            let j = serde_json::to_string(&new).unwrap();
+            assert!(j.starts_with(r#"{"readerFormat":2,"#), "{change}: {j}");
+            let back: Settings = serde_json::from_str(&j).unwrap();
+            assert_eq!(back, new, "{change}");
+        }
+        assert!(serde_json::to_value(&new).unwrap()["readerFormat"] == 2);
     }
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            process: crate::process::CURRENT,
             bypass: Bypass::default(),
             monochrome: false,
             color_mode: None,
@@ -669,6 +1041,7 @@ impl Default for Settings {
             highlight_colour: 0.5,
             highlight_structure: 0.5,
             dehaze: 0.0,
+            sky_protect: crate::dehaze::SKY_PROTECT_DEFAULT,
             tone_eq: crate::tone_eq::ToneEq::default(),
             tone_eq_mask: false,
             hdr: HdrOutput::default(),
@@ -682,6 +1055,7 @@ impl Default for Settings {
             grade_midtones: [40.0, 0.0],
             grade_highlights: [45.0, 0.0],
             grade_balance: 0.0,
+            grade_fine: GradeFine::default(),
             fade: 0.0,
             vignette: 0.0,
             vignette_mid: 0.5,
@@ -699,6 +1073,7 @@ impl Default for Settings {
             perspective_v: 0.0,
             perspective_h: 0.0,
             perspective_guides: Default::default(),
+            wide_angle: Default::default(),
             rotate: 0,
             grain_amount: 0.0,
             grain_size: 1.0,
@@ -736,6 +1111,7 @@ impl Default for Settings {
             output_size: None,
             output_filter: Default::default(),
             output_sharpen: Default::default(),
+            output_upscale: false,
         }
     }
 }
@@ -745,6 +1121,19 @@ impl Settings {
     pub fn is_linear(&self) -> bool {
         !self.monochrome && self.color_mode.as_deref() == Some(LINEAR_MODE)
     }
+}
+
+/// Default settings, shared (for resetting single fields without building a whole new `Settings`).
+fn default_settings() -> &'static Settings {
+    static D: std::sync::OnceLock<Settings> = std::sync::OnceLock::new();
+    D.get_or_init(Settings::default)
+}
+
+/// Key of the own pipeline's linear image ([`Settings::own_key`]): noise steps and the lens profile correction.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnKey {
+    pub nr: Option<(u8, u8)>,
+    pub lens: Option<crate::lens::GeoKey>,
 }
 
 impl Settings {
@@ -770,6 +1159,8 @@ impl Settings {
             s.fill_light = d.fill_light;
             s.highlight_colour = d.highlight_colour;
             s.highlight_structure = d.highlight_structure;
+        }
+        if b.presence {
             s.vibrance = d.vibrance;
             s.saturation = d.saturation;
             s.clarity = d.clarity;
@@ -804,6 +1195,101 @@ impl Settings {
         if b.layers {
             s.layer_matrix = None;
         }
+        if b.skin {
+            s.skin_hue = d.skin_hue;
+            s.skin_sat = d.skin_sat;
+        }
+        if b.tone_eq {
+            s.tone_eq = d.tone_eq.clone();
+            s.tone_eq_mask = false;
+        }
+        if b.lens {
+            // switched off = no lens correction at all (not "back to the defaults", which for other cameras means the
+            // automatic profile): no profile of any source (own, Adobe, camera data, lensfun), no Sigma colour-fringe
+            // correction, no fringe removal, no manual sliders. Switched on again, the stored values act as before.
+            s.ca_mode = crate::lens::CaMode::Off;
+            s.defringe_purple_amount = 0.0;
+            s.defringe_green_amount = 0.0;
+            s.raw.lens = false;
+            s.raw.lens_image = Some(false);
+            s.raw.lens_manual_distortion = 0.0;
+            s.raw.lens_manual_ca_red = 0.0;
+            s.raw.lens_manual_ca_blue = 0.0;
+        }
+        if b.details {
+            s.sharpen = d.sharpen;
+            s.sharpen_radius = d.sharpen_radius;
+            s.sharpen_mask = d.sharpen_mask;
+            s.sigma_sharpness = d.sigma_sharpness;
+            // `denoise` ("Foveon detail") stays: it chooses the rendering path (Sigma's base or the own pipeline), and
+            // switching the section off must neither change the path nor add noise reduction
+            s.detail_fine = d.detail_fine;
+            s.detail_structure = d.detail_structure;
+            s.nr_luma = d.nr_luma;
+            s.nr_chroma = d.nr_chroma;
+            s.quattro_detail = d.quattro_detail;
+            s.raw.nr_luma = d.raw.nr_luma;
+            s.raw.nr_luma_detail = d.raw.nr_luma_detail;
+            s.raw.nr_color = d.raw.nr_color;
+            s.raw.nr_color_detail = d.raw.nr_color_detail;
+            s.raw.false_color = d.raw.false_color;
+            s.raw.ai_denoise = d.raw.ai_denoise;
+        }
+        // section switches of the reordered tray (1.7), in addition to the older fields above
+        if b.white_balance {
+            s.wb_temp = d.wb_temp;
+            s.wb_tint = d.wb_tint;
+            s.white_balance = d.white_balance.clone();
+            s.wb_mult = d.wb_mult;
+            s.raw.wb_mode = d.raw.wb_mode.clone();
+        }
+        if b.tone {
+            s.exposure = d.exposure;
+            s.contrast = d.contrast;
+            s.highlight = d.highlight;
+            s.shadow = d.shadow;
+            s.fill_light = d.fill_light;
+            s.raw.whites = d.raw.whites;
+            s.raw.blacks = d.raw.blacks;
+        }
+        if b.highlights {
+            s.highlight_neutralize = d.highlight_neutralize;
+            s.highlight_colour = d.highlight_colour;
+            s.highlight_structure = d.highlight_structure;
+            s.raw.highlight_recovery = d.raw.highlight_recovery;
+        }
+        if b.sharpening {
+            s.sharpen = d.sharpen;
+            s.sharpen_radius = d.sharpen_radius;
+            s.sharpen_mask = d.sharpen_mask;
+            s.sigma_sharpness = d.sigma_sharpness;
+        }
+        if b.noise {
+            // as with `details`: `denoise` stays (it chooses the rendering path)
+            s.detail_fine = d.detail_fine;
+            s.detail_structure = d.detail_structure;
+            s.nr_luma = d.nr_luma;
+            s.nr_chroma = d.nr_chroma;
+            s.quattro_detail = d.quattro_detail;
+            s.noise_brake = d.noise_brake;
+            s.raw.nr_luma = d.raw.nr_luma;
+            s.raw.nr_luma_detail = d.raw.nr_luma_detail;
+            s.raw.nr_color = d.raw.nr_color;
+            s.raw.nr_color_detail = d.raw.nr_color_detail;
+            s.raw.false_color = d.raw.false_color;
+            s.raw.ai_denoise = d.raw.ai_denoise;
+        }
+        if b.dehaze {
+            s.dehaze = d.dehaze;
+            s.sky_protect = d.sky_protect;
+        }
+        if b.bw_mix {
+            s.mix = d.mix;
+            s.gray_mix = d.gray_mix;
+        }
+        if b.calibration {
+            s.raw.calibration = d.raw.calibration;
+        }
         s.bypass = Bypass::default();
         std::borrow::Cow::Owned(s)
     }
@@ -826,18 +1312,88 @@ impl Settings {
     /// Key of the SPP base: colour mode and steps −1 ("Off") and 0…4 of the noise sliders. If it changes,
     /// the base must be recomputed (Sigma's noise reduction depends on both).
     pub fn spp_key(&self, path: &std::path::Path) -> SppKey {
-        self.spp_key_class(crate::quattro::is_prepared_cached(path))
+        self.spp_key_at(path, crate::quattro::is_prepared_cached(path))
     }
 
-    /// [`Self::spp_key`] for a known camera class (`prepared`: Quattro or Classic, otherwise Merrill).
+    /// [`Self::spp_key`] for a known camera class: the key the base of the photo at `path` is built with, a default
+    /// lens rule for its camera resolved. Every check whether a base fits settings must use this (with the photo's
+    /// path), never [`Self::spp_key_class`], which cannot resolve rules.
+    pub fn spp_key_at(&self, path: &std::path::Path, prepared: bool) -> SppKey {
+        let mut k = self.spp_key_class(prepared);
+        k.lens = self.lens_geo_key_at(path);
+        k
+    }
+
+    /// [`Self::spp_key`] for a known camera class (`prepared`: Quattro or Classic, otherwise Merrill), without the
+    /// photo: the lens part only from the photo's own assignment (no default rule). Section switches are applied
+    /// field by field (what [`Self::effective`] would give), without copying the settings.
     pub fn spp_key_class(&self, prepared: bool) -> SppKey {
+        let b = self.bypass;
+        let d = default_settings();
+        let det = if b.details || b.noise { d } else { self };
         let mono = self.monochrome;
         let step = |v: f64| (v.clamp(NR_OFF, 1.0) * 4.0).round() as i8;
         // neural denoising after Sigma's noise reduction (every Foveon generation), colour only
-        let ai = if mono || self.raw.ai_denoise <= 0.0 || !crate::ai_denoise::installed() { 0 } else { (self.raw.ai_denoise.clamp(0.0, 1.0) * 100.0).round() as u8 };
+        let ai_v = det.raw.ai_denoise;
+        let ai = if mono || ai_v <= 0.0 || !crate::ai_denoise::installed() { 0 } else { (ai_v.clamp(0.0, 1.0) * 100.0).round() as u8 };
         let pct = |v: f32| (v.clamp(0.0, 2.0) * 100.0).round() as u8;
-        SppKey { texture: [pct(self.detail_fine), pct(self.detail_structure)], mode: matrix_mode(self.color_mode.as_deref()).map(str::to_string), nr: (step(self.nr_luma), step(self.nr_chroma)), detail: self.quattro_detail.clamp(-QUATTRO_DETAIL_RANGE, QUATTRO_DETAIL_RANGE), ca: self.ca_key(), mono, mono_mix: if mono { crate::mono::key_mix(self.normalized_mix()) } else { [0; 3] }, prepared, binning: self.binning, ai, highlight: if crate::highlight_rebuild::enabled_for(prepared) && !mono { HighlightSliders::new(self.highlight_colour, self.highlight_structure) } else { HighlightSliders::default() } }
+        let (hc, hs) = if b.basic || b.highlights { (d.highlight_colour, d.highlight_structure) } else { (self.highlight_colour, self.highlight_structure) };
+        // lens section off: no CA correction, no lens profile (see `effective`)
+        let ca = if b.lens { crate::lens::CaKey::default() } else { self.ca_key() };
+        let lens = if b.lens { None } else { self.lens_geo_key() };
+        SppKey { texture: [pct(det.detail_fine), pct(det.detail_structure)], mode: matrix_mode(self.color_mode.as_deref()).map(str::to_string), nr: (step(det.nr_luma), step(det.nr_chroma)), detail: det.quattro_detail.clamp(-QUATTRO_DETAIL_RANGE, QUATTRO_DETAIL_RANGE), ca, mono, mono_mix: if mono { crate::mono::key_mix(if b.bw_mix { d.normalized_mix() } else { self.normalized_mix() }) } else { [0; 3] }, prepared, binning: self.binning, ai, highlight: if crate::highlight_rebuild::enabled_for(prepared) && !mono { HighlightSliders::new(hc, hs) } else { HighlightSliders::default() }, lens }
             .for_class(prepared)
+    }
+
+    /// Key of the own (fast) pipeline's linear image ([`crate::Session::linear`], [`crate::session::Preview::developed_at`]):
+    /// noise reduction and the lens profile correction in effect for the photo at `path`.
+    pub fn own_key(&self, path: &std::path::Path) -> OwnKey {
+        let nr = if self.bypass.details || self.bypass.noise {
+            let d = default_settings();
+            self.denoise.then(|| ((d.nr_luma * 4.0).round() as u8, (d.nr_chroma * 4.0).round() as u8))
+        } else {
+            self.denoise_key()
+        };
+        OwnKey { nr, lens: self.lens_geo_key_at(path) }
+    }
+
+    /// Distortion and vignetting of a Foveon photo from a lens profile ([`SppKey::lens`]): off unless switched on
+    /// (`raw.lens_image`) or a profile was assigned to this photo; the strengths and lateral colour as for other
+    /// cameras. Without the photo, a default rule is not seen ([`Self::lens_geo_key_at`]).
+    pub fn lens_geo_key(&self) -> Option<crate::lens::GeoKey> {
+        self.lens_geo_key_with(self.raw.lens_profile.clone())
+    }
+
+    /// [`Self::lens_geo_key`] for the photo at `path`: a default rule for its camera and lens counts like an assigned
+    /// profile (resolved here, so a changed rule changes the key and the base follows). `None` with the lens section
+    /// switched off. Reads the file only when a rule for Sigma cameras exists and the photo has no own assignment
+    /// (cached per file; see [`crate::lens::foveon_lens`]).
+    pub fn lens_geo_key_at(&self, path: &std::path::Path) -> Option<crate::lens::GeoKey> {
+        let r = &self.raw;
+        if self.bypass.lens || r.lens_image == Some(false) {
+            return None;
+        }
+        let pin = match (&r.lens_profile, lensprof::assign::any_rule_for_maker("SIGMA")) {
+            (Some(p), _) => Some(p.clone()),
+            (None, false) => None,
+            (None, true) => crate::lens::foveon_lens(path).and_then(|id| lensprof::assign::rule_for("SIGMA", &id.model, id.lens.as_deref())),
+        };
+        self.lens_geo_key_with(pin)
+    }
+
+    /// Can [`Self::lens_geo_key_at`] answer without reading the photo (no rule could apply, or camera and lens are
+    /// cached)? On the UI thread the answer is otherwise provisional until the background lookup is done.
+    pub fn lens_key_ready(&self, path: &std::path::Path) -> bool {
+        let r = &self.raw;
+        self.bypass.lens || r.lens_image == Some(false) || r.lens_profile.is_some() || !lensprof::assign::any_rule_for_maker("SIGMA") || crate::lens::foveon_lens_cached(path).is_some()
+    }
+
+    fn lens_geo_key_with(&self, pin: Option<String>) -> Option<crate::lens::GeoKey> {
+        let r = &self.raw;
+        let on = r.lens_image.unwrap_or_else(|| pin.as_deref().is_some_and(|p| !p.is_empty()));
+        let pct = |v: f32| (v.clamp(0.0, 2.0) * 100.0).round() as u16;
+        let key = crate::lens::GeoKey { pin, distortion: pct(r.lens_distortion), vignette: pct(r.lens_vignette), ca: r.lens_ca };
+        (on && (key.distortion > 0 || key.vignette > 0 || key.ca)).then_some(key)
     }
 
     /// CA correction for the base; none in monochrome (same as SPP).
@@ -925,6 +1481,235 @@ mod bypass_tests {
         assert_eq!(basic.effective().highlight_neutralize, 0.4);
         let old: Bypass = serde_json::from_str(r#"{"basic":true,"curve":false}"#).unwrap();
         assert_eq!(old, Bypass { basic: true, ..Bypass::default() });
+    }
+
+    /// EricDN (DPReview, 1.6.x): skin tones, tone equalizer, lens corrections and details get the switch of the other
+    /// sections. Switched off, exactly their values act as default; switched on they are left out of the stored JSON
+    /// (existing photos stay byte-identical) and read back.
+    #[test]
+    fn new_section_switches() {
+        let mut s = Settings { skin_hue: 0.5, skin_sat: -0.3, sharpen: 0.8, nr_luma: 1.0, defringe_purple_amount: 0.5, ca_mode: crate::lens::CaMode::Manual, ca_red: 1.0, exposure: 0.7, ..Settings::default() };
+        s.tone_eq.amount = 1.0;
+        s.raw.lens_image = Some(true);
+        s.raw.lens_profile = Some("lensfun:Sigma 18-35mm f/1.8 DC HSM [A]".into());
+        assert!(!serde_json::to_string(&s.bypass).unwrap().contains("skin"));
+        let d = Settings::default();
+        let off = Settings { bypass: Bypass { skin: true, tone_eq: true, lens: true, details: true, ..Bypass::default() }, ..s.clone() };
+        let e = off.effective();
+        assert_eq!((e.skin_hue, e.skin_sat), (0.0, 0.0));
+        assert_eq!(e.tone_eq, d.tone_eq);
+        assert_eq!((e.sharpen, e.nr_luma), (d.sharpen, d.nr_luma));
+        assert_eq!((e.defringe_purple_amount, e.ca_mode), (0.0, crate::lens::CaMode::Off));
+        assert_eq!((e.raw.lens, e.raw.lens_image), (false, Some(false)), "off means no correction, not the automatic profile");
+        assert_eq!(e.exposure, 0.7, "other sections untouched");
+        // the base key follows what is in effect: no lens profile, default noise steps, no CA
+        assert!(s.spp_key_class(false).lens.is_some());
+        let k = off.spp_key_class(false);
+        assert_eq!(k, d.spp_key_class(false));
+        // on again: exactly the stored corrections act as before
+        let on = Settings { bypass: Bypass::default(), ..off.clone() };
+        assert_eq!(*on.effective(), s);
+        // each switch alone
+        let skin = Settings { bypass: Bypass { skin: true, ..Bypass::default() }, ..s.clone() };
+        assert_eq!(skin.effective().sharpen, 0.8);
+        let json = serde_json::to_string(&off.bypass).unwrap();
+        assert!(json.contains(r#""skin":true"#) && json.contains(r#""toneEqualizer":true"#) && json.contains(r#""lens":true"#) && json.contains(r#""details":true"#), "{json}");
+        assert_eq!(serde_json::from_str::<Bypass>(&json).unwrap(), off.bypass);
+    }
+
+    /// 1.7 (reordered Edit tray): the new switch fields are left out of the JSON while on, so edits stored without
+    /// them read back unchanged and render exactly as before; each switches off exactly its section.
+    #[test]
+    fn reordered_tray_switch_fields() {
+        let mut s = Settings { wb_temp: 0.2, wb_tint: -0.1, white_balance: Some("Shade".into()), exposure: 0.4, fill_light: 0.3, highlight_neutralize: 0.5, highlight_colour: 0.8, sharpen: 0.7, sigma_sharpness: 1.0, nr_luma: 1.0, detail_fine: 1.3, dehaze: 0.4, clarity: 0.2, noise_brake: crate::NoiseBrake::Color, ..Settings::default() };
+        s.raw.wb_mode = "daylight".into();
+        s.raw.whites = 0.2;
+        s.raw.highlight_recovery = crate::HighlightRecovery::Segments;
+        s.raw.nr_luma = 30.0;
+        let json = serde_json::to_string(&s).unwrap();
+        for k in ["whiteBalance", "\"tone\"", "\"highlights\"", "sharpening", "\"noise\"", "\"dehaze\":true"] {
+            assert!(!json.contains(k), "{k} in {json}");
+        }
+        // an older stored edit (no new fields): the same settings, rendered unchanged
+        let old: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(old, s);
+        assert!(matches!(old.effective(), std::borrow::Cow::Borrowed(_)));
+        let d = Settings::default();
+        let one = |b: Bypass| Settings { bypass: b, ..s.clone() }.effective().into_owned();
+        let e = one(Bypass { white_balance: true, ..Bypass::default() });
+        assert_eq!((e.wb_temp, e.wb_tint, e.white_balance.clone(), e.raw.wb_mode.clone()), (0.0, 0.0, None, d.raw.wb_mode.clone()));
+        assert_eq!((e.exposure, e.highlight_colour), (0.4, 0.8), "tone and highlights untouched");
+        let e = one(Bypass { tone: true, ..Bypass::default() });
+        assert_eq!((e.exposure, e.fill_light, e.raw.whites, e.wb_temp), (0.0, 0.0, 0.0, 0.2));
+        let e = one(Bypass { highlights: true, ..Bypass::default() });
+        assert_eq!((e.highlight_neutralize, e.highlight_colour, e.raw.highlight_recovery), (0.0, d.highlight_colour, d.raw.highlight_recovery));
+        let e = one(Bypass { sharpening: true, ..Bypass::default() });
+        assert_eq!((e.sharpen, e.sigma_sharpness, e.nr_luma), (0.0, 0.0, 1.0));
+        let e = one(Bypass { noise: true, ..Bypass::default() });
+        assert_eq!((e.nr_luma, e.detail_fine, e.raw.nr_luma, e.noise_brake, e.sharpen), (d.nr_luma, d.detail_fine, d.raw.nr_luma, d.noise_brake, 0.7));
+        // the base key follows the settings in effect for the new fields as well
+        for b in [Bypass { highlights: true, ..Bypass::default() }, Bypass { noise: true, ..Bypass::default() }] {
+            let x = Settings { bypass: b, ..s.clone() };
+            assert_eq!(x.spp_key_class(false), x.effective().spp_key_class(false));
+            let p = std::path::Path::new("/nowhere/d.X3F");
+            assert_eq!(x.own_key(p).nr, x.effective().own_key(p).nr);
+        }
+        // written and read back
+        let all = Bypass { white_balance: true, tone: true, highlights: true, sharpening: true, noise: true, dehaze: true, ..Bypass::default() };
+        let j = serde_json::to_string(&all).unwrap();
+        assert_eq!(serde_json::from_str::<Bypass>(&j).unwrap(), all);
+    }
+
+    /// Switches of the black & white mix (Sigma `mix`, other cameras `gray_mix`) and the calibration (user,
+    /// 30.11.2026): left out of the JSON while on (older edits read and render unchanged), off acts like neutral.
+    #[test]
+    fn bw_mix_and_calibration_switches() {
+        let mut s = Settings { monochrome: true, mix: [0.6, 0.3, 0.1], ..Settings::default() };
+        s.gray_mix[5] = -0.4;
+        s.raw.calibration = [0.1, 0.2, 0.0, -0.1, 0.0, 0.0, 0.3];
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("bwMix") && !json.contains("\"calibration\":true") && !json.contains("\"calibration\":false"), "{json}");
+        let old: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(old, s);
+        assert_eq!(serde_json::to_string(&old).unwrap(), json, "byte-identical");
+        assert!(matches!(old.effective(), std::borrow::Cow::Borrowed(_)));
+        let d = Settings::default();
+        let off = Settings { bypass: Bypass { bw_mix: true, ..Bypass::default() }, ..s.clone() };
+        let neutral = Settings { mix: d.mix, gray_mix: d.gray_mix, ..s.clone() };
+        assert_eq!(*off.effective(), Settings { bypass: off.bypass, ..neutral.clone() }.effective().into_owned());
+        assert_eq!((off.effective().mix, off.effective().gray_mix, off.effective().raw.calibration), (d.mix, d.gray_mix, s.raw.calibration));
+        // the Sigma base key (layer mix of black & white) follows the settings in effect
+        assert_eq!(off.spp_key_class(false), off.effective().spp_key_class(false));
+        assert_eq!(off.spp_key_class(false), neutral.spp_key_class(false));
+        let cal = Settings { bypass: Bypass { calibration: true, ..Bypass::default() }, ..s.clone() };
+        assert_eq!((cal.effective().raw.calibration, cal.effective().mix), (d.raw.calibration, s.mix));
+        let both = Bypass { bw_mix: true, calibration: true, ..Bypass::default() };
+        let j = serde_json::to_string(&both).unwrap();
+        assert!(j.contains("\"bwMix\":true") && j.contains("\"calibration\":true"));
+        assert_eq!(serde_json::from_str::<Bypass>(&j).unwrap(), both);
+    }
+
+    /// A section shows "off" when an older or a new field switches it off; switching it on converts an older field
+    /// into the new ones only where the rest of the image stays exactly the same.
+    #[test]
+    fn switching_sections_keeps_the_rest_of_the_image() {
+        let base = Settings { wb_temp: 0.2, exposure: 0.4, sharpen: 0.7, nr_luma: 1.0, ..Settings::default() };
+        // older "basic" off: white balance and tone show off
+        let mut s = Settings { bypass: Bypass { basic: true, ..Bypass::default() }, ..base.clone() };
+        assert!(s.bypass.off(Section::WhiteBalance) && s.bypass.off(Section::Tone));
+        let before = s.effective().into_owned();
+        s.set_section_off(Section::WhiteBalance, false);
+        assert!(!s.bypass.off(Section::WhiteBalance) && s.bypass.off(Section::Tone), "tone stays off");
+        assert_eq!((s.bypass.basic, s.bypass.tone), (false, true));
+        let after = s.effective().into_owned();
+        assert_eq!((after.exposure, after.wb_temp), (before.exposure, 0.2), "only the white balance came back");
+        // "basic" also switched the highlight colour off: with a value there the conversion would change the image,
+        // so the older field stays and the section remains off
+        let mut s = Settings { highlight_colour: 0.9, bypass: Bypass { basic: true, ..Bypass::default() }, ..base.clone() };
+        let before = s.effective().into_owned();
+        s.set_section_off(Section::Tone, false);
+        assert!(s.bypass.basic && s.bypass.off(Section::Tone));
+        assert_eq!(*s.effective(), before);
+        // older "details" off: sharpening on again keeps the noise off
+        let mut s = Settings { bypass: Bypass { details: true, ..Bypass::default() }, ..base.clone() };
+        s.set_section_off(Section::Sharpening, false);
+        assert_eq!((s.bypass.details, s.bypass.noise, s.bypass.off(Section::Sharpening)), (false, true, false));
+        let e = s.effective();
+        assert_eq!((e.sharpen, e.nr_luma), (0.7, Settings::default().nr_luma));
+        // off and on again with only new fields: back to the start, nothing left over
+        let mut s = base.clone();
+        for sec in [Section::WhiteBalance, Section::Tone, Section::Presence, Section::Highlights, Section::Sharpening, Section::Noise] {
+            s.set_section_off(sec, true);
+            assert!(s.bypass.off(sec));
+            s.set_section_off(sec, false);
+            assert!(!s.bypass.off(sec));
+        }
+        assert_eq!(s, base);
+    }
+
+    /// Presence switch and dehaze (decision 16): an edit stored with presence off keeps dehaze acting (as it always
+    /// did); switched off in 1.7 the presence switch also switches dehaze off, on again both act.
+    #[test]
+    fn presence_switch_and_dehaze() {
+        let s = Settings { dehaze: 0.5, clarity: 0.3, ..Settings::default() };
+        let old: Settings = serde_json::from_str(&serde_json::to_string(&Settings { bypass: Bypass { presence: true, ..Bypass::default() }, ..s.clone() }).unwrap()).unwrap();
+        assert!(old.bypass.off(Section::Presence));
+        assert_eq!((old.effective().dehaze, old.effective().clarity), (0.5, 0.0), "old edits unchanged");
+        let mut new = s.clone();
+        new.set_section_off(Section::Presence, true);
+        assert_eq!((new.effective().dehaze, new.effective().clarity), (0.0, 0.0));
+        new.set_section_off(Section::Presence, false);
+        assert_eq!(*new.effective(), s);
+        let mut o = old.clone();
+        o.set_section_off(Section::Presence, false);
+        assert_eq!(*o.effective(), s);
+    }
+
+    /// Audit 1.7 (C5, A1): the base key with section switches is computed field by field; it must equal the key of the
+    /// settings in effect for every switch, including "Basic" (the highlight sliders are part of the key).
+    #[test]
+    fn base_key_follows_effective_without_copy() {
+        let mut s = Settings { nr_luma: 1.0, nr_chroma: -0.5, detail_fine: 1.4, detail_structure: 0.6, quattro_detail: 2, highlight_colour: 0.4, highlight_structure: -0.3, ca_mode: crate::lens::CaMode::Manual, ca_red: 1.0, ..Settings::default() };
+        s.raw.lens_image = Some(true);
+        s.raw.lens_profile = Some("lensfun:X".into());
+        s.raw.ai_denoise = 0.5;
+        let combos = [(false, false, false), (true, false, false), (false, true, false), (false, false, true), (true, true, true)];
+        for (basic, lens, details) in combos {
+            let b = Settings { bypass: Bypass { basic, lens, details, ..Bypass::default() }, ..s.clone() };
+            for prepared in [false, true] {
+                assert_eq!(b.spp_key_class(prepared), b.effective().spp_key_class(prepared), "basic {basic} lens {lens} details {details} prepared {prepared}");
+                let p = std::path::Path::new("/nowhere/a.X3F");
+                assert_eq!(b.spp_key_at(p, prepared), b.effective().spp_key_at(p, prepared));
+            }
+        }
+    }
+
+    /// Audit 1.7 B1: "Details" off never changes the rendering path ("Foveon detail" on or off stays as it is) and adds no
+    /// noise reduction; the app's `uses_spp` (raw settings) and the renderer (settings in effect) agree.
+    #[test]
+    fn details_off_keeps_the_path() {
+        for denoise in [false, true] {
+            let s = Settings { denoise, nr_luma: 1.0, bypass: Bypass { details: true, ..Bypass::default() }, ..Settings::default() };
+            let e = s.effective();
+            assert_eq!(e.denoise, denoise);
+            assert_eq!(crate::Session::uses_spp(&s), crate::Session::uses_spp(&e));
+            let p = std::path::Path::new("/nowhere/b.X3F");
+            assert_eq!(s.own_key(p).nr, e.denoise_key(), "own pipeline: no noise reduction with Foveon detail off");
+        }
+    }
+
+    /// Audit 1.7 B2: the own pipeline corrects with exactly the lens key of Sigma's base (same geometry on every path).
+    #[test]
+    fn own_pipeline_has_the_base_lens_key() {
+        let p = std::path::Path::new("/nowhere/c.X3F");
+        let mut s = Settings::default();
+        assert_eq!(s.own_key(p).lens, None);
+        s.raw.lens_profile = Some("lensfun:X".into());
+        assert!(s.own_key(p).lens.is_some());
+        assert_eq!(s.own_key(p).lens, s.spp_key(p).lens);
+        s.raw.lens_distortion = 0.5;
+        assert_eq!(s.own_key(p).lens, s.spp_key(p).lens);
+        s.bypass.lens = true;
+        assert_eq!((s.own_key(p).lens, s.spp_key(p).lens), (None, None), "section off: no correction anywhere");
+    }
+
+    /// Foveon lens profile: off by default (Sigma photos stay bit-identical), on when switched on or a profile is
+    /// assigned to the photo, never with the switch explicitly off.
+    #[test]
+    fn foveon_lens_key_is_off_unless_asked_for() {
+        let mut s = Settings::default();
+        assert_eq!(s.lens_geo_key(), None);
+        assert_eq!(s.spp_key_class(false).lens, None);
+        s.raw.lens_profile = Some("lensfun:X".into());
+        assert_eq!(s.lens_geo_key().map(|k| (k.distortion, k.vignette)), Some((100, 100)));
+        s.raw.lens_image = Some(false);
+        assert_eq!(s.lens_geo_key(), None);
+        s.raw.lens_profile = None;
+        s.raw.lens_image = Some(true);
+        assert!(s.lens_geo_key().is_some_and(|k| k.pin.is_none()));
+        s.raw.lens_profile = Some(String::new());
+        s.raw.lens_image = None;
+        assert_eq!(s.lens_geo_key(), None, "explicitly no profile");
     }
 }
 

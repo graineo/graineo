@@ -39,7 +39,7 @@ const PLACE_COL: usize = 13;
 pub const RANGES: [&str; 4] = ["Blende", "Brennweite", "ISO", "Zeit"];
 const NO_VALUE: u32 = u32::MAX;
 /// Height of the columns; below that a row for filters on attributes not currently in any column
-pub const HEIGHT: f32 = 150.0;
+pub const HEIGHT: f32 = 180.0;
 /// Minimum width of a column: it determines how many (3 to 6) fit side by side
 const MIN_COLUMN_W: f32 = 170.0;
 
@@ -207,7 +207,7 @@ pub(crate) fn list_click(selection: &mut BTreeSet<u32>, order: &[u32], anchor: &
 }
 
 /// Row height of the value lists.
-pub(crate) const ROW_H: f32 = 17.0;
+pub(crate) const ROW_H: f32 = 20.0;
 
 /// Selection captured by name ([`Facets::remember`]): columns, then number lists.
 pub type Remembered = (Vec<(usize, String)>, Vec<(usize, String)>);
@@ -354,6 +354,16 @@ impl Facets {
     pub fn reset(&mut self) {
         self.selection = Default::default();
         self.band_selection = Default::default();
+    }
+
+    /// Clear the selection of the one column titled `title` (its chip's × in the filter block).
+    pub fn reset_column(&mut self, title: &str) {
+        for s in ALL_SLOTS.iter().copied().filter(|s| s.title() == title) {
+            match s {
+                Slot::Cat(k) => self.selection[k].clear(),
+                Slot::Range(r) => self.band_selection[r].clear(),
+            }
+        }
     }
 
     /// The filtering columns for the filter button: (title as translation key, chosen values in display form).
@@ -678,10 +688,13 @@ impl Facets {
         }
         // Filters on attributes that are currently in no column stay visible and can be cleared
         let hidden: Vec<Slot> = ALL_SLOTS.iter().copied().filter(|s| !self.slots[..n].contains(s) && self.slot_active(*s)).collect();
+        // only when there are such filters: an empty row left a larger gap below the columns than at the
+        // other edges (user, 29.11.2026)
+        if !hidden.is_empty() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.set_height(16.0);
-            if !hidden.is_empty() {
+            {
                 ui.label(egui::RichText::new(crate::tr("Weitere Filter:")).size(10.5).color(lr::TEXT_DIM()));
                 for sl in hidden {
                     if ui.add(egui::Button::new(format!("{} ×", crate::tr(sl.title()))).small()).clicked() {
@@ -691,21 +704,29 @@ impl Facets {
                 }
             }
         });
+        }
         changed
     }
 
+    /// One metadata column (1.7, user 29.11.2026: clear order, nothing glued together): on its own ground with 8 pt
+    /// padding the head (column choice and – with a selection – ✕), 6 pt below the search field (a framed field with a
+    /// magnifier), 6 pt below the list.
     fn column(&mut self, ui: &mut egui::Ui, i: usize, w: f32, swap: &mut Option<(usize, Slot)>) -> bool {
         let slot = self.slots[i];
         let mut changed = false;
         let (frame, _) = ui.allocate_exact_size(egui::vec2(w, HEIGHT), egui::Sense::hover());
-        ui.painter().rect_filled(frame, 0.0, crate::lr::gray(0x16));
-        let mut kind = ui.new_child(egui::UiBuilder::new().max_rect(frame.shrink2(egui::vec2(4.0, 3.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+        ui.painter().rect_filled(frame, lr::RADIUS_INNER, lr::GROUP_FILL());
+        let inner = frame.shrink(COLUMN_PAD);
+        let mut kind = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
         let ui = &mut kind;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let iw = inner.width();
         let active = self.slot_active(slot);
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt(("bib-facette-wahl", i))
+        ui.allocate_ui_with_layout(egui::vec2(iw, HEAD_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            crate::lr::combo(("bib-facette-wahl", i))
                 .selected_text(crate::tr(slot.title()))
-                .width(w - if active { 40.0 } else { 14.0 })
+                .width(iw - CLEAR_W - 4.0)
                 .show_ui(ui, |ui| {
                     for sl in sorted_slots() {
                         if ui.selectable_label(sl == slot, crate::tr(sl.title())).clicked() {
@@ -713,18 +734,24 @@ impl Facets {
                         }
                     }
                 });
+            // the ✕ keeps its place also without a selection: nothing moves when it appears
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(CLEAR_W, CLEAR_W), if active { egui::Sense::click() } else { egui::Sense::hover() });
             if active {
-                let (r, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
-                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(12.0), if resp.hovered() { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, lr::RADIUS_INNER, lr::HOVER_FILL());
+                }
+                lr::paint_icon(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(11.0, 11.0)), lr::Icon::X, if resp.hovered() { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
+                lr::hover_tip(ui, &resp, crate::tr("Auswahl dieser Spalte aufheben"));
                 if resp.clicked() {
                     self.clear_slot(slot);
                     changed = true;
                 }
             }
         });
+        ui.add_space(COLUMN_GAP);
         match slot {
-            Slot::Cat(k) => changed |= self.value_list(ui, k, w),
-            Slot::Range(r) => changed |= self.number_list(ui, r, w),
+            Slot::Cat(k) => changed |= self.value_list(ui, k, iw),
+            Slot::Range(r) => changed |= self.number_list(ui, r, iw),
         }
         changed
     }
@@ -734,7 +761,9 @@ impl Facets {
         if k == KEYWORD_COL {
             return self.keyword_list(ui, w);
         }
-        crate::lr::edit_field(ui, egui::TextEdit::singleline(&mut self.search[k]).hint_text(crate::tr("Suchen")).font(egui::FontId::proportional(10.5)).desired_width(w - 8.0).margin(egui::vec2(4.0, 1.0)));
+        let id = ui.scope_id().with(("bib-facette-suche", k));
+        column_search(ui, &mut self.search[k], id, w);
+        ui.add_space(COLUMN_GAP);
         let pattern = self.search[k].trim().to_lowercase();
         let numbers: Vec<(u32, usize)> = if pattern.is_empty() {
             self.numbers[k].clone()
@@ -762,11 +791,12 @@ impl Facets {
             n => crate::trf!("{n} gewählt", n = n),
         };
         // same height as the search field of the other columns: nothing jumps when switching the content
-        let (header, _) = ui.allocate_exact_size(egui::vec2(w - 8.0, 18.0), egui::Sense::hover());
+        let (header, _) = ui.allocate_exact_size(egui::vec2(w, SEARCH_H), egui::Sense::hover());
         let font = egui::FontId::proportional(10.5);
         let color = if sel.is_empty() { lr::TEXT_DIM() } else { crate::lr::TEXT_STRONG() };
         let g = ui.painter().layout_no_wrap(text, font, color);
-        ui.painter().with_clip_rect(header).galley(egui::pos2(header.left() + 4.0, header.center().y - g.size().y / 2.0), g, color);
+        ui.painter().with_clip_rect(header).galley(egui::pos2(header.left() + ROW_PAD, header.center().y - g.size().y / 2.0), g, color);
+        ui.add_space(COLUMN_GAP);
         let numbers = self.band_numbers[r].clone();
         let name_of = |i: usize| self.band_name(r, numbers[i].0);
         let clicked = list_rows(ui, ("bib-zahlen", r), &numbers, &name_of, &self.band_selection[r], None);
@@ -810,6 +840,66 @@ pub fn time_of_day_name(t: u8) -> &'static str {
     }
 }
 
+/// Inner padding of a metadata column, space between its head, search field and list, height of its head and search
+/// field, width of the ✕ cell, text inset of a row (8 / 6 pt grid of the design).
+const COLUMN_PAD: f32 = 8.0;
+const COLUMN_GAP: f32 = 6.0;
+const HEAD_H: f32 = 24.0;
+const SEARCH_H: f32 = 22.0;
+const CLEAR_W: f32 = 20.0;
+pub(crate) const ROW_PAD: f32 = 6.0;
+
+/// Ground of a list row: a selected value clearly ([`lr::SEG_ACTIVE`], like the active segment of a switch), a hovered
+/// one quietly ([`lr::HOVER_FILL`]); rounded like the inner elements.
+pub(crate) fn paint_row_ground(p: &egui::Painter, r: egui::Rect, on: bool, hovered: bool) {
+    if on {
+        p.rect_filled(r, lr::RADIUS_INNER, lr::SEG_ACTIVE());
+    } else if hovered {
+        p.rect_filled(r, lr::RADIUS_INNER, lr::HOVER_FILL());
+    }
+}
+
+/// Text colour of a list row's name: dimmed without hits, strong when selected or hovered.
+pub(crate) fn row_text(dim: bool, on: bool, hovered: bool) -> Color32 {
+    if dim && !on {
+        lr::DIMMED()
+    } else if on || hovered {
+        lr::TEXT_STRONG()
+    } else {
+        lr::TEXT()
+    }
+}
+
+/// Colour of a row's count at the right: [`lr::TEXT_DIM`], on the selected ground [`lr::TEXT`].
+pub(crate) fn row_count(on: bool) -> Color32 {
+    if on { lr::TEXT() } else { lr::TEXT_DIM() }
+}
+
+/// Search field of a metadata column: [`SEARCH_H`] high, darker than the column ([`lr::PANEL`]) with a frame
+/// ([`lr::FIELD_FRAME`], [`lr::FIELD_FOCUS`] while typing) and a small magnifier, so it reads as a field.
+pub(crate) fn column_search(ui: &mut egui::Ui, text: &mut String, id: egui::Id, w: f32) -> egui::Response {
+    let (frame, _) = ui.allocate_exact_size(egui::vec2(w, SEARCH_H), egui::Sense::hover());
+    let focus = ui.memory(|m| m.has_focus(id));
+    let p = ui.painter();
+    p.rect(frame, lr::RADIUS_INNER, lr::PANEL(), egui::Stroke::new(1.0, if focus { lr::FIELD_FOCUS() } else { lr::FIELD_FRAME() }), egui::StrokeKind::Inside);
+    let loupe = egui::pos2(frame.left() + 11.0, frame.center().y - 1.0);
+    let stroke = egui::Stroke::new(1.2, if focus { lr::TEXT() } else { lr::TEXT_DIM() });
+    p.circle_stroke(loupe, 3.5, stroke);
+    p.line_segment([loupe + egui::vec2(2.6, 2.6), loupe + egui::vec2(5.5, 5.5)], stroke);
+    let input = egui::Rect::from_min_max(frame.min + egui::vec2(22.0, 1.0), frame.max - egui::vec2(6.0, 1.0));
+    ui.put(
+        input,
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .font(egui::FontId::proportional(10.5))
+            .text_color(lr::TEXT_STRONG())
+            .vertical_align(egui::Align::Center)
+            .hint_text(egui::RichText::new(crate::tr("Suchen")).color(lr::TEXT_DIM()))
+            .desired_width(input.width()),
+    )
+}
+
 /// Rows of a list column (shared by all columns): name on the left, count on the right. Scrolls up and down only, fixed row height. Returns: clicked value and the modifiers held.
 fn list_rows(ui: &mut egui::Ui, salt: (&str, usize), numbers: &[(u32, usize)], name_of: &dyn Fn(usize) -> String, selection: &BTreeSet<u32>, menu: Option<&mut dyn FnMut(&egui::Response, u32)>) -> Option<(u32, egui::Modifiers)> {
     let row_at = |i: usize| {
@@ -837,26 +927,26 @@ pub(crate) fn list_rows_labeled(ui: &mut egui::Ui, salt: (&str, usize), rows: &[
 /// The list itself: a row is only made (`row_at`) when it is in view.
 fn list_rows_with(ui: &mut egui::Ui, salt: (&str, usize), len: usize, row_at: &dyn Fn(usize) -> ListRow, selection: &BTreeSet<u32>, mut menu: Option<&mut dyn FnMut(&egui::Response, u32)>) -> Option<(u32, egui::Modifiers)> {
     let mut clicked = None;
-    egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false; 2]).show_rows(ui, ROW_H, len, |ui, range| {
+    let out = egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false; 2]).show_rows(ui, ROW_H, len, |ui, range| {
         for i in range {
             let row = &row_at(i);
             let value = row.value;
             let is_on = selection.contains(&value);
             let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), egui::Sense::click());
             let p = ui.painter();
-            if is_on {
-                p.rect_filled(r, 0.0, crate::lr::gray(0x4a));
-            } else if resp.hovered() {
-                p.rect_filled(r, 0.0, crate::lr::gray(0x2a));
-            }
-            let color = if row.dim && !is_on { crate::lr::gray(0x7a) } else if is_on || resp.hovered() { crate::lr::TEXT_STRONG() } else { lr::TEXT() };
+            paint_row_ground(p, r, is_on, resp.hovered());
+            let color = row_text(row.dim, is_on, resp.hovered());
             let font = egui::FontId::proportional(10.5);
-            let right = r.right() - 2.0;
-            let count_galley = p.layout_no_wrap(row.count.clone(), font.clone(), lr::TEXT_DIM());
-            let space = egui::Rect::from_min_max(r.min + egui::vec2(3.0, 0.0), egui::pos2(right - count_galley.size().x - 4.0, r.bottom()));
-            let name_galley = p.layout_no_wrap(row.name.clone(), font, color);
+            let right = r.right() - ROW_PAD;
+            let count_color = row_count(is_on);
+            let count_galley = p.layout_no_wrap(row.count.clone(), font.clone(), count_color);
+            let space = egui::Rect::from_min_max(r.min + egui::vec2(ROW_PAD, 0.0), egui::pos2(right - count_galley.size().x - 6.0, r.bottom()));
+            // a long value (lens names) ends with "…" in its room instead of being cut off hard
+            let mut job = egui::text::LayoutJob::single_section(row.name.clone(), egui::TextFormat { font_id: font, color, ..Default::default() });
+            job.wrap = egui::text::TextWrapping { max_width: space.width().max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+            let name_galley = p.layout_job(job);
             p.with_clip_rect(space).galley(egui::pos2(space.left(), r.center().y - name_galley.size().y / 2.0), name_galley, color);
-            p.galley(egui::pos2(right - count_galley.size().x, r.center().y - count_galley.size().y / 2.0), count_galley, lr::TEXT_DIM());
+            p.galley(egui::pos2(right - count_galley.size().x, r.center().y - count_galley.size().y / 2.0), count_galley, count_color);
             if let Some(m) = menu.as_mut() {
                 m(&resp, value);
             }
@@ -865,6 +955,9 @@ fn list_rows_with(ui: &mut egui::Ui, salt: (&str, usize), len: usize, row_at: &d
             }
         }
     });
+    // soft edges where rows are hidden above or below (a half row no longer ends hard at the edge)
+    let (y, view, content) = (out.state.offset().y, out.inner_rect.height(), out.content_size.y);
+    lr::scroll_fades(&ui.painter_at(out.inner_rect), out.inner_rect, lr::GROUP_FILL(), y > 0.5, y + view < content - 0.5);
     clicked
 }
 

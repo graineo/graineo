@@ -26,9 +26,18 @@ pub(crate) fn skip(name: &str) -> bool {
         return true;
     }
     let lower = name.to_lowercase();
+    // the system folders Windows keeps at the top of every drive: the Recycle Bin holds the deleted photos themselves
+    if windows_system_folder(&lower) {
+        return true;
+    }
     [".photoslibrary", ".lrdata", ".lrcat-data", ".cocatalog", ".lrlibrary", ".app", ".aplibrary", ".migratedphotolibrary", ".photolibrary", ".fcpbundle", ".imovielibrary", ".bundle"]
         .iter()
         .any(|e| lower.ends_with(e))
+}
+
+/// Windows system folders at the top of a drive (`$RECYCLE.BIN`, `System Volume Information`); `lower`: lower case.
+pub fn windows_system_folder(lower: &str) -> bool {
+    lower == "$recycle.bin" || lower == "system volume information"
 }
 
 /// Result of a sync.
@@ -44,6 +53,8 @@ pub struct Report {
     pub offline: Vec<(String, usize)>,
     /// newly added files in known folders
     pub newly_added: usize,
+    /// new files left out because their folder was only partly added ([`crate::manage::PARTIAL`])
+    pub partial_skipped: usize,
     pub new_per_format: BTreeMap<String, usize>,
     /// folders with images the library does not know (only reported): path → images
     pub unknown_folders: BTreeMap<String, usize>,
@@ -96,6 +107,7 @@ impl Report {
             "missing_per_folder": self.missing_per_folder,
             "offline": self.offline.iter().map(|(p, n)| json!({"path": p, "files": n})).collect::<Vec<_>>(),
             "newly_added": self.newly_added,
+            "partial_skipped": self.partial_skipped,
             "new_per_format": self.new_per_format,
             "unknown_folders": self.unknown_folders,
             "unknown_folders_images": self.unknown_folders.values().sum::<usize>(),
@@ -212,8 +224,22 @@ pub fn folder_unchanged(last: Option<&(Option<i64>, i64)>, mtime_ns: Option<i64>
     matches!((last, mtime_ns), (Some((Some(a), n)), Some(b)) if *a == b && *n == entries)
 }
 
+/// Like [`reconcile`] for one root folder; `admit`: files (absolute paths, NFC) a partly added folder takes in
+/// although the sync takes in no new files there otherwise ([`crate::manage::PARTIAL`]): the photos chosen by an
+/// import ("Auswahl zur Bibliothek hinzufügen").
+pub fn reconcile_admitting(db: &Db, stem_only: Option<i64>, admit: &HashSet<String>, progress: &dyn Fn(&str)) -> Result<Report, String> {
+    run_admitting(db, stem_only, &Options { depth: Depth::Full, write_now: None, progress, count: &|_, _| {}, pause: &|| {} }, admit)
+}
+
 /// Sync with the given [`Options`].
 pub fn run(db: &Db, stem_only: Option<i64>, o: &Options) -> Result<Report, String> {
+    run_admitting(db, stem_only, o, &HashSet::new())
+}
+
+fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<String>) -> Result<Report, String> {
+    // compared in one form whatever the separators (Windows: root folder `D:\X\Rep/` + name against `D:\X\Rep\R2.JPG`)
+    let admit: HashSet<String> = admit.iter().map(|p| crate::path_key(p)).collect();
+    let admit = &admit;
     let error = |e: rusqlite::Error| e.to_string();
     let progress = o.progress;
     let t0 = Instant::now();
@@ -228,6 +254,7 @@ pub fn run(db: &Db, stem_only: Option<i64>, o: &Options) -> Result<Report, Strin
         eprintln!("merged photos repaired: {n}");
     }
     let stems = db.roots().map_err(error)?;
+    let all_roots = stems.clone();
     let stems: Vec<&crate::db::Root> = stems.iter().filter(|s| stem_only.is_none_or(|n| n == s.id) && s.origin != crate::apple_photos::ORIGIN).collect();
     // Read first, then write briefly: the run over the disk (seconds to minutes, NAS) holds no
     // write lock. It only collects the changes; afterwards they are written in short blocks.
@@ -297,6 +324,10 @@ pub fn run(db: &Db, stem_only: Option<i64>, o: &Options) -> Result<Report, Strin
             continue;
         }
         let own = s.origin == "own";
+        // a partly added folder takes in no new subfolder by itself either (only the ones an import created)
+        // other root folders below this one (a partly added folder holding an older root folder): never walked into,
+        // each photo belongs to exactly one root folder
+        let nested: HashSet<String> = all_roots.iter().filter(|r| r.id != s.id && r.path.len() > s.path.len()).filter_map(|r| r.path.strip_prefix(s.path.as_str()).map(str::to_string)).collect();
         // folders and files removed from the library by the user: not taken in again
         let excluded = crate::manage::exclusions(&db.conn, s.id);
         let last = last_scan.remove(&s.id).unwrap_or_default();
@@ -346,7 +377,7 @@ pub fn run(db: &Db, stem_only: Option<i64>, o: &Options) -> Result<Report, Strin
                 let Ok(ft) = e.file_type() else { continue };
                 if ft.is_dir() {
                     let sub = format!("{rel}{name}/");
-                    if !skip(&name) && !crate::manage::is_excluded(&excluded, &sub) {
+                    if !skip(&name) && !crate::manage::is_excluded(&excluded, &sub) && !nested.contains(&sub) && (folder.contains_key(&sub) || crate::manage::takes_new_subfolders(&excluded, &rel)) {
                         batch.push(sub);
                     }
                 } else if ft.is_file() && !name.starts_with('.') && crate::format_from_extension(&name).is_some() && !crate::manage::is_excluded(&excluded, &format!("{rel}{name}")) {
@@ -371,6 +402,7 @@ pub fn run(db: &Db, stem_only: Option<i64>, o: &Options) -> Result<Report, Strin
                 }
             };
             visited.insert(rel.clone());
+            let partial_here = crate::manage::is_partial(&excluded, &rel);
             let known = folder_id.and_then(|o| files.remove(&o)).unwrap_or_default();
             let unchanged = o.depth == Depth::Quick && folder_unchanged(last.get(&rel), mtime_ns, entries);
             if unchanged {
@@ -449,6 +481,10 @@ pub fn run(db: &Db, stem_only: Option<i64>, o: &Options) -> Result<Report, Strin
                             steps.push(Step::Present { id: d.id, size, mtime });
                         }
                     }
+                    // a partly added folder takes in no new file by itself, only the ones an import chose
+                    None if partial_here && !admit.contains(&crate::path_key(&format!("{}{rel}{name}", s.path))) => {
+                        b.partial_skipped += 1;
+                    }
                     None => {
                         let format = crate::format_from_extension(name).unwrap_or("ANDERE");
                         steps.push(Step::New(Box::new(NewFile { root: s.id, rel: rel.clone(), folder: folder_id, name: name.clone(), format, size, mtime })));
@@ -480,6 +516,10 @@ pub fn run(db: &Db, stem_only: Option<i64>, o: &Options) -> Result<Report, Strin
                 for (name, d) in list {
                     b.status_changed += usize::from(d.status != 1);
                     steps.push(Step::Missing { id: d.id, folder: *folder_id, name: name.clone() });
+                    // a folder renamed or moved within the root (also only in upper/lower case): its photos show up
+                    // as new elsewhere; [`relink`] links them back by name, size and partial checksum, so ratings,
+                    // edits and collections stay (before, they stayed with the missing entries)
+                    missing_items.push((d.id, d.size, name.clone()));
                     b.missing += 1;
                     *b.missing_per_folder.entry(format!("{}{rel}", s.path)).or_default() += 1;
                     if b.missing_list.len() < 500 {
@@ -611,7 +651,7 @@ fn write_steps(db: &Db, steps: &[Step], run: i64, b: &mut Report, new_files: &mu
                     let folder_id = match n.folder.or_else(|| new_folders.get(&(n.root, n.rel.as_str())).copied()) {
                         Some(o) => o,
                         None => {
-                            let o = db.create_folder(n.root, &n.rel, None)?;
+                            let o = db.ensure_folder(n.root, &n.rel)?;
                             new_folders.insert((n.root, n.rel.as_str()), o);
                             o
                         }
@@ -755,10 +795,8 @@ pub fn add_root(db: &Db, folder: &Path, progress: &dyn Fn(&str)) -> Result<(i64,
         db.mark_run(b.run, "folder").map_err(|e| e.to_string())?;
         return Ok((s.id, b));
     }
+    // a root folder below it stays its own (the sync never walks into it), with its photos and edits
     let p = format!("{}/", crate::nfc(folder.to_string_lossy().trim_end_matches('/')));
-    if let Some(s) = db.roots().map_err(|e| e.to_string())?.into_iter().find(|s| s.path.starts_with(&p)) {
-        return Err(format!("{} enthält schon den Stammordner {} – bitte einen Ordner darin wählen", p, s.path));
-    }
     let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
     let id = db.create_root(&p, &name, "own", None).map_err(|e| e.to_string())?;
     db.create_folder(id, "", None).map_err(|e| e.to_string())?;
@@ -798,5 +836,87 @@ mod tests {
         assert!(offline > 0, "its own offline step still applies");
         drop(db);
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    fn h1_setup(name: &str) -> (PathBuf, Db, i64, PathBuf) {
+        let base = std::env::temp_dir().join(format!("graineo-h1-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let photos = base.join("Fotos");
+        std::fs::create_dir_all(photos.join("Urlaub")).unwrap();
+        std::fs::write(photos.join("Urlaub/A.JPG"), vec![1u8; 70_000]).unwrap();
+        std::fs::write(photos.join("Urlaub/B.JPG"), vec![2u8; 80_000]).unwrap();
+        let db = Db::open(&base.join("library.sqlite")).unwrap();
+        let (root, _) = add_root(&db, &photos, &|_| {}).unwrap();
+        (base, db, root, photos)
+    }
+
+    /// (file id, folder path) of `name` and the number of file rows.
+    fn h1_where(db: &Db, name: &str) -> (i64, String, i64) {
+        let (id, path) = db.conn.query_row("SELECT d.id, o.path FROM file d JOIN folder o ON o.id = d.folder WHERE d.name = ?1 AND d.status = 0", [name], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let n = db.conn.query_row("SELECT count(*) FROM file", [], |r| r.get(0)).unwrap();
+        (id, path, n)
+    }
+
+    /// H1: a folder renamed in the Finder inside an own root folder (to another name, then only in upper/lower case):
+    /// the sync links the known entries to the new place, edits and ratings stay, no duplicate entries.
+    #[test]
+    fn renamed_folder_keeps_its_edits() {
+        let (base, db, root, photos) = h1_setup("sync");
+        let (a, path, n) = h1_where(&db, "A.JPG");
+        assert_eq!((path.as_str(), n), ("Urlaub/", 2));
+        db.conn.execute("UPDATE image SET stars = 4, changed = 1 WHERE file = ?1 AND copy IS NULL", [a]).unwrap();
+        db.conn.execute("INSERT INTO develop_state(file, copy, settings, settings_time) VALUES(?1, '', '{\"exposure\":1.0}', 1)", [a]).unwrap();
+        std::fs::rename(photos.join("Urlaub"), photos.join("Reise")).unwrap();
+        let r = reconcile(&db, Some(root), &|_| {}).unwrap();
+        assert_eq!(r.relinked, 2, "{r:?}");
+        let (a2, path, n) = h1_where(&db, "A.JPG");
+        assert_eq!((a2, path.as_str(), n), (a, "Reise/", 2));
+        let stars: i64 = db.conn.query_row("SELECT stars FROM image WHERE file = ?1", [a], |r| r.get(0)).unwrap();
+        assert_eq!(stars, 4);
+        // only the case changes (case-insensitive volume: the old spelling still "exists")
+        std::fs::rename(photos.join("Reise"), photos.join("reise")).unwrap();
+        let listed: Vec<String> = std::fs::read_dir(&photos).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(listed.contains(&"reise".to_string()), "{listed:?}");
+        reconcile(&db, Some(root), &|_| {}).unwrap();
+        let (a3, path, n) = h1_where(&db, "A.JPG");
+        assert_eq!((a3, path.as_str(), n), (a, "reise/", 2));
+        let settings: String = db.conn.query_row("SELECT settings FROM develop_state WHERE file = ?1", [a], |r| r.get(0)).unwrap();
+        assert!(settings.contains("exposure"));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// H1: "Locate missing folder" accepts a target the sync already took in as new (untouched entries of a sync):
+    /// they go, the known entries with their edits take their place. With an edit at the target it refuses.
+    #[test]
+    fn locate_missing_folder_replaces_untouched_sync_entries() {
+        let (base, db, root, photos) = h1_setup("locate");
+        let (a, _, _) = h1_where(&db, "A.JPG");
+        let old_folder: i64 = db.conn.query_row("SELECT folder FROM file WHERE id = ?1", [a], |r| r.get(0)).unwrap();
+        db.conn.execute("UPDATE image SET stars = 5, changed = 1 WHERE file = ?1", [a]).unwrap();
+        std::fs::rename(photos.join("Urlaub"), photos.join("Reise")).unwrap();
+        // the state an older version left: old entries missing, the sync took the folder in as new
+        db.conn.execute("UPDATE file SET status = 1 WHERE folder = ?1", [old_folder]).unwrap();
+        let run = db.new_run("sync", "").unwrap();
+        let nf = db.create_folder(root, "Reise/", None).unwrap();
+        for (name, size) in [("A.JPG", 70_000), ("B.JPG", 80_000)] {
+            db.conn.execute("INSERT INTO file(folder, name, format, size) VALUES(?1, ?2, 'JPG', ?3)", params![nf, name, size]).unwrap();
+            let id = db.conn.last_insert_rowid();
+            db.conn.execute("INSERT INTO image(file, run) VALUES(?1, ?2)", params![id, run]).unwrap();
+        }
+        // an edit at the target: refused
+        db.conn.execute("UPDATE image SET changed = 2 WHERE file = (SELECT id FROM file WHERE folder = ?1 AND name = 'B.JPG')", [nf]).unwrap();
+        let e = crate::relink::plan(&db, old_folder, &photos.join("Reise")).unwrap_err();
+        assert!(e.contains("nichts wird überschrieben"), "{e}");
+        db.conn.execute("UPDATE image SET changed = NULL WHERE file IN (SELECT id FROM file WHERE folder = ?1)", [nf]).unwrap();
+        let plan = crate::relink::plan(&db, old_folder, &photos.join("Reise")).unwrap();
+        assert_eq!(plan.replace, vec![nf]);
+        let out = crate::relink::execute(&db, &plan, Some(&crate::preview::Cache::open(&base.join("cache")))).unwrap();
+        assert_eq!(out.found, 2);
+        let (a2, path, n) = h1_where(&db, "A.JPG");
+        assert_eq!((a2, path.as_str(), n), (a, "Reise/", 2));
+        let stars: i64 = db.conn.query_row("SELECT stars FROM image WHERE file = ?1", [a], |r| r.get(0)).unwrap();
+        assert_eq!(stars, 5);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

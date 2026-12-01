@@ -18,3 +18,9 @@ Made for graineo (November 2026). Everything else is unchanged.
   `None` (device lost or invalid after a graphics switch or sleep): the error is logged once, the slices are
   cleared and the frame is skipped (`render` draws nothing). `render` no longer panics on missing slices.
   Test hook `TEST_STAGING_FAILURE` (static flag) simulates the failure.
+- `src/winit.rs` (29.11.2026): `recreate_surface` drops the old surface (and its swap chain) before the new one is
+  created and configured. Direct3D 12 allows one swap chain per window; with the old one still alive the new
+  `CreateSwapChainForHwnd` fails (E_ACCESSDENIED, wgpu: "swapchain creation"), so recreating a lost or invalid surface could not work
+  there.
+- `src/lib.rs`, `src/winit.rs` (29.11.2026): test hook `TEST_SURFACE_INVALID` (static flag, clears itself) – the next
+  frame is handled as if `get_current_texture` had returned `CurrentSurfaceTexture::Validation`.

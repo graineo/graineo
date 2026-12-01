@@ -720,9 +720,9 @@ impl LibraryView {
             crate::tr("Mindestens 2 Fotos auswählen (⌘-Klick)").to_string()
         };
         let grid_tip = lr::with_shortcut("Zurück zum Raster", if comparing { "cmp_back" } else { "" });
-        let dim = if can { lr::TEXT() } else { crate::lr::gray(0x60) };
-        let cells = [(lr::Cell::Text(crate::tr("Raster"), 12.0, lr::TEXT()), !comparing, grid_tip.as_str()), (lr::Cell::Text(crate::tr("Vergleichen"), 12.0, dim), comparing, compare_tip.as_str())];
-        match lr::cell_group_w(ui, "bib-ansicht", &cells, &super::library_filter_bar::VIEW_CELLS) {
+        let dim = if can { lr::TEXT_DIM() } else { lr::DIMMED() };
+        let cells = [(lr::Cell::Text(crate::tr("Raster"), lr::UI_SIZE, lr::TEXT_DIM()), !comparing, grid_tip.as_str()), (lr::Cell::Text(crate::tr("Vergleichen"), lr::UI_SIZE, dim), comparing, compare_tip.as_str())];
+        match lr::seg_cells(ui, "bib-ansicht", &cells, &super::library_filter_bar::VIEW_CELLS, super::library_filter_bar::CTRL_H) {
             Some(0) if comparing => Some(false),
             Some(1) if !comparing && can => Some(true),
             _ => None,

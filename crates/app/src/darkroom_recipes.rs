@@ -177,7 +177,7 @@ impl App {
         crate::file_dialog::save(ctx, "dk-rezept-export", move |d| d.set_title(crate::tr("Filmlook exportieren")).set_file_name(file).add_filter(crate::tr("graineo-Filmlook"), &["json"]));
     }
 
-    /// Pick up the results of the darkroom file dialogs (every frame; recipes, contact print).
+    /// Pick up the results of the darkroom file dialogs (every frame; recipes).
     pub(crate) fn darkroom_file_dialogs(&mut self) {
         if let Some(path) = crate::file_dialog::fetch_one("dk-rezept-export") {
             if let Some(text) = self.darkroom.recipes.export_text.take() {
@@ -189,9 +189,6 @@ impl App {
         }
         if let Some(path) = crate::file_dialog::fetch_one("dk-rezept-import") {
             self.darkroom_recipe_import_from(path);
-        }
-        if let Some(path) = crate::file_dialog::fetch_one("dk-abzug-export") {
-            self.darkroom_print_save(path);
         }
     }
 

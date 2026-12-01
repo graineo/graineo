@@ -623,7 +623,7 @@ pub fn remove(db: &Db, pairs: &[Pair], opt: Options, dispose: &dyn Fn(&Db, &[Pat
             let gone: Vec<&Ready> = match dispose(db, &files) {
                 Ok(_) => ready.iter().collect(),
                 Err(e) => {
-                    let (gone, stayed): (Vec<&Ready>, Vec<&Ready>) = ready.iter().partition(|r| std::fs::symlink_metadata(&r.files[0]).is_err());
+                    let (gone, stayed): (Vec<&Ready>, Vec<&Ready>) = ready.iter().partition(|r| crate::files::is_gone(&r.files[0]));
                     for r in stayed {
                         out.errors.push(format!("{}: {e}", r.pair.jpeg.name));
                     }

@@ -23,7 +23,10 @@ pub mod auto_look;
 pub mod calib;
 pub mod classic_new;
 pub mod curve;
+pub mod color_eq;
+pub mod color_balance;
 pub mod output_sharpen;
+pub mod upscale;
 pub mod foveon_texture;
 pub mod damaged;
 pub mod defects;
@@ -54,6 +57,7 @@ pub mod analog;
 pub mod layers;
 pub mod lens;
 pub mod lift;
+pub mod local_contrast;
 pub mod look;
 pub mod local;
 pub mod spots;
@@ -68,11 +72,13 @@ pub mod quattro_lce;
 pub mod quattro_speckle;
 pub mod quattro_wb;
 pub mod png16;
+pub mod process;
 pub mod profile;
 pub mod quattro;
 pub mod rawlayers;
 pub mod resize;
 mod resize_gpu;
+pub mod look_gpu;
 pub mod session;
 pub mod settings;
 pub mod sfd;
@@ -83,8 +89,10 @@ pub mod spp;
 pub mod sppa;
 pub mod tiffw;
 pub mod tone_eq;
+pub mod ucs;
 pub mod upright;
 pub mod xmp;
+pub mod wide_angle;
 
 use rayon::prelude::*;
 use x3f::RawImage;
@@ -95,7 +103,7 @@ pub use x3f_core::merrill_new;
 pub use curve::ToneCurve;
 use matrix::Mat3;
 pub use session::Session;
-pub use settings::{Binning, HdrOutput, HighlightSliders, NoiseBrake, Settings, SppKey, View, NR_OFF, TEXTURE_NEUTRAL};
+pub use settings::{Binning, GradeFine, HdrOutput, HighlightRecovery, HighlightSliders, NoiseBrake, OwnKey, Settings, SppKey, View, NR_OFF, TEXTURE_NEUTRAL};
 
 /// Linear camera image: three planes, black = 0, sensor saturation = 1.
 #[derive(Clone)]
@@ -325,6 +333,19 @@ impl EncodeLut {
     }
 }
 
+/// Dehaze normalisation ([`dehaze::HazeField::at`]) for data `p` that reach the output RGB as `m · (p · gain)`: the
+/// neutral (1, 1, 1) of the output in data units, scaled so that its largest channel is `level` (clip white).
+fn haze_norm(m: &Mat3, gain: [f32; 3], level: f32) -> [f32; 3] {
+    let Some(inv) = m.inverse() else { return [1.0 / level.max(1e-12); 3] };
+    let v = inv.apply([1.0; 3]);
+    let p: [f64; 3] = std::array::from_fn(|c| v[c] / (gain[c] as f64).max(1e-12));
+    let hi = p[0].max(p[1]).max(p[2]);
+    if !(hi > 0.0) || p.iter().any(|x| !(*x > 0.0)) {
+        return [1.0 / level.max(1e-12); 3];
+    }
+    p.map(|x| (hi / (x * level as f64)) as f32)
+}
+
 /// Develops `lin` with the settings `s`. `fill_map` is the log gain map from
 /// [`filllight::log_gain_map`] for exactly this image (required if Fill Light ≠ 0).
 pub fn render(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&[f32]>) -> Rgb16 {
@@ -384,10 +405,11 @@ fn render_impl(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&
         Some(l) => Some(analog::cam_to_input(cal, s, &l)),
         None => layers::active(s).map(|l| layers::cam_to_rgb(cal, s, l)),
     };
-    let m = match layer_m {
-        Some(lm) => lm.to_f32(),
-        None => Mat3::diag(calib::temp_tint_gains(s.wb_temp, s.wb_tint)).mul(&cal.cam_to_srgb(s.color_mode.as_deref(), s.white_balance.as_deref())).to_f32(),
+    let m_full = match layer_m {
+        Some(lm) => lm,
+        None => Mat3::diag(calib::temp_tint_gains(s.wb_temp, s.wb_tint)).mul(&cal.cam_to_srgb(s.color_mode.as_deref(), s.white_balance.as_deref())),
     };
+    let m = m_full.to_f32();
     let mix = s.normalized_mix();
     let dq = cal.color_dq.as_ref().filter(|_| layer_m.is_none() && !s.is_linear());
     let fill = fill_map.filter(|_| s.fill_light != 0.0).map(|map| (map, filllight::FillLightCurve::new(s.fill_light)));
@@ -412,7 +434,9 @@ fn render_impl(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&
             Some(&haze_own)
         }
     };
-    let dz = haze_field.and_then(|f| f.at(s.dehaze));
+    // white-normalised camera RGB: the neutral of the output (1, 1, 1) back through the matrix and the channel gains,
+    // scaled so that the neutral at sensor saturation is 1
+    let dz = haze_field.and_then(|f| f.at(s.dehaze, s.sky_protect, haze_norm(&m_full, gain, 1.0)));
     let brake = s.noise_brake.exponents().filter(|_| s.fill_light > 0.0 && fill.is_some()).map(|(l, c)| lift::Brake::new(&lin.data, lin.width, lin.height, l, c));
     // Tone equalizer: exposure per brightness zone, mask of the whole image (attached, else computed for this image);
     // the data are normalised to sensor saturation (white = 1)
@@ -665,7 +689,8 @@ fn render_counts_impl(
             Some(&haze_own)
         }
     };
-    let dz = haze_field.and_then(|f| f.at(s.dehaze));
+    // white-normalised: the counts are output RGB (neutral = equal) unless `remap` changes colour mode or white balance
+    let dz = haze_field.and_then(|f| f.at(s.dehaze, s.sky_protect, haze_norm(&cal.output_matrix(s).mul(&inv), [1.0; 3], cal.max_count())));
     // Noise brake for Fill Light: base/detail split of the input (see lift::Brake)
     let brake = s.noise_brake.exponents().filter(|_| s.fill_light > 0.0 && fill.is_some()).map(|(l, c)| lift::Brake::new(src_data, counts.width, counts.height, l, c));
     // Tone equalizer on the counts (white = highest count): mask handed in, attached, or computed for this image

@@ -54,6 +54,28 @@ pub struct PhotoFields {
     pub date: String,
     pub camera: String,
     pub exposure: String,
+    /// single recording data for [`crate::template::Exif`] ("f/5,6", "1/250 s", "ISO 100", lens name)
+    pub aperture: String,
+    pub shutter: String,
+    pub iso: String,
+    pub lens: String,
+}
+
+/// Caption of a photo: the template's mode, then the recording data switched on in `exif` (" · " between them).
+pub fn caption_with(mode: InfoMode, pattern: &str, exif: &crate::template::Exif, f: &PhotoFields) -> String {
+    let base = caption(mode, pattern, f);
+    let extra = [(exif.aperture, &f.aperture), (exif.shutter, &f.shutter), (exif.iso, &f.iso), (exif.lens, &f.lens), (exif.camera, &f.camera), (exif.date, &f.date)];
+    let mut parts: Vec<&str> = Vec::new();
+    if !base.is_empty() {
+        parts.push(&base);
+    }
+    for (on, v) in extra {
+        let v = v.trim();
+        if on && !v.is_empty() && !parts.contains(&v) {
+            parts.push(v);
+        }
+    }
+    parts.join(" · ")
 }
 
 /// Caption of a photo for the template's mode.
@@ -114,6 +136,9 @@ pub struct Placed {
     pub crop: [f64; 4],
     /// turned by 90° clockwise
     pub turned: bool,
+    /// number of the cell across the pages (page × cells per page + cell), see [`assign_cells`]
+    #[serde(skip)]
+    pub slot: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -121,6 +146,9 @@ pub struct Page {
     pub photos: Vec<Placed>,
     /// cells of this page without a photo (last page; guides only)
     pub empty_cells: Vec<RectMm>,
+    /// their numbers across the pages (as [`Placed::slot`])
+    #[serde(skip)]
+    pub empty_slots: Vec<usize>,
     pub fills: Vec<Fill>,
     pub texts: Vec<TextItem>,
 }
@@ -186,6 +214,49 @@ pub fn caption_height(size_pt: f64) -> f64 {
 /// Lay out `photos` on pages according to `t`. `unprintable`: edges the printer cannot print (from the page
 /// setup; `None` for file output). `page_info`: text of the page information line (made by the caller).
 pub fn layout(t: &Template, photos: &[PhotoSpec], unprintable: Option<Margins>, page_info: &str) -> Layout {
+    layout_fixed(t, photos, unprintable, page_info, &[])
+}
+
+/// Which photo goes into which cell: `fixed` holds cells (numbered across the pages, page × cells per page + cell)
+/// with their photo (an index into the photo list) or kept empty (`None`); the other photos fill the other cells in
+/// their order. `repeat`: every photo gets a page of its own in all cells (`fixed` does not apply). Returns per page the
+/// photo of each cell.
+pub fn assign_cells(photos: usize, per_page: usize, repeat: bool, fixed: &[(usize, Option<usize>)]) -> Vec<Vec<Option<usize>>> {
+    let mut pages: Vec<Vec<Option<usize>>> = Vec::new();
+    if per_page == 0 || photos == 0 {
+        return pages;
+    }
+    if repeat {
+        return (0..photos).map(|i| vec![Some(i); per_page]).collect();
+    }
+    let fixed: std::collections::BTreeMap<usize, Option<usize>> = fixed.iter().filter(|(_, p)| p.is_none_or(|p| p < photos)).copied().collect();
+    let placed: std::collections::HashSet<usize> = fixed.values().flatten().copied().collect();
+    let mut rest = (0..photos).filter(|i| !placed.contains(i));
+    let last_fixed = fixed.iter().filter(|(_, p)| p.is_some()).map(|(s, _)| *s).max();
+    let mut slots: Vec<Option<usize>> = Vec::new();
+    let mut slot = 0;
+    let mut pending = rest.next();
+    while pending.is_some() || last_fixed.is_some_and(|l| slot <= l) {
+        match fixed.get(&slot) {
+            Some(p) => slots.push(*p),
+            None => {
+                slots.push(pending);
+                pending = rest.next();
+            }
+        }
+        slot += 1;
+    }
+    let n = slots.len().div_ceil(per_page) * per_page;
+    slots.resize(n, None);
+    for chunk in slots.chunks(per_page) {
+        pages.push(chunk.to_vec());
+    }
+    pages
+}
+
+/// [`layout`] with photos fixed to cells ([`assign_cells`]).
+pub fn layout_fixed(t: &Template, photos: &[PhotoSpec], unprintable: Option<Margins>, page_info: &str, fixed: &[(usize, Option<usize>)]) -> Layout {
+    let t = &t.effective();
     let (pw, ph) = t.paper.size_mm();
     let (content, margins) = content_area(t, unprintable);
     let mut notes = Vec::new();
@@ -220,7 +291,7 @@ pub fn layout(t: &Template, photos: &[PhotoSpec], unprintable: Option<Margins>, 
         notes.push(Note::StrokeIntoNeighbour);
     }
     let info = &t.page.photo_info;
-    let cap_h = if info.mode == InfoMode::Off { 0.0 } else { caption_height(info.size_pt) };
+    let cap_h = if info.mode == InfoMode::Off && info.exif.is_empty() { 0.0 } else { caption_height(info.size_pt) };
     let text_ink = match t.page.background {
         Background::White => Ink::Black,
         Background::Black => Ink::White,
@@ -228,32 +299,21 @@ pub fn layout(t: &Template, photos: &[PhotoSpec], unprintable: Option<Margins>, 
 
     // which photo goes into which cell of which page
     let per_page = cells.len();
-    let mut assignment: Vec<Vec<Option<usize>>> = Vec::new();
-    if room && !photos.is_empty() {
-        if t.image.repeat_one_per_page {
-            for i in 0..photos.len() {
-                assignment.push(vec![Some(i); per_page]);
-            }
-        } else {
-            for chunk in (0..photos.len()).collect::<Vec<_>>().chunks(per_page) {
-                let mut v: Vec<Option<usize>> = chunk.iter().map(|&i| Some(i)).collect();
-                v.resize(per_page, None);
-                assignment.push(v);
-            }
-        }
-    }
+    let assignment = if room { assign_cells(photos.len(), per_page, t.image.repeat_one_per_page, fixed) } else { Vec::new() };
     let n_pages = assignment.len();
     let mut pages = Vec::with_capacity(n_pages);
     for (pi, slots) in assignment.into_iter().enumerate() {
         let mut page = Page::default();
-        for (cell, slot) in cells.iter().zip(slots) {
+        for (k, (cell, slot)) in cells.iter().zip(slots).enumerate() {
             let Some(i) = slot else {
                 page.empty_cells.push(*cell);
+                page.empty_slots.push(pi * per_page + k);
                 continue;
             };
             let p = &photos[i];
             let area = RectMm { h: (cell.h - cap_h).max(0.0), ..*cell };
-            let placed = place(i, *cell, area, p, t.image.fill, t.image.rotate_to_fit);
+            let mut placed = place(i, *cell, area, p, t.image.fill, t.image.rotate_to_fit);
+            placed.slot = pi * per_page + k;
             if stroke_mm > 0.0 {
                 let r = placed.image;
                 let ink = t.image.stroke.color;
@@ -325,13 +385,13 @@ fn place(i: usize, cell: RectMm, area: RectMm, p: &PhotoSpec, fill: bool, rotate
         let oy = p.offset[1].clamp(-1.0, 1.0);
         let cx = 0.5 + ox * (1.0 - fx) / 2.0;
         let cy = 0.5 + oy * (1.0 - fy) / 2.0;
-        Placed { photo: i, cell, image: area, crop: [cx - fx / 2.0, cy - fy / 2.0, cx + fx / 2.0, cy + fy / 2.0], turned }
+        Placed { photo: i, cell, image: area, crop: [cx - fx / 2.0, cy - fy / 2.0, cx + fx / 2.0, cy + fy / 2.0], turned, slot: 0 }
     } else {
         let k = fit_k(w, h);
         let (dw, dh) = (w * k, h * k);
         // centred horizontally; vertically centred in the area, the caption follows the photo
         let image = RectMm { x: area.x + (aw - dw) / 2.0, y: area.y + (ah - dh) / 2.0, w: dw, h: dh };
-        Placed { photo: i, cell, image, crop: [0.0, 0.0, 1.0, 1.0], turned }
+        Placed { photo: i, cell, image, crop: [0.0, 0.0, 1.0, 1.0], turned, slot: 0 }
     }
 }
 
@@ -482,7 +542,7 @@ mod tests {
 
     #[test]
     fn grid_cells_fill_the_content_and_pages_break() {
-        let t = named("Kontaktabzug A4 5 × 6");
+        let t = named("Kontaktbogen A4 5 × 6");
         let photos: Vec<_> = (0..67).map(|i| if i % 3 == 0 { photo(4000, 6000) } else { photo(6000, 4000) }).collect();
         let l = layout(&t, &photos, None, "info");
         assert_eq!(l.pages.len(), 3);
@@ -557,7 +617,7 @@ mod tests {
 
     #[test]
     fn captions_and_placeholders() {
-        let f = PhotoFields { filename: "DP2M5418.X3F".into(), title: String::new(), date: "14.11.2026".into(), camera: "SIGMA DP2 Merrill".into(), exposure: "1/250 s · f/5,6 · ISO 100".into() };
+        let f = PhotoFields { filename: "DP2M5418.X3F".into(), title: String::new(), date: "14.11.2026".into(), camera: "SIGMA DP2 Merrill".into(), exposure: "1/250 s · f/5,6 · ISO 100".into(), ..Default::default() };
         assert_eq!(caption(InfoMode::Title, "", &f), "DP2M5418.X3F");
         assert_eq!(caption(InfoMode::Custom, "{filename}  {date}", &f), "DP2M5418.X3F 14.11.2026");
         assert_eq!(caption(InfoMode::Exposure, "", &f), "SIGMA DP2 Merrill · 1/250 s · f/5,6 · ISO 100");
@@ -566,7 +626,7 @@ mod tests {
 
     #[test]
     fn edges_round_alike_so_cells_never_overlap() {
-        let t = named("Kontaktabzug A3+ 6 × 8");
+        let t = named("Kontaktbogen A3+ 6 × 8");
         let l = layout(&t, &vec![photo(6000, 4000); 48], None, "");
         for ppi in [150.0, 300.0, 360.0, 720.0] {
             let (w, h) = l.size_px(ppi);
@@ -624,5 +684,48 @@ mod tests {
         }
         let reference = std::fs::read_to_string(&path).expect("tests/layout-reference.txt");
         assert_eq!(text, reference, "layout changed; if intended, rewrite with GRAINEO_PRINT_WRITE_REFERENCE=1");
+    }
+
+    #[test]
+    fn cells_fixed_and_in_order() {
+        // no fixed cells: in order, the last page padded
+        assert_eq!(assign_cells(3, 2, false, &[]), vec![vec![Some(0), Some(1)], vec![Some(2), None]]);
+        // photo 2 fixed to the first cell, cell 1 kept empty: the others flow around them
+        assert_eq!(assign_cells(3, 2, false, &[(0, Some(2)), (1, None)]), vec![vec![Some(2), None], vec![Some(0), Some(1)]]);
+        // a fixed cell on a later page keeps the pages before it
+        assert_eq!(assign_cells(1, 2, false, &[(5, Some(0))]), vec![vec![None, None], vec![None, None], vec![None, Some(0)]]);
+        // swapped cells
+        assert_eq!(assign_cells(2, 2, false, &[(0, Some(1)), (1, Some(0))]), vec![vec![Some(1), Some(0)]]);
+        // a fixed photo that is no longer in the list is ignored
+        assert_eq!(assign_cells(1, 2, false, &[(1, Some(7))]), vec![vec![Some(0), None]]);
+        // repeat: one page per photo, fixed cells do not apply
+        assert_eq!(assign_cells(2, 2, true, &[(0, Some(1))]), vec![vec![Some(0), Some(0)], vec![Some(1), Some(1)]]);
+        assert!(assign_cells(0, 4, false, &[(0, None)]).is_empty());
+    }
+
+    #[test]
+    fn fixed_cells_in_the_layout() {
+        let t = crate::template::builtin().into_iter().find(|t| t.name == "4 Fotos, A4").unwrap();
+        let p = PhotoSpec { width: 3000, height: 2000, caption: String::new(), offset: [0.0; 2] };
+        let l = layout_fixed(&t, &[p.clone(), p.clone()], None, "", &[(3, Some(0))]);
+        assert_eq!(l.pages.len(), 1);
+        let cells: Vec<(f64, f64)> = l.pages[0].photos.iter().map(|q| (q.cell.x, q.cell.y)).collect();
+        // photo 1 takes the first free cell, photo 0 the last cell (bottom right)
+        assert_eq!(l.pages[0].photos[0].photo, 1);
+        assert_eq!(l.pages[0].photos[1].photo, 0);
+        assert!(cells[1].0 > cells[0].0 && cells[1].1 > cells[0].1);
+        assert_eq!(l.pages[0].empty_cells.len(), 2);
+    }
+
+    #[test]
+    fn caption_with_recording_data() {
+        use crate::template::Exif;
+        let f = PhotoFields { filename: "a.x3f".into(), date: "2026-11-30".into(), camera: "DP2 Merrill".into(), aperture: "f/5,6".into(), shutter: "1/250 s".into(), iso: "ISO 100".into(), lens: "30 mm".into(), ..Default::default() };
+        let all = Exif { aperture: true, shutter: true, iso: true, lens: true, camera: true, date: true };
+        assert_eq!(caption_with(InfoMode::Filename, "", &all, &f), "a.x3f · f/5,6 · 1/250 s · ISO 100 · 30 mm · DP2 Merrill · 2026-11-30");
+        assert_eq!(caption_with(InfoMode::Off, "", &Exif { iso: true, aperture: true, ..Default::default() }, &f), "f/5,6 · ISO 100");
+        // the date already is the caption: not twice
+        assert_eq!(caption_with(InfoMode::Date, "", &Exif { date: true, ..Default::default() }, &f), "2026-11-30");
+        assert_eq!(caption_with(InfoMode::Off, "", &Exif::default(), &f), "");
     }
 }

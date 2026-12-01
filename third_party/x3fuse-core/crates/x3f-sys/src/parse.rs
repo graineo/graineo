@@ -6,6 +6,8 @@ use crate::sysabi as libc;
 // The largest supported Quattro raster is under 400 MiB. A single parser
 // allocation above 1 GiB indicates hostile dimensions, not another camera.
 pub(crate) const MAX_ALLOCATION: usize = 1024 * 1024 * 1024;
+/// Largest image plane (rows × columns) accepted; the biggest Foveon raster is about 30 MP.
+pub(crate) const MAX_PIXELS: usize = 400_000_000;
 
 pub(crate) unsafe fn alloc<T>(count: usize) -> Result<*mut T> {
     let bytes = count

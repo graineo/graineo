@@ -355,8 +355,12 @@ pub fn raster(
 /// One preview card.
 #[allow(clippy::too_many_arguments)]
 fn card(ui: &mut egui::Ui, v: &Previews, e: &Entry, selection: Option<Source>, width: f32, image_h: f32, target_width: f32, scroll: bool) -> egui::Response {
+        // text block: the name always has two lines reserved (top-aligned), the description sits right below that
+        // block (1.7 correction 3: a one-line name left a gap, a two-line one pushed the description down)
+        let row_h = ui.painter().layout_no_wrap("Ag".to_string(), lr::semibold(11.0), lr::TEXT()).size().y;
+        let desc_y = image_h + 3.0 + 2.0 * row_h + 2.0;
         let (rect, r) =
-            ui.allocate_exact_size(Vec2::new(width, image_h + 54.0), egui::Sense::click());
+            ui.allocate_exact_size(Vec2::new(width, desc_y + 17.0), egui::Sense::click());
         let id = egui::Id::unique(("recipe-card", e.source, (target_width as usize)));
         let r = ui.interact(rect, id, egui::Sense::click()).union(r);
         let p = ui.painter_at(rect);
@@ -410,7 +414,7 @@ fn card(ui: &mut egui::Ui, v: &Previews, e: &Entry, selection: Option<Source>, w
         film.wrap.max_rows = 1;
         let g = p.layout_job(film);
         p.galley(
-            Pos2::new(rect.left() + 6.0, rect.bottom() - 15.0),
+            Pos2::new(rect.left() + 6.0, rect.top() + desc_y),
             g,
             lr::TEXT_DIM(),
         );

@@ -333,11 +333,21 @@ pub fn apply_output_size(img: Rgb16, g: Option<OutputSize>, filter: crate::resiz
     crate::resize::resize(&img, w, h, filter)
 }
 
-/// Output size and output sharpening of `s` for an image encoded in `space` (the steps after border, before the file).
-pub fn finish_output(img: Rgb16, s: &Settings, space: graineo_color::Space) -> Rgb16 {
-    let mut img = apply_output_size(img, s.output_size, s.output_filter);
+/// Output size (or doubling, [`Settings::output_upscale`]) and output sharpening of `s` for an image encoded in `space`
+/// (the steps after border, before the file). Doubling is checked here, with the size actually written (crop and border
+/// included): beyond [`crate::upscale::MAX_OUTPUT_MP`] the export stops with [`crate::upscale::TOO_LARGE`] instead of
+/// silently writing the photo at its own size.
+pub fn finish_output(img: Rgb16, s: &Settings, space: graineo_color::Space) -> std::io::Result<Rgb16> {
+    let mut img = if s.output_upscale {
+        if !crate::upscale::fits(img.width, img.height) {
+            return Err(std::io::Error::other(crate::upscale::TOO_LARGE));
+        }
+        crate::upscale::double(&img, space)
+    } else {
+        apply_output_size(img, s.output_size, s.output_filter)
+    };
     crate::output_sharpen::apply(&mut img, s.output_sharpen, space);
-    img
+    Ok(img)
 }
 
 /// Exports the image of the session. DNG contains the linear data (noise reduction
@@ -355,7 +365,7 @@ pub fn export_with_opts(session: &mut Session, s: &Settings, format: Format, eng
             // TIFF/PNG: true 16-bit gradations (tone curve interpolated, exact gamma)
             let img = if matches!(format, Format::Jpeg { .. }) { session.render_full_own(s) } else { session.render_full_own_fine(s) };
             let img = crate::geometry::apply(img, s, session.cal.orientation);
-            let img = finish_output(crate::film::apply_border(img, &s.film), s, graineo_color::Space::Srgb);
+            let img = finish_output(crate::film::apply_border(img, &s.film), s, graineo_color::Space::Srgb)?;
             match format {
                 Format::Tiff16 if opts.tiff_compression == tiffw::Compression::None => write_tiff16(&img, path)?,
                 Format::Jpeg { quality } => write_jpeg(&img, path, quality)?,
@@ -382,6 +392,14 @@ pub fn export(session: &mut Session, s: &Settings, format: Format, path: &Path) 
     export_opts(session, s, format, path, &Options::default())
 }
 
+/// Settings for the linear image of a DNG: the sensor's geometry, without the lens profile correction (the DNG is raw
+/// data; a raw converter applies its own lens profile, and the embedded preview is uncorrected as well).
+fn raw_geometry(s: &Settings) -> Settings {
+    let mut t = s.clone();
+    t.raw.lens_image = Some(false);
+    t
+}
+
 /// Shot data and preview for the own DNG.
 fn dng_parts(session: &mut Session, s: &Settings) -> (dng::ShotInfo, Option<tiffw::Ifd>) {
     let shot = dng::ShotInfo::from_props(&session.props, &session.cal.camera);
@@ -401,7 +419,7 @@ pub fn export_opts(session: &mut Session, s: &Settings, format: Format, path: &P
             let xmp = crate::xmp::lightroom_xmp(s, &session.cal, None, true);
             let (shot, preview) = dng_parts(session, s);
             let cal = session.cal.clone();
-            let lin = session.linear(s);
+            let lin = session.linear(&raw_geometry(s));
             let meta = dng::DngMeta { shot: &shot, xmp: Some(&xmp), preview, options: &dng_options };
             dng::write_mono_dng(lin, &cal, s.normalized_mix(), meta, path)
         }
@@ -419,25 +437,39 @@ pub fn export_opts(session: &mut Session, s: &Settings, format: Format, path: &P
             let xmp = crate::xmp::lightroom_xmp(s, &session.cal, None, false);
             let (shot, preview) = dng_parts(session, s);
             let cal = session.cal.clone();
-            let lin = session.linear(s);
+            let lin = session.linear(&raw_geometry(s));
             let meta = dng::DngMeta { shot: &shot, xmp: Some(&xmp), preview, options: &dng_options };
             dng::write_linear_dng(lin, &cal, s.color_mode.as_deref(), meta, path)
         }
         // Crop/straighten only after development (DNGs stay uncropped)
         Format::Png16 | Format::Jxl { .. } | Format::Tiff16 if format != Format::Tiff16 || opts.tiff_compression != tiffw::Compression::None => {
-            let img = finish_output(crate::film::apply_border(crate::geometry::apply(session.render_full(s), s, session.cal.orientation), &s.film), s, graineo_color::Space::Srgb);
+            let img = finish_output(crate::film::apply_border(crate::geometry::apply(session.render_full(s), s, session.cal.orientation), &s.film), s, graineo_color::Space::Srgb)?;
             write_finished(&img, path, format, graineo_color::Space::Srgb, opts)
         }
         Format::TiffFloat | Format::Exr { .. } => export_scene(session, s, format, Session::uses_spp(s), path, opts),
         Format::RawLayers => crate::rawlayers::write(&session.path, &session.cal, path, opts.tiff_compression).map(|_| ()),
-        Format::Png16 | Format::Jxl { .. } | Format::Tiff16 => write_tiff16(&finish_output(crate::film::apply_border(crate::geometry::apply(session.render_full(s), s, session.cal.orientation), &s.film), s, graineo_color::Space::Srgb), path),
-        Format::Jpeg { quality } => write_jpeg(&finish_output(crate::film::apply_border(crate::geometry::apply(session.render_full(s), s, session.cal.orientation), &s.film), s, graineo_color::Space::Srgb), path, quality),
+        Format::Png16 | Format::Jxl { .. } | Format::Tiff16 => write_tiff16(&finish_output(crate::film::apply_border(crate::geometry::apply(session.render_full(s), s, session.cal.orientation), &s.film), s, graineo_color::Space::Srgb)?, path),
+        Format::Jpeg { quality } => write_jpeg(&finish_output(crate::film::apply_border(crate::geometry::apply(session.render_full(s), s, session.cal.orientation), &s.film), s, graineo_color::Space::Srgb)?, path, quality),
     }
 }
 
 #[cfg(test)]
 mod output_size_tests {
     use super::*;
+
+    /// Audit 1.7 B4: doubling is checked with the size actually written (here 7100 × 7100 px after crop and border):
+    /// beyond 200 MP the export stops with the message instead of writing the photo at its own size. The check runs
+    /// before any pixel is touched (the test image has no pixel data).
+    #[test]
+    fn doubling_too_large_is_an_error() {
+        let s = Settings { output_upscale: true, ..Settings::default() };
+        let big = Rgb16 { width: 7100, height: 7100, data: Vec::new() };
+        let Err(e) = finish_output(big, &s, graineo_color::Space::Srgb) else { panic!("doubled beyond the limit") };
+        assert_eq!(e.to_string(), crate::upscale::TOO_LARGE);
+        let small = Rgb16 { width: 4, height: 3, data: vec![30000; 4 * 3 * 3] };
+        let Ok(out) = finish_output(small, &s, graineo_color::Space::Srgb) else { panic!("small photo refused") };
+        assert_eq!((out.width, out.height), (8, 6));
+    }
     #[test]
     fn size_keeps_aspect_and_never_upscales() {
         assert_eq!(OutputSize::LongEdge(2048).target_size(6000, 4000), (2048, 1365));

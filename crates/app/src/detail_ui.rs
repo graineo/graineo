@@ -17,14 +17,15 @@ pub const STRUCTURE_KEY: &str = "Struktur (Detailband)";
 /// Translation key of the Merrill "Feindetail" band ("Feindetail" alone is a camera picture style).
 pub const FINE_KEY: &str = "Feindetail (Detailband)";
 
-/// Displayed name of the Merrill fine detail band ("Feindetail" in German).
+/// Displayed name of the Merrill fine detail band ("Foveon-Feindetail" in German since 1.7: "Struktur" alone also
+/// names the presence slider).
 pub fn fine_label() -> &'static str {
-    crate::menu::i18n::german_or("Feindetail", crate::tr(FINE_KEY))
+    crate::menu::i18n::german_or("Foveon-Feindetail", crate::tr(FINE_KEY))
 }
 
-/// Displayed name of the Merrill structure band ("Struktur" in German).
+/// Displayed name of the Merrill structure band ("Foveon-Struktur" in German).
 pub fn structure_label() -> &'static str {
-    crate::menu::i18n::german_or("Struktur", crate::tr(STRUCTURE_KEY))
+    crate::menu::i18n::german_or("Foveon-Struktur", crate::tr(STRUCTURE_KEY))
 }
 
 /// Draws the two band sliders for a Foveon photo. Returns `false` where the former switch is shown instead: photos

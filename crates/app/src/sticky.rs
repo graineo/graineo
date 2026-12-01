@@ -123,9 +123,20 @@ pub fn scope<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     result
 }
 
+/// Draw `add` without sticky headers: headers registered inside neither stick here nor reach an enclosing [`scope`]
+/// (a section drawn into a zone of a side panel, `panel_zones`, lies outside the tray's scroll area).
+pub fn without<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    STACK.with(|s| s.borrow_mut().push(Collect { entries: Vec::new(), depth: 1 }));
+    let result = add(ui);
+    STACK.with(|s| s.borrow_mut().pop());
+    result
+}
+
 fn paint_stuck(ui: &mut egui::Ui, mut entries: Vec<Entry>) {
     let Some(rank) = entries.iter().map(|e| e.rank).max() else { return };
     entries.retain(|e| e.rank == rank);
+    // headers in the order they stand on screen (concept B places pinned sections above sections drawn earlier)
+    entries.sort_by(|a, b| a.head.top.total_cmp(&b.head.top));
     let view = ui.clip_rect();
     let heads: Vec<Head> = entries.iter().map(|e| e.head).collect();
     let Some(stuck) = pick(&heads, view.top()) else { return };
@@ -140,16 +151,17 @@ fn paint_stuck(ui: &mut egui::Ui, mut entries: Vec<Entry>) {
     }
     // Clicks are caught by the overlay (nothing underneath reacts); the real header carries them out
     let resp = ui.interact(clip, id.with("sticky"), egui::Sense::click());
+    crate::ui_overlap::cover(ui.layer_id(), resp.id);
     let painter = ui.painter().with_clip_rect(clip);
-    painter.rect_filled(bar, 0.0, ui.visuals().panel_fill);
+    // opaque ground: the header and a solid strip below it (no half row of the content shows through right under the
+    // title, user 30.11.2026), then the content fades in over 10 pt
+    const SOLID: f32 = 4.0;
+    const FADE: f32 = 10.0;
+    let solid = Rect::from_min_max(bar.min, Pos2::new(bar.right(), bar.bottom() + SOLID));
+    ui.painter().with_clip_rect(solid.intersect(view)).rect_filled(solid, 0.0, ui.visuals().panel_fill);
     paint(&painter, bar, resp.hovered());
-    // thin divider line and small shadow: content passes underneath
-    let shadow = ui.painter().with_clip_rect(Rect::from_min_max(clip.left_bottom(), Pos2::new(clip.right(), clip.bottom() + 5.0)).intersect(view));
-    painter.line_segment([Pos2::new(bar.left(), bar.bottom() - 0.5), Pos2::new(bar.right(), bar.bottom() - 0.5)], egui::Stroke::new(1.0, crate::lr::gray(0x2c)));
-    for (i, alpha) in [46u8, 26, 12, 4].into_iter().enumerate() {
-        let y = bar.bottom() + i as f32;
-        shadow.line_segment([Pos2::new(bar.left(), y + 0.5), Pos2::new(bar.right(), y + 0.5)], egui::Stroke::new(1.0, Color32::from_black_alpha(alpha)));
-    }
+    let below = Rect::from_min_max(Pos2::new(clip.left(), solid.bottom()), Pos2::new(clip.right(), solid.bottom() + FADE)).intersect(view);
+    crate::lr::scroll_fades(&ui.painter().with_clip_rect(below), Rect::from_min_size(Pos2::new(bar.left(), solid.bottom()), egui::vec2(bar.width(), FADE)), ui.visuals().panel_fill, true, false);
     if resp.clicked() {
         ui.ctx().data_mut(|d| d.insert_temp(click_slot(), id));
         ui.ctx().request_repaint();

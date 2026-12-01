@@ -108,7 +108,7 @@ fn settle<K: Clone>(list: &[&Entry<K>], r: Result<(), String>, one: &dyn Fn(&[Pa
         return;
     }
     for e in list {
-        let left: Vec<PathBuf> = e.files.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).cloned().collect();
+        let left: Vec<PathBuf> = e.files.iter().filter(|p| !crate::files::is_gone(p)).cloned().collect();
         if left.is_empty() {
             out.push((e.key.clone(), Ok(())));
             continue;

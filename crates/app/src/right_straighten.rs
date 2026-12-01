@@ -62,9 +62,9 @@ impl RightLine {
             if long {
                 let deg = crate::align::line_angles(a, b);
                 let center = p0.lerp(p, 0.5) + egui::vec2(0.0, -12.0);
-                let g = painter.layout_no_wrap(format!("{deg:+.1}°").de_comma(), egui::FontId::proportional(12.0), crate::lr::TEXT_STRONG());
-                painter.rect_filled(egui::Rect::from_center_size(center, g.size() + egui::vec2(8.0, 4.0)), 0.0, Color32::from_black_alpha(170));
-                painter.galley(center - g.size() / 2.0, g, crate::lr::TEXT_STRONG());
+                let g = painter.layout_no_wrap(format!("{deg:+.1}°").de_comma(), egui::FontId::proportional(12.0), crate::lr::photo_chip_text());
+                painter.rect_filled(egui::Rect::from_center_size(center, g.size() + egui::vec2(8.0, 4.0)), 0.0, crate::lr::photo_chip_fill(false));
+                painter.galley(center - g.size() / 2.0, g, crate::lr::photo_chip_text());
             }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             ui.ctx().request_repaint();

@@ -44,6 +44,7 @@ pub fn init(cc: &eframe::CreationContext) {
         let a = rs.adapter.get_info();
         crate::log(&format!("display: surface {:?}, adapter {} ({:?}, {:?}, vendor 0x{:04x}, driver {} {})", rs.target_format, a.name, a.backend, a.device_type, a.vendor, a.driver, a.driver_info));
         crate::gpu_guard::note_window_adapter(&a);
+        crate::graphics_api::note_window_backend(a.backend, a.device_type);
         crate::gpu_adapter::note_window(&rs.available_adapters, &a);
         // wgpu ends the program on an uncaught GPU error (panic in the main thread, the window simply disappears):
         // in the window it costs one picture instead – logged (the first 20, then every 1000th)
@@ -62,6 +63,37 @@ pub fn init(cc: &eframe::CreationContext) {
         });
         let _ = RENDER_STATE.set(rs);
     }
+}
+
+/// Direct3D 12: why the window's device was removed (`ID3D12Device::GetDeviceRemovedReason`), for the log after a
+/// lost device: `DXGI_ERROR_DEVICE_HUNG` = a GPU command took too long or hung (Windows reset the driver), `…_RESET`
+/// = reset by another cause, `…_DRIVER_INTERNAL_ERROR` = the driver failed, `…_REMOVED` = adapter removed or driver
+/// updated. `None` on other interfaces and systems.
+pub fn device_removed_reason() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let rs = RENDER_STATE.get()?;
+        // SAFETY: only reads the raw device; called on the UI thread outside any wgpu call
+        let hal = unsafe { rs.device.as_hal::<wgpu::hal::api::Dx12>() }?;
+        let r = unsafe { hal.raw_device().GetDeviceRemovedReason() };
+        return Some(match r {
+            Ok(()) => "S_OK (not removed)".to_string(),
+            Err(e) => {
+                let code = e.code().0 as u32;
+                let name = match code {
+                    0x887A_0005 => "DXGI_ERROR_DEVICE_REMOVED",
+                    0x887A_0006 => "DXGI_ERROR_DEVICE_HUNG",
+                    0x887A_0007 => "DXGI_ERROR_DEVICE_RESET",
+                    0x887A_0020 => "DXGI_ERROR_DRIVER_INTERNAL_ERROR",
+                    0x887A_0001 => "DXGI_ERROR_INVALID_CALL",
+                    _ => "",
+                };
+                format!("0x{code:08X} {name}")
+            }
+        });
+    }
+    #[allow(unreachable_code)]
+    None
 }
 
 /// Does the window draw into a float surface (colours beyond sRGB and HDR possible)?

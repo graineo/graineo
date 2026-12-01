@@ -243,7 +243,7 @@ pub fn ui(ctx: &egui::Context) {
         let mut close = false;
         let mut add = false;
         let mut import = false;
-        let frame = egui::Frame::new().fill(crate::lr::gray(0x1e)).stroke(egui::Stroke::new(1.0, crate::lr::gray(0x3a))).corner_radius(0.0).inner_margin(16.0);
+        let frame = crate::lr::window_frame(16.0);
         let modal = egui::Modal::new(egui::Id::unique(("dialog", "objektive"))).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
             ui.set_width(W);
             ui.spacing_mut().item_spacing.y = 6.0;

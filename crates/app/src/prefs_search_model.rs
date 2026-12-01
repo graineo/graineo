@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32};
+use eframe::egui;
 use library::module::Status;
 use library::search_model::{self as sm, Stage, STAGES};
 
@@ -295,7 +295,7 @@ fn state_row(ui: &mut egui::Ui, ctx: &egui::Context, s: Stage, installed: Option
     ui.horizontal(|ui| {
         match (&installed, is_active) {
             (_, true) => {
-                ui.label(egui::RichText::new("●").color(crate::lr::ui_accent(Color32::from_rgb(0x4c, 0xc2, 0x6a))));
+                ui.label(egui::RichText::new("●").color(crate::lr::STATE_OK()));
                 let more = vectors.filter(|(d, t)| d < t).map(|(d, t)| crate::trf!(" · {n} neue Fotos folgen", n = crate::dialog::number((t - d) as usize))).unwrap_or_default();
                 ui.label(egui::RichText::new(format!("{}{more}", crate::tr("Aktiv"))).color(lr::TEXT()));
             }
@@ -341,7 +341,7 @@ fn state_row(ui: &mut egui::Ui, ctx: &egui::Context, s: Stage, installed: Option
         });
     });
     if let Some((_, _, true, Some(e), _)) = download {
-        ui.label(egui::RichText::new(crate::trf!("Installieren fehlgeschlagen: {e}", e = crate::menu::i18n::tr_msg(&e))).small().color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0x5c, 0x50))));
+        ui.label(egui::RichText::new(crate::trf!("Installieren fehlgeschlagen: {e}", e = crate::menu::i18n::tr_msg(&e))).small().color(crate::lr::STATE_ERROR()));
     }
 }
 

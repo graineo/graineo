@@ -6,14 +6,18 @@
 pub const PAD: f32 = 2.0;
 /// Gap between two cells.
 pub const GAP: f32 = 3.0;
-/// Height of the row with stars and flag below the thumbnail.
-pub const META: f32 = 15.0;
-/// Thumbnail height from which the stars row appears (below it the strip shows only the photos).
-pub const META_FROM: f32 = 92.0;
+/// Band below every photo for the colour label line (1 pt gap + 2 pt line), part of `meta_h`, always kept so the
+/// line never touches the photo and the cell keeps its height.
+pub const LABEL_BAND: f32 = 3.0;
+/// Thumbnail height from which the info bar below the photo appears (switch "Infos im Filmstreifen").
+pub const BAR_FROM: f32 = 36.0;
 /// Narrowest and widest cell (relative to the height): panoramas and odd crops stay usable.
 const ASPECT_RANGE: (f32, f32) = (0.4, 4.0);
 /// Height of the header row (source, count, selection, filter).
 pub const HEADER_H: f32 = 22.0;
+/// Height of the collapsed filmstrip: its header alone with the strip's inner margins (4 above, 3 below), the way
+/// back (⌃ / F6) where ⌄ was.
+pub const COLLAPSED_H: f32 = HEADER_H + 7.0;
 /// Band below the cells for the (thin, floating) scroll bar, so it never covers the photos.
 pub const SCROLLBAR: f32 = 5.0;
 /// Smallest and largest height of the filmstrip panel (thumbnails about 48 to 300 pt).
@@ -22,15 +26,21 @@ pub const PANEL_MAX: f32 = 380.0;
 /// Height when nothing is remembered yet.
 pub const PANEL_DEFAULT: f32 = 120.0;
 
-/// Thumbnail height and height of the stars row for the height available to the cells. Continuous: while the stars
-/// row grows in, the thumbnails keep their height, so dragging the edge never makes them jump.
-pub fn metrics(h: f32) -> (f32, f32) {
+/// Size of the symbols in the info bar for the height available to a cell: grows with the strip, whole points
+/// from 8 to 12. `None`: too low, no bar.
+pub fn bar_icon(h: f32) -> Option<f32> {
+    let t = h - 2.0 * PAD;
+    (t >= BAR_FROM + 12.0).then(|| (t / 9.0).round().clamp(8.0, 12.0))
+}
+
+/// Thumbnail height and height of the info bar below it for the height available to the cells. Without `info` the
+/// bar takes no room; with it a fixed band (symbol size + 5 pt), so marking a photo never changes the cell. The
+/// cell height only changes when the switch is toggled (or the strip is dragged).
+pub fn metrics(h: f32, info: bool) -> (f32, f32) {
     let t = (h - 2.0 * PAD).max(16.0);
-    if t <= META_FROM {
-        (t, 0.0)
-    } else {
-        let m = (t - META_FROM).min(META);
-        (t - m, m)
+    match bar_icon(h).filter(|_| info) {
+        Some(px) => (t - LABEL_BAND - (px + 5.0), LABEL_BAND + px + 5.0),
+        None => (t - LABEL_BAND, LABEL_BAND),
     }
 }
 
@@ -53,7 +63,12 @@ pub struct Layout {
 
 impl Layout {
     pub fn new(aspects: impl Iterator<Item = f32>, h: f32) -> Self {
-        let (thumb_h, meta_h) = metrics(h);
+        Self::with_info(aspects, h, false)
+    }
+
+    /// [`Layout::new`] with the info bar below the photos (`info`).
+    pub fn with_info(aspects: impl Iterator<Item = f32>, h: f32, info: bool) -> Self {
+        let (thumb_h, meta_h) = metrics(h, info);
         let mut xs = Vec::with_capacity(aspects.size_hint().0 + 1);
         let mut x = 0.0;
         xs.push(x);
@@ -147,21 +162,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn metrics_continuous_and_compact() {
-        // small: only photos, no stars row
-        let (t, m) = metrics(52.0);
-        assert_eq!((t, m), (48.0, 0.0));
-        // no jump anywhere while dragging
-        let mut prev = metrics(30.0).0;
-        let mut h = 30.0;
-        while h < 400.0 {
-            h += 0.25;
-            let (t, m) = metrics(h);
-            assert!((t - prev).abs() <= 0.25 + 1e-3, "jump at {h}");
-            assert!((t + m + 2.0 * PAD - h).abs() < 1e-3 || t == 16.0);
-            prev = t;
+    fn metrics_bar_only_with_the_switch() {
+        assert_eq!(metrics(52.0, false), (45.0, LABEL_BAND));
+        assert_eq!(metrics(300.0, false).1, LABEL_BAND);
+        // too low for the bar
+        assert_eq!(metrics(40.0, true).1, LABEL_BAND);
+        // the bar grows with the strip, 8 … 12 pt symbols, and the cell keeps its height
+        let (t, m) = metrics(80.0, true);
+        assert_eq!(m, LABEL_BAND + 8.0 + 5.0);
+        assert_eq!(t + m + 2.0 * PAD, 80.0);
+        assert_eq!(metrics(300.0, true).1, LABEL_BAND + 12.0 + 5.0);
+        let mut prev = 0.0;
+        for h in (50..380).map(|h| h as f32) {
+            let m = metrics(h, true).1;
+            assert!(m >= prev);
+            prev = m;
         }
-        assert_eq!(metrics(300.0).1, META);
     }
 
     #[test]
@@ -175,7 +191,7 @@ mod tests {
     #[test]
     fn positions_and_visible_range() {
         let a = [1.5, 0.75, 1.0, 1.5];
-        let l = Layout::new(a.iter().copied(), 50.0 + 2.0 * PAD);
+        let l = Layout::new(a.iter().copied(), 50.0 + 2.0 * PAD + LABEL_BAND);
         assert_eq!(l.len(), 4);
         assert_eq!(l.width(0), 75.0 + 2.0 * PAD);
         assert_eq!(l.width(1), 37.5 + 2.0 * PAD);

@@ -1516,6 +1516,17 @@ impl Db {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Find or create a folder without touching exclusions: for the sync, an export landing in the library and
+    /// "Verschieben nach …". A partly added folder keeps its marker and the photos left out stay out; only an explicit
+    /// "add" ([`Self::create_folder`]) takes a folder back as a whole.
+    pub fn ensure_folder(&self, root: i64, path: &str) -> Result<i64> {
+        if let Some(id) = self.conn.query_row("SELECT id FROM folder WHERE root=?1 AND path=?2", params![root, path], |r| r.get::<_, i64>(0)).optional()? {
+            return Ok(id);
+        }
+        self.conn.execute("INSERT INTO folder(root, path, lr_id) VALUES(?1,?2,NULL)", params![root, path])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
     /// Create or find a folder.
     pub fn create_folder(&self, root: i64, path: &str, lr_id: Option<i64>) -> Result<i64> {
         // adding a folder explicitly (import, "add folder", Lightroom) takes it back if it was removed from the library
@@ -1537,8 +1548,10 @@ impl Db {
 
     /// Root folder for an absolute path (the path lies inside it or is it).
     pub fn root_to_path(&self, path: &Path) -> Option<Root> {
-        let p = format!("{}/", crate::nfc(path.to_string_lossy().trim_end_matches('/')));
-        self.roots().ok()?.into_iter().find(|s| p.starts_with(&s.path))
+        // compared as keys (NFC, '/' as separator, case folded on Windows); the innermost one: a partly added root
+        // folder may hold another root folder below it
+        let p = format!("{}/", crate::path_key(path.to_string_lossy().trim_end_matches(['/', '\\'])).trim_end_matches('/'));
+        self.roots().ok()?.into_iter().filter(|s| p.starts_with(&format!("{}/", crate::path_key(&s.path).trim_end_matches('/')))).max_by_key(|s| s.path.len())
     }
 }
 

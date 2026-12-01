@@ -79,7 +79,7 @@ fn film_shelf_only_materials_bw_first_and_sorted_by_name() {
     let groups = film_groups();
     assert!(!groups.is_empty());
     // under "Film & Look" the plain films are collapsed behind the film looks
-    assert_eq!(groups[0].name, "Filme · Schwarzweiß");
+    assert_eq!(groups[0].name, "Schwarzweiß-Filme");
     for g in groups {
         assert!(g.package);
         let names: Vec<_> = g.entries.iter().map(|e| e.name.to_lowercase()).collect();
@@ -414,7 +414,7 @@ fn look_header_has_fixed_height() {
             },
             |ui| {
                 let presentation = (String::new(), title.to_string(), "Schwarzweiß · Ilford Multigrade IV RC".to_string());
-                look_header(ui, &presentation, None, &HashMap::new(), false);
+                look_header(ui, &presentation, None, &HashMap::new(), false, Ok(()));
                 y = ui.cursor().top();
             },
         );

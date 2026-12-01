@@ -83,8 +83,108 @@ impl Task {
     }
 }
 
-/// Width of the status in the title bar (points).
-const WIDTH: f32 = 420.0;
+/// Width of the status in the title bar (points): a symbol and a short word with the progress; the full text is the
+/// tooltip and the list behind a click (1.7: no long sentences next to import and export).
+const WIDTH: f32 = 230.0;
+/// Width of the window that opens on a click (the full texts).
+const LIST_WIDTH: f32 = 420.0;
+
+/// Short word for a kind of work in the title bar.
+fn rank_word(rank: Rank) -> &'static str {
+    match rank {
+        Rank::Import => "Import",
+        Rank::Export => "Export",
+        Rank::Move => "Verschieben",
+        Rank::Delete => "Löschen",
+        Rank::ContactPrint => "Papiervergleich",
+        Rank::Merge => "Zusammenfügen",
+        Rank::Started => "Arbeit läuft",
+        Rank::FaceModel => "Gesichtsmodell",
+        Rank::Photo => "Foto lädt",
+        Rank::Visible | Rank::Previews => "Vorschauen",
+        Rank::Library => "Bibliothek",
+        Rank::Backup => "Sicherung",
+        Rank::Settings => "Einstellungen",
+        Rank::Faces => "Gesichter",
+        Rank::Series => "Serien",
+    }
+}
+
+/// The progress inside a status text, short: "12 von 400" → "12/400", "noch 37" → "37", "45 %" → "45 %"
+/// (numbers keep their thousands spaces); `None` without one.
+pub fn progress_of(text: &str) -> Option<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let num = |w: &str| !w.is_empty() && w.trim_end_matches([',', ':', '·']).chars().all(|c| c.is_ascii_digit() || c == '.' || c == '\u{202f}' || c == '\u{a0}');
+    // a number may be written in groups with spaces ("39 165"): join the groups that follow
+    let number_at = |i: usize| -> (String, usize) {
+        let mut out = words[i].trim_end_matches([',', ':', '·']).to_string();
+        let mut j = i + 1;
+        while j < words.len() && words[j].len() == 3 && words[j].chars().all(|c| c.is_ascii_digit()) {
+            out.push(' ');
+            out.push_str(words[j]);
+            j += 1;
+        }
+        (out, j)
+    };
+    for (i, w) in words.iter().enumerate() {
+        if num(w) && (i == 0 || !num(words[i - 1])) {
+            let (a, j) = number_at(i);
+            if j + 1 < words.len() && matches!(words[j], "von" | "of" | "de" | "sur" | "/") && num(words[j + 1]) {
+                let (b, _) = number_at(j + 1);
+                return Some(format!("{a}/{b}"));
+            }
+            if words.get(j).is_some_and(|x| x.starts_with('%')) {
+                return Some(format!("{a} %"));
+            }
+            if i > 0 && matches!(words[i - 1], "noch" | "left:" | "restantes:") || words.get(j).is_some_and(|x| matches!(*x, "left" | "restantes")) {
+                return Some(a);
+            }
+        }
+    }
+    None
+}
+
+/// A message shortened for the title bar: the part before a long explanation (" … ", " – ", ": "); the full text
+/// is the tooltip. Never cut inside: what does not fit is left out by `fit_label` (only the dot stays).
+pub fn short_text(text: &str) -> String {
+    let mut t = text.trim().to_string();
+    for sep in [" … ", " – ", ": "] {
+        if let Some((head, _)) = t.split_once(sep) {
+            t = if sep == " … " { format!("{head} …") } else { head.to_string() };
+            break;
+        }
+    }
+    t
+}
+
+/// A label of the status that is shown whole or not at all: in a narrow window only the dot (or spinner) stays and
+/// the tooltip carries the text, never a text shortened with "…".
+fn fit_label(ui: &mut egui::Ui, text: impl Into<String>, color: egui::Color32) {
+    let rich = egui::RichText::new(text.into()).small().color(color);
+    let galley = egui::WidgetText::from(rich.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small);
+    if galley.size().x <= ui.available_width() + 0.5 {
+        ui.add(egui::Label::new(rich).selectable(false));
+    }
+}
+
+/// The running work in the title bar: the word of the first task with its progress, "+n" for the others.
+pub fn short_summary(tasks: &[Task]) -> Option<String> {
+    let first = tasks.first()?;
+    let mut t = crate::tr(rank_word(first.rank)).to_string();
+    if let Some(p) = progress_of(&first.text) {
+        t.push(' ');
+        t.push_str(&p);
+    }
+    if tasks.len() > 1 {
+        t.push_str(&format!("  +{}", tasks.len() - 1));
+    }
+    Some(t)
+}
+
+/// All texts of the running work, one per line (tooltip of the short status).
+fn full_texts(tasks: &[Task]) -> String {
+    tasks.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n")
+}
 
 /// Messages of the library sync name the whole path of a root folder ("Abgleich /Volumes/…/Pictures/ …"):
 /// shortened to the name the library shows for it ("Abgleich · Pictures (NAS)"), then translated.
@@ -128,6 +228,9 @@ impl App {
         }
         if let Some((done, total)) = self.multi.progress() {
             v.push(Task::new(Rank::Started, crate::trf!("Einstellungen übertragen: {k} von {n}", k = crate::library_ui::thousands(done), n = crate::library_ui::thousands(total))));
+        }
+        if let Some((a, done, total)) = self.auto_multi.progress() {
+            v.push(Task::new(Rank::Started, crate::trf!("{t}: {k} von {n}", t = crate::tr(a.title()), k = crate::library_ui::thousands(done), n = crate::library_ui::thousands(total))));
         }
         let previews = self.thumbnails_waiting();
         if previews > 0 {
@@ -176,7 +279,7 @@ impl App {
             ));
         }
         if self.darkroom.contact.an && self.darkroom.contact.computing() {
-            v.push(Task::new(Rank::ContactPrint, crate::tr("Kontaktabzug wird berechnet").to_string()));
+            v.push(Task::new(Rank::ContactPrint, crate::tr("Papiervergleich wird berechnet").to_string()));
         }
         // neural denoising of the photo on screen (percent, time still to go), also with the panel closed
         let current = self.current.as_ref().and_then(|c| self.entries.get(c.index)).map(|e| e.path.clone());
@@ -207,48 +310,62 @@ impl App {
         }
         let faults = self.notes.faults.len();
         let active = faults > 0 || !all.is_empty();
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(WIDTH, 18.0), if active { egui::Sense::click() } else { egui::Sense::hover() });
+        // never wider than the room before the module tabs: in a narrow window a text that does not fit whole is left
+        // out (dot and tooltip only)
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(WIDTH.min(ui.available_width().max(0.0)), 18.0), if active { egui::Sense::click() } else { egui::Sense::hover() });
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         child.spacing_mut().item_spacing.x = 6.0;
         let hover = resp.hovered();
         if faults > 0 {
             // one error: its reason stays visible beside the title (shortened to the room there, all of it in the list)
-            let label = match self.notes.faults.as_slice() {
-                [f] if !f.cause.is_empty() => format!("{}: {}", f.title, f.cause),
-                [f] => f.title.clone(),
-                _ => crate::trf!("{a} Fehler", a = faults),
+            // one error: its title (short); the reason in the tooltip and the list
+            let (label, full) = match self.notes.faults.as_slice() {
+                [f] if !f.cause.is_empty() => (short_text(&f.title), format!("{}: {}", f.title, f.cause)),
+                [f] => (short_text(&f.title), f.title.clone()),
+                _ => (crate::trf!("{a} Fehler", a = faults), self.notes.faults.iter().map(|f| f.title.clone()).collect::<Vec<_>>().join("\n")),
             };
-            dot(&mut child, RED);
-            child.add(egui::Label::new(egui::RichText::new(label).small().color(if hover { crate::lr::TEXT_STRONG() } else { lr::TEXT() })).truncate().selectable(false));
-            if let Some(t) = summary(&tasks) {
+            dot(&mut child, lr::STATE_ERROR());
+            fit_label(&mut child, label, if hover { crate::lr::TEXT_STRONG() } else { lr::TEXT() });
+            let mut tip = full;
+            if let Some(t) = short_summary(&tasks) {
                 child.add(egui::Label::new(egui::RichText::new("·").small().color(lr::TEXT_DIM())).selectable(false));
                 calm_spinner(&mut child, 9.0, lr::TEXT_DIM().gamma_multiply(0.8));
-                child.add(egui::Label::new(egui::RichText::new(t).small().color(lr::TEXT_DIM())).truncate().selectable(false));
+                fit_label(&mut child, t, lr::TEXT_DIM());
+                tip.push('\n');
+                tip.push_str(&full_texts(&tasks));
             }
+            lr::hover_tip(ui, &resp, &tip);
         } else if let Some((text, since)) = &done {
             // fades out during the last half second
             let fade = ((DONE_SECS - (now - since)) / 0.5).clamp(0.0, 1.0) as f32;
-            dot(&mut child, GREEN.gamma_multiply(fade));
-            child.add(egui::Label::new(egui::RichText::new(text).small().color(lr::TEXT().gamma_multiply(fade))).truncate().selectable(false));
+            dot(&mut child, lr::STATE_OK().gamma_multiply(fade));
+            fit_label(&mut child, short_text(text), lr::TEXT().gamma_multiply(fade));
             // the place has a fixed width: a longer message is cut there, all of it in the tooltip
             lr::hover_tip(ui, &resp, text);
-        } else if let Some(text) = summary(&tasks) {
-            // background only: a calm, dimmed line without a spinner; work of the user or of what is visible: spinner
+        } else if let Some(text) = short_summary(&tasks) {
+            // background only: a calm, dimmed line without a spinner; work of the user or of what is visible: spinner.
+            // The full texts (and the step the computing job is at) are the tooltip.
             let background = tasks.first().is_some_and(|t| t.rank.tier() == 3);
+            let mut tip = full_texts(&tasks);
             if background {
-                child.add(egui::Label::new(egui::RichText::new(text).small().color(if hover { lr::TEXT_DIM() } else { lr::TEXT_DIM().gamma_multiply(0.75) })).truncate().selectable(false));
+                fit_label(&mut child, text, if hover { lr::TEXT_DIM() } else { lr::TEXT_DIM().gamma_multiply(0.75) });
             } else {
                 calm_spinner(&mut child, 9.0, lr::TEXT_DIM().gamma_multiply(0.8));
-                child.add(egui::Label::new(egui::RichText::new(text).small().color(if hover { crate::lr::TEXT_STRONG() } else { lr::TEXT() })).truncate().selectable(false));
-                // the spinner explains itself: the step the computing job is at
+                fit_label(&mut child, text, if hover { crate::lr::TEXT_STRONG() } else { lr::TEXT() });
                 if let Some(step) = crate::work_step::describe() {
-                    lr::hover_tip(ui, &resp, &step);
+                    tip.push('\n');
+                    tip.push_str(&step);
                 }
             }
+            lr::hover_tip(ui, &resp, &tip);
         } else if !all.is_empty() {
-            // only quiet background work: a small static dot (no redraws) leads to the list
+            // only quiet background work: a small static dot (no redraws) and what it is, dimmed; it leads to the list
             dot(&mut child, lr::TEXT_DIM().gamma_multiply(if hover { 0.9 } else { 0.5 }));
+            if let Some(text) = short_summary(&all) {
+                fit_label(&mut child, text, lr::TEXT_DIM().gamma_multiply(if hover { 1.0 } else { 0.75 }));
+            }
+            lr::hover_tip(ui, &resp, &full_texts(&all));
         }
         if !active {
             self.notes.open = false;
@@ -268,9 +385,9 @@ impl App {
             .open_bool(&mut open)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .align(egui::RectAlign::BOTTOM_START)
-            .width(WIDTH)
+            .width(LIST_WIDTH)
             .show(|ui| {
-                ui.set_min_width(WIDTH);
+                ui.set_min_width(LIST_WIDTH);
                 ui.spacing_mut().item_spacing.y = 4.0;
                 for (n, f) in self.notes.faults.iter().enumerate() {
                     if n > 0 {
@@ -279,7 +396,7 @@ impl App {
                     }
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        dot(ui, RED);
+                        dot(ui, lr::STATE_ERROR());
                         ui.label(egui::RichText::new(&f.title).font(lr::semibold(12.5)).color(crate::lr::gray(0xf0)));
                     });
                     if !f.cause.is_empty() {
@@ -400,8 +517,6 @@ fn reread_text() -> Option<String> {
 
 /// How long a success stays in the status (seconds).
 const DONE_SECS: f64 = 5.0;
-const RED: egui::Color32 = egui::Color32::from_rgb(0xd0, 0x5c, 0x50);
-const GREEN: egui::Color32 = egui::Color32::from_rgb(0x7c, 0xa8, 0x70);
 
 /// Small filled dot in a row (red: error, green: done).
 fn dot(ui: &mut egui::Ui, color: egui::Color32) {
@@ -529,6 +644,21 @@ pub fn is_error(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 1.7: the title bar shows a short word with the progress, the full text only in the tooltip.
+    #[test]
+    fn short_status_words_and_progress() {
+        assert_eq!(progress_of("Metadaten neu einlesen: 12 von 400").as_deref(), Some("12/400"));
+        assert_eq!(progress_of("Lightroom-Bearbeitungen übernehmen … 1 600 von 39 165").as_deref(), Some("1 600/39 165"));
+        assert_eq!(progress_of("Begleitdateien: noch 37").as_deref(), Some("37"));
+        assert_eq!(progress_of("SFD DP2M0001.X3I 45 % · noch etwa 3 s").as_deref(), Some("45 %"));
+        assert_eq!(progress_of("Doppelte JPEGs entfernen"), None);
+        assert_eq!(short_text("Serien werden gesucht … sie erscheinen links unter „Serien“"), "Serien werden gesucht …");
+        assert_eq!(short_text("Export fertig · 12 Fotos"), "Export fertig · 12 Fotos");
+        assert_eq!(short_text("Ein sehr langer Satz ohne jede Trennstelle darin"), "Ein sehr langer Satz ohne jede Trennstelle darin");
+        let tasks = vec![Task::new(Rank::Series, "Serien suchen: 3 von 9".into()), Task::new(Rank::Previews, "x".into())];
+        assert_eq!(short_summary(&tasks).as_deref(), Some("Serien 3/9  +1"));
+    }
 
     #[test]
     fn sync_path_becomes_root_name() {

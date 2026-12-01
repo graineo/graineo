@@ -375,8 +375,11 @@ fn own_root() {
     // adding a subfolder → the same root, nothing duplicated
     let (id2, b2) = reconcile::add_root(&db, &f.join("102SIGMA"), &|_| {}).unwrap();
     assert_eq!((id, b2.newly_added), (id2, 0));
-    // parent folder of a root → rejected
-    assert!(reconcile::add_root(&db, &dir, &|_| {}).is_err());
+    // parent folder of a root: its own root folder, the one below stays as it is (nothing twice)
+    let (id3, b3) = reconcile::add_root(&db, &dir, &|_| {}).unwrap();
+    assert_ne!(id3, id);
+    assert_eq!(b3.newly_added, 0);
+    assert_eq!(count_rows(&db, "SELECT count(*) FROM file"), 2);
     let p = db.file_path(count_rows(&db, "SELECT id FROM file WHERE name='A.X3F'")).unwrap();
     assert_eq!(p, f.join("102SIGMA/A.X3F"));
     assert!(db.image_to_path(&p).is_some());
@@ -864,7 +867,7 @@ fn import_into_a_new_main_folder() {
     assert_eq!((e.copy_file.copied, e.added), (1, 1), "{e:?}");
     assert_eq!(count_rows(&db, "SELECT count(*) FROM root_folder"), 1);
 
-    // 3. target above a root folder: the year folder of the import becomes the root folder
+    // 3. target above a root folder: exactly the copy comes in, the root folder below stays as it is
     let above = dir.join("platte");
     let old = above.join("Alt");
     std::fs::create_dir_all(&old).unwrap();
@@ -875,9 +878,8 @@ fn import_into_a_new_main_folder() {
     let e = ai::run_import(&open, &k, &opt, &no_trash, &never, &|_| {});
     assert!(e.catalog_error.is_none(), "{e:?}");
     assert_eq!((e.copy_file.copied, e.added), (1, 1), "{e:?}");
-    let year = format!("{}/{}/", above.display(), &k[0].tag[..4]);
-    assert_eq!(count_rows(&db, &format!("SELECT count(*) FROM root_folder WHERE path='{year}'")), 1, "year folder becomes the root folder");
-    assert_eq!(count_rows(&db, &format!("SELECT count(*) FROM root_folder WHERE path='{}/'", above.display())), 0);
+    assert!(db.image_to_path(&e.copy_file.target_files[0]).is_some(), "the copy is in the library");
+    assert_eq!(count_rows(&db, &format!("SELECT count(*) FROM root_folder WHERE path='{}/'", old.display())), 1, "the root folder below stays");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -1203,4 +1205,289 @@ fn partial_import_edge_cases() {
     assert!(disposed.lock().unwrap().is_empty());
     assert!(dir.join("Karte2-weg/a/S2.JPG").exists());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// "Auswahl zur Bibliothek hinzufügen" (1.7): only the chosen photos of a folder become library entries, in place and
+/// when copying or moving. A partly added folder keeps the rest out for good: the photos left out are excluded one by
+/// one, and new files that turn up there later are not taken in by the sync either (marker `manage::PARTIAL`). More
+/// photos of the same folder can be added later (no second entry for a photo already in), adding the folder as a whole
+/// lifts the marker, and a rebuild from `roots.json` keeps the state.
+#[test]
+fn import_takes_only_the_chosen_photos() {
+    use library::card_import::{self as ai, Mode, Options};
+    use library::manage;
+    use std::sync::atomic::AtomicBool;
+    let dir = tmp("auswahl");
+    let db_path = dir.join("library.sqlite");
+    let db = Db::open(&db_path).unwrap();
+    let photos = dir.join("Fotos");
+    std::fs::create_dir_all(&photos).unwrap();
+    reconcile::add_root(&db, &photos, &|_| {}).unwrap();
+    let never = AtomicBool::new(false);
+    let no_trash = |_: &[PathBuf]| -> Result<(), String> { panic!("must not dispose of anything") };
+    let open = || Db::open(&db_path).map_err(|e| e.to_string());
+    let write = |q: &Path, names: &[&str]| {
+        std::fs::create_dir_all(q).unwrap();
+        for n in names {
+            std::fs::write(q.join(n), format!("jpg {} {n}", q.display())).unwrap();
+        }
+    };
+    let entries = |n: &str| count_rows(&Db::open(&db_path).unwrap(), &format!("SELECT count(*) FROM file WHERE name='{n}' AND status=0"));
+    let image_of = |p: &Path| Db::open(&db_path).unwrap().image_to_path(p);
+    let in_place = |q: &Path, files: Option<Vec<PathBuf>>| {
+        let k = ai::scan(&Db::open(&db_path).unwrap(), q);
+        let opt = Options { mode: Mode::InPlace, source: Some(q.to_path_buf()), files, ..Options::default() };
+        let e = ai::run_import(&open, &k, &opt, &no_trash, &never, &|_| {});
+        assert!(e.catalog_error.is_none(), "{e:?}");
+        e
+    };
+
+    // 1. a folder outside the library (a new root folder): 2 of 6 photos, a subfolder without a chosen photo
+    let q = dir.join("Extern/Reportage");
+    write(&q, &["R1.JPG", "R2.JPG", "R3.JPG", "R4.JPG", "R5.JPG", "R6.JPG"]);
+    write(&q.join("sub"), &["S1.JPG"]);
+    let e = in_place(&q, Some(vec![q.join("R2.JPG"), q.join("R5.JPG")]));
+    assert_eq!(e.added, 2, "{e:?}");
+    assert_eq!(e.images.len(), 2, "the chosen photos are reported for collections and keywords");
+    let state = |names: &[&str]| names.iter().map(|n| entries(n)).collect::<Vec<_>>();
+    assert_eq!(state(&["R1.JPG", "R2.JPG", "R3.JPG", "R4.JPG", "R5.JPG", "R6.JPG", "S1.JPG"]), vec![0, 1, 0, 0, 1, 0, 0]);
+    let db = Db::open(&db_path).unwrap();
+    assert!(manage::is_partial_dir(&db, &q), "the folder is marked as partly added");
+    assert!(!manage::is_partial_dir(&db, &photos));
+    let r2 = image_of(&q.join("R2.JPG")).unwrap();
+
+    // the sync (full and quick) and a new file in the folder: nothing comes in by itself
+    write(&q, &["R7.JPG"]);
+    reconcile::reconcile(&db, None, &|_| {}).unwrap();
+    let quick = reconcile::Options { depth: reconcile::Depth::Quick, write_now: Some(false), progress: &|_| {}, count: &|_, _| {}, pause: &|| {} };
+    reconcile::run(&db, None, &quick).unwrap();
+    assert_eq!(state(&["R1.JPG", "R2.JPG", "R3.JPG", "R4.JPG", "R5.JPG", "R6.JPG", "R7.JPG", "S1.JPG"]), vec![0, 1, 0, 0, 1, 0, 0, 0]);
+
+    // 2. later: two more of the same folder, one of them already in the library: one new entry, no second one
+    let e = in_place(&q, Some(vec![q.join("R2.JPG"), q.join("R3.JPG")]));
+    assert_eq!(e.added, 1, "{e:?}");
+    assert_eq!(state(&["R1.JPG", "R2.JPG", "R3.JPG", "R4.JPG", "R5.JPG", "R6.JPG", "R7.JPG"]), vec![0, 1, 1, 0, 1, 0, 0]);
+    assert_eq!(image_of(&q.join("R2.JPG")), Some(r2), "the photo already in keeps its entry");
+    assert_eq!(count_rows(&db, "SELECT count(*) FROM file"), 3);
+    assert!(manage::is_partial_dir(&db, &q), "still partly added");
+    reconcile::reconcile(&db, None, &|_| {}).unwrap();
+    assert_eq!(count_rows(&db, "SELECT count(*) FROM file"), 3, "the sync keeps the rest out");
+
+    // 3. a rebuild from roots.json keeps exactly these photos (the exclusions and the marker are written there), also
+    // against a file that turned up after the last sync (audit 1.7 C3: the markers are set before the first sync)
+    library::backup::write_roots(&db).unwrap();
+    write(&q, &["R8.JPG"]);
+    let rebuilt = dir.join("rebuild.sqlite");
+    library::backup::rebuild(&rebuilt, &library::backup::roots_file(&db_path), None, &|_| {}).unwrap();
+    {
+        let n = Db::open(&rebuilt).unwrap();
+        let names: Vec<String> = n.conn.prepare("SELECT name FROM file ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        assert_eq!(names, ["R2.JPG", "R3.JPG", "R5.JPG"], "rebuilt library");
+        assert!(manage::is_partial_dir(&n, &q), "the marker survives the rebuild");
+        reconcile::reconcile(&n, None, &|_| {}).unwrap();
+        assert_eq!(count_rows(&n, "SELECT count(*) FROM file"), 3, "and keeps the rest out afterwards");
+    }
+
+    // 4. the folder as a whole ("Zur Bibliothek hinzufügen …" of the folder): the marker goes, every photo of it and
+    // of its subfolder comes in
+    let e = in_place(&q, None);
+    assert_eq!(e.added, 6, "{e:?}");
+    assert!(!manage::is_partial_dir(&db, &q));
+    assert_eq!(state(&["R1.JPG", "R4.JPG", "R6.JPG", "R7.JPG", "R8.JPG", "S1.JPG"]), vec![1, 1, 1, 1, 1, 1]);
+
+    // 5. inside an own root folder (whose sync takes in every folder it finds): 2 of 4 chosen
+    let q = photos.join("Reportage");
+    write(&q, &["A1.JPG", "A2.JPG", "A3.JPG", "A4.JPG"]);
+    let e = in_place(&q, Some(vec![q.join("A1.JPG"), q.join("A4.JPG")]));
+    assert_eq!(e.added, 2, "{e:?}");
+    write(&q, &["A5.JPG"]);
+    reconcile::reconcile(&db, None, &|_| {}).unwrap();
+    assert_eq!(state(&["A1.JPG", "A2.JPG", "A3.JPG", "A4.JPG", "A5.JPG"]), vec![1, 0, 0, 1, 0]);
+    // the photos left out are excluded one by one, besides the marker
+    let ex = manage::exclusions(&db.conn, db.root_to_path(&photos).unwrap().id);
+    assert!(manage::is_excluded(&ex, "Reportage/A2.JPG") && manage::is_excluded(&ex, "Reportage/A3.JPG"));
+    assert!(!manage::is_excluded(&ex, "Reportage/A1.JPG") && !manage::is_excluded(&ex, "Reportage/A5.JPG"), "{ex:?}");
+    assert!(manage::is_partial(&ex, "Reportage/"));
+
+    // 5b. audit 1.7 C2: a folder already wholly in the library with new files the sync has not seen yet: adding one of
+    // them does not make the folder partly added; the others follow with the sync as in any library folder
+    let q = photos.join("Serie");
+    write(&q, &["B1.JPG", "B2.JPG"]);
+    reconcile::reconcile(&db, None, &|_| {}).unwrap();
+    assert_eq!(state(&["B1.JPG", "B2.JPG"]), vec![1, 1]);
+    write(&q, &["N1.JPG", "N2.JPG", "N3.JPG"]);
+    let e = in_place(&q, Some(vec![q.join("N2.JPG")]));
+    assert!(e.added >= 1, "{e:?}");
+    assert_eq!(entries("N2.JPG"), 1);
+    assert!(!manage::is_partial_dir(&db, &q), "a whole folder stays whole");
+    let ex = manage::exclusions(&db.conn, db.root_to_path(&photos).unwrap().id);
+    assert!(!manage::is_excluded(&ex, "Serie/N1.JPG") && !manage::is_excluded(&ex, "Serie/N3.JPG"), "{ex:?}");
+    reconcile::reconcile(&db, None, &|_| {}).unwrap();
+    assert_eq!(state(&["N1.JPG", "N2.JPG", "N3.JPG"]), vec![1, 1, 1]);
+
+    // 6. copy: only the chosen photos
+    let q = dir.join("Karte");
+    write(&q, &["C1.JPG", "C2.JPG", "C3.JPG"]);
+    let target = dir.join("Ziel");
+    let k = ai::scan(&db, &q);
+    let opt = Options { mode: Mode::CopyFiles, source: Some(q.clone()), target: Some(target.clone()), by_date: false, files: Some(vec![q.join("C2.JPG")]), ..Options::default() };
+    let e = ai::run_import(&open, &k, &opt, &no_trash, &never, &|_| {});
+    assert_eq!((e.copy_file.copied, e.added), (1, 1), "{e:?}");
+    assert!(target.join("C2.JPG").exists() && !target.join("C1.JPG").exists() && !target.join("C3.JPG").exists());
+
+    // 7. move: only the chosen photos, and only after their verified copy
+    let q = dir.join("Karte2");
+    write(&q, &["M1.JPG", "M2.JPG", "M3.JPG"]);
+    let k = ai::scan(&db, &q);
+    let disposed = std::sync::Mutex::new(Vec::<PathBuf>::new());
+    let trash = dir.join("Ersatz-Papierkorb");
+    std::fs::create_dir_all(&trash).unwrap();
+    let dispose = |d: &[PathBuf]| -> Result<(), String> {
+        for p in d {
+            assert!(target.join(p.file_name().unwrap()).exists(), "the copy is there before the original goes");
+            std::fs::rename(p, trash.join(p.file_name().unwrap())).map_err(|e| e.to_string())?;
+            disposed.lock().unwrap().push(p.clone());
+        }
+        Ok(())
+    };
+    let opt = Options { mode: Mode::MoveFiles, source: Some(q.clone()), target: Some(target.clone()), by_date: false, files: Some(vec![q.join("M1.JPG"), q.join("M3.JPG")]), ..Options::default() };
+    let e = ai::run_import(&open, &k, &opt, &dispose, &never, &|_| {});
+    assert_eq!((e.copy_file.copied, e.copy_file.moved), (2, 2), "{e:?}");
+    let mut gone = disposed.lock().unwrap().clone();
+    gone.sort();
+    assert_eq!(gone, vec![q.join("M1.JPG"), q.join("M3.JPG")]);
+    assert!(q.join("M2.JPG").exists(), "the photo left out stays");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn partial_setup(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    use library::card_import::{self as ai, Mode, Options};
+    use std::sync::atomic::AtomicBool;
+    let dir = tmp(&format!("teil-{name}"));
+    let db_path = dir.join("library.sqlite");
+    let db = Db::open(&db_path).unwrap();
+    let photos = dir.join("Fotos");
+    std::fs::create_dir_all(&photos).unwrap();
+    reconcile::add_root(&db, &photos, &|_| {}).unwrap();
+    let q = dir.join("Extern/Reportage");
+    std::fs::create_dir_all(&q).unwrap();
+    for n in ["R1.JPG", "R2.JPG", "R3.JPG", "R4.JPG"] {
+        std::fs::write(q.join(n), format!("jpg {n}")).unwrap();
+    }
+    let never = AtomicBool::new(false);
+    let no_trash = |_: &[PathBuf]| -> Result<(), String> { panic!("no trash") };
+    let open = || Db::open(&db_path).map_err(|e| e.to_string());
+    let k = ai::scan(&db, &q);
+    let opt = Options { mode: Mode::InPlace, source: Some(q.clone()), files: Some(vec![q.join("R2.JPG")]), ..Options::default() };
+    let e = ai::run_import(&open, &k, &opt, &no_trash, &never, &|_| {});
+    assert_eq!(e.added, 1, "{e:?}");
+    (dir, db_path, q)
+}
+
+/// Audit 1.7 (A): an export landing in a partly added folder keeps its marker; the sync keeps the photos left out.
+#[test]
+fn export_into_partial_folder_keeps_the_rest_out() {
+    let (_dir, db_path, q) = partial_setup("export");
+    let db = Db::open(&db_path).unwrap();
+    assert!(library::manage::is_partial_dir(&db, &q));
+    let r2 = db.image_to_path(&q.join("R2.JPG")).unwrap();
+    // an export of R2 into the same folder
+    std::fs::write(q.join("R2-export.jpg"), b"jpg export").unwrap();
+    let _ = library::export_link::take_in(&db, &q.join("R2-export.jpg"), r2);
+    let partial_after_export = library::manage::is_partial_dir(&db, &q);
+    reconcile::reconcile(&db, None, &|_| {}).unwrap();
+    let originals = count_rows(&db, "SELECT count(*) FROM file WHERE name LIKE 'R_.JPG' AND status=0");
+    assert!(partial_after_export, "export lifted the partial marker");
+    assert_eq!(originals, 1, "sync took in the left-out photos after an export");
+}
+
+/// Audit 1.7 (A): planning "Verschieben nach …" into a partly added folder keeps its marker.
+#[test]
+fn file_moved_into_partial_folder_keeps_the_rest_out() {
+    let (dir, db_path, q) = partial_setup("move");
+    let db = Db::open(&db_path).unwrap();
+    // a library photo in the own root folder, moved ("Verschieben nach …") into the partial folder
+    let photos = dir.join("Fotos");
+    std::fs::write(photos.join("M1.JPG"), b"jpg m1").unwrap();
+    reconcile::reconcile(&db, None, &|_| {}).unwrap();
+    let m1_file: i64 = db.conn.query_row("SELECT id FROM file WHERE name='M1.JPG'", [], |r| r.get(0)).unwrap();
+    let plan = library::relocate::plan_files(&db, &[m1_file], &q, None);
+    let partial_after_plan = library::manage::is_partial_dir(&db, &q);
+    assert!(plan.is_ok(), "{:?}", plan.err());
+    assert!(partial_after_plan, "planning a move into the folder lifted the partial marker");
+}
+
+/// Audit 1.7 (A, Windows): the admission list and the sync compare paths in one form whatever the separators.
+#[test]
+fn path_keys_ignore_separators() {
+    assert_eq!(library::path_key("D:\\Fotos\\Rep/R2.JPG"), library::path_key("D:\\Fotos\\Rep\\R2.JPG"));
+    assert_eq!(library::slash_path("D:\\Fotos\\Rep\\sub"), "D:/Fotos/Rep/sub");
+}
+
+/// Audit 1.7 (B): the Recycle Bin and System Volume Information of a Windows drive are never listed for an import.
+#[test]
+fn import_list_skips_windows_system_folders() {
+    let d = tmp("recycle-list");
+    for p in ["$RECYCLE.BIN/S-1/$RAB.JPG", "System Volume Information/y.jpg", "DCIM/IMG_1.JPG"] {
+        let f = d.join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, b"jpg").unwrap();
+    }
+    let names: Vec<String> = library::card_import::list(&d).iter().map(|k| k.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["IMG_1.JPG"]);
+    assert!(library::reconcile::windows_system_folder("$recycle.bin"));
+}
+
+/// "Später neue Fotos in diesen Ordnern aufnehmen": on (default), a whole folder added takes in new photos and new
+/// subfolders with the next sync; off ("fenced"), only the photos there now, a later sync takes in nothing new and
+/// marks nothing missing. Switching it on later (folder menu) lets the next sync take in what is new.
+#[test]
+fn import_whole_folder_with_and_without_new_photos_later() {
+    use library::card_import::{self as ai, Mode, Options};
+    use std::sync::atomic::AtomicBool;
+    let dir = tmp("spaeter-neue");
+    let db_path = dir.join("library.sqlite");
+    let db = Db::open(&db_path).unwrap();
+    let never = AtomicBool::new(false);
+    let no_trash = |_: &[PathBuf]| -> Result<(), String> { panic!("must not dispose of anything") };
+    let open = || Db::open(&db_path).map_err(|e| e.to_string());
+    let in_lib = |n: &str| count_rows(&Db::open(&db_path).unwrap(), &format!("SELECT count(*) FROM file WHERE name='{n}' AND status=0"));
+    let missing = || count_rows(&Db::open(&db_path).unwrap(), "SELECT count(*) FROM file WHERE status<>0");
+    let write = |p: PathBuf| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, format!("jpg-{}", p.display())).unwrap();
+    };
+    for (fence, q) in [(false, dir.join("Fotos")), (true, dir.join("Downloads"))] {
+        let s = if fence { "d" } else { "f" };
+        write(q.join(format!("A_{s}.JPG")));
+        write(q.join(format!("sub/B_{s}.JPG")));
+        let k = ai::scan(&db, &q);
+        assert_eq!(k.len(), 2);
+        let opt = Options { mode: Mode::InPlace, source: Some(q.clone()), fence, ..Options::default() };
+        let e = ai::run_import(&open, &k, &opt, &no_trash, &never, &|_| {});
+        assert!(e.catalog_error.is_none(), "{e:?}");
+        assert_eq!(e.added, 2, "{e:?}");
+        assert_eq!(library::manage::takes_new(&db, &q), Some(!fence));
+        // later: a new loose file, a new file in a known subfolder, a new subfolder
+        write(q.join(format!("C_{s}.JPG")));
+        write(q.join(format!("sub/D_{s}.JPG")));
+        write(q.join(format!("neu/E_{s}.JPG")));
+        let r = reconcile::reconcile(&db, None, &|_| {}).unwrap();
+        let want = if fence { 0 } else { 1 };
+        assert_eq!((in_lib(&format!("C_{s}.JPG")), in_lib(&format!("D_{s}.JPG")), in_lib(&format!("E_{s}.JPG"))), (want, want, want), "fence {fence}: {r:?}");
+        assert_eq!((in_lib(&format!("A_{s}.JPG")), in_lib(&format!("B_{s}.JPG"))), (1, 1), "the photos added stay");
+        assert_eq!(missing(), 0, "nothing marked missing");
+    }
+    // switched on later: the next sync takes in what came meanwhile
+    let q = dir.join("Downloads");
+    library::manage::set_takes_new(&db, &q, true).unwrap();
+    assert_eq!(library::manage::takes_new(&db, &q), Some(true));
+    reconcile::reconcile(&db, None, &|_| {}).unwrap();
+    assert_eq!((in_lib("C_d.JPG"), in_lib("D_d.JPG"), in_lib("E_d.JPG")), (1, 1, 1));
+    // and off again: nothing new any more
+    library::manage::set_takes_new(&db, &q, false).unwrap();
+    write(q.join("F_d.JPG"));
+    write(q.join("neu/G_d.JPG"));
+    reconcile::reconcile(&db, None, &|_| {}).unwrap();
+    assert_eq!((in_lib("F_d.JPG"), in_lib("G_d.JPG"), missing()), (0, 0, 0));
 }

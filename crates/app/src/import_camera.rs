@@ -116,7 +116,7 @@ pub(super) fn is_camera(source: Option<&Path>) -> bool {
 
 /// Short state line below a camera.
 fn state_text(s: &CamState) -> (String, Color32) {
-    let warn = Color32::from_rgb(0xe0, 0xb0, 0x40);
+    let warn = crate::lr::STATE_WARN();
     match s {
         CamState::Found => (crate::tr("angeschlossen – zum Lesen anklicken").to_string(), lr::TEXT_DIM()),
         CamState::Opening => (crate::tr("verbindet …").to_string(), lr::TEXT_DIM()),
@@ -126,7 +126,7 @@ fn state_text(s: &CamState) -> (String, Color32) {
         CamState::Restricted => (crate::tr("gesperrt – entsperren und Zugriff erlauben").to_string(), warn),
         CamState::Gone => (crate::tr("getrennt – anschließen und einschalten").to_string(), warn),
         CamState::InfoOnly(_) => (crate::tr("nur Info-Ablage – Auswahl an der Kamera prüfen").to_string(), warn),
-        CamState::Failed(e) => (e.clone(), Color32::from_rgb(0xe0, 0x5c, 0x50)),
+        CamState::Failed(e) => (e.clone(), crate::lr::STATE_ERROR()),
     }
 }
 

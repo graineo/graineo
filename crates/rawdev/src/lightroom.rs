@@ -444,6 +444,9 @@ fn tuned(v: f64, factor: f64, exponent: f64) -> f64 {
     v.signum() * factor * v.abs().powf(exponent)
 }
 
+/// Process version of edits handed over from Lightroom ([`develop::process`]).
+pub const LIGHTROOM_PROCESS: u8 = develop::process::LEGACY;
+
 pub fn to_settings(w: &Values, b: &ImageContext, base: &Settings) -> Settings {
     let with_look_values;
     let w = if w.contains_key("Look") && !std::env::var("GRAINEO_LR_LOOK_SLIDERS_OFF").is_ok() {
@@ -453,6 +456,9 @@ pub fn to_settings(w: &Values, b: &ImageContext, base: &Settings) -> Settings {
         w
     };
     let mut s = base.clone();
+    // Lightroom's sliders were tuned against reference exports on the kernels of process 1 (factors below); a new
+    // kernel set is only taken for handed-over edits once it is measured at least as close (see CHANGELOG 1.7.0).
+    s.process = LIGHTROOM_PROCESS;
     // only finite numbers: `inf`/`nan` from a damaged catalog must not reach crop or sliders
     let z = |k: &str| w.get(k).and_then(Value::number).filter(|v| v.is_finite());
     // Panel switches ("Enable…", missing = on). Cross-check on 19 exports: ignoring them

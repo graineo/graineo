@@ -15,8 +15,13 @@ NOTARY_PROFILE="${NOTARY_PROFILE:-graineo}"
 
 sign_identity() {
   if [[ -n "${SIGN_IDENTITY:-}" ]]; then echo "$SIGN_IDENTITY"
-  elif security find-identity -p codesigning 2>/dev/null | grep -q "\"$SIGN_IDENTITY_NEW\""; then echo "$SIGN_IDENTITY_NEW"
-  else echo "$SIGN_IDENTITY_PREVIOUS"; fi
+  elif security find-identity -v -p codesigning 2>/dev/null | grep -q "\"$SIGN_IDENTITY_NEW\""; then echo "$SIGN_IDENTITY_NEW"
+  elif security find-identity -v -p codesigning 2>/dev/null | grep -q "$SIGN_IDENTITY_PREVIOUS"; then echo "$SIGN_IDENTITY_PREVIOUS"
+  else
+    # Otherwise a valid Developer ID from the keychain (stable identity, permissions are kept).
+    local dev; dev="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)"
+    if [[ -n "$dev" ]]; then echo "$dev"; else echo "$SIGN_IDENTITY_PREVIOUS"; fi
+  fi
 }
 
 # Extra codesign options: a Developer ID signature (passing the app on, notarisation) needs the hardened

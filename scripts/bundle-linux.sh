@@ -7,11 +7,16 @@
 # NATIVE=1: no Docker, use the cargo build of this machine (CI runner, ARCH from `uname -m`); SKIP_BUILD=1 then
 # only packages an existing `cargo build --release -p graineo -p graineo-dev`.
 # Test packages for the update test (never for a release): GRAINEO_UPDATE_TEST_PUBKEY_BUILD=<base64 public key> compiles
-# a test key in, which the app trusts only in a test run (GRAINEO_DATA_DIR and GRAINEO_UPDATE_URL); TARGET_VOLUME
+# a test key in, which the app trusts only in a test run (GRAINEO_DATA_DIR and GRAINEO_UPDATE_URL); the script refuses
+# it unless UPDATE_TEST_PACKAGE=1 says this is a throwaway test package (stray variable guard); TARGET_VOLUME
 # picks another build volume, CARGO_PROFILE_RELEASE_LTO / _CODEGEN_UNITS are passed on for faster test builds.
 # Result: dist/graineo-<version>-linux-<arch>-experimental.tar.gz plus dist/SHA256SUMS
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [ -n "${GRAINEO_UPDATE_TEST_PUBKEY_BUILD:-}" ] && [ "${UPDATE_TEST_PACKAGE:-0}" != 1 ]; then
+  echo "ERROR: GRAINEO_UPDATE_TEST_PUBKEY_BUILD is set; unset it, or set UPDATE_TEST_PACKAGE=1 for a test package" >&2
+  exit 1
+fi
 if [ "${NATIVE:-0}" = 1 ]; then
   ARCH=${ARCH:-$(uname -m)}
   [ "$ARCH" = arm64 ] && ARCH=aarch64

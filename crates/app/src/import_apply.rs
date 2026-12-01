@@ -39,7 +39,7 @@ pub(super) fn chosen(name: &str) -> Option<Preset> {
 /// Selection box (grouped by category).
 pub(super) fn combo(ui: &mut egui::Ui, name: &mut String, width: f32) -> egui::Response {
     let shown = if name.is_empty() { crate::tr("Keine").to_string() } else { crate::tr(name).to_string() };
-    egui::ComboBox::from_id_salt("imp-vorgabe")
+    crate::lr::combo("imp-vorgabe")
         .selected_text(shown)
         .width(width)
         .height(f32::INFINITY)

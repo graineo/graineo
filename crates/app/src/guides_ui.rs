@@ -120,8 +120,8 @@ impl GuidesUi {
         let to_px = |p: [f32; 2]| [p[0] * ow, p[1] * oh];
         let to_n = |p: [f32; 2]| [p[0] / ow, p[1] / oh];
         // upright pixels ↔ screen through the current correction
-        let scr_u = |p: [f32; 2]| (view.scr)(frame.ori_to_persp(p));
-        let src_u = |q: egui::Pos2| frame.persp_to_ori((view.src)(q));
+        let scr_u = |p: [f32; 2]| (view.scr)(frame.ori_to_view(p));
+        let src_u = |q: egui::Pos2| frame.view_to_ori((view.src)(q));
         let shift = ui.input(|i| i.modifiers.shift);
         if shift && self.drag.is_some() && self.segments.as_ref().is_none_or(|(i, _)| *i != index) {
             self.segments = Some((index, segments()));
@@ -292,7 +292,7 @@ impl GuidesUi {
 
     /// Magnified view around the dragged point (rectified image, like the view).
     fn paint_loupe(&self, painter: &egui::Painter, r: egui::Rect, view: &View, frame: &Frame, tex: egui::TextureId, full: [usize; 2]) {
-        let c = frame.ori_to_persp(self.at);
+        let c = frame.ori_to_view(self.at);
         // screen points per rectified pixel in the view
         let k = (view.scr)([c[0] + 1.0, c[1]]).distance((view.scr)(c)).max(1e-4);
         let px_per_pt = 1.0 / (k * LOUPE_ZOOM);
@@ -304,7 +304,7 @@ impl GuidesUi {
                 let (tx, ty) = (i as f32 / n as f32, j as f32 / n as f32);
                 let d = egui::vec2((tx - 0.5) * r.width(), (ty - 0.5) * r.height());
                 let q = [c[0] + d.x * px_per_pt, c[1] + d.y * px_per_pt];
-                let s = frame.ori_to_src(frame.persp_to_ori(q));
+                let s = frame.ori_to_src(frame.view_to_ori(q));
                 mesh.vertices.push(egui::epaint::Vertex { pos: r.min + egui::vec2(tx * r.width(), ty * r.height()), uv: egui::pos2(s[0] / full[0] as f32, s[1] / full[1] as f32), color: Color32::WHITE });
             }
         }

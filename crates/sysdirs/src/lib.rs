@@ -25,6 +25,19 @@ pub fn home() -> Option<PathBuf> {
     env_path("HOME").or_else(|| env_path("USERPROFILE"))
 }
 
+/// The user's catch-all folders: Downloads, Desktop, Documents and the home folder itself (on Linux the XDG user
+/// folders when set). Files land there from everywhere, so a folder added from here does not take in new files later
+/// by default (import window).
+pub fn catch_all_dirs() -> Vec<PathBuf> {
+    let Some(h) = home() else { return Vec::new() };
+    #[cfg(target_os = "linux")]
+    let mut v: Vec<PathBuf> = [xdg("XDG_DOWNLOAD_DIR", "Downloads"), xdg("XDG_DESKTOP_DIR", "Desktop"), xdg("XDG_DOCUMENTS_DIR", "Documents")].into_iter().flatten().collect();
+    #[cfg(not(target_os = "linux"))]
+    let mut v = vec![h.join("Downloads"), h.join("Desktop"), h.join("Documents")];
+    v.push(h);
+    v
+}
+
 /// Per-user application data (macOS `~/Library/Application Support`, Windows `%APPDATA%`).
 pub fn app_data_dir() -> Option<PathBuf> {
     if cfg!(windows) {

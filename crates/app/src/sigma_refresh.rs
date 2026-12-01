@@ -71,6 +71,11 @@ pub const LOOK: Stage = Stage { name: "camera look", marker: "cameraLookPreviewR
 /// Non-Sigma RAWs of the cameras whose standard development changed (see [`color_changed`]).
 /// Raise the revision when these factors or tables change visibly, and name the cameras in [`color_changed`].
 pub const COLOR: Stage = Stage { name: "camera color", marker: "cameraColorPreviewRevision", revision: 2, done_name: "color-refresh", selects: |g| g == Group::CameraLook };
+/// Photos whose stored developed grid preview does not match their treatment: colour although the stored settings
+/// say black & white, or the other way round (see [`grey_mismatch`]). Up to 1.7 a change of the open photo could be
+/// lost when the app ended without saving it, while its grid preview had already been written with the change; the
+/// photo then opened in the grid's colours and jumped to black & white.
+pub const GREY: Stage = Stage { name: "grey mismatch", marker: "greyMismatchPreviewRevision", revision: 1, done_name: "grey-refresh", selects: |g| g == Group::FilmGrain };
 /// Photos with an active film after the grain model and the spektrafilm corrections of 0.107.0.
 pub const FILM: Stage = Stage { name: "film grain", marker: "filmGrainPreviewRevision", revision: 1, done_name: "film-grain-refresh", selects: |g| g == Group::FilmGrain };
 
@@ -152,6 +157,21 @@ pub fn affected(c: &Candidate) -> bool {
     }
 }
 
+/// Does the stored developed grid preview contradict the photo's treatment (grey view for a colour development or a
+/// coloured one for black & white)? Reads the smallest stored grid preview and the settings stored in the library
+/// (no access to the original).
+pub fn grey_mismatch(c: &Candidate) -> bool {
+    let Some(level) = DEVELOPED_LEVELS.into_iter().find(|&l| preview::has_developed(c.file, l)) else { return false };
+    let Some(view) = preview::read_developed(c.file, level) else { return false };
+    let settings: crate::Settings = library::store::develop_for(&c.path).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+    preview_mismatch(crate::browse::looks_grey(view.as_raw(), 3), &settings)
+}
+
+/// A stored view (grey or not) that does not fit these settings.
+fn preview_mismatch(view_grey: bool, settings: &crate::Settings) -> bool {
+    view_grey != crate::browse::grey_expected(settings)
+}
+
 /// Does the old automatic camera look still show in the stored previews of this photo? Yes if the stored look is empty
 /// (neutral now) and the makernote's picture style has a look (own or bundled) (reads the start of the file only).
 pub fn look_stale(path: &std::path::Path) -> bool {
@@ -196,7 +216,7 @@ pub fn maybe_start(lib: &crate::library_ui::LibraryView) {
     if STARTED.load(Ordering::Relaxed) {
         return;
     }
-    let stages: Vec<&'static Stage> = [&SIGMA, &CLASSIC, &LOOK, &COLOR, &FILM].into_iter().filter(|s| library::settings::value(s.marker).as_u64().unwrap_or(0) < s.revision).collect();
+    let stages: Vec<&'static Stage> = [&SIGMA, &CLASSIC, &LOOK, &COLOR, &FILM, &GREY].into_iter().filter(|s| library::settings::value(s.marker).as_u64().unwrap_or(0) < s.revision).collect();
     if cfg!(test) || stages.is_empty() {
         STARTED.store(true, Ordering::Relaxed);
         return;
@@ -219,7 +239,7 @@ pub fn maybe_start(lib: &crate::library_ui::LibraryView) {
             for stage in stages {
                 let done: HashSet<i64> = std::fs::read_to_string(done_file(stage)).unwrap_or_default().lines().filter_map(|l| l.trim().parse().ok()).collect();
                 let mut list: Vec<Candidate> = cands.iter().filter(|c| (stage.selects)(c.group) && !done.contains(&c.file)).cloned().collect();
-                if stage.name == LOOK.name || stage.name == FILM.name {
+                if stage.name == LOOK.name || stage.name == FILM.name || stage.name == GREY.name {
                     // almost every RAW of the library is a candidate: only the photos with a stored developed preview count
                     list.retain(|c| has_stored(&cache, c));
                 }
@@ -228,7 +248,14 @@ pub fn maybe_start(lib: &crate::library_ui::LibraryView) {
                     list.retain(|c| color_changed(&c.camera, done_revision) && has_stored(&cache, c));
                 }
                 let every: &dyn Fn(&Candidate) -> bool = &|_| true;
-                let r = run_stage(stage, &cache, &list, if stage.name == COLOR.name { every } else { &affected }, true);
+                let is_affected: &dyn Fn(&Candidate) -> bool = if stage.name == COLOR.name {
+                    every
+                } else if stage.name == GREY.name {
+                    &grey_mismatch
+                } else {
+                    &affected
+                };
+                let r = run_stage(stage, &cache, &list, is_affected, true);
                 crate::log(&format!("{} previews: {r:?}", stage.name));
                 if r.unreachable == 0 {
                     library::settings::set(stage.marker, serde_json::json!(stage.revision));
@@ -453,6 +480,16 @@ fn wait_until_quiet() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grey_mismatch_both_ways() {
+        let mono = crate::Settings { monochrome: true, ..Default::default() };
+        assert!(preview_mismatch(false, &mono), "coloured grid preview of a black & white photo");
+        assert!(preview_mismatch(true, &crate::Settings::default()), "grey grid preview of a colour photo");
+        assert!(!preview_mismatch(true, &mono));
+        assert!(!preview_mismatch(false, &crate::Settings::default()));
+        assert!((GREY.selects)(Group::FilmGrain) && !(GREY.selects)(Group::Quattro));
+    }
 
     #[test]
     fn groups_by_camera_and_iso() {

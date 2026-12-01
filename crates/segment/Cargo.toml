@@ -9,6 +9,8 @@ license.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 # pure-Rust ONNX runtime for the click selection (MIT OR Apache-2.0); no native library, builds for every system
 tract-onnx = "0.23"
+# same crate tract already uses; the feature lets the model run on several cores (rayon is in the tree already)
+tract-linalg = { version = "0.23", features = ["multithread-mm"] }
 # label format of the segment maps of depth masks
 masks = { path = "../masks" }
 

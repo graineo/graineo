@@ -24,6 +24,52 @@ fn cube(x: f32) -> f32 {
     x * x * x
 }
 
+/// Highlight reconstruction method of the mosaic stage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// "inpaint opposed" ([`opposed`]): the standard.
+    #[default]
+    Opposed,
+    /// "inpaint opposed" refined by the segmentation-based method for large blown areas ([`crate::highlights_seg`]).
+    Segments,
+}
+
+impl Mode {
+    pub fn to_u8(self) -> u8 {
+        match self {
+            Mode::Opposed => 0,
+            Mode::Segments => 1,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        if v == 1 {
+            Mode::Segments
+        } else {
+            Mode::Opposed
+        }
+    }
+}
+
+/// Reconstruction with the chosen method (see [`Mode`]); `bayer`: Bayer pattern (else X-Trans). Returns the number of
+/// blown photosites; with 0, `cfa` stays unchanged.
+pub(crate) fn reconstruct(cfa: &mut [f32], w: usize, h: usize, wb: [f32; 3], mode: Mode, bayer: bool, color_at: &(impl Fn(usize, usize) -> usize + Sync)) -> usize {
+    match mode {
+        Mode::Opposed => opposed(cfa, w, h, wb, color_at),
+        Mode::Segments => {
+            let input = cfa.to_vec();
+            let n = opposed_with(cfa, w, h, wb, color_at, true);
+            if n > 0 {
+                crate::highlights_seg::segments(&input, cfa, w, h, wb, bayer, color_at);
+                if !legacy() {
+                    neutralize_blown(cfa, w, h, wb, color_at);
+                }
+            }
+            n
+        }
+    }
+}
+
 /// `cfa`: white-balanced, normalized mosaic values (white point per color = `wb[c]`).
 /// Returns the number of blown photosites; with 0, `cfa` stays unchanged.
 /// Afterwards blown colours are lifted towards the brightest colour around them (see [`neutralize_blown`]).

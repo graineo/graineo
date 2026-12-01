@@ -97,7 +97,7 @@ pub fn follow_system(ctx: &egui::Context) {
 /// Selection for the settings page (Settings → Interface → Appearance).
 pub fn combo(ui: &mut egui::Ui, ctx: &egui::Context) {
     let mut a = appearance();
-    egui::ComboBox::from_id_salt("prefs-ui-theme").selected_text(a.label()).width(150.0).show_ui(ui, |ui| {
+    crate::lr::combo("prefs-ui-theme").selected_text(a.label()).width(150.0).show_ui(ui, |ui| {
         for v in Appearance::ALL {
             ui.selectable_value(&mut a, v, v.label());
         }

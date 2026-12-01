@@ -414,6 +414,10 @@ impl Default for WgpuConfiguration {
     }
 }
 
+/// graineo: test hook – when set, the next frame is handled as if `get_current_texture` had reported a validation
+/// error (surface invalid or not configured); the flag clears itself.
+pub static TEST_SURFACE_INVALID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// graineo: prefer an `Rgba16Float` window surface (set before the window is created). The surface
 /// is then configured with [`wgpu::SurfaceColorSpace::ExtendedSrgb`]: values are sRGB-encoded as on
 /// an 8-bit surface (egui's colours and blending stay the same), but may lie below 0 or above 1

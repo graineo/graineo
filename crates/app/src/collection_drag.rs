@@ -78,6 +78,11 @@ pub(super) fn test_drag(list: &[Collection], spec: &str) -> Option<(i64, i64, f3
 }
 
 impl DragState {
+    /// The collection row at this point of the panel as last drawn.
+    pub fn row_at(&self, p: egui::Pos2) -> Option<i64> {
+        self.rows.iter().find(|r| r.rect.contains(p)).map(|r| r.id)
+    }
+
     /// Highlight a row briefly (placed, created).
     pub fn flash(&mut self, id: i64) {
         self.flash = Some((id, std::time::Instant::now()));
@@ -193,6 +198,8 @@ impl LibraryView {
         if let Some(images) = Self::drop_target(ui, &resp, s.kind == 0 && !s.duplicates && !s.apple) {
             self.drop_on_collection(s.id, images);
         }
+        // files dragged from the Finder: added in place into this collection (collection_file_drop.rs)
+        self.file_drop_row(ui, s.id, resp.rect);
         if triangle || (click && s.kind == 1) {
             if open {
                 self.open_collections.remove(&s.id);

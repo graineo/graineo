@@ -1,12 +1,17 @@
-//! Fujifilm RAF: dynamic range (DR100/200/400) from the makernote of the embedded JPEG.
+//! Workaround `fuji`: dynamic range (DR100/200/400) from the RAF maker note.
 //!
-//! rawler 0.8.0 reads the RAF makernote but does not expose it – hence a small reader
-//! of our own here (read-only, reads the header and the JPEG part of the file). The layout is publicly
-//! documented (exiftool "FujiFilm Tags"): RAF header with JPEG offset/length at bytes 84/88
-//! (big endian), makernote starts with "FUJIFILM" + 4-byte offset of the IFD (little endian).
-//! Tags: 0x1400 DynamicRange, 0x1402 DynamicRangeSetting (0 = auto, 1 = manual,
-//! 0x100 = 100 %, 0x200 = 200 %, 0x201 = 400 %), 0x1403 DevelopmentDynamicRange,
-//! 0x140b AutoDynamicRange.
+//! - **Gap in rawler:** rawler reads the RAF maker note but does not expose it, so the dynamic range setting is not available.
+//! - **Affected files:** Fujifilm RAF shot with DR200 or DR400 (or auto DR).
+//! - **rawler version when added:** 0.8.0
+//! - **Upstream report:** none
+//! - **Remove when:** rawler exposes the RAF maker note (DynamicRange tags 0x1400-0x140b) or the dynamic range in its metadata.
+//! - **Expiry test:** manual: a RAF shot with DR200/DR400 (own copy or free file of raw.pixls.us on disk): `fuji::dynamic_range` gives 200/400
+//!   and rawler's metadata does not.
+
+//! Own small reader (read-only, header and JPEG part of the file). The layout is publicly documented (exiftool
+//! "FujiFilm Tags"): RAF header with JPEG offset/length at bytes 84/88 (big endian), makernote starts with "FUJIFILM" +
+//! 4-byte offset of the IFD (little endian). Tags: 0x1400 DynamicRange, 0x1402 DynamicRangeSetting (0 = auto,
+//! 1 = manual, 0x100 = 100 %, 0x200 = 200 %, 0x201 = 400 %), 0x1403 DevelopmentDynamicRange, 0x140b AutoDynamicRange.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;

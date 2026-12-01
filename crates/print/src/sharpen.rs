@@ -28,6 +28,18 @@ const THRESHOLD: f32 = 0.004;
 /// Largest brightness change of one pixel (against halos at hard edges).
 const LIMIT: f32 = 0.12;
 
+/// Sharpen `img` for a screen preview at `ppi` below the print's: only when the mask is wide enough to be seen at
+/// that scale (a sharpening radius below a screen pixel only adds aliasing, the print's dot gain it compensates does
+/// not exist on screen).
+pub fn apply_screen(img: &mut Image16, ppi: f64, s: Sharpen) {
+    if parameters(s).is_some_and(|(r, _)| r * ppi / 25.4 >= SCREEN_MIN_SIGMA) {
+        apply(img, ppi, s);
+    }
+}
+
+/// Smallest Gaussian sigma (screen pixels) a screen preview still sharpens with.
+pub const SCREEN_MIN_SIGMA: f64 = 0.8;
+
 /// Sharpen `img` (printed at `ppi`) in place.
 pub fn apply(img: &mut Image16, ppi: f64, s: Sharpen) {
     let Some((radius_mm, amount)) = parameters(s) else { return };

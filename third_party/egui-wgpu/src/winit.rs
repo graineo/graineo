@@ -171,15 +171,13 @@ impl Painter {
         let Some(old_state) = self.surfaces.remove(&viewport_id) else {
             return Ok(());
         };
+        let (width, height, resizing) = (old_state.width, old_state.height, old_state.resizing);
+        // graineo: release the old surface (and its swap chain) before the new one is configured. Direct3D 12 allows
+        // one swap chain per window: with the old one still alive, creating the new one fails (E_ACCESSDENIED).
+        drop(old_state);
 
         let surface = self.instance.create_surface(Arc::clone(window))?;
-        self.install_surface(
-            surface,
-            viewport_id,
-            old_state.width,
-            old_state.height,
-            old_state.resizing,
-        );
+        self.install_surface(surface, viewport_id, width, height, resizing);
         Ok(())
     }
 
@@ -601,7 +599,13 @@ impl Painter {
             let start = web_time::Instant::now();
             let output_frame = surface_state.surface.get_current_texture();
             vsync_sec += start.elapsed().as_secs_f32();
-            output_frame
+            // graineo: test hook – this frame behaves as if the surface were not configured (validation error)
+            if crate::TEST_SURFACE_INVALID.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                drop(output_frame);
+                wgpu::CurrentSurfaceTexture::Validation
+            } else {
+                output_frame
+            }
         };
 
         // `None` when there is no frame to present to. A capture is rendered to its own

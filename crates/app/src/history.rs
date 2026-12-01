@@ -154,6 +154,11 @@ impl Hint {
     pub fn auto() -> Self {
         Hint { kind: kind::AUTO, label: json!({ "k": "auto" }) }
     }
+    /// An automatic setting of one area (`what`: its German name, e.g. "Weißabgleich"), from the auto row under the
+    /// histogram (hist_block.rs) or its shortcut.
+    pub fn auto_of(what: &str) -> Self {
+        Hint { kind: kind::AUTO, label: json!({ "k": "auto", "what": what }) }
+    }
     /// Automatic tone of a merged photo set or taken back ([`crate::hdr_auto`]). The step carries what the recipe
     /// held before and after it – strength of the automatic tone and the output (`true` = fusion) – so that ⌘Z brings
     /// them back together with the sliders ([`History::merge_recipe_at_cursor`]).
@@ -168,6 +173,10 @@ impl Hint {
     }
     pub fn white_balance_picker() -> Self {
         Hint { kind: kind::SLIDER, label: json!({ "k": "wb_picker" }) }
+    }
+    /// "Bildberechnung aktualisieren" ([`develop::process`]).
+    pub fn process() -> Self {
+        Hint { kind: kind::RESET, label: json!({ "k": "process" }) }
     }
 }
 
@@ -190,7 +199,26 @@ impl Command {
     }
 }
 
-static HINT: Mutex<Option<(usize, Hint, Instant)>> = Mutex::new(None);
+/// Hints per photo (entry index), each until it is taken or expires; one per photo, so a hint for one photo never
+/// replaces that of another. In the app `hint` and `record` both run on the UI thread; tests run in parallel threads,
+/// each with its own list (otherwise one test takes or overwrites another's hint).
+#[cfg(not(test))]
+static HINT: Mutex<Vec<(usize, Hint, Instant)>> = Mutex::new(Vec::new());
+#[cfg(test)]
+thread_local! {
+    static HINT_LOCAL: std::cell::RefCell<Vec<(usize, Hint, Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn with_hint<T>(f: impl FnOnce(&mut Vec<(usize, Hint, Instant)>) -> T) -> T {
+    #[cfg(not(test))]
+    {
+        f(&mut HINT.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+    #[cfg(test)]
+    {
+        HINT_LOCAL.with(|h| f(&mut h.borrow_mut()))
+    }
+}
 
 /// When a control was last reset by double-click (see [`reset_gesture`]).
 static RESET_GESTURE: Mutex<Option<Instant>> = Mutex::new(None);
@@ -219,19 +247,24 @@ pub fn clipboard_source() -> Option<String> {
 
 /// A command changes photo `index` (entry index): the next step recognised on it takes this name.
 pub fn hint(index: usize, h: Hint) {
-    *HINT.lock().unwrap_or_else(|e| e.into_inner()) = Some((index, h, Instant::now()));
+    with_hint(|g| {
+        g.retain(|(i, _, t)| *i != index && t.elapsed() < HINT_LIFE);
+        g.push((index, h, Instant::now()));
+    });
+}
+
+/// Drop a hint given for photo `index` that no change followed (a command that changed nothing), so it does not name
+/// the next, unrelated step.
+pub fn drop_hint(index: usize) {
+    with_hint(|g| g.retain(|(i, ..)| *i != index));
 }
 
 fn take_hint(index: usize) -> Option<Hint> {
-    let mut g = HINT.lock().unwrap_or_else(|e| e.into_inner());
-    match g.take() {
-        Some((i, h, t)) if i == index && t.elapsed() < HINT_LIFE => Some(h),
-        Some(other) if other.2.elapsed() < HINT_LIFE => {
-            *g = Some(other);
-            None
-        }
-        _ => None,
-    }
+    with_hint(|g| {
+        g.retain(|(_, _, t)| t.elapsed() < HINT_LIFE);
+        let at = g.iter().position(|(i, ..)| *i == index)?;
+        Some(g.remove(at).1)
+    })
 }
 
 /// Generation of "delete all histories": the app drops what it holds in memory when it changes.
@@ -968,7 +1001,9 @@ const FIELDS: &[(&str, &str, bool)] = &[
     ("highlight", "Lichter", true),
     ("shadow", "Tiefen", true),
     ("fill_light", "Fill Light", true),
+    ("noise_brake", "Rauschbremse", false),
     ("dehaze", "Dunst entfernen", true),
+    ("sky_protect", "Himmel schützen", false),
     ("vibrance", "Dynamik", true),
     ("saturation", "Sättigung", true),
     ("clarity", "Klarheit", true),
@@ -1002,15 +1037,18 @@ const FIELDS: &[(&str, &str, bool)] = &[
     ("skin_sat", "Hautsättigung", true),
     ("tone_curve", "Gradationskurve", false),
     ("toneEqualizer", "Tonwert-Equalizer", false),
-    ("grade_shadows", "Color Grading", false),
-    ("grade_midtones", "Color Grading", false),
-    ("grade_highlights", "Color Grading", false),
-    ("grade_balance", "Color Grading", true),
+    ("grade_shadows", "Farbtonung", false),
+    ("grade_midtones", "Farbtonung", false),
+    ("grade_highlights", "Farbtonung", false),
+    ("grade_balance", "Farbtonung", true),
+    ("gradeFine", "Farbtonung", false),
+    ("process", "Bildberechnung", false),
     ("crop", "Freistellen", false),
     ("crop_angle", "Winkel", true),
     ("perspective_v", "Perspektive", true),
     ("perspective_h", "Perspektive", true),
     ("perspective_guides", "Linien", false),
+    ("wide_angle", "Weitwinkel-Ausgleich", false),
     ("rotate", "Drehen", false),
     ("defringe_purple_amount", "Farbsäume", false),
     ("defringe_purple_hue", "Farbsäume", false),
@@ -1038,6 +1076,7 @@ const FIELDS: &[(&str, &str, bool)] = &[
     ("raw.temperature", "Temperatur", false),
     ("raw.tint", "Tönung", true),
     ("raw.whites", "Weiß", true),
+    ("raw.highlightRecovery", "Lichter-Rekonstruktion", false),
     ("raw.blacks", "Schwarz", true),
     ("raw.texture", "Struktur", true),
     ("raw.nr_luma", "Rauschreduzierung", false),
@@ -1156,7 +1195,7 @@ pub fn describe(before: &Settings, after: &Settings) -> (&'static str, Value) {
         kind::MASK
     } else if only(&["spots", "red_eyes", "removals"]) {
         kind::RETOUCH
-    } else if only(&["crop", "crop_angle", "perspective_v", "perspective_h", "perspective_guides", "rotate"]) {
+    } else if only(&["crop", "crop_angle", "perspective_v", "perspective_h", "perspective_guides", "wide_angle", "rotate"]) {
         kind::CROP
     } else {
         kind::SLIDER
@@ -1268,6 +1307,7 @@ pub fn step_name(s: &Step) -> String {
             let inner = Step { label: l.get("of").map(|v| v.to_string()), ..s.clone() };
             crate::trf!("Rückgängig: {name}", name = step_name(&inner))
         }
+        "auto" if !str_of("what").is_empty() => crate::trf!("Auto: {name}", name = crate::tr(&str_of("what"))),
         "auto" => crate::tr("Auto").to_string(),
         "merge_tone" => {
             let pair = |k: &str| l.get(k).and_then(Value::as_array).filter(|a| a.len() == 2).cloned();
@@ -1280,6 +1320,7 @@ pub fn step_name(s: &Step) -> String {
         "reset" => crate::tr("Zurücksetzen").to_string(),
         "rotate" => crate::tr("Drehen").to_string(),
         "wb_picker" => crate::tr("Weißabgleich-Pipette").to_string(),
+        "process" => crate::tr("Bildberechnung aktualisiert").to_string(),
         "lightroom" => crate::tr("Aus Lightroom übernommen").to_string(),
         "remote" => crate::trf!("Im Browser: {name}", name = fields_name(&l)),
         _ => fields_name(&l),
@@ -1440,12 +1481,15 @@ mod tests {
         f.raw.whites = -0.2;
         let name = named(&a, &f);
         assert!(name.starts_with("Weiß −0"), "{name}");
-        // unknown field: the section it belongs to
+        // the noise brake names itself (since 1.7 it stands in "Rauschen", its copy groups are two)
         let g = Settings { noise_brake: develop::NoiseBrake::Color, ..a.clone() };
-        assert_eq!(named(&a, &g), "Fill Light");
+        assert_eq!(named(&a, &g), "Rauschbremse");
+        // unknown field: the section it belongs to
+        let g = Settings { binning: develop::settings::Binning::Off, ..a.clone() };
+        assert_eq!(named(&a, &g), "Rauschreduzierung");
         let [fine, structure] = crate::presets::PORTRAIT_DETAIL;
         let p = Settings { detail_fine: fine, detail_structure: structure, ..a.clone() };
-        assert_eq!(named(&a, &p), "Feindetail, Struktur");
+        assert_eq!(named(&a, &p), "Foveon-Feindetail, Foveon-Struktur");
         // commands name themselves
         let h = Hint::preset("Kontrastreich");
         let s = Step { seq: 1, time: 0, kind: h.kind.into(), label: Some(h.label.to_string()), patch: json!({}), count: 1, command: None };
@@ -1531,6 +1575,47 @@ mod tests {
         g.record(&k, 101, &s0, &s1);
         g.record(&k, 101, &s1, &s0);
         assert_eq!(g.changes(&k), 0);
+    }
+
+    /// Every press of an auto button under the histogram (hist_block.rs) is one step of its own, named after its area:
+    /// never merged with a slider step before it, with another auto press or with a slider step after it; one ⌘Z
+    /// takes back exactly one press. A hint no change followed does not name the next step.
+    #[test]
+    fn auto_presses_are_one_step_each() {
+        let (mut h, k) = memory("auto-row");
+        let s0 = Settings::default();
+        let s1 = Settings { exposure: 0.1, ..s0.clone() };
+        h.record(&k, 151, &s0, &s1);
+        // white balance, tone (several sliders at once), again tone: three steps
+        let mut s2 = s1.clone();
+        s2.raw.wb_mode = "auto".into();
+        hint(151, Hint::auto_of("Weißabgleich"));
+        h.record(&k, 151, &s1, &s2);
+        let s3 = Settings { exposure: 0.4, contrast: 0.2, highlight: -0.3, ..s2.clone() };
+        hint(151, Hint::auto_of("Tonwerte"));
+        h.record(&k, 151, &s2, &s3);
+        let s4 = Settings { exposure: 0.45, ..s3.clone() };
+        hint(151, Hint::auto_of("Tonwerte"));
+        h.record(&k, 151, &s3, &s4);
+        // a slider step right after an auto press is a step of its own too
+        let s5 = Settings { exposure: 0.5, ..s4.clone() };
+        h.record(&k, 151, &s4, &s5);
+        let p = h.get(&k).unwrap();
+        assert_eq!(p.steps.len(), 6, "start, slider, three auto presses, slider");
+        assert!(p.steps[2..5].iter().all(|s| s.kind == kind::AUTO && s.count == 1));
+        assert_eq!(step_name(&p.steps[2]), "Auto: Weißabgleich");
+        assert_eq!(step_name(&p.steps[3]), "Auto: Tonwerte");
+        // one ⌘Z per press
+        assert_eq!(h.undo(&k, 151, &s5, false), Some(s4.clone()));
+        assert_eq!(h.undo(&k, 151, &s4, false), Some(s3.clone()));
+        assert_eq!(h.undo(&k, 151, &s3, false), Some(s2.clone()));
+        assert_eq!(h.undo(&k, 151, &s2, false), Some(s1.clone()));
+        // a press that changed nothing drops its hint: the next slider step keeps its own name
+        let (mut g, k) = memory("auto-nothing");
+        hint(152, Hint::auto_of("Gradationskurve"));
+        drop_hint(152);
+        g.record(&k, 152, &s0, &s1);
+        assert_eq!(g.get(&k).unwrap().steps[1].kind, kind::SLIDER);
     }
 
     /// A Sigma colour mode clicked on a photo set to black and white is one step; ⌘Z brings black and white back.

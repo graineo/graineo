@@ -11,7 +11,7 @@ use develop::session::Preview;
 use develop::{Session, Settings};
 use std::path::Path;
 
-const STEP: al::Vector = [0.5, 0.2, -0.3, 0.3, 0.2, -0.2, 0.25, 0.15, 0.03];
+const STEP: al::Vector = [0.5, 0.2, -0.3, 0.3, 0.2, -0.2, 0.25, 0.15, 0.03, 0.9];
 
 pub fn run(file: &str, args: &[String]) -> Result<()> {
     let out = args.first().context("OUT.json missing")?;

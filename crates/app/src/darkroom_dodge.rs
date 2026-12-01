@@ -46,9 +46,13 @@ impl App {
         let mut b = masks_ui::editing_state(&ctx, index);
         let count = self.entries[index].settings.local.as_ref().map_or(0, |d| d.layers.len());
         let mut new_mask = false;
-        ui.horizontal_wrapped(|ui| {
+        // one row: kind and the button (the button never breaks into a line of its own)
+        ui.horizontal(|ui| {
             lr::segmented_pad(ui, &mut self.darkroom.dodge.kind, &[(0, crate::tr("Pinsel")), (1, crate::tr("Verlauf"))], 9.0);
-            if ui.button(crate::tr("NEUE MASKE")).clicked() {
+            ui.add_space(4.0);
+            let b = lr::secondary_button(ui, Some(lr::Icon::Plus), "Neue Maske");
+            lr::hover_tip(ui, &b, "Neue Maske zum Abwedeln oder Nachbelichten anlegen");
+            if b.clicked() {
                 new_mask = true;
             }
         });
@@ -56,7 +60,7 @@ impl App {
             b.selected = b.selected.min(count - 1);
             let mut remove = false;
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("dk-abw-maske").selected_text(crate::trf!("Maske {a}", a = b.selected + 1)).width(90.0).show_ui(ui, |ui| {
+                crate::lr::combo("dk-abw-maske").selected_text(crate::trf!("Maske {a}", a = b.selected + 1)).width(90.0).show_ui(ui, |ui| {
                     for i in 0..count {
                         ui.selectable_value(&mut b.selected, i, crate::trf!("Maske {a}", a = i + 1));
                     }

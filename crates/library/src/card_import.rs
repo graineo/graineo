@@ -12,7 +12,7 @@
 //! - Optionally a second, equally verified copy into a backup folder (same structure).
 //! - A drive or card that goes away during the run makes it wait instead of counting every further file as an error.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -74,6 +74,10 @@ pub fn list(source: &Path) -> Vec<Candidate> {
             }
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
+                // never the Recycle Bin of a Windows drive (it holds the deleted photos themselves)
+                if crate::reconcile::windows_system_folder(&n.to_lowercase()) {
+                    continue;
+                }
                 batch.push(e.path());
             } else if let Some(fm) = crate::format_from_extension(&n) {
                 if let Ok(m) = e.metadata() {
@@ -87,6 +91,34 @@ pub fn list(source: &Path) -> Vec<Candidate> {
         .map(|(p, fm, m)| {
             let tag = local_date(m.modified().unwrap_or(std::time::UNIX_EPOCH));
             Candidate { path: p, size: m.len(), format: fm, tag, ..Default::default() }
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// The library photo a candidate marked "already there" stands for: same size and partial checksum, else same size and
+/// name (the comparison of [`classify`] / [`known_by_name`]).
+fn library_image_of(db: &Db, k: &Candidate) -> Option<i64> {
+    let name = crate::nfc(&k.path.file_name()?.to_string_lossy());
+    let q = "SELECT b.id FROM image b JOIN file d ON d.id = b.file WHERE d.size = ?1 AND b.copy IS NULL AND (d.partial_hash = ?2 OR d.name = ?3 COLLATE NOCASE) ORDER BY (d.partial_hash = ?2) DESC LIMIT 1";
+    db.conn.query_row(q, params![k.size as i64, k.partial, name], |r| r.get(0)).ok()
+}
+
+/// The photos directly in `dir` (not below), sorted by path; day by modification time.
+pub fn list_flat(dir: &Path) -> Vec<Candidate> {
+    let mut out: Vec<Candidate> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with('.') || !e.file_type().ok()?.is_file() {
+                return None;
+            }
+            let fm = crate::format_from_extension(&n)?;
+            let m = e.metadata().ok()?;
+            Some(Candidate { path: e.path(), size: m.len(), format: fm.to_string(), tag: local_date(m.modified().unwrap_or(std::time::UNIX_EPOCH)), ..Default::default() })
         })
         .collect();
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -486,6 +518,22 @@ fn sidecar_xmp(p: &Path) -> Vec<PathBuf> {
     [p.with_extension("xmp"), p.with_file_name(format!("{name}.xmp"))].into_iter().filter(|x| x != p && x.is_file()).collect()
 }
 
+/// Name of the copy of sidecar `x` of a photo named `photo` whose copy landed at `copy` (`None`: not copied, the name
+/// stays). `NAME.xmp` becomes `NEWSTEM.xmp`, `NAME.EXT.xmp` becomes `NEWNAME.EXT.xmp`.
+fn xmp_name_for(x: &Path, photo: &str, copy: Option<&Path>) -> String {
+    let xname = x.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let Some(new) = copy.and_then(|c| c.file_name()).map(|n| n.to_string_lossy().into_owned()) else { return xname };
+    if new == photo {
+        return xname;
+    }
+    let xext = x.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "xmp".into());
+    if xname.len() > photo.len() && xname[..photo.len()].eq_ignore_ascii_case(photo) {
+        return format!("{new}.{xext}");
+    }
+    let stem = |n: &str| n.rsplit_once('.').map_or(n.to_string(), |(s, _)| s.to_string());
+    format!("{}.{xext}", stem(&new))
+}
+
 /// Group the candidates into photos (RAW+JPEG = one), in the order of the list.
 pub fn photos(candidates: &[Candidate]) -> Vec<Vec<&Candidate>> {
     let mut index: HashMap<(PathBuf, String), usize> = HashMap::new();
@@ -689,7 +737,9 @@ fn copy_photos(
                 };
                 let xmps = sidecar_xmp(&k.path);
                 for x in &xmps {
-                    if let Err(e) = copy_verified(x, &dir) {
+                    // the XMP follows the photo's name (`NAME-1.EXT` after a name clash), else it would belong to the other photo
+                    let xname = xmp_name_for(x, &name, first.as_deref());
+                    if let Err(e) = copy_verified_as(x, &dir, &xname, &mut |_| {}) {
                         a.error.push((k.path.clone(), e));
                     }
                 }
@@ -703,12 +753,14 @@ fn copy_photos(
                         notify(false);
                     });
                     set(&|s| s.bytes = before + k.size);
+                    let backup_copy = copy.as_ref().ok().map(|(p, _)| p.clone());
                     match copy {
                         Ok(_) => a.backed_up += 1,
                         Err(e) => a.error.push((k.path.clone(), format!("Sicherung: {e}"))),
                     }
                     for x in &xmps {
-                        if let Err(e) = copy_verified(x, &backup_dir) {
+                        let xname = xmp_name_for(x, &name, backup_copy.as_deref());
+                        if let Err(e) = copy_verified_as(x, &backup_dir, &xname, &mut |_| {}) {
                             a.error.push((k.path.clone(), format!("Sicherung: {e}")));
                         }
                     }
@@ -760,9 +812,14 @@ fn copy_photos(
         // move: only when every file of the photo (both halves, XMP, second copy) is verified
         if let (Some(remove_fn), true) = (dispose, all_ok) {
             let mut files: Vec<PathBuf> = Vec::new();
+            // RAW and JPEG of a photo share `NAME.xmp`: list it once (a second trash move of the same file would fail
+            // and report the photo as not moved)
             for k in group {
-                files.push(k.path.clone());
-                files.extend(sidecar_xmp(&k.path));
+                for f in std::iter::once(k.path.clone()).chain(sidecar_xmp(&k.path)) {
+                    if !files.contains(&f) {
+                        files.push(f);
+                    }
+                }
             }
             match remove_fn(&files) {
                 Ok(()) => {
@@ -804,40 +861,21 @@ pub fn dispose_originals(files: &[PathBuf], source_root: Option<&Path>, is_netwo
 /// the photos are complete in the target and appear under "Nicht im Katalog", where they can be added.
 pub fn register(db: &Db, target: &Path, b: &Report) -> Result<crate::reconcile::Report, String> {
     use crate::not_in_catalog::with_retry;
-    let slash = |p: &Path| format!("{}/", crate::nfc(p.to_string_lossy().trim_end_matches('/')));
+    let slash = |p: &Path| format!("{}/", crate::slash_path(p.to_string_lossy().trim_end_matches(['/', '\\'])));
     let contains_root = |p: &Path| -> Result<bool, String> {
-        let s = slash(p);
-        Ok(db.roots().map_err(|e| e.to_string())?.iter().any(|r| r.path.starts_with(&s)))
+        let s = crate::path_key(&slash(p));
+        Ok(db.roots().map_err(|e| e.to_string())?.iter().any(|r| crate::path_key(&r.path).starts_with(&s)))
     };
     let total = if db.root_to_path(target).is_none() && !contains_root(target)? {
+        // a target of its own: it becomes a root folder of the library as a whole
         with_retry(|| crate::reconcile::add_root(db, target, &|_| {})).map(|(_, a)| a)?
     } else {
-        let mut roots: Vec<i64> = db.root_to_path(target).map(|s| s.id).into_iter().collect();
-        let mut total = crate::reconcile::Report::default();
-        for d in &b.folder {
-            if let Some(s) = db.root_to_path(d) {
-                let rel = slash(d).strip_prefix(&s.path).unwrap_or("").to_string();
-                with_retry(|| db.create_folder(s.id, &rel, None).map(|_| ()).map_err(|e| e.to_string()))?;
-                if !roots.contains(&s.id) {
-                    roots.push(s.id);
-                }
-                continue;
-            }
-            // outside all root folders, the target contains some: the topmost folder below the target without one
-            let below: Vec<&Path> = d.ancestors().take_while(|a| a.starts_with(target) && *a != target).collect();
-            let Some(top) = below.into_iter().rev().find(|a| !contains_root(a).unwrap_or(true)) else {
-                return Err(format!("{} enthält schon Stammordner – bitte einen Ordner darin als Ziel wählen", target.display()));
-            };
-            let (id, a) = with_retry(|| crate::reconcile::add_root(db, top, &|_| {}))?;
-            total.newly_added += a.newly_added;
-            roots.retain(|&r| r != id);
-        }
-        for root in roots {
-            let a = with_retry(|| crate::reconcile::reconcile(db, Some(root), &|_| {}))?;
-            db.mark_run(a.run, "import").map_err(|e| e.to_string())?;
-            total.newly_added += a.newly_added;
-        }
-        total
+        // the target lies in a root folder or holds one: exactly the copies come in, as if added in place (folders
+        // of the library take them, a folder outside becomes a partly added one); nothing else of the target
+        let folders: Vec<PathBuf> = b.target_files.iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect::<BTreeSet<_>>().into_iter().collect();
+        let candidates: Vec<Candidate> = folders.iter().flat_map(|d| list_flat(d)).collect();
+        let n = add_in_place(db, &candidates, Some(target), Some(&folders), Some(&b.target_files))?;
+        crate::reconcile::Report { newly_added: n, ..Default::default() }
     };
     store_sums(db, b);
     Ok(total)
@@ -924,12 +962,24 @@ pub struct Options {
     /// own (a chosen subfolder of a folder left out is taken, the folder's own photos not). "Hinzufügen": the folders
     /// left out of an own root folder are remembered as excluded, so the sync does not take them in
     pub folders: Option<Vec<PathBuf>>,
+    /// Only these photos (`None`: every photo of the chosen folders), in every mode. "Hinzufügen": a folder of which only
+    /// some photos are chosen becomes a partly added folder ([`crate::manage::PARTIAL`]): the photos left out are
+    /// remembered as excluded, and the sync takes in no new file there by itself
+    pub files: Option<Vec<PathBuf>>,
     /// rating 0–5, color label (0 = none) and copyright for every imported photo (0/empty: leave as it is)
     pub stars: u8,
     pub label: u8,
     pub copyright: String,
     /// keep a journal (crash → "import the rest")
     pub journal: bool,
+    /// "Hinzufügen" only: the folders added take in no new photos later ("Später neue Fotos in diesen Ordnern
+    /// aufnehmen" off, [`crate::manage::set_takes_new`]): only the photos chosen now are in the library, a later sync
+    /// takes in nothing new there and marks nothing missing. Off by default (the folders follow the disk).
+    pub fence: bool,
+    /// Photos already in the library get the rating and label chosen even when they have one ("Angaben übernehmen":
+    /// only such photos were chosen). Otherwise a rating or label they have is kept and only an empty one is filled,
+    /// so an import never overwrites what was set on a photo before.
+    pub overwrite_existing: bool,
 }
 
 impl Options {
@@ -943,7 +993,7 @@ impl Options {
         serde_json::json!({
             "mode": self.mode.key(), "source": self.source, "target": self.target, "by_date": self.by_date, "backup": self.backup,
             "collection": collection, "parent": self.parent_name, "keywords": self.keywords, "stars": self.stars, "label": self.label,
-            "copyright": self.copyright,
+            "copyright": self.copyright, "fence": self.fence,
         })
     }
 
@@ -966,10 +1016,13 @@ impl Options {
             parent_name: v["parent"].as_str().map(str::to_string),
             keywords: v["keywords"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default(),
             folders: None,
+            files: None,
             stars: v["stars"].as_u64().unwrap_or(0).min(5) as u8,
             label: v["label"].as_u64().unwrap_or(0).min(9) as u8,
             copyright: v["copyright"].as_str().unwrap_or("").to_string(),
             journal: true,
+            fence: v["fence"].as_bool().unwrap_or(false),
+            overwrite_existing: false,
         }
     }
 }
@@ -1005,66 +1058,225 @@ pub fn folders_of(candidates: &[Candidate]) -> Vec<(PathBuf, usize, bool)> {
     m.into_iter().map(|(p, (n, all))| (p, n, all)).collect()
 }
 
-fn add_in_place(db: &Db, candidates: &[Candidate], source: Option<&Path>, chosen: Option<&[PathBuf]>) -> Result<usize, String> {
+fn add_in_place(db: &Db, candidates: &[Candidate], source: Option<&Path>, chosen: Option<&[PathBuf]>, files: Option<&[PathBuf]>) -> Result<usize, String> {
     use crate::not_in_catalog::with_retry;
     let all: BTreeSet<PathBuf> = candidates.iter().filter_map(|k| k.path.parent().map(Path::to_path_buf)).collect();
+    let picked: Option<HashSet<&Path>> = files.map(|f| f.iter().map(PathBuf::as_path).collect());
+    let has_pick = |d: &Path| picked.as_ref().is_none_or(|f| candidates.iter().any(|k| k.path.parent() == Some(d) && f.contains(k.path.as_path())));
+    // a folder counts as chosen when it is checked and (with a list of photos) at least one of its photos is chosen
     let folder: BTreeSet<PathBuf> = match chosen {
         Some(c) => c.iter().filter(|p| all.contains(*p)).cloned().collect(),
         None => all.clone(),
     };
+    let folder: BTreeSet<PathBuf> = folder.into_iter().filter(|d| has_pick(d)).collect();
     let left_out: Vec<&PathBuf> = all.iter().filter(|p| !folder.contains(*p)).collect();
-    let mut known: Vec<(Root, String)> = Vec::new();
-    let mut outside = false;
+    // chosen folders of which photos were left out (not chosen, not in the library at their place): partly added. A
+    // folder already wholly in the library stays a normal folder: its chosen photos come in now, the others with the
+    // next sync as before (marking it would stop it from ever taking in new photos)
+    let mut partial: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    if let Some(f) = &picked {
+        let mut whole: HashMap<PathBuf, bool> = HashMap::new();
+        for k in candidates.iter().filter(|k| !f.contains(k.path.as_path())) {
+            let Some(d) = k.path.parent().filter(|d| folder.contains(*d)) else { continue };
+            if *whole.entry(d.to_path_buf()).or_insert_with(|| wholly_in_library(db, d)) {
+                continue;
+            }
+            if db.image_to_path(&k.path).is_none() {
+                partial.entry(d.to_path_buf()).or_default().push(k.path.clone());
+            }
+        }
+    }
+    // the chosen photos: a partly added folder takes in only these
+    let admit: HashSet<String> = picked.iter().flatten().map(|p| crate::nfc(&p.to_string_lossy())).collect();
+    let mut known: Vec<(Root, String, bool)> = Vec::new();
+    let mut outside: Vec<PathBuf> = Vec::new();
     for d in &folder {
         match db.root_to_path(d) {
             Some(s) => {
-                let abs = format!("{}/", crate::nfc(d.to_string_lossy().trim_end_matches('/')));
-                let rel = abs.strip_prefix(&s.path).unwrap_or("").to_string();
-                known.push((s, rel));
+                let abs = format!("{}/", crate::slash_path(d.to_string_lossy().trim_end_matches(['/', '\\'])));
+                let rel = abs.strip_prefix(crate::slash_path(&s.path).as_str()).unwrap_or("").to_string();
+                known.push((s, rel, partial.contains_key(d)));
             }
-            None => outside = true,
+            None => outside.push(d.clone()),
         }
     }
     let mut new = 0;
     if !known.is_empty() {
-        // first the chosen folders (creating one lifts exclusions around it), then the exclusions of the folders left
-        // out, then one sync per root folder: an own root folder takes in every folder on disk that is not excluded
+        // first the chosen folders (creating one lifts exclusions around it; a partly added one gets its exclusions in
+        // the same step, so a sync running meanwhile never sees it open), then the exclusions of the folders left out,
+        // then one sync per root folder: an own root folder takes in every folder on disk that is not excluded
         let mut roots: Vec<Root> = Vec::new();
-        for (s, rel) in &known {
-            with_retry(|| db.create_folder(s.id, rel, None).map(|_| ()).map_err(|e| e.to_string()))?;
+        for (s, rel, part) in &known {
+            if !part {
+                with_retry(|| db.create_folder(s.id, rel, None).map(|_| ()).map_err(|e| e.to_string()))?;
+            }
             if !roots.iter().any(|r| r.id == s.id) {
                 roots.push(s.clone());
             }
         }
+        mark_partial(db, &partial, picked.as_ref())?;
         for s in &roots {
             if s.origin == "own" {
                 exclude_left_out(db, s.id, &s.path, &left_out, &folder, candidates)?;
             }
-            let b = with_retry(|| crate::reconcile::reconcile(db, Some(s.id), &|_| {}))?;
+            let b = with_retry(|| crate::reconcile::reconcile_admitting(db, Some(s.id), &admit, &|_| {}))?;
             new += b.newly_added;
         }
     }
-    if outside {
-        let q = source.ok_or("kein Quellordner gewählt")?;
-        if db.root_to_path(q).is_some() || left_out.is_empty() {
-            let (_, a) = with_retry(|| crate::reconcile::add_root(db, q, &|_| {}))?;
-            new += a.newly_added;
-        } else {
-            // new root folder with folders left out: remember those as excluded before the first sync reads them
-            let p = format!("{}/", crate::nfc(q.to_string_lossy().trim_end_matches('/')));
-            if let Some(s) = db.roots().map_err(|e| e.to_string())?.into_iter().find(|s| s.path.starts_with(&p)) {
-                return Err(format!("{} enthält schon den Stammordner {} – bitte einen Ordner darin wählen", p, s.path));
-            }
-            let name = q.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
-            let id = with_retry(|| db.create_root(&p, &name, "own", None).map_err(|e| e.to_string()))?;
-            with_retry(|| db.create_folder(id, "", None).map(|_| ()).map_err(|e| e.to_string()))?;
-            exclude_left_out(db, id, &p, &left_out, &folder, candidates)?;
-            let a = with_retry(|| crate::reconcile::reconcile(db, Some(id), &|_| {}))?;
-            db.mark_run(a.run, "folder").map_err(|e| e.to_string())?;
-            new += a.newly_added;
-        }
+    if !outside.is_empty() {
+        new += add_outside(db, &outside, source, chosen.is_some() || picked.is_some(), &partial, picked.as_ref(), &admit, candidates)?;
     }
     Ok(new)
+}
+
+/// "Hinzufügen" of folders outside every root folder. Each goes into a new root folder: the source folder when it holds
+/// the folder, else the folder itself (photos from several places, e.g. dragged from a search). `fenced` (folders or
+/// photos were chosen): the new root folder takes exactly what was chosen. Folders on the way down to a chosen folder
+/// become partly added folders that take nothing in, every other folder below them on disk is excluded, so neither
+/// this sync nor a later one takes in anything that was not chosen. A root folder already lying below stays its own
+/// (the sync never walks into another root folder), with its photos and edits; nothing is ever refused for that.
+#[allow(clippy::too_many_arguments)]
+fn add_outside(db: &Db, outside: &[PathBuf], source: Option<&Path>, fenced: bool, partial: &BTreeMap<PathBuf, Vec<PathBuf>>, picked: Option<&HashSet<&Path>>, admit: &HashSet<String>, candidates: &[Candidate]) -> Result<usize, String> {
+    use crate::not_in_catalog::with_retry;
+    let source = source.filter(|q| q.is_dir());
+    if !fenced {
+        let q = source.or(outside.first().map(PathBuf::as_path)).ok_or("kein Quellordner gewählt")?;
+        let (_, a) = with_retry(|| crate::reconcile::add_root(db, q, &|_| {}))?;
+        return Ok(a.newly_added);
+    }
+    // new root folder per place: the source when it holds the folder, else the folder itself
+    let mut by_root: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
+    for d in outside {
+        let top = match source {
+            Some(q) if d.starts_with(q) => q.to_path_buf(),
+            _ => d.clone(),
+        };
+        by_root.entry(top).or_default().insert(d.clone());
+    }
+    let mut new = 0;
+    for (top, chosen) in &by_root {
+        // created in an earlier round of this loop (or by another window meanwhile): the folders go in as known ones
+        let p = format!("{}/", crate::nfc(&crate::slash_path(top.to_string_lossy().trim_end_matches(['/', '\\']))));
+        let name = top.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
+        let id = match db.root_to_path(top) {
+            Some(r) => r.id,
+            None => with_retry(|| db.create_root(&p, &name, "own", None).map_err(|e| e.to_string()))?,
+        };
+        let root_path: String = db.conn.query_row("SELECT path FROM root_folder WHERE id = ?1", [id], |r| r.get(0)).map_err(|e| e.to_string())?;
+        let root_slash = crate::slash_path(&root_path);
+        let rel_of = |d: &Path| -> Option<String> {
+            let abs = format!("{}/", crate::slash_path(&crate::nfc(&d.to_string_lossy())).trim_end_matches('/'));
+            abs.strip_prefix(root_slash.as_str()).map(str::to_string)
+        };
+        // the folders on the way: chosen ones and their parents up to the new root folder
+        let mut way: BTreeSet<PathBuf> = BTreeSet::new();
+        for d in chosen {
+            let mut a = d.as_path();
+            loop {
+                way.insert(a.to_path_buf());
+                if a == top.as_path() {
+                    break;
+                }
+                match a.parent() {
+                    Some(up) if up.starts_with(top) => a = up,
+                    _ => break,
+                }
+            }
+        }
+        let mut excluded: Vec<String> = Vec::new();
+        let mut markers: Vec<String> = Vec::new();
+        for a in &way {
+            let Some(rel) = rel_of(a) else { continue };
+            if !chosen.contains(a) {
+                // a folder on the way: takes no photo by itself
+                markers.push(crate::manage::partial_marker(&rel));
+                for k in candidates.iter().filter(|k| k.path.parent() == Some(a.as_path())) {
+                    if let Some(n) = k.path.file_name() {
+                        excluded.push(format!("{rel}{}", crate::nfc(&n.to_string_lossy())));
+                    }
+                }
+            }
+            for e in std::fs::read_dir(a).into_iter().flatten().flatten() {
+                if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                let sub = e.path();
+                if !way.contains(&sub) {
+                    excluded.push(format!("{rel}{}/", crate::nfc(&e.file_name().to_string_lossy())));
+                }
+            }
+        }
+        let chosen_rels: Vec<(String, bool)> = chosen.iter().filter_map(|d| rel_of(d).map(|r| (r, partial.contains_key(d)))).collect();
+        with_retry(|| {
+            let f = |e: rusqlite::Error| e.to_string();
+            let tx = db.conn.unchecked_transaction().map_err(f)?;
+            for r in excluded.iter().chain(&markers) {
+                tx.execute("INSERT OR IGNORE INTO excluded_path(root, rel, time) VALUES(?1, ?2, ?3)", params![id, r, crate::now()]).map_err(f)?;
+            }
+            for a in &way {
+                if let Some(rel) = rel_of(a) {
+                    tx.execute("INSERT INTO folder(root, path) SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM folder WHERE root = ?1 AND path = ?2)", params![id, rel]).map_err(f)?;
+                }
+            }
+            // chosen folders: their own exclusion lifted (a folder chosen now that was left out in an earlier round)
+            for (rel, _) in &chosen_rels {
+                // new subfolders do not come in by themselves (only the subfolders chosen now are folders of it)
+                tx.execute("INSERT OR IGNORE INTO excluded_path(root, rel, time) VALUES(?1, ?2, ?3)", params![id, crate::manage::closed_marker(rel), crate::now()]).map_err(f)?;
+                tx.execute("DELETE FROM excluded_path WHERE root = ?1 AND rel = ?2", params![id, rel]).map_err(f)?;
+                tx.execute("DELETE FROM excluded_path WHERE root = ?1 AND rel = ?2", params![id, crate::manage::partial_marker(rel)]).map_err(f)?;
+            }
+            tx.commit().map_err(f)
+        })?;
+        let part: BTreeMap<PathBuf, Vec<PathBuf>> = partial.iter().filter(|(d, _)| chosen.contains(*d)).map(|(d, v)| (d.clone(), v.clone())).collect();
+        mark_partial(db, &part, picked)?;
+        let a = with_retry(|| crate::reconcile::reconcile_admitting(db, Some(id), admit, &|_| {}))?;
+        db.mark_run(a.run, "folder").map_err(|e| e.to_string())?;
+        new += a.newly_added;
+    }
+    Ok(new)
+}
+
+/// Is the folder `dir` (absolute) a normal folder of the library: known, not excluded and not partly added?
+fn wholly_in_library(db: &Db, dir: &Path) -> bool {
+    let Some((root, rel)) = crate::manage::root_and_rel(db, dir) else { return false };
+    let known = db.conn.query_row("SELECT 1 FROM folder WHERE root = ?1 AND path = ?2", params![root, &rel], |_| Ok(())).is_ok();
+    let excluded = |r: &str| db.conn.query_row("SELECT 1 FROM excluded_path WHERE root = ?1 AND rel = ?2", params![root, r], |_| Ok(())).is_ok();
+    known && !excluded(&rel) && !excluded(&crate::manage::partial_marker(&rel))
+}
+
+/// Partly added folders (folder → photos left out), in one transaction per folder: the folder is created (without
+/// lifting the exclusions inside it, unlike [`Db::create_folder`]), exclusions of the folder itself and of its parents
+/// are lifted (the sync must look inside), the chosen photos lose an exclusion of an earlier round, each photo left out
+/// is remembered as excluded and the folder gets the marker [`crate::manage::PARTIAL`]: neither the photos left out
+/// nor files that turn up there later come in by themselves. Folders outside every root folder are skipped (the caller
+/// creates the root first).
+fn mark_partial(db: &Db, partial: &BTreeMap<PathBuf, Vec<PathBuf>>, picked: Option<&HashSet<&Path>>) -> Result<(), String> {
+    use crate::not_in_catalog::with_retry;
+    let name_rel = |rel: &str, p: &Path| p.file_name().map(|n| format!("{rel}{}", crate::nfc(&n.to_string_lossy())));
+    for (d, left) in partial {
+        let Some((root, rel)) = crate::manage::root_and_rel(db, d) else { continue };
+        let mut rels: Vec<String> = left.iter().filter_map(|p| name_rel(&rel, p)).collect();
+        rels.push(crate::manage::partial_marker(&rel));
+        let chosen: Vec<String> = picked.into_iter().flatten().filter(|p| p.parent() == Some(d.as_path())).filter_map(|p| name_rel(&rel, p)).collect();
+        with_retry(|| {
+            let f = |e: rusqlite::Error| e.to_string();
+            let tx = db.conn.unchecked_transaction().map_err(f)?;
+            let mut end = 0;
+            while let Some(i) = rel[end..].find('/') {
+                end += i + 1;
+                tx.execute("DELETE FROM excluded_path WHERE root = ?1 AND rel = ?2", params![root, &rel[..end]]).map_err(f)?;
+            }
+            for r in &chosen {
+                tx.execute("DELETE FROM excluded_path WHERE root = ?1 AND rel = ?2", params![root, r]).map_err(f)?;
+            }
+            for r in &rels {
+                tx.execute("INSERT OR IGNORE INTO excluded_path(root, rel, time) VALUES(?1, ?2, ?3)", params![root, r, crate::now()]).map_err(f)?;
+            }
+            tx.execute("INSERT INTO folder(root, path) SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM folder WHERE root = ?1 AND path = ?2)", params![root, rel]).map_err(f)?;
+            tx.commit().map_err(f)
+        })?;
+    }
+    Ok(())
 }
 
 /// "Hinzufügen" with folders left out, in an own root folder (whose sync takes in every folder it finds): each folder
@@ -1075,8 +1287,10 @@ fn add_in_place(db: &Db, candidates: &[Candidate], source: Option<&Path>, chosen
 fn exclude_left_out(db: &Db, root: i64, root_path: &str, left_out: &[&PathBuf], chosen: &BTreeSet<PathBuf>, candidates: &[Candidate]) -> Result<(), String> {
     use crate::not_in_catalog::with_retry;
     for d in left_out {
-        let abs = format!("{}/", crate::nfc(d.to_string_lossy().trim_end_matches('/')));
-        let Some(rel) = abs.strip_prefix(root_path) else { continue };
+        // both sides with `/` only: a root stored with Windows separators (`D:\X\Rep/`) must still match
+        let abs = format!("{}/", crate::slash_path(d.to_string_lossy().trim_end_matches(['/', '\\'])));
+        let root_slash = crate::slash_path(root_path);
+        let Some(rel) = abs.strip_prefix(root_slash.as_str()) else { continue };
         let holds_photos = db.conn.query_row("SELECT 1 FROM file d JOIN folder o ON o.id = d.folder WHERE o.root = ?1 AND o.path = ?2 LIMIT 1", params![root, rel], |_| Ok(())).is_ok();
         if holds_photos {
             continue;
@@ -1167,15 +1381,22 @@ fn import_core(
     // only the chosen folders, in every mode (moving never touches a photo of a folder left out)
     let all_candidates = candidates;
     let only_chosen: Vec<Candidate>;
-    let candidates: &[Candidate] = match &opt.folders {
-        Some(f) => {
-            only_chosen = candidates.iter().filter(|k| k.path.parent().is_some_and(|p| f.iter().any(|x| x == p))).cloned().collect();
-            &only_chosen
-        }
-        None => candidates,
+    let picked: Option<HashSet<&Path>> = opt.files.as_ref().map(|f| f.iter().map(PathBuf::as_path).collect());
+    let candidates: &[Candidate] = if opt.folders.is_some() || picked.is_some() {
+        let folder_ok = |k: &Candidate| opt.folders.as_ref().is_none_or(|f| k.path.parent().is_some_and(|p| f.iter().any(|x| x == p)));
+        only_chosen = candidates.iter().filter(|k| folder_ok(k) && picked.as_ref().is_none_or(|f| f.contains(k.path.as_path()))).cloned().collect();
+        &only_chosen
+    } else {
+        candidates
     };
+    // copy and move with only photos already in the library: nothing is copied, they only get the collection and details
+    let only_there = opt.mode != Mode::InPlace && !candidates.is_empty() && candidates.iter().all(|k| k.duplicate);
     let paths: Vec<PathBuf> = match opt.mode {
         Mode::InPlace => candidates.iter().map(|k| k.path.clone()).collect(),
+        Mode::CopyFiles | Mode::MoveFiles if only_there => {
+            e.copy_file.duplicate = candidates.len();
+            Vec::new()
+        }
         Mode::CopyFiles | Mode::MoveFiles => {
             let Some(target) = &opt.target else {
                 e.catalog_error = Some("kein Zielordner gewählt".into());
@@ -1203,8 +1424,20 @@ fn import_core(
             return e;
         }
     };
+    // photos in the library before this run (their rating and label are kept unless `overwrite_existing`)
+    let mut before: HashSet<i64> = paths.iter().filter_map(|p| db.image_to_path(p)).collect();
     let entry = match opt.mode {
-        Mode::InPlace => add_in_place(&db, all_candidates, opt.source.as_deref(), opt.folders.as_deref()),
+        Mode::InPlace => add_in_place(&db, all_candidates, opt.source.as_deref(), opt.folders.as_deref(), opt.files.as_deref()).and_then(|n| {
+            if opt.fence {
+                // the source folder (all below it) and every folder of a chosen photo
+                let dirs: BTreeSet<PathBuf> = opt.source.iter().filter(|q| q.is_dir()).cloned().chain(candidates.iter().filter_map(|k| k.path.parent().map(Path::to_path_buf))).collect();
+                for d in &dirs {
+                    with_retry(|| crate::manage::set_takes_new(&db, d, false).map(|_| ()).map_err(|e| e.to_string()))?;
+                }
+            }
+            Ok(n)
+        }),
+        _ if only_there => Ok(0),
         _ => register(&db, opt.target.as_deref().unwrap_or(Path::new("")), &e.copy_file).map(|a| a.newly_added),
     };
     match entry {
@@ -1215,7 +1448,16 @@ fn import_core(
         }
     }
     let found: Vec<(PathBuf, i64)> = paths.iter().filter_map(|p| db.image_to_path(p).map(|i| (p.clone(), i))).collect();
-    let ids: Vec<i64> = found.iter().map(|(_, i)| *i).collect();
+    let mut ids: Vec<i64> = found.iter().map(|(_, i)| *i).collect();
+    // copy and move: photos skipped as already in the library still get the collection, keywords, rating and label
+    if opt.mode != Mode::InPlace {
+        for k in candidates.iter().filter(|k| k.duplicate) {
+            if let Some(b) = library_image_of(&db, k).filter(|b| !ids.contains(b)) {
+                ids.push(b);
+                before.insert(b);
+            }
+        }
+    }
     for (p, i) in &found {
         if let Some(f) = db.file_of(*i) {
             e.files.push((p.clone(), f));
@@ -1233,11 +1475,12 @@ fn import_core(
     }
     // rating and label: through the store (the library is the main store; sidecars follow if they are switched on)
     if opt.stars > 0 || opt.label > 0 {
-        for (_, f) in &e.files {
-            let (s, flag, l) = crate::store::meta(*f, None).unwrap_or((0, 0, 0));
-            let new = (if opt.stars > 0 { opt.stars } else { s }, flag, if opt.label > 0 { opt.label } else { l });
+        // also the photos that were in the library already (copy and move skip them)
+        for (f, existed) in ids.iter().filter_map(|b| db.file_of(*b).map(|f| (f, before.contains(b)))).collect::<Vec<(i64, bool)>>() {
+            let (s, flag, l) = crate::store::meta(f, None).unwrap_or((0, 0, 0));
+            let new = rating_after(opt, existed, (s, flag, l));
             if new != (s, flag, l) {
-                crate::store::set_meta(*f, None, new);
+                crate::store::set_meta(f, None, new);
             }
         }
     }
@@ -1284,8 +1527,91 @@ fn import_core(
     e
 }
 
+/// Files and folders dropped from the file manager straight onto a collection: added in place exactly like
+/// "Hinzufügen" of the import window ([`run_import`], [`Mode::InPlace`]), without a window. A dropped folder comes with
+/// its subfolders, except those an import never looks into ([`crate::import_tree::skip_dir`]); of dropped files exactly
+/// these. Photos already in the library stay as they are. `Outcome::images` are the photos of the drop, new and old.
+pub fn add_dropped(db: &dyn Fn() -> Result<Db, String>, paths: &[PathBuf], collection: CollectionTarget) -> Outcome {
+    let photo = |p: &Path| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| !n.starts_with('.') && crate::format_from_extension(n).is_some());
+    let mut picked: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut folders: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut walk: Vec<PathBuf> = Vec::new();
+    for p in paths {
+        if p.is_file() && photo(p) {
+            if let Some(d) = p.parent() {
+                folders.insert(d.to_path_buf());
+            }
+            picked.insert(p.clone());
+        } else if p.is_dir() {
+            walk.push(p.clone());
+        }
+    }
+    let mut seen = 0;
+    while let Some(d) = walk.pop() {
+        seen += 1;
+        if seen > crate::import_tree::MAX_NODES {
+            break;
+        }
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            let n = e.file_name().to_string_lossy().to_string();
+            if t.is_dir() {
+                if !n.starts_with('.') && !crate::import_tree::skip_dir(&n) {
+                    walk.push(e.path());
+                }
+            } else if t.is_file() && photo(&e.path()) {
+                folders.insert(d.clone());
+                picked.insert(e.path());
+            }
+        }
+    }
+    if picked.is_empty() {
+        return Outcome::default();
+    }
+    let candidates: Vec<Candidate> = folders.iter().flat_map(|d| list_flat(d)).collect();
+    // the common folder of the drop is the source (a folder outside the library becomes a fenced root folder there)
+    let mut source: Option<PathBuf> = None;
+    for d in &folders {
+        source = Some(match source {
+            None => d.clone(),
+            Some(c) => c.ancestors().find(|a| d.starts_with(a)).map(Path::to_path_buf).unwrap_or_default(),
+        });
+    }
+    let opt = Options {
+        mode: Mode::InPlace,
+        source: source.filter(|s| !s.as_os_str().is_empty()),
+        collection,
+        folders: Some(folders.into_iter().collect()),
+        files: Some(picked.into_iter().collect()),
+        ..Default::default()
+    };
+    run_import(db, &candidates, &opt, &|_| Err("nothing is moved".into()), &AtomicBool::new(false), &|_| {})
+}
+
+/// Rating, flag and label of a photo after the import: the chosen rating and label (0 = leave). A photo that was in
+/// the library before keeps a rating or label it has, unless `overwrite_existing`.
+fn rating_after(opt: &Options, existed: bool, (s, flag, l): (u8, i8, u8)) -> (u8, i8, u8) {
+    let keep = existed && !opt.overwrite_existing;
+    let stars = if opt.stars > 0 && !(keep && s > 0) { opt.stars } else { s };
+    let label = if opt.label > 0 && !(keep && l > 0) { opt.label } else { l };
+    (stars, flag, label)
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// An import never overwrites the rating or label of a photo that was in the library already, unless the user
+    /// chose only such photos ("Angaben übernehmen").
+    #[test]
+    fn existing_rating_is_kept() {
+        let opt = Options { stars: 4, label: 2, ..Default::default() };
+        assert_eq!(rating_after(&opt, false, (0, 0, 0)), (4, 0, 2));
+        assert_eq!(rating_after(&opt, true, (0, 1, 0)), (4, 1, 2));
+        assert_eq!(rating_after(&opt, true, (3, 0, 5)), (3, 0, 5));
+        assert_eq!(rating_after(&opt, true, (3, 0, 0)), (3, 0, 2));
+        let o = Options { overwrite_existing: true, ..opt };
+        assert_eq!(rating_after(&o, true, (3, 0, 5)), (4, 0, 2));
+    }
 
     /// Day folders only from well-formed dates; damaged camera data never becomes a path or panics when sliced.
     #[test]
@@ -1446,6 +1772,60 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Name clash in the target: the photo becomes `A-1.JPG`, its XMP `A-1.xmp` (not `A.xmp`, which belongs to the other
+    /// photo); RAW and JPEG sharing `A.xmp` hand it to the trash only once.
+    #[test]
+    fn renamed_photo_takes_its_xmp_along_and_trash_list_is_unique() {
+        let dir = tmp("xmp-name");
+        let card = dir.join("Karte");
+        std::fs::create_dir_all(&card).unwrap();
+        std::fs::write(card.join("A.JPG"), content(1, 1000)).unwrap();
+        std::fs::write(card.join("A.CR3"), content(2, 1000)).unwrap();
+        std::fs::write(card.join("A.xmp"), b"<neu/>").unwrap();
+        let target = dir.join("Ziel");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("A.JPG"), content(9, 1000)).unwrap();
+        std::fs::write(target.join("A.CR3"), content(8, 1000)).unwrap();
+        std::fs::write(target.join("A.xmp"), b"<alt/>").unwrap();
+        let k = list(&card);
+        let disposed = std::sync::Mutex::new(Vec::<PathBuf>::new());
+        let dispose = |files: &[PathBuf]| -> Result<(), String> {
+            disposed.lock().unwrap().extend(files.iter().cloned());
+            Ok(())
+        };
+        let b = import_with(&k, &target, false, None, Some(&dispose), &AtomicBool::new(false), &|_| {});
+        assert!(b.error.is_empty(), "{:?}", b.error);
+        assert_eq!(std::fs::read(target.join("A.xmp")).unwrap(), b"<alt/>", "the other photo's XMP stays");
+        assert_eq!(std::fs::read(target.join("A-1.xmp")).unwrap(), b"<neu/>");
+        assert!(target.join("A-1.JPG").exists() && target.join("A-1.CR3").exists());
+        let d = disposed.lock().unwrap().clone();
+        let mut u = d.clone();
+        u.sort();
+        u.dedup();
+        assert_eq!(u.len(), d.len(), "{d:?}");
+        assert_eq!(d.len(), 3);
+        assert_eq!(xmp_name_for(Path::new("/k/A.JPG.xmp"), "A.JPG", Some(Path::new("/z/A-1.JPG"))), "A-1.JPG.xmp");
+        assert_eq!(xmp_name_for(Path::new("/k/A.xmp"), "A.JPG", None), "A.xmp");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A root folder stored with Windows separators still finds the left-out folder below it.
+    #[test]
+    fn left_out_folder_matches_root_with_backslashes() {
+        let dir = tmp("slash");
+        let photos = dir.join("Fotos");
+        std::fs::create_dir_all(photos.join("Rest")).unwrap();
+        let db = Db::open(&dir.join("library.sqlite")).unwrap();
+        crate::reconcile::add_root(&db, &photos, &|_| {}).unwrap();
+        let root = db.roots().unwrap().into_iter().next().unwrap();
+        let back = root.path.replace('/', "\\");
+        let left = photos.join("Rest");
+        exclude_left_out(&db, root.id, &back, &[&left], &BTreeSet::new(), &[]).unwrap();
+        let rel: String = db.conn.query_row("SELECT rel FROM excluded_path WHERE root = ?1", params![root.id], |r| r.get(0)).unwrap();
+        assert_eq!(rel, "Rest/");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// From a network drive the originals go into the drive's own trash folder, not to the system Trash.
     #[test]
     fn network_source_uses_its_own_trash_folder() {
@@ -1506,3 +1886,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "card_import_in_place_tests.rs"]
+mod in_place_tests;

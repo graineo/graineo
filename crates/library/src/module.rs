@@ -635,7 +635,9 @@ pub fn install(d: &Definition, progress: &dyn Fn(u64, u64, &str), cancel: &Atomi
         // 1 KiB/s over 60 s. In addition the loop below ends a download whose partial file has not grown
         // for two minutes. Resuming (`-C -`) makes every abort harmless.
         let mut kind = std::process::Command::new("curl")
-            .args(["-sSfL", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5", "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60", "-C", "-", "-o"])
+            .args(["-sSfL", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5", "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60", "--max-filesize"])
+            .arg(size.to_string())
+            .args(["-C", "-", "-o"])
             .arg(&part)
             .arg(&url)
             .spawn()
@@ -655,6 +657,13 @@ pub fn install(d: &Definition, progress: &dyn Fn(u64, u64, &str), cancel: &Atomi
                 return Err("abgebrochen (Teildatei bleibt für die Fortsetzung)".into());
             }
             let now = std::fs::metadata(&part).map_or(0, |m| m.len());
+            // more than the listed size: the server sends something else; stop and drop the partial file
+            if now > size {
+                let _ = kind.kill();
+                let _ = kind.wait();
+                let _ = std::fs::remove_file(&part);
+                return Err(format!("Download von {path} größer als angegeben, abgebrochen"));
+            }
             if now != last_size {
                 last_size = now;
                 last_progress = std::time::Instant::now();

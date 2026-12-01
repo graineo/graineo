@@ -157,6 +157,11 @@ pub fn working_key(
     gpu: bool,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<crate::Linear, String> {
+    // lens profile (distortion, vignetting): on the base without it
+    if let Some(g) = &key.lens {
+        let plain = crate::SppKey { lens: None, ..key.clone() };
+        return working_key(path, &plain, gpu, cancel).map(|lin| crate::lens::correct_base(path, g, lin));
+    }
     // setting "Grafikkarte verwenden" off: the processor path (bit-exact)
     let gpu = gpu && pools::gpu_allowed();
     if crate::quattro::is_prepared(path) {

@@ -14,8 +14,7 @@ impl App {
                 let (maker, model, lens) = doc.lens_identity();
                 Some((c.index, Identity::new(maker, model, lens)))
             }
-            None if !c.loaded.cal.is_prepared() => Some((c.index, Identity::foveon(&c.loaded.cal.camera))),
-            None => None,
+            None => Some((c.index, Identity::foveon(&c.loaded.cal.camera, &self.entries[c.index].path))),
         }
     }
 

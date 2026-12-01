@@ -1,5 +1,4 @@
-//! Darkroom layout: a column with its own tool rail on each side (negative on the left, print on the right), the bar below
-//! the image, and the film look handle above the image with its drawer.
+//! Darkroom layout: the bar below the image, and the film look handle above the image with its drawer.
 
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Vec2};
@@ -10,23 +9,10 @@ use crate::darkroom_recipes::{Action, Source};
 use crate::presets::Scope;
 use crate::{dialog, lr, App};
 
-/// Left rail: the film list or the sliders.
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub enum LeftTab {
-    #[default]
-    Film,
-    Controls,
-}
-
-/// Width of a column for a window width: rails and edge strips are subtracted, the photo keeps the rest.
-pub fn column_width(window: f32) -> f32 {
-    ((window - 2.0 * crate::tool_rail::WIDTH - 24.0) * 0.24).clamp(230.0, 320.0)
-}
-
 /// Height of the handle row above the image.
 pub const HANDLE_H: f32 = 32.0;
 const CHEVRON_W: f32 = 18.0;
-const SAVE_W: f32 = 70.0;
+const SAVE_W: f32 = 86.0;
 /// How long the line under the handle runs.
 const LINE_SECONDS: f32 = 0.21;
 /// Look strip: fixed card width (names like "Delta 100 · verblasst" fit), height of its head.
@@ -108,20 +94,6 @@ impl App {
                 [Some(film), paper, grade].into_iter().flatten().collect::<Vec<_>>().join(" · ")
             }
         }
-    }
-
-    /// Left rail: film list or sliders.
-    pub(crate) fn darkroom_left_rail(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(6.0);
-        let tabs = [(LeftTab::Film, lr::Icon::Film, crate::tr("Film")), (LeftTab::Controls, lr::Icon::Sliders, crate::tr("Regler"))];
-        ui.vertical_centered(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for (tab, icon, tip) in tabs {
-                if lr::tool_rail_button(ui, icon, self.darkroom.left_tab == tab, true, tip) {
-                    self.darkroom.left_tab = tab;
-                }
-            }
-        });
     }
 
     /// Width of the darkroom group in the bar below the image (measured from its parts).
@@ -209,7 +181,8 @@ impl App {
         job.wrap = egui::text::TextWrapping { max_width: (room - suffix_w).max(40.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
         let name = ui.painter().layout_job(job);
         let text_w = name.size().x + suffix_w;
-        let y = row.center().y - 3.0;
+        // menu, chevron and button share the row's centre line (equal air above and below)
+        let y = row.center().y;
         let text_left = row.center().x - text_w / 2.0;
         ui.painter().galley(Pos2::new(text_left, y - name.size().y / 2.0), name.clone(), text_color);
         if let Some(g) = changed_suffix {
@@ -227,14 +200,24 @@ impl App {
         let duration = if ui.ctx().global_style().animation_time > 0.0 { LINE_SECONDS } else { 0.0 };
         let t = ui.ctx().animate_bool_with_time(egui::Id::new("dk-griff-linie"), open, duration);
         let eased = 1.0 - (1.0 - t).powi(3);
-        let (rest_l, rest_r) = (text_left, text_left + text_w);
+        // at rest the line runs under the text and its chevron (the whole menu)
+        let (rest_l, rest_r) = (text_left, text_left + text_w + CHEVRON_W - 4.0);
         let (full_l, full_r) = (row.left(), row.right());
         let line_y = row.bottom() - 1.5;
         let rest = if hovered_before { crate::lr::gray(0x88) } else { crate::lr::gray(0x4a) };
-        ui.painter().line_segment(
-            [Pos2::new(egui::lerp(rest_l..=full_l, eased), line_y), Pos2::new(egui::lerp(rest_r..=full_r, eased), line_y)],
-            egui::Stroke::new(1.0, lerp_color(rest, lr::GOLD(), eased)),
-        );
+        // the line leaves a gap where the button "Speichern" stands (it never runs under its frame)
+        let (from, to) = (egui::lerp(rest_l..=full_l, eased), egui::lerp(rest_r..=full_r, eased));
+        let stroke = egui::Stroke::new(1.0, lerp_color(rest, lr::GOLD(), eased));
+        let save_x = (text_left + text_w + CHEVRON_W + 2.0 + 8.0 - 4.0)..=(text_left + text_w + CHEVRON_W + 2.0 + 8.0 + SAVE_W + 4.0);
+        let unsaved = matches!(state, LookState::Combination | LookState::Changed(_));
+        if unsaved && to > *save_x.start() {
+            ui.painter().line_segment([Pos2::new(from, line_y), Pos2::new(*save_x.start(), line_y)], stroke);
+            if to > *save_x.end() {
+                ui.painter().line_segment([Pos2::new(*save_x.end(), line_y), Pos2::new(to, line_y)], stroke);
+            }
+        } else {
+            ui.painter().line_segment([Pos2::new(from, line_y), Pos2::new(to, line_y)], stroke);
+        }
         if t > 0.0 && t < 1.0 {
             ui.ctx().request_repaint();
         }
@@ -247,11 +230,10 @@ impl App {
         }
 
         // "Speichern": fixed place to the right of the text, only with something unsaved
-        let save = Rect::from_center_size(Pos2::new(area.right() + 8.0 + SAVE_W / 2.0, y), Vec2::new(SAVE_W, 22.0));
+        let save = Rect::from_center_size(Pos2::new(area.right() + 8.0 + SAVE_W / 2.0, y), Vec2::new(SAVE_W, lr::CONTROL_H));
         if matches!(state, LookState::Combination | LookState::Changed(_)) {
-            let save_resp = ui.interact(save, ui.id().with("dk-speichern"), egui::Sense::click());
-            let color = if save_resp.hovered() { crate::lr::gray(0xee) } else { lr::TEXT_DIM() };
-            ui.painter().text(save.left_center(), egui::Align2::LEFT_CENTER, crate::tr("Speichern"), egui::FontId::proportional(12.0), color);
+            // a secondary button (framed grey, 1.7 correction 3; was plain text)
+            let save_resp = ui.scope_builder(egui::UiBuilder::new().max_rect(save).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| lr::secondary_button_sized(ui, None, "Speichern", 0.0, lr::CONTROL_H)).inner;
             lr::hover_tip(ui, &save_resp, crate::tr("Als neuen Filmlook speichern"));
             if save_resp.clicked() {
                 self.darkroom.recipes.save_name = Some(self.darkroom_suggested_name(index, &state));
@@ -455,11 +437,5 @@ mod tests {
         let taken = vec!["X".to_string(), "X 2".to_string()];
         assert_eq!(unique_name("Y", &taken), "Y");
         assert_eq!(unique_name("X", &taken), "X 3");
-    }
-
-    #[test]
-    fn columns_leave_room_for_the_photo() {
-        assert_eq!(column_width(900.0), 230.0);
-        assert_eq!(column_width(2200.0), 320.0);
     }
 }

@@ -31,7 +31,7 @@ impl App {
         lr::section(ui, "Erweitert", initial, |ui| {
             let f = &mut self.entries[index].settings.film;
             subgroup(ui, "Objektiv", |ui| help::info(ui, "optics", crate::tr("Schärfe-Kette"), &help::FILM_OPTICS));
-            egui::ComboBox::from_id_salt("film-optics").width(ui.available_width() - 8.0)
+            crate::lr::combo("film-optics").width(ui.available_width() - 8.0)
                 .selected_text(match f.optics.as_str() {
                     "sharp" => crate::tr("Scharf"),
                     "soft" => crate::tr("Weich"),
@@ -79,7 +79,7 @@ impl App {
                 );
             }
             subgroup(ui, "Hof-Typ", |ui| help::info(ui, "halo-type", "Hof-Typ", &help::FILM_HALO));
-            egui::ComboBox::from_id_salt("film-halo-type").width(ui.available_width() - 8.0)
+            crate::lr::combo("film-halo-type").width(ui.available_width() - 8.0)
                 .selected_text(match f.halation_type.as_str() {
                     "none" => crate::tr("Kein"),
                     "subtle" => crate::tr("Dezent"),
@@ -102,7 +102,7 @@ impl App {
                 self.darkroom.probe_light.an = true;
             }
             subgroup(ui, "Weichzeichner", |ui| help::info(ui, "diffusion", "Weichzeichner", &help::FILM_DIFFUSION));
-            egui::ComboBox::from_id_salt("film-diffusion").width(ui.available_width() - 8.0)
+            crate::lr::combo("film-diffusion").width(ui.available_width() - 8.0)
                 .selected_text(match f.diffusion.as_str() {
                     "soft" => crate::tr("Weich"),
                     "mist" => crate::tr("Nebel"),
@@ -162,7 +162,7 @@ impl App {
             }
             ui.add_space(14.0);
             self.darkroom_curve_panel(ui, index);
-            if ui.button(crate::tr("LOOK ALS LUT SPEICHERN …")).clicked() {
+            if lr::secondary_button(ui, None, "Look als LUT speichern …").clicked() {
                 self.darkroom_lut_open();
             }
         });

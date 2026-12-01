@@ -11,15 +11,15 @@ pub const GROUPS: [(&str, &str); N] = [
     ("Weißabgleich", "Vorgabe, Pipette, Temperatur, Tönung"),
     ("Tonwert", "Belichtung, Kontrast, Lichter, Tiefen, Weiß, Schwarz, HDR"),
     ("Fill Light", "Fill Light, Rauschbremse"),
-    ("Präsenz", "Struktur, Klarheit, Dunst entfernen, Dynamik, Sättigung"),
-    ("Farbstiche", "Lichter neutral, Lichter-Farbe, Lichter-Detail"),
+    ("Präsenz", "Struktur, Klarheit, Dunst entfernen, Himmel schützen, Dynamik, Sättigung"),
+    ("Ausgebrannte Lichter", "Lichter neutral, Lichter-Farbe, Lichter-Detail, Rekonstruktion"),
     ("Tonwert-Equalizer", "Belichtung je Helligkeitszone, Maske"),
     ("Gradationskurve", "Punktkurve RGB, Rot, Grün, Blau"),
     ("Schwarzweiß", "Behandlung und Schichtmischung"),
     ("Farbmischer", ""),
     ("Hauttöne", "Hautton, Hautsättigung"),
     ("Schichtmischer", "Foveon-Schichten frei auf Rot, Grün, Blau verteilen"),
-    ("Color Grading", ""),
+    ("Farbtonung", ""),
     ("Effekte", "Vignette, Korn, matte Tiefen"),
     ("Film", "Filmsimulation: Film, Papier, Belichtung, Abzugsfarbe, Korn, Halation, Kontrast"),
     ("Objektivkorrekturen", "Objektivprofil bzw. chromatische Aberration"),
@@ -32,6 +32,16 @@ pub const GROUPS: [(&str, &str); N] = [
 
 /// Number of groups.
 pub const N: usize = 21;
+
+/// The current name of a group stored under an older name (camera defaults): "Farbstiche" and "Color Grading" were
+/// renamed in 1.7.
+pub fn canonical(name: &str) -> &str {
+    match name {
+        "Farbstiche" => "Ausgebrannte Lichter",
+        "Color Grading" => "Farbtonung",
+        n => n,
+    }
+}
 
 /// Position of a group in [`GROUPS`] (access by name so that new groups do not shift the
 /// mapping).
@@ -53,21 +63,24 @@ impl Groups {
 /// in the context menu of the section header).
 pub fn for_section(title: &str) -> Option<Groups> {
     let names: &[&str] = match title {
-        "Grundeinstellungen" => &["Profil", "Weißabgleich", "Tonwert", "Fill Light", "Präsenz"],
-        "Farbstiche" => &["Farbstiche"],
+        "Weißabgleich" => &["Weißabgleich"],
+        "Tonwert" => &["Tonwert", "Fill Light"],
+        "Präsenz" => &["Präsenz"],
+        "Ausgebrannte Lichter" => &["Ausgebrannte Lichter"],
         "Tonwert-Equalizer" => &["Tonwert-Equalizer"],
         "Gradationskurve" => &["Gradationskurve"],
-        "S/W-Mischung (Sensorschichten)" => &["Schwarzweiß"],
+        "S/W-Mischung" => &["Schwarzweiß"],
         "Farbmischer" => &["Farbmischer"],
         "Hauttöne" => &["Hauttöne"],
         "Schichtmischer" => &["Schichtmischer"],
-        "Color Grading" => &["Color Grading"],
+        "Farbtonung" => &["Farbtonung"],
         "Kalibrierung" => &["Profil"],
         "Effekte" => &["Effekte"],
         "Film" | "Filmsimulation" => &["Film"],
         "Objektivkorrekturen" => &["Objektivkorrekturen", "Farbsäume"],
         "Lokale Korrekturen" => &["Lokale Korrekturen"],
-        "Details" => &["Schärfen", "Rauschreduzierung"],
+        "Schärfen" => &["Schärfen"],
+        "Rauschen" => &["Rauschreduzierung"],
         "Freistellen & Ausrichten" => &["Freistellen & Drehen"],
         _ => return None,
     };
@@ -101,6 +114,7 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         s.raw.look_package = src.raw.look_package.clone();
         // Calibration changes the primaries of the profile
         s.raw.calibration = src.raw.calibration;
+        s.bypass.calibration = src.bypass.calibration;
     }
     if on("Weißabgleich") {
         s.white_balance = src.white_balance.clone();
@@ -110,6 +124,7 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         s.raw.wb_mode = src.raw.wb_mode.clone();
         s.raw.temperature = src.raw.temperature;
         s.raw.tint = src.raw.tint;
+        s.bypass.white_balance = src.bypass.white_balance;
     }
     if on("Tonwert") {
         s.exposure = src.exposure;
@@ -117,8 +132,10 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         s.highlight = src.highlight;
         s.shadow = src.shadow;
         s.raw.whites = src.raw.whites;
+        s.raw.highlight_recovery = src.raw.highlight_recovery;
         s.raw.blacks = src.raw.blacks;
         s.bypass.basic = src.bypass.basic;
+        s.bypass.tone = src.bypass.tone;
         s.hdr = src.hdr;
     }
     if on("Fill Light") {
@@ -128,18 +145,25 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
     if on("Präsenz") {
         s.clarity = src.clarity;
         s.dehaze = src.dehaze;
+        s.sky_protect = src.sky_protect;
         s.vibrance = src.vibrance;
         s.saturation = src.saturation;
         s.raw.texture = src.raw.texture;
+        s.bypass.presence = src.bypass.presence;
+        s.bypass.dehaze = src.bypass.dehaze;
     }
-    if on("Farbstiche") {
+    if on("Ausgebrannte Lichter") {
         s.highlight_neutralize = src.highlight_neutralize;
         s.highlight_colour = src.highlight_colour;
         s.highlight_structure = src.highlight_structure;
+        // also in "Tonwert", where the reconstruction stood until 1.7 (stored camera defaults keep it)
+        s.raw.highlight_recovery = src.raw.highlight_recovery;
         s.bypass.casts = src.bypass.casts;
+        s.bypass.highlights = src.bypass.highlights;
     }
     if on("Tonwert-Equalizer") {
         s.tone_eq = src.tone_eq.clone();
+        s.bypass.tone_eq = src.bypass.tone_eq;
     }
     if on("Gradationskurve") {
         s.tone_curve = src.tone_curve.clone();
@@ -148,6 +172,8 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
     if on("Schwarzweiß") {
         s.monochrome = src.monochrome;
         s.mix = src.mix;
+        s.gray_mix = src.gray_mix;
+        s.bypass.bw_mix = src.bypass.bw_mix;
     }
     if on("Farbmischer") {
         s.hsl = src.hsl;
@@ -156,12 +182,13 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
     if on("Hauttöne") {
         s.skin_hue = src.skin_hue;
         s.skin_sat = src.skin_sat;
+        s.bypass.skin = src.bypass.skin;
     }
     if on("Schichtmischer") {
         s.layer_matrix = src.layer_matrix;
         s.bypass.layers = src.bypass.layers;
     }
-    if on("Color Grading") {
+    if on("Farbtonung") {
         s.grade_shadows = src.grade_shadows;
         s.grade_midtones = src.grade_midtones;
         s.grade_highlights = src.grade_highlights;
@@ -192,6 +219,7 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         s.raw.lens_ca = src.raw.lens_ca;
         s.raw.lens_image = src.raw.lens_image;
         s.raw.lens_profile = src.raw.lens_profile.clone();
+        s.bypass.lens = src.bypass.lens;
     }
     if on("Farbsäume") {
         s.defringe_purple_amount = src.defringe_purple_amount;
@@ -204,8 +232,15 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         s.sharpen = src.sharpen;
         s.sharpen_radius = src.sharpen_radius;
         s.sharpen_mask = src.sharpen_mask;
+        s.bypass.details = src.bypass.details;
+        s.bypass.sharpen = src.bypass.sharpen;
+        s.bypass.sharpening = src.bypass.sharpening;
     }
     if on("Rauschreduzierung") {
+        s.bypass.details = src.bypass.details;
+        s.bypass.noise = src.bypass.noise;
+        // the noise brake stands in "Rauschen" since 1.7 (also in "Fill Light", where stored camera defaults have it)
+        s.noise_brake = src.noise_brake;
         s.denoise = src.denoise;
         s.detail_fine = src.detail_fine;
         s.detail_structure = src.detail_structure;
@@ -227,6 +262,10 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         s.perspective_v = src.perspective_v;
         s.perspective_h = src.perspective_h;
         s.perspective_guides = src.perspective_guides.clone();
+        // the field of view belongs to the photo (its own EXIF or typed for it): never taken from the source, else a
+        // series shot with another focal length would be rectified for the wrong angle; unknown (0) is filled from the
+        // target's file when it is opened (`fill_wide_focal`)
+        s.wide_angle = develop::wide_angle::WideAngle { focal35: dst.wide_angle.focal35, ..src.wide_angle.clone() };
         s.rotate = src.rotate;
     }
     s
@@ -243,7 +282,7 @@ pub fn dialog(ctx: &egui::Context, open: &mut bool, groups: &mut Groups, warning
         &title,
         700.0,
         |ui| {
-            dialog::text(ui, crate::tr("Diese Gruppen überträgt „Einfügen“ (⇧⌘V) auf andere Bilder."));
+            dialog::text(ui, crate::tr("Diese Gruppen überträgt „Einfügen“ (⇧⌘V) auf andere Fotos."));
             if groups.0[index("Profil")] { if let Some(w) = warning { dialog::text(ui, w); dialog::hint(ui, crate::tr("Der vollständige Profilverweis wird mitkopiert.")); } }
             group_choice(ui, "kopieren-gruppen", groups);
             dialog::hint(ui, crate::tr("⌥⇧⌘C kopiert alles ohne diesen Dialog."));
@@ -259,6 +298,24 @@ pub fn dialog(ctx: &egui::Context, open: &mut bool, groups: &mut Groups, warning
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Audit 1.7 B3: the wide-angle correction travels, its field of view never (the target keeps its own; unknown
+    /// stays unknown until the target's file gives it).
+    #[test]
+    fn wide_angle_keeps_target_focal_length() {
+        let mut src = Settings::default();
+        src.wide_angle = develop::wide_angle::WideAngle { on: true, amount: 0.7, left: 0.3, focal35: 14.0, ..Default::default() };
+        let mut dst = Settings::default();
+        dst.wide_angle.focal35 = 24.0;
+        let all = Groups::from_names(["Freistellen & Drehen"]);
+        let out = merge(&dst, &src, &all);
+        assert_eq!((out.wide_angle.on, out.wide_angle.amount, out.wide_angle.left), (true, 0.7, 0.3));
+        assert_eq!(out.wide_angle.focal35, 24.0, "target keeps its focal length");
+        assert_eq!(merge(&Settings::default(), &src, &all).wide_angle.focal35, 0.0, "unknown stays unknown, never the source's");
+        // a preset (look scope) as well
+        let p = crate::presets::Preset { name: "x".into(), settings: src.clone(), scope: Default::default(), hint: String::new() };
+        assert_eq!(p.apply(&dst).wide_angle.focal35, 24.0);
+    }
 
     /// Every value of "Basic" and "Colour casts" travels with copy/paste: with all groups and section by section.
     #[test]
@@ -287,15 +344,21 @@ mod tests {
         };
         let d = Settings::default();
         assert_eq!(fields(&merge(&d, &src, &Groups::all())), fields(&src));
-        let basic = merge(&d, &src, &for_section("Grundeinstellungen").unwrap());
-        let both = merge(&basic, &src, &for_section("Farbstiche").unwrap());
+        // the former basic settings are two sections since 1.7
+        let wb = merge(&d, &src, &for_section("Weißabgleich").unwrap());
+        let basic = merge(&wb, &src, &for_section("Tonwert").unwrap());
+        // presence is a section of its own since 1.7
+        let presence = merge(&basic, &src, &for_section("Präsenz").unwrap());
+        let both = merge(&presence, &src, &for_section("Ausgebrannte Lichter").unwrap());
         assert_eq!(fields(&both), fields(&src));
         // the cast section copies only its own sliders and switch
-        let casts = merge(&d, &src, &for_section("Farbstiche").unwrap());
+        let casts = merge(&d, &src, &for_section("Ausgebrannte Lichter").unwrap());
         assert_eq!((casts.highlight_neutralize, casts.bypass.casts), (0.45, true));
         assert_eq!((casts.dehaze, casts.exposure, casts.bypass.basic), (0.0, 0.0, false));
         // and "Basic" no longer takes the cast sliders
         assert_eq!(basic.highlight_neutralize, 0.0);
+        // the groups renamed in 1.7 are found under their old names (stored camera defaults)
+        assert_eq!(Groups::from_names(["Farbstiche", "Color Grading"]).0, Groups::from_names(["Ausgebrannte Lichter", "Farbtonung"]).0);
     }
 }
 
@@ -306,7 +369,7 @@ pub fn group_choice(ui: &mut egui::Ui, id: &str, groups: &mut Groups) {
             for (i, (name, hint)) in GROUPS.iter().enumerate() {
                 ui.vertical(|ui| {
                     ui.set_width(310.0);
-                    ui.checkbox(&mut groups.0[i], crate::tr(name));
+                    crate::lr::checkbox(ui, &mut groups.0[i], crate::tr(name));
                     ui.horizontal(|ui| {
                         ui.add_space(22.0);
                         ui.add(egui::Label::new(egui::RichText::new(if hint.is_empty() { " " } else { crate::tr(hint) }).small().color(lr::TEXT_DIM())).wrap());
@@ -338,6 +401,7 @@ impl Groups {
     pub fn from_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
         let mut g = [false; N];
         for n in names {
+            let n = canonical(n);
             if let Some(i) = GROUPS.iter().position(|(x, _)| *x == n) {
                 g[i] = true;
             }

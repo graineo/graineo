@@ -654,3 +654,36 @@ SIGMA Photo Pro, Sigma, and Foveon are trademarks of Sigma Corporation. Film nam
 ### Improved
 - graineo now uses a single version of its graphics library; the app is about 4 MB smaller.
 - Sigma Quattro and film results can differ from 1.6.2 by amounts far below what the eye can see. Sigma photos are computed once more the first time you open them after the update.
+
+## 1.7.0 · New Interface, Process Version 2, Print, New Darkroom
+
+The biggest overhaul since 1.0.
+
+### New interface
+- **Tool rail and panels in one piece:** the rail and the right panel form one surface, the active tool is highlighted, and an arrow collapses and expands each panel. The collapsed left panel stays as a slim column of icons. New header with icon buttons, a toolbar under the photo, an info overlay on the photo (I cycles 1 → 2 → 4 lines → off), and Lights (L) in every view.
+- **Panels with areas, sections you can move:** pin and reorder the sections of the Edit panel, drag them into their own area on the left or right (up to two per side), or detach one as a **floating panel** over the softly blurred photo. Every section has a ⋮ menu (reset, help, pin, detach); the Edit header has a ⋮ menu for camera defaults. Panels can be resized; tools are ordered by photo type and color or black & white; Presence is a section of its own.
+- **Library redesign:** filter bar, grid cards with a 3:2 image area, a status bar and keyword chips in the info panel.
+- **Filmstrip info bar:** stars, flag and quick collection under each thumbnail (⌥⌘I); the filmstrip now shows the selection.
+- **Histogram box** with a fixed icon row and an Auto row (white balance, tones, curve, upright); values under the pointer.
+- **Mask overlay Off / Auto / Always:** in Auto it shows while you shape the mask (brush, handles, edge sliders) and steps aside while you drag effect sliders, also when zoomed in.
+- Changed shortcuts: before/after ⇧V, brush size `,`/`.`, shortcut overview ⌘K, virtual copy ⌘⇧D, filter row ⇧F.
+
+### Image processing
+- **Process version 2** for new and unedited photos: new color mixer, color grading, clarity and texture, and a new tone curve for Bayer/X-Trans files (inspired by darktable), computed on the GPU when exporting. **Existing edits look exactly as before**; switch them on request with "Update to current processing" (undoable).
+- **New Dehaze** with a **"Protect sky"** slider that spares dense haze and sky. Inspired by Foveonic by H Dot.
+- **New Auto (⌘U and Auto in Tone):** stretches the tonal range to the photo's own black and white; underexposed photos are brightened clearly, very dark low-key photos are lifted, well-exposed photos change only a little.
+- "Large areas" highlight reconstruction for Bayer/X-Trans, a wide-angle correction tool, "2× upscale" on export, lens profiles for all Foveon cameras.
+- Many speed improvements in processing and decoding.
+
+### Print and darkroom
+- **Print is its own module:** printer selection that finds the printer driver's profiles automatically and picks the paper profile for glossy or matte, printing with ICC printer profiles, soft proof with paper white and out-of-gamut marking, templates with cells, captions from shooting data, contact sheets.
+- **New darkroom,** laid out like Develop: film list on the left, a tool rail with three compartments on the right (Negative, Print, Dodge & burn), border in the Print compartment, grain loupe, paper comparison.
+
+### Import and files
+- **Import reworked:** photos always arrive, a folder tree with counts, a switch to pick up new photos in these folders later, and adding only selected photos of a browsed folder to the library.
+- **DNG files made from JPEG** (lossless and lossy) open with correct colors; unsupported formats say so instead of "damaged".
+- Edits are saved one second after the last change, even if the app crashes; renamed folders keep their edits; object removal now works in two steps (mark, then remove).
+
+### Windows and polish
+- Windows: fixed a crash after a long pause in the background; new "No graphics card (software)" option at the end of the automatic graphics fallback.
+- Feedback while checking for updates, better contrast in all themes, and many smaller fixes.

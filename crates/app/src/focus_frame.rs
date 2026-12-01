@@ -71,7 +71,7 @@ thread_local! {
 fn to_crop(p: [f32; 2], frame: &Frame) -> [f32; 2] {
     let (ow, oh) = frame.oriented();
     let d = crate::face_frames::rotate_quarters(p, frame.q);
-    frame.from_ori(frame.ori_to_persp([d[0] * ow, d[1] * oh]))
+    frame.from_ori(frame.ori_to_view([d[0] * ow, d[1] * oh]))
 }
 
 fn to_screen(p: [f32; 2], rect: Rect, frame: &Frame) -> Pos2 {

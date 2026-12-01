@@ -360,6 +360,243 @@ pub fn profile_name(path: &Path) -> Option<String> {
     find_profile(&shot.id).map(|p| p.name)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Distortion and vignetting from a lens profile (lensfun, Adobe LCP, own profile), for every Foveon camera
+
+/// Lens of a Sigma shot as the lens profiles see it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoveonLens {
+    /// camera model as the file names it ("SIGMA SD1 Merrill", "SIGMA sd Quattro")
+    pub model: String,
+    /// name of an interchangeable lens; `None` for the compact cameras (fixed lens) and lenses without data
+    pub lens: Option<String>,
+    pub focal: Option<f32>,
+    pub aperture: Option<f32>,
+}
+
+/// Sigma's lens IDs (PROP `LENSMODEL` / MakerNote LensType of the SD cameras) with a known name. The IDs of the SA-mount
+/// "Global Vision" lenses as written by the SD1 Merrill (8010 confirmed by a sample file with focal range 24–105 and
+/// aperture range 4–22, 8015 by files with 24 mm and aperture range 1.4–16 – the only Sigma 24/1.4 with SA mount;
+/// 8005 and 8009 as listed in ExifTool's Sigma lens table). Other IDs are named from the focal
+/// and aperture range in the file ([`lens_from_props`]), which the fuzzy lensfun matching resolves just as well.
+const SD_LENS_IDS: &[(&str, &str)] = &[("8005", "SIGMA 35mm F1.4 DG HSM | A"), ("8009", "SIGMA 18-35mm F1.8 DC HSM | A"), ("8010", "SIGMA 24-105mm F4 DG OS HSM | A"), ("8015", "SIGMA 24mm F1.4 DG HSM | A")];
+
+/// Camera with an interchangeable lens (SD9 … SD1 Merrill, sd Quattro (H)); the DP compacts have a fixed lens.
+fn interchangeable(model: &str) -> bool {
+    model.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.len() >= 2 && w[..2].eq_ignore_ascii_case("sd"))
+}
+
+/// Lens name from the PROP list of a Merrill/Classic SD camera: a known lens ID, else "SIGMA 50-100mm F1.8" from the
+/// focal and aperture range (`None` without a range).
+pub fn lens_from_props(props: &x3f::PropList) -> Option<String> {
+    let id = props.get("LENSMODEL").map(str::trim).unwrap_or("");
+    if let Some((_, n)) = SD_LENS_IDS.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)) {
+        return Some(n.to_string());
+    }
+    let nums = |k: &str| -> Vec<f32> { props.get(k).map(|v| v.split(|c: char| !(c.is_ascii_digit() || c == '.')).filter_map(|t| t.parse().ok()).collect()).unwrap_or_default() };
+    let (f, a) = (nums("LENSFRANGE"), nums("LENSARANGE"));
+    let (f0, a0) = (*f.first()?, *a.first()?);
+    let f1 = f.get(1).copied().unwrap_or(f0);
+    let focal = if f1 > f0 { format!("{f0}-{f1}mm") } else { format!("{f0}mm") };
+    Some(format!("SIGMA {focal} F{a0}"))
+}
+
+/// Camera, lens, focal length and aperture of a Sigma X3F: from the PROP list (Merrill, Classic) or from the EXIF of
+/// the embedded JPEG (Quattro: EXIF LensModel). Reads a few KB; cached per file.
+pub fn foveon_lens(path: &Path) -> Option<FoveonLens> {
+    if let Some(hit) = foveon_lens_cached(path) {
+        return hit;
+    }
+    if no_file_io_here() {
+        // the UI thread never reads the file (NAS): read in the background, unknown until then
+        in_background(path.to_path_buf(), |p| drop(foveon_lens(&p)));
+        return None;
+    }
+    let found = read_foveon_lens(path);
+    LENS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(path.to_path_buf(), found.clone());
+    found
+}
+
+static LENS_CACHE: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, Option<FoveonLens>>>> = std::sync::Mutex::new(None);
+
+/// [`foveon_lens`] if already known (`None` = not read yet); never touches the file.
+pub fn foveon_lens_cached(path: &Path) -> Option<Option<FoveonLens>> {
+    LENS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(path).cloned())
+}
+
+/// Tests: camera and lens of a photo without reading a file.
+#[cfg(test)]
+pub(crate) fn seed_foveon_lens(path: &Path, id: Option<FoveonLens>) {
+    LENS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(path.to_path_buf(), id);
+}
+
+/// Read camera and lens of a Sigma photo in the background (on opening), so that later lookups on the UI thread find
+/// them cached ([`mark_no_file_io`]).
+pub fn prewarm(path: &Path) {
+    if foveon_lens_cached(path).is_none() {
+        in_background(path.to_path_buf(), |p| drop(foveon_lens(&p)));
+    }
+}
+
+thread_local! {
+    static NO_FILE_IO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Mark the calling thread (the UI thread) as one that never reads a photo file for lens lookups: [`foveon_lens`] and
+/// [`geometry_source`] answer from their caches there and fill them in the background ([`set_wake`] is called when a
+/// result arrives).
+pub fn mark_no_file_io() {
+    NO_FILE_IO.with(|c| c.set(true));
+}
+
+fn no_file_io_here() -> bool {
+    NO_FILE_IO.with(|c| c.get())
+}
+
+static WAKE: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Called after a background lookup finished (the app asks for a new frame).
+pub fn set_wake(f: impl Fn() + Send + Sync + 'static) {
+    let _ = WAKE.set(Box::new(f));
+}
+
+/// Run a lookup for `path` on a background thread, at most one per path at a time.
+fn in_background(path: PathBuf, f: fn(PathBuf)) {
+    static RUNNING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    {
+        let mut r = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if r.contains(&path) {
+            return;
+        }
+        r.push(path.clone());
+    }
+    /// Takes the path out of `RUNNING` when the lookup ends, also when it panics (else that photo never got a new
+    /// lookup in this session).
+    struct Done(PathBuf);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p != &self.0);
+        }
+    }
+    let done = Done(path.clone());
+    let spawned = std::thread::Builder::new().name("lens-lookup".into()).spawn(move || {
+        let done = done;
+        f(done.0.clone());
+        drop(done);
+        if let Some(w) = WAKE.get() {
+            w();
+        }
+    });
+    // a thread that could not start drops its closure, and with it `done`: the path is free again
+    drop(spawned);
+}
+
+fn read_foveon_lens(path: &Path) -> Option<FoveonLens> {
+    if let Some(p) = read_props(path) {
+        let model = p.get("CAMMODEL").map(|m| m.trim().to_string()).filter(|m| !m.is_empty())?;
+        let num = |k: &str| p.get(k).and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && *v > 0.0);
+        let lens = interchangeable(&model).then(|| lens_from_props(&p)).flatten();
+        return Some(FoveonLens { model, lens, focal: num("FLENGTH"), aperture: num("APERTURE") });
+    }
+    let e = [true, false].into_iter().find_map(|large| x3f::exif::parse_jpeg_exif(&x3f::read_embedded_jpeg_up_to(path, large, 128 * 1024).ok()?))?;
+    let model = e.model.as_deref().map(str::trim).filter(|m| !m.is_empty())?;
+    let model = if model.to_ascii_uppercase().starts_with("SIGMA") { model.to_string() } else { format!("SIGMA {model}") };
+    let lens = e.lens_model.as_deref().map(str::trim).filter(|l| !l.is_empty() && interchangeable(&model)).map(str::to_string);
+    Some(FoveonLens { model, lens, focal: e.focal_length.map(|v| v as f32), aperture: e.f_number.map(|v| v as f32) })
+}
+
+/// What the base is corrected with ([`crate::SppKey::lens`]): the effective profile assignment (the photo's own or a
+/// default rule: `"id@version"`, `"lensfun:…"`, `"lcp:…"`; `None` = automatic by lens name) and the strengths in percent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GeoKey {
+    pub pin: Option<String>,
+    pub distortion: u16,
+    pub vignette: u16,
+    /// lateral colour from the profile as well
+    pub ca: bool,
+}
+
+/// The correction for a base of `w`×`h` (the whole image), with the profile source for the display; `None` when no
+/// profile applies. Order as for other cameras: assigned profile, own profile, Adobe LCP, lensfun (here without the
+/// strict crop-factor rule, see [`raw::lens::lensfun_name_loose`]).
+pub fn geometry_correction(path: &Path, key: &GeoKey, w: usize, h: usize) -> Option<raw::lens::Correction> {
+    let id = foveon_lens(path)?;
+    // the photo's assignment, a default rule already resolved ([`crate::Settings::lens_geo_key_at`])
+    let pin = key.pin.clone();
+    if pin.as_deref() == Some("") {
+        return None;
+    }
+    let o = |pinned: Option<String>| raw::lens::LensOptions {
+        distortion: f32::from(key.distortion) / 100.0,
+        vignette: f32::from(key.vignette) / 100.0,
+        lateral_ca: key.ca,
+        backup_enabled: false,
+        pinned,
+        ..Default::default()
+    };
+    let region = raw::Region { x: 0, y: 0, w, h };
+    let input = raw::lens::LensInput { maker: "SIGMA", model: &id.model, format: "X3F", lens: id.lens.as_deref(), lens_db: None, focal_length: id.focal, aperture: id.aperture, distance: None, full: region, crop: region };
+    let none = || None;
+    let first = raw::lens::correction_for(&input, &raw::lens::Embedded::default(), &none, w, h, &o(pin.clone()));
+    if first.is_some() || pin.is_some() {
+        return first;
+    }
+    // automatic: lensfun with the looser crop rule
+    let name = raw::lens::lensfun_name_loose("SIGMA", &id.model, id.lens.as_deref()?)?;
+    raw::lens::correction_for(&input, &raw::lens::Embedded::default(), &none, w, h, &o(Some(format!("{}{name}", raw::lens::PIN_LENSFUN))))
+}
+
+/// Name of the profile [`geometry_correction`] would use (for the panel), without computing tables for the image.
+pub fn geometry_source(path: &Path, key: &GeoKey) -> Option<String> {
+    type Cache = std::collections::HashMap<(PathBuf, Option<String>), Option<String>>;
+    static CACHE: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
+    let k = (path.to_path_buf(), key.pin.clone());
+    if let Some(hit) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&k).cloned()) {
+        return hit;
+    }
+    if no_file_io_here() {
+        // UI thread: LCP search, lensfun database and the file are read in the background; unknown until then
+        static PENDING: std::sync::Mutex<Vec<(PathBuf, GeoKey)>> = std::sync::Mutex::new(Vec::new());
+        PENDING.lock().unwrap_or_else(|e| e.into_inner()).push((path.to_path_buf(), key.clone()));
+        in_background(path.to_path_buf(), |p| {
+            let keys: Vec<GeoKey> = {
+                let mut q = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+                let (mine, rest): (Vec<_>, Vec<_>) = q.drain(..).partition(|(x, _)| *x == p);
+                *q = rest;
+                mine.into_iter().map(|(_, k)| k).collect()
+            };
+            for k in keys {
+                drop(geometry_source(&p, &k));
+            }
+        });
+        return None;
+    }
+    let found = geometry_correction(path, &GeoKey { distortion: 100, vignette: 100, ca: true, ..key.clone() }, 64, 48).and_then(|c| c.geometry.as_ref().or(c.vignette.as_ref()).map(|p| p.source.clone()));
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(k, found.clone());
+    found
+}
+
+/// Correct a base (counts of the whole image) for distortion and vignetting; the detail image of the sharpness slider
+/// follows the geometry. Unchanged when no profile applies.
+pub fn correct_base(path: &Path, key: &GeoKey, mut lin: crate::Linear) -> crate::Linear {
+    let (w, h) = (lin.width, lin.height);
+    let Some(c) = geometry_correction(path, key, w, h) else { return lin };
+    let t = std::time::Instant::now();
+    c.apply(bytemuck::cast_slice_mut::<f32, [f32; 3]>(&mut lin.data), w, h);
+    if let Some(d) = lin.detail.take() {
+        let mut plane: Vec<f32> = d.l.iter().map(|&v| f32::from(v)).collect();
+        if plane.len() == w * h {
+            c.apply_plane(&mut plane, w, h);
+            let l = plane.iter().map(|v| v.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16).collect();
+            lin.detail = Some(std::sync::Arc::new(crate::sharpness::SharpDetail { l, ..(*d).clone() }));
+        } else {
+            lin.detail = Some(d);
+        }
+    }
+    eprintln!("lens profile on the Foveon base ({w}×{h}): {:.0?}", t.elapsed());
+    lin
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,6 +638,34 @@ mod tests {
         let c = manual_coeffs(0.5, -0.1);
         assert_eq!((c[0], c[2]), (1.0003, 0.9997));
         assert_eq!(manual_coeffs(0.0, 0.0)[0], 1.0);
+    }
+
+    #[test]
+    fn sd_lens_names_from_props() {
+        let props = |pairs: &[(&str, &str)]| x3f::PropList { pairs: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        assert_eq!(lens_from_props(&props(&[("LENSMODEL", "8010"), ("LENSFRANGE", "24 to 105")])).as_deref(), Some("SIGMA 24-105mm F4 DG OS HSM | A"));
+        assert_eq!(lens_from_props(&props(&[("LENSMODEL", "8015"), ("LENSFRANGE", "24"), ("LENSARANGE", "1.4 to 16")])).as_deref(), Some("SIGMA 24mm F1.4 DG HSM | A"));
+        // unknown ID: named from the ranges, which lensfun resolves
+        assert_eq!(lens_from_props(&props(&[("LENSMODEL", "8123"), ("LENSFRANGE", "50 to 100"), ("LENSARANGE", "1.8 to 16")])).as_deref(), Some("SIGMA 50-100mm F1.8"));
+        assert_eq!(lens_from_props(&props(&[("LENSFRANGE", "30"), ("LENSARANGE", "1.4 to 16")])).as_deref(), Some("SIGMA 30mm F1.4"));
+        assert_eq!(lens_from_props(&props(&[("LENSMODEL", "FF00")])), None);
+        assert!(interchangeable("SIGMA SD1 Merrill") && interchangeable("SIGMA sd Quattro H") && interchangeable("SIGMA SD15"));
+        assert!(!interchangeable("SIGMA DP2 Merrill") && !interchangeable("SIGMA dp0 Quattro"));
+    }
+
+    /// With a real file (`GRAINEO_TEST_FOVEON_LENS=<X3F of an SD camera with a known lens>`, e.g. an sd Quattro with the
+    /// 18-35mm F1.8 Art; skipped without it): the lens is recognised and a lensfun profile corrects distortion and
+    /// vignetting of the base.
+    #[test]
+    fn real_file_gets_a_lens_profile() {
+        let Some(p) = std::env::var_os("GRAINEO_TEST_FOVEON_LENS") else { return };
+        let path = PathBuf::from(p);
+        let id = foveon_lens(&path).expect("camera and lens");
+        assert!(id.lens.is_some(), "{id:?}");
+        let key = GeoKey { pin: None, distortion: 100, vignette: 100, ca: true };
+        let c = geometry_correction(&path, &key, 600, 400).expect("profile");
+        assert!(c.geometry.is_some() && c.vignette.is_some());
+        assert!(geometry_source(&path, &key).is_some_and(|s| s.starts_with("lensfun")));
     }
 
     #[test]

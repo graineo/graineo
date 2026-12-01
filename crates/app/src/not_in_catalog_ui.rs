@@ -79,6 +79,20 @@ impl LibraryView {
             if changed {
                 self.build_tree();
             }
+            // test aid (only with GRAINEO_DATA_DIR): GRAINEO_NOT_IN_CATALOG=import opens the import window on the first
+            // folder found, as its "Import …" does; `add` adds it as "Hinzufügen" of its row does (once)
+            static TEST_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            let test = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_NOT_IN_CATALOG").ok());
+            if let (Some(t), Some(e)) = (test, self.not_in_catalog.copy.first().cloned()) {
+                if !TEST_DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    crate::log(&format!("test: not in the library: {t} {}", e.rel));
+                    match t.as_str() {
+                        "import" => self.import_folder(ctx, e.path()),
+                        "add" => self.add_not_in_catalog(ctx, vec![e]),
+                        _ => {}
+                    }
+                }
+            }
         }
         // every minute only while the view is open; otherwise now and then (each run reads every folder of every root
         // folder – it ran almost all the time); other drives (NAS) at the first run, on request and with the view open
@@ -324,7 +338,11 @@ impl LibraryView {
         // the visible width at the start: wide content must never widen the view (it ran under the right panel)
         let full_w = ui.available_width();
         ui.set_max_width(full_w);
-        ui.add_space(8.0);
+        // 1.7: the head is a surface like the filter block of the grid (the summary also goes to the bottom bar)
+        let outer = ui;
+        let mut head = lr::surface(egui::Margin { bottom: lr::GAP_I, ..Default::default() }, egui::Margin::symmetric(8, 6)).begin(outer);
+        let ui = &mut head.content_ui;
+        ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(crate::tr("NICHT IN DER BIBLIOTHEK")).color(lr::TEXT_DIM()).size(11.0));
             crate::help::info(ui, "nicht-in-bibliothek", "Nicht in der Bibliothek", &crate::help::NOT_IN_LIBRARY);
@@ -348,7 +366,7 @@ impl LibraryView {
             if running || waiting {
                 ui.add(egui::Spinner::new().size(12.0));
             }
-            ui.add(egui::Label::new(egui::RichText::new(header).font(lr::semibold(lr::UI_SIZE)).color(lr::TEXT())).truncate());
+            ui.add(egui::Label::new(egui::RichText::new(header.clone()).font(lr::semibold(lr::UI_SIZE)).color(lr::TEXT())).truncate());
         });
         // second line: explanation, refresh state, hidden folders – always one line (no jump when a search starts)
         let mut info = Vec::new();
@@ -424,6 +442,9 @@ impl LibraryView {
                 ui.label(egui::RichText::new(crate::trf!("{a} ausgewählt · {b}", a = folder_count(selected.len()), b = crate::dialog::count(n, crate::tr("Foto"), crate::tr("Fotos")))).small().color(lr::TEXT_DIM()));
             }
         });
+        head.end(outer);
+        let ui = outer;
+        self.special_bar = Some((crate::tr("Nicht in der Bibliothek").to_string(), header));
 
         // ---- list: group header per reason, then the rows ----
         enum Item<'a> {

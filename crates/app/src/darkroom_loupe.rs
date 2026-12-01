@@ -35,7 +35,20 @@ impl App {
                 }
             }
         }
-        help::info(ui, "grain-loupe", crate::tr("Körnungs-Lupe"), &help::FILM_LOUPE);
+        // the card of the grain loupe behind a symbol of the same family as the toolbar's others (no small "?")
+        let card_id = egui::Id::new(("help-card", "grain-loupe"));
+        let open = help::card_is_open(ui.ctx(), card_id);
+        let tip = lr::with_shortcut("Körnungs-Lupe: Erklärung", "dk_zoom_plus");
+        let before = ui.cursor().min;
+        if lr::icon_button_hint(ui, lr::Icon::DotsNine, open, &tip) {
+            if open {
+                help::close_card(ui.ctx());
+            } else {
+                help::open_card(ui.ctx(), card_id);
+            }
+        }
+        let anchor = egui::Rect::from_min_size(before, egui::vec2(26.0, 24.0));
+        help::card_at(ui, anchor, card_id, crate::tr("Körnungs-Lupe"), &help::FILM_LOUPE, "");
         if let Some(c) = self.current.as_ref() {
             let f = &self.entries[c.index].settings.film;
             let mm = f.format_mm * self.image_rect.map_or(0., |r| r.width()) / (self.fit_size.x * self.zoom).max(1.);

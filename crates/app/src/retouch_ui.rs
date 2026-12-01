@@ -8,7 +8,11 @@
 //!   otherwise; H (or the eye button in the panel) inverts that everywhere (hide in the tool, also with an active
 //!   heal/clone tool, show outside of it). Hidden circles cannot be hit; an active tool still places new spots.
 //! - Shown circles step aside on their own while the pointer is not over the photo or a slider is dragged, so the
-//!   result can be judged without them.
+//!   result can be judged without them; they fade out briefly instead of vanishing at once. So H switches between
+//!   "automatic" (marks only while the pointer is over the photo) and "never"; there is no "always" (decided for 1.7:
+//!   judging the result needs the marks gone, and the pointer leaving the photo is the natural moment). The selected
+//!   spot stays visible while a slider of the panel (radius, opacity) is dragged, so its change can be followed.
+//!   The removals of `remove_ui` follow the same rules.
 //! - A click on a circle selects the spot (highlighted, source with a line), dragging moves the spot or its source.
 //!   Radius and opacity act on the selected spot, ⌫/Del deletes it, Esc ends the tool and the selection.
 //! - Only with an active tool does a click on a free area place something new; dragging while placing sets the source.
@@ -112,6 +116,20 @@ pub fn set_panel_open(ctx: &Context, open: bool, masks: bool) {
 /// Is the "Masks" tool open (see [`set_panel_open`])?
 pub fn masks_open(ctx: &Context) -> bool {
     view(ctx).masks_open
+}
+
+/// Is the "Retouch" tool open (see [`set_panel_open`])?
+pub fn panel_open(ctx: &Context) -> bool {
+    view(ctx).panel_open
+}
+
+/// End the heal/clone/red-eye tool (the removal tool was switched on); the spots stay.
+pub fn end_tool(ctx: &Context) {
+    if let Some(mut z) = ctx.data_mut(|d| d.get_temp::<State>(key())) {
+        z.tool = Tool::Off;
+        z.dragging = None;
+        save(ctx, z);
+    }
 }
 
 /// Are the outlines of the selected mask shown? In the "Masks" tool unless hidden with H; in the "Retouch" tool never;
@@ -224,6 +242,9 @@ pub fn panel(ui: &mut Ui, spots: &mut Vec<Spot>, red_eyes: &mut Vec<RedEye>, ind
                 lr::hover_tip(&cols[c], &r, crate::tr(tip));
                 if r.clicked() {
                     z.tool = if on { Tool::Off } else { w };
+                    if z.tool != Tool::Off {
+                        crate::remove_ui::switch_off(cols[c].ctx());
+                    }
                 }
             }
         });
@@ -232,10 +253,10 @@ pub fn panel(ui: &mut Ui, spots: &mut Vec<Spot>, red_eyes: &mut Vec<RedEye>, ind
         ui.horizontal(|ui| {
             let visible = overlays_visible(ui.ctx());
             let icon = if visible { lr::Icon::Eye } else { lr::Icon::EyeSlash };
-            if lr::icon_button_hint(ui, icon, !visible, &lr::with_shortcut("Markierungen ein/aus", "overlays")) {
+            if lr::icon_button_hint(ui, icon, !visible, &lr::with_shortcut("Markierungen: über dem Foto ↔ aus", "overlays")) {
                 toggle_overlays(ui.ctx());
             }
-            lr::note(ui, if visible { crate::tr("Markierungen sichtbar") } else { crate::tr("Markierungen ausgeblendet") });
+            lr::note(ui, if visible { crate::tr("Markierungen über dem Foto") } else { crate::tr("Markierungen ausgeblendet") });
         });
         // what is there and what is selected (fixed line)
         let mut line = if spots.is_empty() && red_eyes.is_empty() {
@@ -450,31 +471,39 @@ pub fn overlay(ui: &Ui, resp: &egui::Response, painter: &egui::Painter, rect: eg
     // the circles step aside while the pointer is elsewhere (not over the photo) or a slider is dragged,
     // so the result can be judged without them; a drag of a circle itself keeps them
     // (the screenshot hook has no pointer over the photo)
-    let elsewhere = z.dragging.is_none() && (hover.is_none() || ctx.dragged_id().is_some_and(|id| id != resp.id)) && test_hook().is_none();
+    let slider = ctx.dragged_id().is_some_and(|id| id != resp.id);
+    let elsewhere = z.dragging.is_none() && (hover.is_none() || slider) && test_hook().is_none();
     let draw = shown && !elsewhere;
+    // fading out briefly instead of vanishing at once (no jump when the pointer leaves the photo)
+    let alpha = ctx.animate_bool_with_time(egui::Id::unique("retouch_marks_fade"), draw, 0.15);
+    // the selected element stays while a slider of the panel changes it (radius, opacity)
+    let keep = if shown && slider { z.selected } else { None };
+    let opacity = |s: Sel| if keep == Some(s) { 1.0 } else { alpha };
     // Drawing: selected element white and thicker (source with a line), the hovered one brighter
     let gold = Color32::from_rgb(255, 230, 120);
-    for (i, sp) in spots.iter().enumerate().filter(|_| draw) {
+    for (i, sp) in spots.iter().enumerate().filter(|(i, _)| opacity(Sel::Spot(*i)) > 0.0) {
+        let a = opacity(Sel::Spot(i));
         let c = to_screen(sp.center);
         let q = to_screen(sp.source);
         let r = (sp.radius * points_per_width).max(3.0);
         let sel = z.selected == Some(Sel::Spot(i));
         let hot = hovered == Some(Sel::Spot(i));
         let (main, width) = if sel { (crate::lr::TEXT_STRONG(), 2.5) } else if hot { (crate::lr::TEXT_STRONG(), 1.5) } else { (gold, 1.5) };
-        painter.circle_stroke(c, r + 1.0, egui::Stroke::new(width + 2.0, Color32::from_black_alpha(90)));
-        painter.circle_stroke(c, r, egui::Stroke::new(width, main));
+        painter.circle_stroke(c, r + 1.0, egui::Stroke::new(width + 2.0, Color32::from_black_alpha(90).gamma_multiply(a)));
+        painter.circle_stroke(c, r, egui::Stroke::new(width, main.gamma_multiply(a)));
         let faint = if sel { crate::lr::overlay(200) } else { Color32::from_rgba_unmultiplied(255, 230, 120, 140) };
-        painter.circle_stroke(q, r, egui::Stroke::new(if sel { 1.5 } else { 1.0 }, faint));
-        painter.line_segment([c, q], egui::Stroke::new(1.0, if sel { crate::lr::overlay(170) } else { Color32::from_rgba_unmultiplied(255, 230, 120, 110) }));
+        painter.circle_stroke(q, r, egui::Stroke::new(if sel { 1.5 } else { 1.0 }, faint.gamma_multiply(a)));
+        painter.line_segment([c, q], egui::Stroke::new(1.0, if sel { crate::lr::overlay(170) } else { Color32::from_rgba_unmultiplied(255, 230, 120, 110) }.gamma_multiply(a)));
     }
-    for (i, e) in red_eyes.iter().enumerate().filter(|_| draw) {
+    for (i, e) in red_eyes.iter().enumerate().filter(|(i, _)| opacity(Sel::Eye(*i)) > 0.0) {
+        let a = opacity(Sel::Eye(i));
         let c = to_screen(e.center);
         let r = (e.size[0].max(e.size[1]) * points_per_width).max(4.0);
         let sel = z.selected == Some(Sel::Eye(i));
         let hot = hovered == Some(Sel::Eye(i));
         let (col, width) = if sel { (crate::lr::TEXT_STRONG(), 2.5) } else if hot { (Color32::from_rgb(255, 170, 170), 1.5) } else { (Color32::from_rgb(255, 120, 120), 1.5) };
-        painter.circle_stroke(c, r + 1.0, egui::Stroke::new(width + 2.0, Color32::from_black_alpha(90)));
-        painter.circle_stroke(c, r, egui::Stroke::new(width, col));
+        painter.circle_stroke(c, r + 1.0, egui::Stroke::new(width + 2.0, Color32::from_black_alpha(90).gamma_multiply(a)));
+        painter.circle_stroke(c, r, egui::Stroke::new(width, col.gamma_multiply(a)));
     }
     // Pointer: crosshair and outline of the new spot only while placing; over a circle the normal arrow
     if z.dragging.is_some() {

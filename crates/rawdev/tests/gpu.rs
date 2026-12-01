@@ -163,3 +163,71 @@ fn whites_roll_gpu_matches_cpu() {
         assert!(de_sum / (n as f64) < 0.05);
     }
 }
+
+/// Sigmoid primaries (process 2) and without them (process 1): GPU output stage against the CPU on the same preview stage.
+/// `GRAINEO_BENCH_RAW=<file> cargo test -p rawdev --release --test gpu primaries -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn primaries_gpu_matches_cpu() {
+    let Ok(p) = std::env::var("GRAINEO_BENCH_RAW") else { return };
+    if rawdev::gpu::gpu().is_none() {
+        println!("no GPU");
+        return;
+    }
+    let doc = rawdev::RawDoc::open(std::path::Path::new(&p), &|| true).unwrap().unwrap();
+    for process in [develop::process::LEGACY, develop::process::CURRENT] {
+        let s = develop::Settings { process, ..Default::default() };
+        let st = doc.preview_stage(&s);
+        let cpu = doc.render_stage(&st, &s);
+        let Some(gpu) = doc.render_stage_gpu(&st, &s) else { panic!("GPU path refused") };
+        let n = cpu.width * cpu.height;
+        let (mut de_max, mut de_sum) = (0f32, 0f64);
+        for i in 0..n {
+            let pa = [cpu.data[3 * i], cpu.data[3 * i + 1], cpu.data[3 * i + 2]];
+            let pb = [gpu.data[3 * i], gpu.data[3 * i + 1], gpu.data[3 * i + 2]];
+            let d = de2000(lab_from_srgb16(pa), lab_from_srgb16(pb));
+            de_max = de_max.max(d);
+            de_sum += d as f64;
+        }
+        println!("process {process}: ΔE00 GPU/CPU mean {:.4}, largest {:.3}", de_sum / n as f64, de_max);
+        assert!(de_sum / (n as f64) < 0.05);
+    }
+}
+
+/// Time of the output stage (tone, colour, encoding) at full resolution, process 1 against process 2 (sigmoid primaries),
+/// CPU and GPU, median of 5 runs each. `GRAINEO_BENCH_RAW=<file> cargo test -p rawdev --release --test gpu primaries_timing -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn primaries_timing() {
+    let Ok(p) = std::env::var("GRAINEO_BENCH_RAW") else { return };
+    let doc = rawdev::RawDoc::open(std::path::Path::new(&p), &|| true).unwrap().unwrap();
+    let s0 = develop::Settings::default();
+    let st = doc.full_stage(&s0).unwrap();
+    println!("{} × {} = {:.1} MP", st.w, st.h, (st.w * st.h) as f64 / 1e6);
+    let median = |f: &mut dyn FnMut()| {
+        let mut t: Vec<f64> = (0..6)
+            .map(|_| {
+                let a = Instant::now();
+                f();
+                a.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        t.remove(0);
+        t.sort_by(|a, b| a.total_cmp(b));
+        t[2]
+    };
+    for process in [develop::process::LEGACY, develop::process::CURRENT, develop::process::LEGACY, develop::process::CURRENT] {
+        let s = develop::Settings { process, ..Default::default() };
+        let cpu = median(&mut || {
+            let _ = doc.render_stage(&st, &s);
+        });
+        let gpu = if rawdev::gpu::gpu().is_some() {
+            median(&mut || {
+                let _ = doc.render_stage_gpu(&st, &s).expect("GPU path");
+            })
+        } else {
+            f64::NAN
+        };
+        println!("process {process}: output stage CPU {cpu:.0} ms, GPU {gpu:.0} ms");
+    }
+}

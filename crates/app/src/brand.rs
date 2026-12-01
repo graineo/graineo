@@ -225,10 +225,9 @@ impl Brand {
     /// Logo and name at the top left of the bar.
     pub fn header(&mut self, ui: &mut egui::Ui) {
         if let Some(t) = self.logo(ui.ctx()) {
-            ui.add(egui::Image::new((t.id(), egui::vec2(18.0, 18.0))));
+            ui.add(egui::Image::new((t.id(), egui::vec2(16.0, 16.0))));
         }
-        ui.label(egui::RichText::new("graineo").font(lr::brand(14.5)).color(crate::lr::ui_rgb(0xf2, 0xef, 0xe6)));
-        ui.add_space(6.0);
+        ui.label(egui::RichText::new("graineo").font(lr::brand(15.0)).color(lr::TEXT_STRONG()));
     }
 
     /// Splash window: centred, borderless, fades out once the app is ready (`ready`) and

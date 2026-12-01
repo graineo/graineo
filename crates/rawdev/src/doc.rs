@@ -186,6 +186,17 @@ pub struct DetailKey {
     sharpen: bool,
     /// manual lens sliders (distortion, red, blue; [`Settings`] `lens_manual_*`), rounded
     manual: [i32; 3],
+    /// highlight reconstruction for large blown areas ([`develop::HighlightRecovery::Segments`]); graineo's own RAW
+    /// decoding only
+    pub(crate) hl: bool,
+}
+
+/// Preview and full-resolution base with the segmentation-based highlight reconstruction (the standard bases are
+/// `RawDoc::preview` and `RawDoc::full`).
+#[derive(Default)]
+pub(crate) struct SegBases {
+    preview: Mutex<Option<Arc<Stage>>>,
+    full: Mutex<Option<Arc<Stage>>>,
 }
 
 /// Registry that turns the assignment text (`"id@version"`, `""`) into a number for the `Copy` key and back.
@@ -234,6 +245,7 @@ impl DetailKey {
             apple: 0,
             ai: crate::ai_denoise::percent(s),
             sharpen: s.raw.look != crate::learn::LINEAR_LOOK,
+            hl: s.raw.highlight_recovery == develop::HighlightRecovery::Segments,
         }
     }
     fn noise(&self) -> NoiseReduction {
@@ -297,6 +309,8 @@ pub struct RawDoc {
     /// the last [`PREVIEW_STAGES`] detail stages of the preview, newest first: a short look at another noise-reduction or
     /// lens state (hovering a preset, version strip) does not throw away the stage the sliders work on
     preview_detail: Mutex<Vec<(DetailKey, Arc<Stage>)>>,
+    /// bases with the highlight reconstruction for large blown areas ([`SegBases`]), computed on request
+    seg: SegBases,
     correction: Mutex<Option<(DetailKey, Option<Arc<Correction>>, Option<&'static str>)>>,
     looks_cache: Mutex<Vec<(String, Arc<raw::looks::Look>)>>,
     /// tone curve matched to the camera's rendering (`learn::MATCHED_LOOK`), once computed
@@ -689,6 +703,7 @@ impl RawDoc {
             full_gpu: Mutex::new(None),
             full_busy: Mutex::new(()),
             preview_detail: Mutex::new(Vec::new()),
+            seg: SegBases::default(),
             correction: Mutex::new(None),
             looks_cache: Mutex::new(Vec::new()),
             matched: Mutex::new(None),
@@ -743,6 +758,7 @@ impl RawDoc {
             full_gpu: Mutex::new(None),
             full_busy: Mutex::new(()),
             preview_detail: Mutex::new(Vec::new()),
+            seg: SegBases::default(),
             correction: Mutex::new(None),
             looks_cache: Mutex::new(Vec::new()),
             matched: Mutex::new(None),
@@ -1013,6 +1029,7 @@ impl RawDoc {
             full_gpu: Mutex::new(None),
             full_busy: Mutex::new(()),
             preview_detail: Mutex::new(Vec::new()),
+            seg: SegBases::default(),
             correction: Mutex::new(None),
             looks_cache: Mutex::new(Vec::new()),
             matched: Mutex::new(None),
@@ -1066,6 +1083,7 @@ impl RawDoc {
             full_detail: Mutex::new(None),
             full_gpu: Mutex::new(None),
             full_busy: Mutex::new(()),
+            seg: SegBases::default(),
             preview_detail: Mutex::new(if preview.is_none() { self.preview_detail.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { Vec::new() }),
             correction: Mutex::new(None),
             looks_cache: Mutex::new(self.looks_cache.lock().unwrap_or_else(|e| e.into_inner()).clone()),
@@ -1102,6 +1120,7 @@ impl RawDoc {
             st.release_gpu();
         }
         *self.full.lock().unwrap() = None;
+        *self.seg.full.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.full_detail.lock().unwrap() = None;
         *self.full_gpu.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.file.lock().unwrap() = None;
@@ -1252,9 +1271,16 @@ impl RawDoc {
     /// Key of the detail stage; for finished images the lensfun decision applies
     /// ([`RawDoc::lens_status`]: automatically off until the user switches it on).
     pub fn detail_key(&self, s: &Settings) -> DetailKey {
+        // switched-off sections (lens corrections, details) at their defaults
+        let eff = self.effective_settings(s);
+        let s = &*eff;
         let mut k = DetailKey::from_settings(s);
         k.pin = pin_hash(self.lens_pin(s).as_deref());
         k.apple = self.apple.as_ref().map_or(0, |a| a.key(s));
+        // the highlight method only exists for the mosaic of a RAW graineo decodes
+        if self.finished || self.apple.is_some() || self.merged.is_some() {
+            k.hl = false;
+        }
         // neural denoising only where it can run (RAW decoded by graineo, module installed); otherwise off
         if k.ai > 0 && !(crate::ai_denoise::applicable(self) && crate::ai_denoise::module_ready()) {
             k.ai = 0;
@@ -1392,14 +1418,11 @@ impl RawDoc {
     }
 
     /// Dehaze parameters for the GPU output stage (same analysis as [`Self::haze_for`]).
-    fn gpu_haze(&self, s: &Settings) -> Option<crate::gpu::GpuHaze> {
+    fn gpu_haze(&self, s: &Settings) -> Option<develop::dehaze::Dehaze> {
         if s.dehaze == 0.0 {
             return None;
         }
-        let pv = self.preview_stage(s);
-        let f = pv.haze();
-        let (omega, gain, remove, t0) = f.at(s.dehaze)?.parameters();
-        Some(crate::gpu::GpuHaze { dark: f.dark().to_vec(), w: f.width, h: f.height, a: f.a, omega, gain, remove, t0 })
+        self.preview_stage(s).haze().at(s.dehaze, s.sky_protect, [1.0; 3])
     }
 
     pub fn preview_stage(&self, s: &Settings) -> Arc<Stage> {
@@ -1419,6 +1442,10 @@ impl RawDoc {
                 self.preview.clone()
             }),
             None if key.ai > 0 => crate::ai_denoise::preview(self, key.ai).unwrap_or_else(|| self.preview.clone()),
+            None if key.hl => self.seg_preview().unwrap_or_else(|e| {
+                eprintln!("highlights (large areas) {}: {e}", self.path.display());
+                self.preview.clone()
+            }),
             None => self.preview.clone(),
         };
         let st = Arc::new(self.detail(&base, key, false));
@@ -1516,11 +1543,59 @@ impl RawDoc {
         match &self.apple {
             Some(a) => a.full_for(s),
             None => match self.detail_key(s).ai {
+                0 if self.detail_key(s).hl => self.seg_full(),
                 0 => self.full_base(),
                 // neural denoising: computed once at full resolution, mixed with the original
                 p => crate::ai_denoise::base(self, p),
             },
         }
+    }
+
+    /// Preview base with the highlight reconstruction for large blown areas (binned like [`RawDoc::preview`], computed
+    /// once from the same mosaic stage as the full resolution, so preview and export agree).
+    fn seg_preview(&self) -> Result<Arc<Stage>, String> {
+        if let Some(st) = self.seg.preview.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            return Ok(st.clone());
+        }
+        let g = self.file_or_reopen().ok_or("Datei")?;
+        let f = g.as_ref().ok_or("Datei nicht lesbar")?;
+        f.set_highlight_mode(raw::highlights::Mode::Segments);
+        let b = f.basis(Demosaic::Auto, true, true, Size::Preview(PREVIEW_EDGE));
+        f.set_highlight_mode(raw::highlights::Mode::Opposed);
+        let b = b.map_err(|e| e.to_string())?;
+        drop(g);
+        let st = Arc::new(Stage::new(b.px, b.width, b.height, b.profile));
+        *self.seg.preview.lock().unwrap_or_else(|e| e.into_inner()) = Some(st.clone());
+        Ok(st)
+    }
+
+    /// Full-resolution base with the highlight reconstruction for large blown areas (cached like [`RawDoc::full_base`]).
+    fn seg_full(&self) -> Result<Arc<Stage>, String> {
+        if let Some(st) = self.seg.full.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            return Ok(st.clone());
+        }
+        let g = self.file_or_reopen().ok_or("Datei")?;
+        let f = g.as_ref().ok_or("Datei nicht lesbar")?;
+        let gpu_demosaic = std::env::var("GRAINEO_GPU_DEMOSAIC").as_deref() != Ok("0") && crate::gpu::gpu().is_some();
+        let hook = |m: &[f32], w: usize, h: usize, pat: [[u8; 6]; 6], d: Demosaic| -> Option<Vec<[f32; 3]>> {
+            if gpu_demosaic && d == Demosaic::Markesteijn3 {
+                crate::gpu::xtrans::markesteijn(m, w, h, pat)
+            } else {
+                None
+            }
+        };
+        f.set_highlight_mode(raw::highlights::Mode::Segments);
+        let b = f.base_with(Demosaic::Auto, true, true, Size::Full, Some(&hook));
+        f.set_highlight_mode(raw::highlights::Mode::Opposed);
+        let b = b.map_err(|e| e.to_string())?;
+        f.forget_prepared();
+        drop(g);
+        for (n, t) in &b.timings {
+            crate::timings::lap(&format!("CPU {n}"), *t);
+        }
+        let st = Arc::new(Stage::new(b.px, b.width, b.height, b.profile));
+        *self.seg.full.lock().unwrap_or_else(|e| e.into_inner()) = Some(st.clone());
+        Ok(st)
     }
 
     /// Full resolution after noise reduction, sharpening, lens correction (cached per slider state).
@@ -1744,7 +1819,7 @@ impl RawDoc {
         if self.info.sensor == raw::Sensor::XTrans && se.raw.false_color > 0.0 && crate::render::full_resolution(geo) {
             crate::false_color::suppress(&mut img, se.raw.false_color);
         }
-        if se.raw.texture != 0.0 {
+        if se.raw.texture != 0.0 && !develop::process::modern(se) {
             crate::render::structure(&mut img, se.raw.texture, geo.scale);
         }
         develop::look::apply(&mut img, se, geo);
@@ -1786,7 +1861,7 @@ impl RawDoc {
         }
         // X-Trans: mosaic directly to the GPU (demosaic, detail, output without a detour via the CPU)
         // (not for a merged photo: its pixels are not the file's mosaic)
-        if self.info.sensor == raw::Sensor::XTrans && key.ai == 0 && self.merged.is_none() && std::env::var("GRAINEO_GPU_DEMOSAIC").as_deref() != Ok("0") {
+        if self.info.sensor == raw::Sensor::XTrans && key.ai == 0 && !key.hl && self.merged.is_none() && std::env::var("GRAINEO_GPU_DEMOSAIC").as_deref() != Ok("0") {
             if let Some(img) = self.render_full_gpu_mosaic(s, se, key)? {
                 return Ok(Some(img));
             }
@@ -1815,7 +1890,7 @@ impl RawDoc {
         if self.info.sensor == raw::Sensor::XTrans && se.raw.false_color > 0.0 {
             crate::false_color::suppress(&mut img, se.raw.false_color);
         }
-        if se.raw.texture != 0.0 {
+        if se.raw.texture != 0.0 && !develop::process::modern(se) {
             crate::render::structure(&mut img, se.raw.texture, geo.scale);
         }
         develop::look::apply(&mut img, se, geo);
@@ -1850,7 +1925,7 @@ impl RawDoc {
         if self.info.sensor == raw::Sensor::XTrans && se.raw.false_color > 0.0 {
             crate::false_color::suppress(&mut img, se.raw.false_color);
         }
-        if se.raw.texture != 0.0 {
+        if se.raw.texture != 0.0 && !develop::process::modern(se) {
             crate::render::structure(&mut img, se.raw.texture, geo.scale);
         }
         develop::look::apply(&mut img, se, geo);
@@ -1899,7 +1974,7 @@ impl RawDoc {
         if se.raw.false_color > 0.0 {
             crate::false_color::suppress(&mut img, se.raw.false_color);
         }
-        if se.raw.texture != 0.0 {
+        if se.raw.texture != 0.0 && !develop::process::modern(se) {
             crate::render::structure(&mut img, se.raw.texture, geo.scale);
         }
         develop::look::apply(&mut img, se, geo);
@@ -1911,13 +1986,15 @@ impl RawDoc {
         if !s.bypass.any() && !s.tone_eq_mask {
             return std::borrow::Cow::Borrowed(s);
         }
-        let basic = s.bypass.basic;
+        let (basic, presence) = (s.bypass.basic, s.bypass.presence);
         let mut e = s.effective().into_owned();
         if basic {
             let d = develop::settings::RawAdjust::default();
             e.raw.wb_mode = d.wb_mode;
             e.raw.whites = 0.0;
             e.raw.blacks = 0.0;
+        }
+        if presence {
             e.raw.texture = 0.0;
         }
         std::borrow::Cow::Owned(e)
@@ -2005,8 +2082,7 @@ impl RawDoc {
             v[0] += offset;
             let st = al::probe_settings(&base, &v);
             let img = self.render_stage(&small, &st);
-            let bp = x[8] as f32;
-            al::features(img.data.chunks_exact(3).map(|p| [0, 1, 2].map(|c| al::black_point(p[c] as f32 / 65535.0, bp))))
+            al::features(img.data.chunks_exact(3).map(|p| [0, 1, 2].map(|c| al::end_points(p[c] as f32 / 65535.0, x))))
         };
         f(&mut render)
     }

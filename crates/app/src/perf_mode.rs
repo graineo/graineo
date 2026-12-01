@@ -574,7 +574,7 @@ pub fn take_change() -> Option<Status> {
 
 /// Line for the status bar after an automatic switch (translated).
 pub fn change_text(st: &Status) -> String {
-    crate::trf!("Betriebsart jetzt {t} ({c}) · Einstellungen → Entwickeln → Leistung", t = st.tier.name(), c = st.cause.text())
+    crate::trf!("Betriebsart jetzt {t} ({c}) – Einstellungen → Entwickeln → Leistung", t = st.tier.name(), c = st.cause.text())
 }
 
 fn save(s: &State) {

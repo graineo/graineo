@@ -97,9 +97,9 @@ fn write_marker(m: Marker) {
     }
 }
 
-/// May the graphics card compute (setting and `GRAINEO_GPU=0`)?
+/// May the graphics card compute (setting, `GRAINEO_GPU=0`, not without graphics card)?
 fn gpu_on() -> bool {
-    crate::prefs::gpu_setting() && crate::env::var("GRAINEO_GPU").as_deref() != Ok("0")
+    crate::prefs::gpu_setting() && crate::env::var("GRAINEO_GPU").as_deref() != Ok("0") && !pools::software_render()
 }
 
 /// Test hook (only with `GRAINEO_DATA_DIR`): `GRAINEO_TEST_BOOT_TIME=<seconds since 1970>|now` pretends the system
@@ -154,6 +154,11 @@ pub fn set_gpu(on: bool) {
 /// The notice after the fallback, once (dialog with "Schließen" and "Grafikkarte wieder verwenden").
 pub fn show_notice(ctx: &egui::Context) {
     if !NOTICE.load(Ordering::Relaxed) {
+        return;
+    }
+    // without graphics card nothing computes on it anyway; the badge in the title bar says so (graphics_api)
+    if crate::graphics_api::software_active() {
+        NOTICE.store(false, Ordering::Relaxed);
         return;
     }
     let (answer, again) = crate::dialog::show_extra(

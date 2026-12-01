@@ -32,13 +32,165 @@ pub struct RedEye {
 /// inpainting model computed (LaMa, in the app); the patch covers `region` (x, y, w, h, 0…1 of the image) and is stored
 /// in the library under its content name (`sha256:…`). Rendering blends it in with Poisson healing, so that its
 /// brightness and colour follow the surroundings of this stage. The fill is invented content, not a photograph.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+///
+/// Since 1.7 the area can also be painted: `strokes` (brush strokes, painting and erasing) then replace the circle;
+/// `center` and `radius` hold the circle around the painted area (hit tests, older versions of the app). Without
+/// strokes the removal is the circle as before and renders unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Removal {
     pub center: [f32; 2],
     pub radius: f32,
     pub region: [f32; 4],
     /// content name of the stored patch (8-bit sRGB); empty while it is being computed
     pub patch: String,
+    /// painted marking (empty: the circle `center`/`radius`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strokes: Vec<Stroke>,
+}
+
+/// A brush stroke of a painted removal: `points` (0…1 of the image width and height, like spot centres) and `radius`
+/// (fraction of the image width); `erase` takes its area out of the marking again. Strokes act in their order.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Stroke {
+    pub points: Vec<[f32; 2]>,
+    pub radius: f32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub erase: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// Soft edge of painted strokes (as the circle of a removal: full weight up to 60 % of the radius).
+pub const STROKE_HARDNESS: f32 = 0.6;
+
+/// Most points of one stroke and most strokes of one removal (sanity limits far above what painting produces).
+pub const STROKE_POINTS_MAX: usize = 20_000;
+pub const STROKES_MAX: usize = 500;
+
+/// A grid for [`stroke_weights`]: cell (i, j) samples the image pixel position `origin + (i + 0.5, j + 0.5) · step`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    pub origin: [f32; 2],
+    pub step: f32,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// Weight of a brush dab at `distance` from its centre line (smooth edge as `retouch::Mask::brush`).
+fn dab_weight(distance: f32, radius: f32) -> f32 {
+    if distance >= radius {
+        0.0
+    } else if distance <= radius * STROKE_HARDNESS {
+        1.0
+    } else {
+        let t = (radius - distance) / (radius * (1.0 - STROKE_HARDNESS));
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// The marking of painted `strokes` on `grid` (0…1 per cell) for an image of `image` pixels: painting takes the
+/// maximum, erasing multiplies by (1 − its weight), in stroke order. `grow` widens the painting strokes (not the
+/// erasing ones), e.g. for the area handed to the inpainting model.
+pub fn stroke_weights(strokes: &[Stroke], image: [f32; 2], grid: Grid, grow: f32) -> Vec<f32> {
+    let mut out = vec![0.0f32; grid.width * grid.height];
+    if grid.width == 0 || grid.height == 0 || !(grid.step > 0.0) || !image.iter().all(|v| *v > 0.0) {
+        return out;
+    }
+    for st in strokes.iter().take(STROKES_MAX) {
+        let r = st.radius * image[0] * if st.erase { 1.0 } else { grow };
+        if st.points.is_empty() || !(r > 0.0) || !r.is_finite() {
+            continue;
+        }
+        // in grid cells
+        let pts: Vec<[f32; 2]> = st.points.iter().take(STROKE_POINTS_MAX).map(|p| [(p[0] * image[0] - grid.origin[0]) / grid.step - 0.5, (p[1] * image[1] - grid.origin[1]) / grid.step - 0.5]).collect();
+        if pts.iter().flatten().any(|v| !v.is_finite()) {
+            continue;
+        }
+        let rc = r / grid.step;
+        let (lo, hi) = pts.iter().fold(([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+        let clip = |v: f32, n: usize| (v.max(0.0) as usize).min(n);
+        let (bx0, by0) = (clip((lo[0] - rc).floor(), grid.width), clip((lo[1] - rc).floor(), grid.height));
+        let (bx1, by1) = (clip((hi[0] + rc).ceil() + 1.0, grid.width), clip((hi[1] + rc).ceil() + 1.0, grid.height));
+        if bx1 <= bx0 || by1 <= by0 {
+            continue;
+        }
+        let bw = bx1 - bx0;
+        let mut cov = vec![0.0f32; bw * (by1 - by0)];
+        let segments: Vec<[[f32; 2]; 2]> = if pts.len() == 1 { vec![[pts[0], pts[0]]] } else { pts.windows(2).map(|s| [s[0], s[1]]).collect() };
+        for [a, b] in segments {
+            let x0 = clip((a[0].min(b[0]) - rc).floor(), grid.width).max(bx0);
+            let x1 = clip((a[0].max(b[0]) + rc).ceil() + 1.0, grid.width).min(bx1);
+            let y0 = clip((a[1].min(b[1]) - rc).floor(), grid.height).max(by0);
+            let y1 = clip((a[1].max(b[1]) + rc).ceil() + 1.0, grid.height).min(by1);
+            let v = [b[0] - a[0], b[1] - a[1]];
+            let vv = (v[0] * v[0] + v[1] * v[1]).max(f32::MIN_POSITIVE);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let p = [x as f32, y as f32];
+                    let t = (((p[0] - a[0]) * v[0] + (p[1] - a[1]) * v[1]) / vv).clamp(0.0, 1.0);
+                    let d = (p[0] - a[0] - t * v[0]).hypot(p[1] - a[1] - t * v[1]);
+                    let wgt = dab_weight(d, rc);
+                    let c = &mut cov[(y - by0) * bw + x - bx0];
+                    if wgt > *c {
+                        *c = wgt;
+                    }
+                }
+            }
+        }
+        for y in by0..by1 {
+            let row = &cov[(y - by0) * bw..(y - by0 + 1) * bw];
+            let o = &mut out[y * grid.width + bx0..y * grid.width + bx1];
+            for (o, &c) in o.iter_mut().zip(row) {
+                if st.erase {
+                    *o *= 1.0 - c;
+                } else if c > *o {
+                    *o = c;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Bounds of the painting strokes in image pixels `[x0, y0, x1, y1]` (radius `grow` times included); `None` without
+/// painting strokes.
+pub fn stroke_bounds(strokes: &[Stroke], image: [f32; 2], grow: f32) -> Option<[f32; 4]> {
+    let mut b: Option<[f32; 4]> = None;
+    for st in strokes.iter().filter(|s| !s.erase && s.radius > 0.0) {
+        let r = st.radius * image[0] * grow;
+        for p in &st.points {
+            let (x, y) = (p[0] * image[0], p[1] * image[1]);
+            let n = [x - r, y - r, x + r, y + r];
+            b = Some(match b {
+                None => n,
+                Some(o) => [o[0].min(n[0]), o[1].min(n[1]), o[2].max(n[2]), o[3].max(n[3])],
+            });
+        }
+    }
+    b
+}
+
+impl Removal {
+    /// A painted removal (patch still to be computed): the circle around the painting strokes as `center`/`radius`.
+    pub fn painted(strokes: Vec<Stroke>) -> Removal {
+        // in units of the image width and height alike (the circle only serves hit tests and older versions)
+        let (center, radius) = match stroke_bounds(&strokes, [1.0, 1.0], 1.0) {
+            Some(b) => ([((b[0] + b[2]) / 2.0).clamp(0.0, 1.0), ((b[1] + b[3]) / 2.0).clamp(0.0, 1.0)], ((b[2] - b[0]).hypot(b[3] - b[1]) / 2.0).max(0.001)),
+            None => ([0.5, 0.5], 0.001),
+        };
+        Removal { center, radius, region: [0.0; 4], patch: String::new(), strokes }
+    }
+
+    /// The marking as strokes: the painted ones, or the circle as one dab.
+    pub fn as_strokes(&self) -> Vec<Stroke> {
+        if self.strokes.is_empty() {
+            vec![Stroke { points: vec![self.center], radius: self.radius, erase: false }]
+        } else {
+            self.strokes.clone()
+        }
+    }
 }
 
 /// A stored patch: width, height, 8-bit sRGB (row-major RGB).
@@ -100,9 +252,15 @@ fn apply_removal(lin: &mut Vec<f32>, w: usize, h: usize, r: &Removal) -> bool {
             }
         }
     }
-    let (cx, cy) = (r.center[0] * w as f32 - x0 as f32, r.center[1] * h as f32 - y0 as f32);
-    let radius = (r.radius * w as f32).max(2.0);
-    let Ok(mask) = retouch::Mask::circle([cx, cy], radius, 0.6) else { return false };
+    let mask = if r.strokes.is_empty() {
+        let (cx, cy) = (r.center[0] * w as f32 - x0 as f32, r.center[1] * h as f32 - y0 as f32);
+        let radius = (r.radius * w as f32).max(2.0);
+        let Ok(mask) = retouch::Mask::circle([cx, cy], radius, 0.6) else { return false };
+        mask
+    } else {
+        let Some(mask) = painted_mask(&r.strokes, [w as f32, h as f32], [x0, y0], rw, rh) else { return false };
+        mask
+    };
     let Ok(image) = retouch::Image::new(ww, rh, &work) else { return false };
     let options = retouch::Options { method: retouch::Method::Heal, ..Default::default() };
     let out = match retouch::compute(image, &mask, retouch::Source { dx: rw as i32, dy: 0 }, options).and_then(|q| q.apply(image)) {
@@ -118,6 +276,36 @@ fn apply_removal(lin: &mut Vec<f32>, w: usize, h: usize, r: &Removal) -> bool {
         }
     }
     true
+}
+
+/// The mask of painted strokes inside the region `at` (pixels, `rw × rh`), in region coordinates. It keeps one pixel
+/// from the region's border (the healing needs a border around it, the source sits right of the region); `None` when
+/// nothing is painted inside.
+fn painted_mask(strokes: &[Stroke], image: [f32; 2], at: [usize; 2], rw: usize, rh: usize) -> Option<retouch::Mask> {
+    if rw < 3 || rh < 3 {
+        return None;
+    }
+    // cell (i, j) samples pixel (x0 + i, y0 + j) as the circle of `retouch::Mask::brush` does
+    let grid = Grid { origin: [at[0] as f32 - 0.5, at[1] as f32 - 0.5], step: 1.0, width: rw, height: rh };
+    let wgt = stroke_weights(strokes, image, grid, 1.0);
+    let (mut lo, mut hi) = ([usize::MAX; 2], [0usize; 2]);
+    for y in 1..rh - 1 {
+        for x in 1..rw - 1 {
+            if wgt[y * rw + x] > 0.0 {
+                lo = [lo[0].min(x), lo[1].min(y)];
+                hi = [hi[0].max(x), hi[1].max(y)];
+            }
+        }
+    }
+    if lo[0] == usize::MAX {
+        return None;
+    }
+    let (mw, mh) = (hi[0] - lo[0] + 1, hi[1] - lo[1] + 1);
+    let mut sub = Vec::with_capacity(mw * mh);
+    for y in lo[1]..=hi[1] {
+        sub.extend(wgt[y * rw + lo[0]..=y * rw + hi[0]].iter().map(|v| v.clamp(0.0, 1.0)));
+    }
+    retouch::Mask::new(lo[0], lo[1], mw, mh, sub).ok()
 }
 
 fn to_linear(v: u16) -> f32 {
@@ -263,8 +451,8 @@ mod tests {
             }
         }
         // the "model" filled the region with a flat grey; Poisson healing adapts it to the gradient around
-        set_patch_provider(|id| (id == "sha256:test-patch").then(|| std::sync::Arc::new(Patch { width: 8, height: 8, rgb: vec![150; 8 * 8 * 3] })));
-        let s = Settings { removals: vec![Removal { center: [80.0 / 160.0, 50.0 / 100.0], radius: 16.0 / 160.0, region: [40.0 / 160.0, 10.0 / 100.0, 80.0 / 160.0, 80.0 / 100.0], patch: "sha256:test-patch".into() }], ..Settings::default() };
+        set_test_patch();
+        let s = Settings { removals: vec![Removal { center: [80.0 / 160.0, 50.0 / 100.0], radius: 16.0 / 160.0, region: [40.0 / 160.0, 10.0 / 100.0, 80.0 / 160.0, 80.0 / 100.0], patch: "sha256:test-patch".into(), strokes: Vec::new() }], ..Settings::default() };
         assert!(active(&s));
         apply(&mut img, &s);
         let v = img.data[(50 * 160 + 80) * 3] as i32;
@@ -276,6 +464,106 @@ mod tests {
         let s = Settings { removals: vec![Removal { patch: "sha256:missing".into(), ..s.removals[0].clone() }], ..Settings::default() };
         apply(&mut other, &s);
         assert_eq!(other.data, before);
+    }
+
+    /// FNV-1a over the 16-bit samples (golden values of the rendering).
+    fn digest(d: &[u16]) -> u64 {
+        d.iter().fold(0xcbf29ce484222325u64, |h, v| (h ^ *v as u64).wrapping_mul(0x100000001b3))
+    }
+
+    fn removal_test_image() -> Rgb16 {
+        let mut img = test_image(160, 100);
+        for y in 40..60 {
+            for x in 70..90 {
+                img.data[(y * 160 + x) * 3..(y * 160 + x) * 3 + 3].copy_from_slice(&[2000, 2000, 2000]);
+            }
+        }
+        img
+    }
+
+    fn set_test_patch() {
+        // one provider for all tests (it is global and the tests run in parallel)
+        set_patch_provider(|id| match id {
+            "sha256:test-patch" => Some(std::sync::Arc::new(Patch { width: 8, height: 8, rgb: vec![150; 8 * 8 * 3] })),
+            "sha256:golden-patch" => Some(std::sync::Arc::new(Patch { width: 8, height: 8, rgb: (0..8 * 8 * 3).map(|i| (100 + i % 97) as u8).collect() })),
+            _ => None,
+        });
+    }
+
+    #[test]
+    fn circle_removal_stored_before_1_7_reads_and_renders_as_before() {
+        // stored by 1.6 (no "strokes"): read back unchanged, written again without the new key
+        let json = r#"{"center":[0.5,0.5],"radius":0.1,"region":[0.25,0.1,0.5,0.8],"patch":"sha256:golden-patch"}"#;
+        let r: Removal = serde_json::from_str(json).unwrap();
+        assert!(r.strokes.is_empty());
+        assert_eq!(serde_json::to_string(&r).unwrap(), json);
+        set_test_patch();
+        let mut img = removal_test_image();
+        apply(&mut img, &Settings { removals: vec![r], ..Settings::default() });
+        // golden value of 1.6.3 (same image, same patch, the rendering before painted removals existed)
+        assert_eq!(digest(&img.data), CIRCLE_GOLDEN, "{:#x}", digest(&img.data));
+    }
+
+    const CIRCLE_GOLDEN: u64 = 0xb5304668a7420fb0;
+
+    #[test]
+    fn painted_removal_round_trip_and_render() {
+        let strokes = vec![
+            Stroke { points: vec![[70.0 / 160.0, 50.0 / 100.0], [90.0 / 160.0, 50.0 / 100.0]], radius: 12.0 / 160.0, erase: false },
+            Stroke { points: vec![[80.0 / 160.0, 30.0 / 100.0]], radius: 4.0 / 160.0, erase: true },
+        ];
+        let mut r = Removal::painted(strokes.clone());
+        assert!((r.center[0] - 0.5).abs() < 1e-4 && (r.center[1] - 0.5).abs() < 1e-4, "{:?}", r.center);
+        r.region = [40.0 / 160.0, 10.0 / 100.0, 80.0 / 160.0, 80.0 / 100.0];
+        r.patch = "sha256:golden-patch".into();
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(json.contains("\"strokes\"") && json.contains("\"erase\":true") && json.matches("erase").count() == 1, "{json}");
+        let back: Removal = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, r);
+        set_test_patch();
+        let mut img = removal_test_image();
+        apply(&mut img, &Settings { removals: vec![back], ..Settings::default() });
+        // the dark block under the stroke is healed towards the gradient, far outside nothing changes
+        let v = img.data[(50 * 160 + 80) * 3] as i32;
+        let expect = (20000 + 80 * 60 + 50 * 30) as i32;
+        assert!((v - expect).abs() < 4000, "{v} vs {expect}");
+        let far = (5 * 160 + 5) * 3;
+        assert_eq!(img.data[far], removal_test_image().data[far]);
+    }
+
+    #[test]
+    fn stroke_weights_paint_erase_and_follow_the_grid() {
+        let image = [200.0, 100.0];
+        let paint = Stroke { points: vec![[0.25, 0.5], [0.75, 0.5]], radius: 0.05, erase: false };
+        let grid = Grid { origin: [0.0, 0.0], step: 1.0, width: 200, height: 100 };
+        let w = stroke_weights(std::slice::from_ref(&paint), image, grid, 1.0);
+        assert_eq!(w[50 * 200 + 100], 1.0, "on the line");
+        assert_eq!(w[50 * 200 + 20], 0.0, "beside the stroke");
+        assert_eq!(w[30 * 200 + 100], 0.0, "radius 10 px: 20 px off the line is outside");
+        assert!(w[59 * 200 + 100] > 0.0 && w[59 * 200 + 100] < 1.0, "soft edge");
+        // erasing in the middle
+        let erase = Stroke { points: vec![[0.5, 0.5]], radius: 0.03, erase: true };
+        let w2 = stroke_weights(&[paint.clone(), erase.clone()], image, grid, 1.0);
+        assert_eq!(w2[50 * 200 + 100], 0.0);
+        assert_eq!(w2[50 * 200 + 60], 1.0);
+        // erasing before painting has no effect (order counts)
+        let w3 = stroke_weights(&[erase, paint.clone()], image, grid, 1.0);
+        assert_eq!(w3[50 * 200 + 100], 1.0);
+        // a coarser grid over a part of the image samples the same positions
+        let half = Grid { origin: [100.0, 40.0], step: 2.0, width: 20, height: 10 };
+        let wh = stroke_weights(std::slice::from_ref(&paint), image, half, 1.0);
+        for j in 0..10 {
+            for i in 0..20 {
+                let (x, y) = (100.0 + (i as f32 + 0.5) * 2.0, 40.0 + (j as f32 + 0.5) * 2.0);
+                let d = (y - 50.0).abs();
+                let expect = dab_weight(d, 10.0);
+                assert!((wh[j * 20 + i] - expect).abs() < 1e-4, "{i},{j} at {x},{y}: {} vs {expect}", wh[j * 20 + i]);
+            }
+        }
+        // growing widens painting
+        let grown = stroke_weights(std::slice::from_ref(&paint), image, grid, 1.5);
+        assert!(grown[37 * 200 + 100] > 0.0 && w[37 * 200 + 100] == 0.0);
+        assert_eq!(stroke_bounds(&[paint], image, 1.0), Some([40.0, 40.0, 160.0, 60.0]));
     }
 
     #[test]

@@ -7,8 +7,17 @@
 //! Copyright (C) 2020-2026 darktable developers ("sigmoid" module by Jakob Gripenstedt).
 //!
 //! Changes: Rust, curve as a lookup table in log space (accuracy < 1e-4), fixed
-//! parameters instead of a GUI, no primaries rework ("base primaries"), additional
-//! saturation adjustment after the curve (own addition, see [`Sigmoid::saturation`]).
+//! parameters instead of a GUI, additional saturation adjustment after the curve (own addition, see
+//! [`Sigmoid::saturation`]).
+//!
+//! Primaries handling ([`Primaries`], process 2 of non-Sigma RAWs): the working RGB is "inset" towards achromatic
+//! along rotated primaries before the per-channel curve and taken back afterwards, so bright saturated colours run
+//! smoothly to white. Ported from **darktable** `src/iop/sigmoid.c` (`_calculate_adjusted_primaries`, the "base
+//! primaries" processing) and `src/common/custom_primaries.c` (`dt_rotate_and_scale_primary`),
+//! `src/common/colorspaces.c` (`dt_make_transposed_matrices_from_primaries_and_whitepoint`), master commit 974510a7
+//! (2026-11-29), license **GPL-3.0-or-later**, Copyright (C) 2020-2026 darktable developers. The concept follows AgX
+//! by Troy Sobotka (https://github.com/sobotka/AgX-S2O3). Changes: base primaries fixed to Rec. 2020 (our working
+//! space, so the pipe-to-base step is the identity), plain row-major matrices.
 
 /// Middle gray of the scene/output as in darktable (18.45 %).
 pub const MID_GRAY: f32 = 0.1845;
@@ -28,11 +37,98 @@ pub struct Sigmoid {
     pub hue: f32,
     /// Saturation factor after the curve (1 = unchanged), luminance-preserving
     pub saturation: f32,
+    /// Inset/rotated primaries around the curve (darktable "base primaries"); `None` = per-channel curve on the
+    /// working RGB as before.
+    pub primaries: Option<Primaries>,
 }
 
 impl Default for Sigmoid {
     fn default() -> Self {
-        Self { contrast: 1.5, skew: 0.0, white: 1.0, black: 0.000152, hue: 1.0, saturation: 1.0 }
+        Self { contrast: 1.5, skew: 0.0, white: 1.0, black: 0.000152, hue: 1.0, saturation: 1.0, primaries: None }
+    }
+}
+
+/// Primaries handling of the sigmoid (see module docs): per primary red, green, blue an attenuation ("inset", 0 …
+/// < 1, towards the white point) and a rotation (radians, along the gamut boundary), and how much of the inset is
+/// taken back after the curve ("purity", 0 … 1; 1 = exact inverse, saturation of mid tones unchanged).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Primaries {
+    pub inset: [f32; 3],
+    pub rotation: [f32; 3],
+    pub purity: f32,
+}
+
+/// Rec. 2020 primaries (xy) and D65 white point: the base of the primaries handling (= our working space).
+const REC2020_XY: [[f32; 2]; 3] = [[0.708, 0.292], [0.170, 0.797], [0.131, 0.046]];
+const D65_XY: [f32; 2] = [0.3127, 0.3290];
+
+/// Ray from the white point at `(cos, sin)` to the edge of the triangle `prim`: distance (as darktable
+/// `_find_distance_to_edge`).
+fn distance_to_edge(prim: &[[f32; 2]; 3], white: [f32; 2], cos_a: f32, sin_a: f32) -> f32 {
+    let det = |a: f32, b: f32, c: f32, d: f32| a * d - b * c;
+    let (x1, y1) = (white[0], white[1]);
+    let (x2, y2) = (x1 + cos_a, y1 + sin_a);
+    let mut best = f32::MAX;
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        let (x3, y3, x4, y4) = (prim[i][0], prim[i][1], prim[j][0], prim[j][1]);
+        let den = det(x1 - x2, x3 - x4, y1 - y2, y3 - y4);
+        if den == 0.0 {
+            continue;
+        }
+        let t = det(x1 - x3, x3 - x4, y1 - y3, y3 - y4) / den;
+        if t >= 0.0 {
+            best = best.min(t);
+        }
+    }
+    best
+}
+
+/// Primary `i` of `prim` rotated about the white point by `rotation` and scaled to `scaling` of the distance to the
+/// gamut edge in that direction (darktable `dt_rotate_and_scale_primary`).
+fn rotate_and_scale(prim: &[[f32; 2]; 3], white: [f32; 2], scaling: f32, rotation: f32, i: usize) -> [f32; 2] {
+    let (dx, dy) = (prim[i][0] - white[0], prim[i][1] - white[1]);
+    let angle = dy.atan2(dx) + rotation;
+    let (c, s) = (angle.cos(), angle.sin());
+    let d = distance_to_edge(prim, white, c, s);
+    [white[0] + scaling * d * c, white[1] + scaling * d * s]
+}
+
+/// RGB → XYZ for primaries `prim` and white point `white` (Lindbloom; darktable
+/// `dt_make_transposed_matrices_from_primaries_and_whitepoint`, here not transposed).
+fn rgb_to_xyz(prim: &[[f32; 2]; 3], white: [f32; 2]) -> crate::color::M3 {
+    let sy = |y: f32| if y.abs() < 1e-6 { 1e-6f32.copysign(y) } else { y };
+    // columns = primaries in XYZ with Y = 1
+    let col = |p: [f32; 2]| {
+        let y = sy(p[1]);
+        [p[0] / y, 1.0, (1.0 - p[0] - y) / y]
+    };
+    let cs = [col(prim[0]), col(prim[1]), col(prim[2])];
+    let m: crate::color::M3 = std::array::from_fn(|r| std::array::from_fn(|c| cs[c][r]));
+    let wy = sy(white[1]);
+    let w = [white[0] / wy, 1.0, (1.0 - white[0] - wy) / wy];
+    let scale = crate::color::mulv(&crate::color::inv(&m).unwrap_or(m), w);
+    std::array::from_fn(|r| std::array::from_fn(|c| m[r][c] * scale[c]))
+}
+
+impl Primaries {
+    /// darktable preset "smooth" (inset 10/10/15 %, rotation +2°/−1°/−3°) with the given purity.
+    pub fn smooth(purity: f32) -> Self {
+        Self { inset: [0.1, 0.1, 0.15], rotation: [2f32.to_radians(), (-1f32).to_radians(), (-3f32).to_radians()], purity }
+    }
+
+    /// (working → rendering, rendering → working) for the Rec. 2020 working space (darktable
+    /// `_calculate_adjusted_primaries` with pipe = base).
+    pub fn matrices(&self) -> (crate::color::M3, crate::color::M3) {
+        use crate::color::{inv, mul};
+        let base_to_xyz = rgb_to_xyz(&REC2020_XY, D65_XY);
+        let xyz_to_base = inv(&base_to_xyz).expect("Rec. 2020");
+        let custom = |scale: &dyn Fn(usize) -> f32| -> [[f32; 2]; 3] { std::array::from_fn(|i| rotate_and_scale(&REC2020_XY, D65_XY, scale(i), self.rotation[i], i)) };
+        let inset = custom(&|i| 1.0 - self.inset[i]);
+        let to_rendering = mul(&xyz_to_base, &rgb_to_xyz(&inset, D65_XY));
+        let back = custom(&|i| 1.0 - self.purity * self.inset[i]);
+        let tmp = mul(&xyz_to_base, &rgb_to_xyz(&back, D65_XY));
+        (to_rendering, inv(&tmp).expect("rendering primaries"))
     }
 }
 
@@ -80,6 +176,8 @@ fn curve(p: &Sigmoid) -> Curve {
 pub struct ToneCurve {
     lut: Vec<f32>,
     p: Sigmoid,
+    /// [`Primaries::matrices`] when the sigmoid has primaries
+    prim: Option<(crate::color::M3, crate::color::M3)>,
 }
 
 const LOG_MIN: f32 = -16.0;
@@ -95,7 +193,12 @@ impl ToneCurve {
                 loglogistic(l.exp2(), k.white, k.paper_exp, k.film_fog, k.film_power, k.paper_power)
             })
             .collect();
-        Self { lut, p }
+        Self { lut, p, prim: p.primaries.map(|q| q.matrices()) }
+    }
+
+    /// Matrices of the primaries handling (working → rendering, rendering → working), for the GPU.
+    pub fn primaries_matrices(&self) -> Option<(crate::color::M3, crate::color::M3)> {
+        self.prim
     }
 
     /// Table of the curve (8193 values over log2(x) from −16 to +8), for the GPU.
@@ -126,10 +229,16 @@ impl ToneCurve {
     /// then scale saturation around the luminance `lum` (weights of the working space).
     #[inline]
     pub fn pixel(&self, pin: [f32; 3], lum: [f32; 3]) -> [f32; 3] {
-        let p = desaturate_negative(pin);
+        let mut p = desaturate_negative(pin);
+        if let Some((to_r, _)) = &self.prim {
+            p = crate::color::mulv(to_r, p);
+        }
         let per = [self.eval(p[0]), self.eval(p[1]), self.eval(p[2])];
         let order = channel_order(&p);
         let mut o = preserve_hue_and_energy(&p, &per, order, self.p.hue);
+        if let Some((_, back)) = &self.prim {
+            o = crate::color::mulv(back, o);
+        }
         if self.p.saturation != 1.0 {
             let y = lum[0] * o[0] + lum[1] * o[1] + lum[2] * o[2];
             for v in o.iter_mut() {
@@ -315,6 +424,43 @@ mod tests {
         let o = whites_roll(v, 1.5, 1.0);
         assert!(o[0] < v[0]);
         assert!((o[0] / o[1] - 2.0).abs() < 1e-5 && (o[1] / o[2] - 2.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn primaries_without_inset_are_identity() {
+        let (a, b) = Primaries { inset: [0.0; 3], rotation: [0.0; 3], purity: 1.0 }.matrices();
+        for r in 0..3 {
+            for c in 0..3 {
+                let id = if r == c { 1.0 } else { 0.0 };
+                assert!((a[r][c] - id).abs() < 1e-4 && (b[r][c] - id).abs() < 1e-4, "{a:?} {b:?}");
+            }
+        }
+    }
+
+    /// Full purity: the inverse after the curve undoes the inset, so neutral and moderately saturated mid tones stay
+    /// close; a saturated colour pushed far over white ends close to white, monotone in luminance.
+    #[test]
+    fn primaries_saturated_ramp_runs_to_white() {
+        let base = crate::development::default_tone();
+        let c = ToneCurve::new(Sigmoid { primaries: Some(Primaries::smooth(1.0)), ..base });
+        let lum = crate::color::rec2020_to_xyz_d65()[1];
+        let g = c.pixel([MID_GRAY; 3], lum);
+        let g0 = ToneCurve::new(base).pixel([MID_GRAY; 3], lum);
+        for k in 0..3 {
+            assert!((g[k] - g0[k]).abs() < 2e-3, "{g:?} {g0:?}");
+        }
+        let mut last = 0.0;
+        let mut out = [0.0; 3];
+        for i in 0..200 {
+            let ev = -4.0 + i as f32 * 0.06;
+            let v = [1.0f32, 0.04, 0.02].map(|x| x * 0.18 * ev.exp2());
+            out = c.pixel(v, lum);
+            let y = lum[0] * out[0] + lum[1] * out[1] + lum[2] * out[2];
+            assert!(y >= last - 1e-4, "luminance falls at {ev}: {y} < {last}");
+            last = y;
+        }
+        let (mx, mn) = (out[0].max(out[1]).max(out[2]), out[0].min(out[1]).min(out[2]));
+        assert!(mx > 0.95 && (mx - mn) / mx < 0.1, "not near white: {out:?}");
     }
 
     #[test]

@@ -157,8 +157,14 @@ pub fn check(xml: &str) -> Result<Database, String> {
     Ok(db)
 }
 
+/// Largest single XML file taken from the archive and largest sum of all (the real database is a few MB):
+/// a gzip bomb or a hostile entry is refused before it fills memory.
+const ENTRY_LIMIT: u64 = 64 * 1024 * 1024;
+const TOTAL_LIMIT: u64 = 64 * 1024 * 1024;
+
 /// `data/db/*.xml` from the source archive (tar.gz).
 fn xml_files(archive: &[u8]) -> Result<Vec<(String, String)>, String> {
+    let mut total: u64 = 0;
     let mut a = tar::Archive::new(flate2::read::GzDecoder::new(archive));
     let mut out = Vec::new();
     for e in a.entries().map_err(|e| e.to_string())? {
@@ -170,8 +176,16 @@ fn xml_files(archive: &[u8]) -> Result<Vec<(String, String)>, String> {
         if !name.ends_with(".xml") || name.contains('/') {
             continue;
         }
+        if e.header().size().map_err(|e| e.to_string())? > ENTRY_LIMIT {
+            return Err(format!("{name}: entry too large"));
+        }
         let mut t = String::new();
-        e.read_to_string(&mut t).map_err(|e| format!("{name}: {e}"))?;
+        // `take` also guards against a header that lies about the size
+        (&mut e).take(ENTRY_LIMIT + 1).read_to_string(&mut t).map_err(|e| format!("{name}: {e}"))?;
+        total += t.len() as u64;
+        if t.len() as u64 > ENTRY_LIMIT || total > TOTAL_LIMIT {
+            return Err(format!("{name}: database too large"));
+        }
         out.push((name.to_string(), t));
     }
     if out.is_empty() {

@@ -106,16 +106,17 @@ fn waiting() -> Option<String> {
     WAITING.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Tooltip of the spinner in the image area (`area`: where the spinner sits, top left of the image).
+/// Tooltip of the spinner in the image area `area` (the spinner sits at its bottom left, see `spinner_spot`).
 pub fn spinner_tip(ui: &egui::Ui, area: egui::Rect) {
-    let rect = egui::Rect::from_center_size(area.left_top() + egui::vec2(18.0, 18.0), egui::vec2(30.0, 30.0));
+    // where the spinner is drawn (bottom left of the photo, clear of the mini equalizer and floating fields)
+    let rect = egui::Rect::from_center_size(crate::spinner_spot(area, &crate::spinner_avoid(ui.ctx())), egui::vec2(30.0, 30.0));
     let resp = ui.interact(rect, egui::Id::new("kreisel-tip"), egui::Sense::hover());
     if let Some(text) = describe() {
         let test_hook = crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var_os("GRAINEO_SPINNER_TIP").is_some();
         if ALWAYS.load(Ordering::Relaxed) || test_hook {
             // shown without waiting for the pointer (⌃⌥I, or the test hook for screenshots)
             let mut tip = egui::Tooltip::always_open(ui.ctx().clone(), resp.layer_id, resp.id, resp.rect);
-            tip.popup = tip.popup.align(egui::RectAlign::BOTTOM_START);
+            tip.popup = tip.popup.align(egui::RectAlign::TOP_START);
             tip.show(|ui| {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 ui.label(egui::RichText::new(&text).size(crate::lr::UI_SIZE - 0.5).color(crate::lr::TEXT()))

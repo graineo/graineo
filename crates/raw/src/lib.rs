@@ -20,16 +20,22 @@ pub mod development;
 pub mod dng_map;
 pub mod color;
 pub mod film_profile;
-pub mod fuji;
 pub mod looks;
 pub mod learn_look;
 pub mod highlights;
+mod highlights_seg;
 pub mod markesteijn;
 pub mod lcp;
 pub mod dcp;
 pub mod lensfun;
 pub mod lensfun_update;
 pub mod lens;
+pub mod workarounds;
+pub use workarounds::decoder_guard::MAX_RAW_PIXELS;
+use workarounds::decoder_guard::{check_dimensions, decode_rawler};
+use workarounds::nikon_he::is_nikon_he_refusal;
+use workarounds::value_maps::apply_value_maps;
+use workarounds::{canon_sraw_black, fuji, lossy_dng};
 pub mod noise;
 mod rcd;
 pub mod sharpness;
@@ -102,6 +108,9 @@ fn classify(s: String) -> Error {
     if let Some(camera) = unknown_camera_refusal(&s) {
         return Error::Unsupported(format!("{UNKNOWN_CAMERA}: {camera}"));
     }
+    if let Some(why) = unsupported_variant(&s) {
+        return Error::Unsupported(format!("{UNSUPPORTED_FORMAT}: {why}"));
+    }
     if looks_damaged(&s) {
         return Error::Rawler(format!("{DAMAGED}: {s}"));
     }
@@ -111,6 +120,21 @@ fn classify(s: String) -> Error {
 /// Start of the error text for a file whose structure the decoder cannot follow although its format is one it reads:
 /// cut short (aborted copy, card error) or otherwise damaged. Followed by ": <rawler's text>".
 pub const DAMAGED: &str = "file damaged or incomplete";
+
+/// Start of the error text for a file whose format or compression variant the decoder does not read (yet), although the
+/// file itself is intact (e.g. a DNG variant). Followed by ": <rawler's text>". English (developer text); the app shows
+/// its own translated message and keeps the exact reason for the tooltip and the log.
+pub const UNSUPPORTED_FORMAT: &str = "format or compression not supported yet";
+
+/// rawler's texts for a format variant it does not implement (checked before [`looks_damaged`], since some of them come
+/// wrapped in "possibly corrupt image"): a JPEG precision or process its decoder lacks, an unsupported compression
+/// method or DNG compression, an unimplemented feature.
+fn unsupported_variant(s: &str) -> Option<&str> {
+    ["sof.precision", "Unsupported compression", "Unsupported DNG compression", "not yet implemented", "Unsupported linear table"]
+        .iter()
+        .any(|t| s.contains(t))
+        .then_some(s)
+}
 
 /// rawler's texts for a file it cannot follow: no decoder recognises the (cut) structure, "possibly corrupt image",
 /// or reads past the end of the data.
@@ -144,16 +168,6 @@ pub fn unknown_camera(error: &str) -> Option<String> {
     Some(rest.strip_prefix(": ").unwrap_or(rest).trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// Does a rawler error refuse Nikon's High Efficiency compression? rawler 0.8 says "NEF compression
-/// Some(HighEfficency) is not supported" (its enum name has a typo; "HighEfficencyStar" for HE*). Matched on letters
-/// and digits only, case-insensitively, and on the common prefix "higheffic", so the correct spelling, spaces or
-/// another wrapping of the enum name are recognised as well. The test `rawler_version_is_the_one_checked` breaks on
-/// every rawler update, so the text is checked again then.
-fn is_nikon_he_refusal(s: &str) -> bool {
-    let flat: String = s.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
-    flat.contains("nefcompression") && flat.contains("higheffic")
-}
-
 /// More than a quarter of the values (sampled) above twice the white level: the decoder misread the data. Real
 /// files clip at the white level; a few hot values or a linear DNG with headroom stay far below this share.
 fn implausible(data: &[f32], white: &[f32]) -> bool {
@@ -166,44 +180,15 @@ fn implausible(data: &[f32], white: &[f32]) -> bool {
     over * 4 > n
 }
 
-/// DNG OpcodeList2 value maps (MapTable, MapPolynomial; e.g. the curve of a lossy DNG), which the decoder does not
-/// run: applied to the raw values with the black and white levels of [`RawFile::linear`], see [`dng_map`].
-fn apply_value_maps(dec: &dyn Decoder, image: &mut RawImage, info: &Info) {
-    let Some(ifd) = dec.ifd(WellKnownIFD::VirtualDngRawTags).ok().flatten() else { return };
-    let Some(entry) = ifd.get_entry(DngTag::OpcodeList2) else { return };
-    let bytes = match &entry.value {
-        rawler::formats::tiff::Value::Undefined(b) | rawler::formats::tiff::Value::Byte(b) => b,
-        _ => return,
-    };
-    let maps = dng_map::parse(bytes);
-    if maps.is_empty() {
-        return;
-    }
-    let (w, h, cpp) = (info.width, info.height, info.channels.max(1));
-    let mut data = image.data.as_f32().into_owned();
-    if data.len() != w * h * cpp {
-        return;
-    }
-    let (bw, bh, bc) = info.black_pattern;
-    let black = |x: usize, y: usize, c: usize| -> f32 {
-        if info.black.is_empty() {
-            return 0.0;
-        }
-        let idx = ((y % bh.max(1)) * bw.max(1) + x % bw.max(1)) * bc.max(1) + c.min(bc.max(1) - 1);
-        info.black.get(idx).copied().unwrap_or(info.black[0])
-    };
-    let white = |c: usize| -> f32 { info.white.get(c).or(info.white.first()).copied().unwrap_or(65535.0) };
-    dng_map::apply(&maps, &mut data, w, h, cpp, &black, &white);
-    image.data = rawler::rawimage::RawImageData::Float(data);
-}
-
 /// Can our decoder read this file? Reads the header only (no pixel data); the error says why not (e.g. [`NIKON_HE`]).
 pub fn check_decodable(path: &Path) -> Result<()> {
     let source = RawSource::new(path).map_err(|e| Error::Rawler(format!("{}: {e}", path.display())))?;
     let decoder = rawler::get_decoder(&source).map_err(rl)?;
     let params = RawDecodeParams::default();
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decoder.raw_image(&source, &params, true))).map_err(|_| Error::Rawler("panic in the decoder".into()))?.map_err(rl)?;
-    Ok(())
+    if lossy_dng::detect(&*decoder, &source) {
+        return Ok(());
+    }
+    check_dimensions(&*decoder, &source, &params)
 }
 
 /// Kind of sensor data.
@@ -307,6 +292,8 @@ pub struct RawFile {
     /// mosaic after normalisation, white balance, noise estimate and highlights, kept from the first base for the
     /// next ones (preview at opening → full resolution, every full rendering of the X-Trans GPU path)
     prepared: std::sync::Mutex<Option<std::sync::Arc<development::Prepared>>>,
+    /// highlight reconstruction of the next bases ([`RawFile::set_highlight_mode`])
+    highlight_mode: std::sync::atomic::AtomicU8,
 }
 
 /// Linear camera RGB after black/white level and demosaicing, cropped,
@@ -328,10 +315,15 @@ impl RawFile {
         let source = RawSource::new(path).map_err(|e| Error::Rawler(format!("{}: {e}", path.display())))?;
         let decoder = rawler::get_decoder(&source).map_err(rl)?;
         let params = RawDecodeParams::default();
-        // rawler catches panics in `decode`, but not in the decoder directly → catch them ourselves
-        let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decoder.raw_image(&source, &params, false)))
-            .map_err(|_| Error::Rawler("panic in the decoder".into()))?
-            .map_err(rl)?;
+        // lossy DNG (8-bit baseline JPEG LinearRaw, Compression 7 or 34892): own path for both variants with the same
+        // color handling; rawler 0.8 refuses the first and returns wrong colors for the second
+        let image = if lossy_dng::detect(&*decoder, &source) {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lossy_dng::decode(&*decoder, &source)))
+                .map_err(|_| Error::Rawler("panic in the lossy DNG decoder".into()))?
+                .map_err(|m| Error::Rawler(format!("{DAMAGED}: lossy DNG: {m}")))?
+        } else {
+            decode_rawler(&*decoder, &source, &params)?
+        };
         let meta = decoder.raw_metadata(&source, &params).ok();
         let mut info = make_info(&*decoder, &image, meta.as_ref());
         // integer data only: floating-point DNGs (HDR merges) may hold values above the white level on purpose
@@ -343,7 +335,7 @@ impl RawFile {
         if info.format == "RAF" {
             info.fuji_dr = fuji::dynamic_range(path);
         }
-        Ok(Self { info, source, decoder, image, prepared: Default::default() })
+        Ok(Self { info, source, decoder, image, prepared: Default::default(), highlight_mode: Default::default() })
     }
 
     /// Embedded camera preview (largest available: full JPEG → preview → thumbnail),
@@ -775,6 +767,12 @@ pub(crate) fn add_negative_part(m: &[f32], w: usize, h: usize, per: usize, color
     });
 }
 
+/// Correlated color temperature of a DNG calibration illuminant; an unknown illuminant (0 or unlisted) counts as D65
+/// when it is the only matrix, because a single matrix is used without interpolation.
+fn calibration_kelvin(code: u16, matrices: usize) -> Option<f32> {
+    color::kelvin_illuminant(code).or((matrices == 1).then_some(6504.0))
+}
+
 fn make_info(dec: &dyn Decoder, img: &RawImage, meta: Option<&rawler::decoders::RawMetadata>) -> Info {
     let (sensor, cfa, cfa_size) = match &img.photometric {
         RawPhotometricInterpretation::Cfa(cfg) => {
@@ -863,14 +861,7 @@ fn make_info(dec: &dyn Decoder, img: &RawImage, meta: Option<&rawler::decoders::
     let format = format!("{:?}", dec.format_hint());
     let mut black = img.blacklevel.as_vec();
     let mut corrections = Vec::new();
-    // rawler 0.8.0: Canon sRAW/mRAW (CR2, 3 channels) gets the black level of the mosaic data
-    // (e.g. 1023), but the YCbCr→RGB conversion already delivers black-subtracted values
-    // (median of the raw values ~500 < 1023). With 0 the result matches the camera preview
-    // (5D Mark II: ΔE76 18 → 6).
-    if format == "CR2" && img.cpp == 3 {
-        black.iter_mut().for_each(|v| *v = 0.0);
-        corrections.push("Canon sRAW: Schwarzpunkt 0 statt rawler-Wert");
-    }
+    canon_sraw_black::correct(&format, img.cpp, &mut black, &mut corrections);
     // calibration: ColorMatrix per illuminant, for DNG the matching ForwardMatrix (root IFD, otherwise raw IFD)
     let root_ifd = dec.ifd(WellKnownIFD::Root).ok().flatten();
     let dng_tag = |t: DngTag| -> Option<Vec<f32>> {
@@ -890,7 +881,10 @@ fn make_info(dec: &dyn Decoder, img: &RawImage, meta: Option<&rawler::decoders::
             continue;
         }
         let code = *il as u16;
-        let Some(kelvin) = color::kelvin_illuminant(code) else { continue };
+        // CalibrationIlluminant missing or 0 (unknown), e.g. DNGs that Lightroom wrapped around a JPEG: with a single
+        // matrix the illuminant does not matter (no interpolation), so the matrix still applies. Without it the
+        // calibration stayed empty and the development used the identity as camera→XYZ (strong magenta cast).
+        let Some(kelvin) = calibration_kelvin(code, img.color_matrix.len()) else { continue };
         let to3 = |v: &[f32]| [[v[0], v[1], v[2]], [v[3], v[4], v[5]], [v[6], v[7], v[8]]];
         let forward = (0..2)
             .find(|&k| ill_codes[k].as_ref().and_then(|c| c.first()).map(|&c| c as u16) == Some(code))
@@ -919,9 +913,12 @@ fn make_info(dec: &dyn Decoder, img: &RawImage, meta: Option<&rawler::decoders::
         // no white balance in the file (Kodak DCR, CHDK files of Canon compacts …): the camera's response to D65
         // from its color matrix, as daylight white balance. Without it the raw neutral 1:1:1 counted as the shot's
         // white and the image came out strongly green or yellow (white balance far beyond 20000 K).
+        // AsShotWhiteXY instead of AsShotNeutral (rawler only converts it with a D65 matrix): the camera's response to
+        // that white point, otherwise D65
+        let shot_xy = dng_tag(DngTag::AsShotWhiteXY).filter(|v| v.len() >= 2 && v[1] > 1e-4).map(|v| color::xy_to_xyz([v[0], v[1]]));
         let wb = wb.or_else(|| {
             let (_, m) = matrix.as_ref()?;
-            let d65 = [0.950_47f32, 1.0, 1.088_83];
+            let d65 = shot_xy.unwrap_or([0.950_47f32, 1.0, 1.088_83]);
             let cam: [f32; 3] = std::array::from_fn(|r| m[r][0] * d65[0] + m[r][1] * d65[1] + m[r][2] * d65[2]);
             (cam.iter().all(|&v| v > 1e-4)).then(|| [cam[1] / cam[0], 1.0, cam[1] / cam[2]])
         });
@@ -956,6 +953,26 @@ fn make_info(dec: &dyn Decoder, img: &RawImage, meta: Option<&rawler::decoders::
         calibration,
         analog_balance,
         fuji_dr: None,
+    }
+}
+
+#[cfg(test)]
+mod unknown_illuminant_tests {
+    use super::*;
+
+    /// DNG wrapped around a JPEG (Lightroom): one ColorMatrix (XYZ D50 → linear sRGB), CalibrationIlluminant 0,
+    /// AsShotWhiteXY = D50. The matrix must be used; a neutral pixel must stay neutral in XYZ.
+    #[test]
+    fn single_matrix_with_unknown_illuminant_is_used() {
+        let m = [[3.1336f32, -1.6168, -0.4907], [-0.9787, 1.9161, 0.0335], [0.0721, -0.2291, 1.4054]];
+        let kelvin = calibration_kelvin(0, 1).expect("single matrix with unknown illuminant");
+        assert_eq!(calibration_kelvin(0, 2), None);
+        let cal = [color::Calibration { kelvin, color: m, forward: None }];
+        let neutral = color::mulv(&m, color::xy_to_xyz([0.3457, 0.3585]));
+        let c = color::determine(neutral, &cal, &color::diag([1.0; 3])).expect("calibration");
+        let xyz = color::mulv(&c.camera_to_xyz_d50, neutral);
+        let xy = color::xyz_to_xy(xyz);
+        assert!((xy[0] - 0.3457).abs() < 0.002 && (xy[1] - 0.3585).abs() < 0.002, "{xy:?}");
     }
 }
 
@@ -1030,6 +1047,15 @@ mod nikon_he_tests {
     /// updated, this test fails on purpose: check the refusal text of a High Efficiency NEF again (e.g.
     /// `GRAINEO_TEST_NEF_HE_DIR=… cargo test -p raw --test nikon_samples`, `is_nikon_he_refusal`), then update the
     /// version here.
+    /// A format variant the decoder lacks is "not supported", not "damaged", although rawler wraps it in "possibly corrupt".
+    #[test]
+    fn unsupported_variant_is_not_damaged() {
+        let e = classify("Failed to decode image, possibly corrupt image: ljpeg: sof.precision 8".into());
+        assert!(matches!(&e, Error::Unsupported(s) if s.starts_with(UNSUPPORTED_FORMAT) && s.ends_with("sof.precision 8")), "{e}");
+        assert!(!e.to_string().contains(DAMAGED));
+        assert!(classify("Failed to decode image, possibly corrupt image: failed to fill whole buffer".into()).to_string().contains(DAMAGED));
+    }
+
     #[test]
     fn unknown_camera_is_named() {
         let e = classify("Error: Unknown camera, model 'ILCE-7Z9', make: 'SONY', mode: ''".into());

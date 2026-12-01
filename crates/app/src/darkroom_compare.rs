@@ -226,13 +226,15 @@ impl Compare {
             let font = egui::FontId::monospace(11.0);
             let g = painter.layout_no_wrap(t.to_uppercase(), font, color);
             let r = a.anchor_size(p, g.size()).expand2(Vec2::new(7.0, 3.0));
-            painter.rect_filled(r, 0.0, Color32::from_black_alpha(170));
+            // fixed dark chip with fixed light colours: the labels lie on the photo in every theme
+            painter.rect_filled(r, 0.0, Color32::from_black_alpha(190));
             painter.galley(a.anchor_size(p, g.size()).min, g, color);
         };
-        names(Pos2::new(b.left() + 12.0, b.top() + 12.0), egui::Align2::LEFT_TOP, &left_label, Color32::from_rgb(0x7a, 0xb8, 0xe8));
-        names(Pos2::new(b.right() - 12.0, b.top() + 12.0), egui::Align2::RIGHT_TOP, &right_label, lr::ACCENT());
+        // the marks at the lower corners (1.7 correction 3: at the top the left one lay under the info bar of the photo)
+        names(Pos2::new(b.left() + 12.0, b.bottom() - 12.0), egui::Align2::LEFT_BOTTOM, &left_label, Color32::from_rgb(0x7a, 0xb8, 0xe8));
+        names(Pos2::new(b.right() - 12.0, b.bottom() - 12.0), egui::Align2::RIGHT_BOTTOM, &right_label, Color32::from_gray(0xd8));
         if !ready {
-            names(Pos2::new(b.left() + 12.0, b.bottom() - 28.0), egui::Align2::LEFT_TOP, crate::tr("wird berechnet …"), crate::lr::gray(0xaa));
+            names(Pos2::new(b.left() + 12.0, b.bottom() - 36.0), egui::Align2::LEFT_BOTTOM, crate::tr("wird berechnet …"), Color32::from_gray(0xb0));
         }
     }
 }

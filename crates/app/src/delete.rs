@@ -280,13 +280,20 @@ pub fn execute(p: Plan, with_jpegs: bool, remove_missing: bool, stack_jpegs: Vec
         let network_root = path.parent().filter(|d| library::network_trash::is_network(d)).and_then(|d| db.as_ref().and_then(|db| db.root_to_path(d)));
         let outcome = match &network_root {
             Some(st) => library::network_trash::discard(Path::new(&st.path), &files, &library::card_import::today()),
-            None => trash::delete_all(&files).map(|()| files.len()).map_err(|x| x.to_string()),
+            None => to_trash(&files),
         };
         match outcome {
             Ok(n) => {
                 e.trash += 1;
                 e.files += n;
                 removed.push(*b);
+                // a photo of a viewed folder the sync took into the library meanwhile (a folder inside an own root
+                // folder): its entry goes too, otherwise it would stay behind as a missing photo
+                if crate::library_ui::view_folder_guard::viewed(*b) {
+                    if let Some(i) = db.as_ref().and_then(|db| db.image_to_path(path)) {
+                        removed.push(i);
+                    }
+                }
                 if with_jpeg {
                     jpeg_gone.insert(*b);
                 }
@@ -346,6 +353,28 @@ pub fn execute(p: Plan, with_jpegs: bool, remove_missing: bool, stack_jpegs: Vec
     e
 }
 
+/// Files to the system Trash (macOS Trash, Windows Recycle Bin, freedesktop trash). Window tests move them into their
+/// own folder instead ([`TEST_TRASH`]), so a test never fills the user's Trash.
+fn to_trash(files: &[PathBuf]) -> Result<usize, String> {
+    #[cfg(test)]
+    if let Some(dir) = TEST_TRASH.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        for f in files {
+            let name = f.file_name().ok_or_else(|| format!("{}: no file name", f.display()))?;
+            std::fs::rename(f, dir.join(name)).map_err(|x| x.to_string())?;
+        }
+        return Ok(files.len());
+    }
+    trash::delete_all(files).map(|()| files.len()).map_err(|x| x.to_string())
+}
+
+/// Window tests: the folder deleted files are moved to instead of the system Trash.
+#[cfg(test)]
+pub(crate) static TEST_TRASH: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Window tests: answer the question "… löschen?" with the main button as soon as the plan is there.
+#[cfg(test)]
+pub(crate) static TEST_CONFIRM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Delete via Apple Photos: `Some(deleted identifiers)` or `None` if declined in the dialog.
 #[cfg(target_os = "macos")]
 fn delete_in_apple_photos(uuids: &[String]) -> Result<Option<Vec<String>>, String> {
@@ -377,6 +406,17 @@ fn fake_apple_delete(uuids: &[String]) -> Option<Result<Option<Vec<String>>, Str
     std::thread::sleep(std::time::Duration::from_millis(ms));
     crate::log(&format!("delete: Apple Photos simulated (GRAINEO_NO_PHOTOKIT), {} photo(s)", uuids.len()));
     Some(Ok(Some(uuids.to_vec())))
+}
+
+/// The notice in the status after a deletion without errors or skipped photos (instead of a result window).
+fn done_text(e: &Outcome) -> String {
+    let photos = |n: usize| dialog::count(n, crate::tr("Foto"), crate::tr("Fotos"));
+    match (e.trash, e.apple) {
+        (0, 0) => crate::trf!("{a} aus der Bibliothek entfernt", a = dialog::count(e.removed, crate::tr("Eintrag"), crate::tr("Einträge"))),
+        (t, 0) => crate::trf!("{a} in den Papierkorb verschoben", a = photos(t)),
+        (0, a) => crate::trf!("{a} in Apple Fotos gelöscht (dort 30 Tage unter „Zuletzt gelöscht“)", a = photos(a)),
+        (t, a) => crate::trf!("{a} gelöscht · {b} → Papierkorb · {c} → Apple Fotos „Zuletzt gelöscht“", a = photos(t + a), b = dialog::number(t), c = dialog::number(a)),
+    }
 }
 
 static STATE: Mutex<Option<Arc<Mutex<State>>>> = Mutex::new(None);
@@ -455,9 +495,13 @@ impl App {
         }
         // Result
         if let Some(e) = outcome {
-            // plain deletion in Apple Photos without anything notable: just a notice, no result window
-            if e.apple > 0 && e.trash == 0 && e.error.is_empty() && e.skipped.is_empty() {
-                self.status = crate::trf!("{a} in Apple Fotos gelöscht (dort 30 Tage unter „Zuletzt gelöscht“)", a = dialog::count(e.apple, crate::tr("Foto"), crate::tr("Fotos")));
+            // everything went where the question said, nothing skipped, no error: the result would only confirm it – a
+            // notice in the status instead of a second window that has to be closed (tester feedback: one more click per
+            // deletion). Errors and skipped photos keep the result window with the details.
+            if e.error.is_empty() && e.skipped.is_empty() {
+                // straight into the status of the title bar: `self.status` is overwritten right away by "Lade …" of the
+                // photo that takes the deleted one's place
+                self.notes.done(done_text(&e), ctx.input(|i| i.time));
                 self.confirm_delete = false;
                 self.delete_selection = None;
                 *z.lock().unwrap() = State::default();
@@ -633,6 +677,8 @@ impl App {
             }
             _ => a,
         };
+        #[cfg(test)]
+        let a = if a == Answer::Open && !running && n > 0 && TEST_CONFIRM.load(std::sync::atomic::Ordering::SeqCst) { Answer::Primary } else { a };
         match a {
             Answer::Primary if n > 0 && !running => {
                 z.lock().unwrap().running = true;

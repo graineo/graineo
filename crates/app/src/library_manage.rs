@@ -1002,10 +1002,10 @@ impl LibraryView {
         }
         painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, crate::lr::gray(0xc0)), egui::StrokeKind::Outside);
         let n = p.images.len().to_string();
-        let g = painter.layout_no_wrap(n, egui::FontId::proportional(10.5), crate::lr::TEXT_STRONG());
+        let g = painter.layout_no_wrap(n, egui::FontId::proportional(10.5), crate::lr::photo_chip_text());
         let badge = egui::Rect::from_min_size(r.right_top() + egui::vec2(-g.size().x - 6.0, -8.0), g.size() + egui::vec2(8.0, 4.0));
-        painter.rect_filled(badge, 0.0, Color32::from_black_alpha(200));
-        painter.galley(badge.min + egui::vec2(4.0, 2.0), g, crate::lr::TEXT_STRONG());
+        painter.rect_filled(badge, 0.0, crate::lr::photo_chip_fill(true));
+        painter.galley(badge.min + egui::vec2(4.0, 2.0), g, crate::lr::photo_chip_text());
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     }
 
