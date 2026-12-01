@@ -9,7 +9,7 @@
 A Mac photo app written in Rust, with GPU-accelerated processing: Sigma Foveon, Fujifilm X-Trans and other RAW formats,<br>
 a photo library and a darkroom with film and paper simulation.</p>
 
-<p align="center"><img src="https://graineo.github.io/img/library.jpg" alt="graineo library" width="900"></p>
+<p align="center"><img src="https://graineo.github.io/img/1.7/develop.jpg" alt="graineo Develop view" width="900"></p>
 
 ## What it is
 
@@ -23,10 +23,12 @@ Photos from different cameras in one library, with film and paper simulation for
 
 | | |
 |---|---|
-| ![Metadata filter](https://graineo.github.io/img/filter.jpg) | ![Develop](https://graineo.github.io/img/develop.jpg) |
-| *The metadata bar: three to six columns, each one can show any property.* | *Develop: a Sigma Foveon file.* |
-| ![Darkroom](https://graineo.github.io/img/darkroom.jpg) | ![Compare](https://graineo.github.io/img/compare.jpg) |
-| *Darkroom: Kodak Gold 200 on Portra Endura, with a test strip.* | *Compare the plain RAW with the film version.* |
+| ![Library](https://graineo.github.io/img/1.7/library.jpg) | ![Darkroom](https://graineo.github.io/img/1.7/darkroom.jpg) |
+| *Library: filter bar, grid and info panel.* | *Darkroom: Kodak Tri-X 400 on Ilford Multigrade IV RC.* |
+| ![Print with soft proof](https://graineo.github.io/img/1.7/print-softproof.jpg) | ![Masks](https://graineo.github.io/img/1.7/detail.jpg) |
+| *Print: soft proof with out-of-gamut marking.* | *Masks: gradient mask with overlay.* |
+
+What's new in 1.7: [PDF](https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-whats-new-en.pdf)
 
 Close-ups: [Foveon detail](https://graineo.github.io/img/closeup-foveon.jpg) · [colour film grain](https://graineo.github.io/img/closeup-film.jpg)
 

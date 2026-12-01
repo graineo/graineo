@@ -657,6 +657,10 @@ SIGMA Photo Pro, Sigma, and Foveon are trademarks of Sigma Corporation. Film nam
 
 ## 1.7.0 · New Interface, Process Version 2, Print, New Darkroom
 
+**What's new at a glance:** [PDF (English)](https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-whats-new-en.pdf) · [PDF (Deutsch)](https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-whats-new-de.pdf)
+
+<a href="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-develop.jpg"><img src="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-develop.jpg" width="32%" alt="Develop"></a> <a href="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-darkroom.jpg"><img src="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-darkroom.jpg" width="32%" alt="Darkroom"></a> <a href="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-print-softproof.jpg"><img src="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-print-softproof.jpg" width="32%" alt="Print with soft proof"></a>
+
 The biggest overhaul since 1.0.
 
 ### New interface
