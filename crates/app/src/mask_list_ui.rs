@@ -25,6 +25,8 @@ pub enum NewKind {
     Sky,
     /// a part of people (face landmarks, macOS)
     Part(masks::PersonPart),
+    /// preset "Haut glätten": the skin of the faces with skin smoothing set
+    SkinSmooth,
 }
 
 impl NewKind {
@@ -43,6 +45,7 @@ impl NewKind {
             NewKind::Depth => "Tiefe",
             NewKind::Sky => "Himmel",
             NewKind::Part(p) => crate::face_parts::label(p),
+            NewKind::SkinSmooth => "Haut glätten",
         }
     }
 
@@ -67,6 +70,7 @@ impl NewKind {
                 masks::PersonPart::Lips => lr::Icon::CircleHalf,
                 masks::PersonPart::Mouth => lr::Icon::SquaresFour,
             },
+            NewKind::SkinSmooth => lr::Icon::Sparkle,
         }
     }
 
@@ -84,7 +88,26 @@ impl NewKind {
             NewKind::Depth => "Ganze Segmente nach ihrer Entfernung vom Objektiv (vorne, Mitte, hinten; Tiefenbild aus dem Foto oder geschätzt, ändert keine Pixel)",
             NewKind::Sky => "Himmel automatisch auswählen (Tiefe und Klick-Auswahl, ändert keine Pixel)",
             NewKind::Part(p) => crate::face_parts::tip(p),
+            NewKind::SkinSmooth => "Gesichtshaut mit „Haut glätten“ (Details): glättet Unebenheiten, Poren bleiben",
         }
+    }
+
+    /// The computation a new mask of this kind starts (`None`: drawn, or the click selection waits for a click).
+    fn request(self) -> Option<crate::subject_ui::Request> {
+        use crate::depth_ui::{What, STANDARD};
+        use crate::subject_ui::Request;
+        match self {
+            NewKind::Click => Some(Request::Click(Vec::new(), None)),
+            NewKind::Depth => Some(Request::Scene(What::Depth, STANDARD.into())),
+            NewKind::Sky => Some(Request::Scene(What::Sky, STANDARD.into())),
+            _ => None,
+        }
+    }
+
+    /// Downloadable modules this kind needs for the photo at `path` that are not loaded yet (a click on the tile asks
+    /// to load them, `crate::module_ask`).
+    pub fn missing(self, path: &Path) -> Vec<&'static library::module::Definition> {
+        self.request().map_or_else(Vec::new, |r| crate::module_ask::missing(&r.modules(path)))
     }
 
     /// Can the kind be created now? `Err`: why not (tooltip of the locked tile).
@@ -100,10 +123,8 @@ impl NewKind {
                     Ok(())
                 }
             }
-            NewKind::Click if !crate::subject_ui::click_available() => Err("Braucht das Modul „Klick-Auswahl“ (Einstellungen → Module)"),
-            NewKind::Depth => crate::depth_ui::depth_possible(),
-            NewKind::Sky => crate::depth_ui::sky_possible(),
-            NewKind::Part(_) => crate::face_parts::available().and_then(|_| if crate::face_parts::running(path) { Err("Erst möglich, wenn die laufende Bildanalyse fertig ist") } else { Ok(()) }),
+            // a missing module does not lock the tile: the click asks to load it ([`NewKind::missing`])
+            NewKind::Part(_) | NewKind::SkinSmooth => crate::face_parts::available().and_then(|_| if crate::face_parts::running(path) { Err("Erst möglich, wenn die laufende Bildanalyse fertig ist") } else { Ok(()) }),
             _ => Ok(()),
         }
     }
@@ -118,9 +139,12 @@ pub fn tiles(ui: &mut Ui, salt: &str, path: &Path) -> Option<NewKind> {
         ("Automatisch", &[NewKind::Subject, NewKind::Background, NewKind::Sky, NewKind::People, NewKind::Click]),
         ("Formen", &[NewKind::Brush, NewKind::Linear, NewKind::Radial]),
         ("Bereiche", &[NewKind::Luminance, NewKind::Color, NewKind::Depth]),
-        ("Personen-Teile", &[NewKind::Part(P::Face), NewKind::Part(P::Skin), NewKind::Part(P::Eyes), NewKind::Part(P::Brows), NewKind::Part(P::Lips), NewKind::Part(P::Mouth)]),
+        ("Personen-Teile", &[NewKind::Part(P::Face), NewKind::Part(P::Skin), NewKind::Part(P::Eyes), NewKind::Part(P::Brows), NewKind::Part(P::Lips), NewKind::Part(P::Mouth), NewKind::SkinSmooth]),
     ];
+    // the preset "Haut glätten" makes a new mask; as a part of a mask it would only be the skin tile again
+    let part_menu = salt.starts_with("add_part");
     for (g, (title, kinds)) in groups.iter().enumerate() {
+        let kinds: Vec<NewKind> = kinds.iter().copied().filter(|k| !(part_menu && *k == NewKind::SkinSmooth)).collect();
         if g > 0 {
             ui.add_space(4.0);
         }
@@ -146,7 +170,18 @@ pub fn tiles(ui: &mut Ui, salt: &str, path: &Path) -> Option<NewKind> {
             lr::paint_icon(p, egui::Rect::from_center_size(cell.center_top() + egui::vec2(0.0, 14.0), egui::vec2(17.0, 17.0)), kind.icon(), color);
             let g = p.layout_no_wrap(crate::tr(kind.label()).to_string(), egui::FontId::proportional(10.5), color);
             p.galley(egui::pos2(cell.center().x - g.size().x.min(cell_w - 4.0) / 2.0, cell.bottom() - 4.0 - g.size().y), g, color);
-            lr::hover_tip(ui, &resp, crate::tr(possible.err().unwrap_or(kind.tip())));
+            // a module to load first: marked on the tile, the tooltip says which and that the click offers it
+            let lacking = if ok { kind.missing(path) } else { Vec::new() };
+            if !lacking.is_empty() {
+                let r = egui::Rect::from_min_size(cell.right_top() + egui::vec2(-14.0, 3.0), egui::vec2(11.0, 11.0));
+                lr::paint_icon(p, r, lr::Icon::TrayArrowDown, crate::lr::TEXT_DIM());
+            }
+            let tip = match possible {
+                Err(why) => crate::tr(why).to_string(),
+                Ok(()) if !lacking.is_empty() => crate::module_ask::tip(&lacking),
+                Ok(()) => crate::tr(kind.tip()).to_string(),
+            };
+            lr::hover_tip(ui, &resp, &tip);
             if resp.clicked() && ok {
                 chosen = Some(*kind);
             }
@@ -239,9 +274,28 @@ pub enum LayerAction {
     ToVersion2,
 }
 
-/// Height of a row of the list, rows the list shows without scrolling.
+/// Height of a row of the list.
 pub const ROW_H: f32 = 26.0;
-pub const ROWS: usize = 5;
+/// Most rows the list shows without scrolling: from the sixth mask on it scrolls in itself, half a row showing that
+/// there is more.
+pub const MAX_ROWS: f32 = 5.5;
+/// Fewest rows of that highest height in a low tray.
+pub const MIN_ROWS: f32 = 2.5;
+
+/// Highest height of the list in rows, for a tray offering `room` points from the masks card's top down (pinned: down
+/// to the panel's bottom, below the pinned display if that is pinned too; otherwise the scroll view). The one rule:
+/// besides the list the card keeps its own rows and the rest of the tray at least [`crate::masks_ui::REST_MIN`], so
+/// in a low window (and the more so with the display pinned as well) the list gets more compact, down to
+/// [`MIN_ROWS`]; it never shows more than [`MAX_ROWS`].
+pub fn max_rows(room: f32) -> f32 {
+    ((room - crate::masks_ui::CARD_OVERHEAD - crate::masks_ui::REST_MIN) / ROW_H).clamp(MIN_ROWS, MAX_ROWS)
+}
+
+/// Height of the list's frame for `n` masks and a highest height of `max_rows` rows: as many rows as there are masks
+/// (at least one), at most `max_rows`.
+pub fn list_height(n: usize, max_rows: f32) -> f32 {
+    ROW_H * (n.max(1) as f32).min(max_rows) + 2.0
+}
 
 /// The "⋯" menu of mask `i` of `n`; `fields`: name, eye and strength possible (not with version 1).
 pub fn layer_menu(ui: &mut Ui, i: usize, n: usize, fields: bool, sliders_changed: bool) -> Option<LayerAction> {
@@ -279,14 +333,15 @@ pub fn layer_menu(ui: &mut Ui, i: usize, n: usize, fields: bool, sliders_changed
     a
 }
 
-/// The list of masks (fixed height, scrolls in itself): eye, thumbnail, name, what it consists of, strength.
-/// `rename`: the row being renamed and its text. Returns the action and the row under the pointer.
-pub fn list(ui: &mut Ui, doc: &Document, selected: usize, rename: &mut Option<(usize, String)>, aspect: f32, index: usize) -> (Option<RowAction>, Option<usize>) {
+/// The list of masks (at most `max_rows` high, [`list_height`]; more masks scroll in the list, the mouse wheel only
+/// scrolls): eye, thumbnail, name, what it consists of, strength. `rename`: the row being renamed and its text. Returns
+/// the action and the row under the pointer.
+pub fn list(ui: &mut Ui, doc: &Document, selected: usize, rename: &mut Option<(usize, String)>, aspect: f32, index: usize, max_rows: f32) -> (Option<RowAction>, Option<usize>) {
     let mut action = None;
     let mut hovered = None;
     let fields = doc.allows_layer_fields();
     let w = lr::visible_width(ui);
-    let frame_h = ROW_H * ROWS as f32 + 2.0;
+    let frame_h = list_height(doc.layers.len(), max_rows);
     let (outer, _) = ui.allocate_exact_size(egui::vec2(w, frame_h), egui::Sense::hover());
     ui.painter().rect_filled(outer, 0.0, lr::PANEL_DARK());
     ui.painter().rect_stroke(outer, 0.0, egui::Stroke::new(1.0, crate::lr::gray(0x2c)), egui::StrokeKind::Inside);
@@ -397,4 +452,55 @@ pub fn thumbnail(ctx: &egui::Context, slot: usize, mask: &Mask, aspect: f32, ind
     let t = ctx.load_texture("mask_thumbnail", egui::ColorImage::new([w, h], pixels), egui::TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(id, (stamp, t.clone())));
     Some(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_grows_with_the_masks_up_to_its_highest_height() {
+        let tall = 2000.0;
+        assert_eq!(max_rows(tall), MAX_ROWS);
+        // one row at least, then one row per mask
+        assert_eq!(list_height(0, MAX_ROWS), ROW_H + 2.0);
+        assert_eq!(list_height(1, MAX_ROWS), ROW_H + 2.0);
+        assert_eq!(list_height(5, MAX_ROWS), 5.0 * ROW_H + 2.0);
+        // from the sixth mask on it scrolls: five and a half rows, whatever the number
+        for n in [6, 7, 20, 64] {
+            assert_eq!(list_height(n, max_rows(tall)), MAX_ROWS * ROW_H + 2.0);
+        }
+    }
+
+    #[test]
+    fn a_low_tray_makes_the_list_more_compact_but_keeps_the_room_below() {
+        use crate::masks_ui::{CARD_OVERHEAD, REST_MIN};
+        // the room shrinks (lower window, or the display pinned above): the list gives way first …
+        let mut last = MAX_ROWS;
+        for room in (200..1200).rev().step_by(10) {
+            let r = max_rows(room as f32);
+            assert!((MIN_ROWS..=MAX_ROWS).contains(&r), "{room}");
+            assert!(r <= last + 1e-4, "{room}");
+            last = r;
+            // … and as long as it is above its fewest rows, the rest of the tray keeps at least REST_MIN
+            if r > MIN_ROWS {
+                assert!(room as f32 - CARD_OVERHEAD - r * ROW_H >= REST_MIN - 0.01, "{room}");
+            }
+        }
+        // a laptop window (1000×700) with the display pinned: about 325 pt left below it – fewer rows than in a tall
+        // window, but the card stays pinned
+        let r = max_rows(325.0);
+        assert!(r < MAX_ROWS && r >= MIN_ROWS, "{r}");
+        assert!(crate::masks_ui::pinned_fits(325.0));
+    }
+
+    #[test]
+    fn the_card_is_pinned_only_where_its_fewest_rows_and_the_scroll_room_fit() {
+        use crate::masks_ui::{pinned_fits, CARD_OVERHEAD, REST_MIN};
+        let edge = CARD_OVERHEAD + REST_MIN + MIN_ROWS * ROW_H;
+        assert!(pinned_fits(edge));
+        assert!(pinned_fits(900.0));
+        assert!(!pinned_fits(edge - 1.0));
+        assert!(!pinned_fits(200.0));
+    }
 }

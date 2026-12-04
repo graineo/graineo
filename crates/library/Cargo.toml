@@ -69,3 +69,5 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # JPEG XL metadata tests: the encoder of the export and a reference decoder (both in the tree through develop/rawler)
 jixel = { version = "=0.5.10", default-features = false, features = ["neon", "sse", "avx"] }
 jxl-oxide = "=0.12.6"
+# WebP metadata tests: encoder of test files and reference decoder (pure Rust, MIT OR Apache-2.0, in the tree)
+image-webp = "0.2"

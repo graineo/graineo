@@ -65,11 +65,11 @@ fn encode(x: f32) -> f32 {
 }
 
 /// Encoded sRGB to Oklab, via the shared conversion of the masks crate.
-fn to_oklab(c: [f32; 3]) -> [f32; 3] {
+pub(crate) fn to_oklab(c: [f32; 3]) -> [f32; 3] {
     masks::oklab(c.map(decode))
 }
 
-fn from_oklab(lab: [f32; 3]) -> [f32; 3] {
+pub(crate) fn from_oklab(lab: [f32; 3]) -> [f32; 3] {
     let [ll, a, b] = lab;
     let l = ll + 0.396_337_78 * a + 0.215_803_76 * b;
     let m = ll - 0.105_561_346 * a - 0.063_854_17 * b;

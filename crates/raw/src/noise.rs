@@ -448,25 +448,53 @@ fn thresholds(p: &Profile, r: &NoiseReduction) -> [[f32; LAYERS_C]; 3] {
     let dy = (r.luminance_detail / 100.0).clamp(0.0, 1.0);
     let dc = (r.color_detail / 100.0).clamp(0.0, 1.0);
     for l in 0..LAYERS_Y {
-        let f = match l {
-            0 => 1.25 - dy,
-            1 => 1.15 - 0.5 * dy,
-            2 => 1.05 - 0.15 * dy,
-            _ => 0.9,
-        };
-        t[0][l] = ky * f.max(0.0) * p.sigma[0][l];
+        t[0][l] = ky * luma_factor(l, dy) * p.sigma[0][l];
     }
     for l in 0..LAYERS_C {
-        let f = match l {
-            0 => 1.3 - 0.6 * dc,
-            1 => 1.2 - 0.4 * dc,
-            _ => 1.0,
-        };
         for k in 1..3 {
-            t[k][l] = kc * f.max(0.0) * p.sigma[k][l];
+            t[k][l] = kc * color_factor(l, dc) * p.sigma[k][l];
         }
     }
     t
+}
+
+/// Share of luminance level `l` in the strength, from the detail slider `dy` (0…1).
+fn luma_factor(l: usize, dy: f32) -> f32 {
+    let f = match l {
+        0 => 1.25 - dy,
+        1 => 1.15 - 0.5 * dy,
+        2 => 1.05 - 0.15 * dy,
+        _ => 0.9,
+    };
+    f.max(0.0)
+}
+
+/// Share of colour level `l` in the strength, from the colour detail slider `dc` (0…1).
+fn color_factor(l: usize, dc: f32) -> f32 {
+    let f = match l {
+        0 => 1.3 - 0.6 * dc,
+        1 => 1.2 - 0.4 * dc,
+        _ => 1.0,
+    };
+    f.max(0.0)
+}
+
+/// Typical size (pixels) of what the luminance and the colour noise reduction smooth: the middle of the wavelet
+/// levels (level `l` holds the detail between 2^l and 2^(l+1) pixels), weighted by their thresholds – the level
+/// factors of the detail sliders times the noise `sigma` per level (fine → coarse; `None`: equal), averaged in log
+/// scale. For displays (the detail graph of the app).
+pub fn level_sizes(r: &NoiseReduction, sigma: Option<[f32; LAYERS_C]>) -> (f32, f32) {
+    let dy = (r.luminance_detail / 100.0).clamp(0.0, 1.0);
+    let dc = (r.color_detail / 100.0).clamp(0.0, 1.0);
+    let size = |l: usize| (l as f32 + 0.5).exp2();
+    let mean = |n: usize, w: &dyn Fn(usize) -> f32| {
+        let (s, ws) = (0..n).fold((0.0f32, 0.0f32), |(s, ws), l| {
+            let w = w(l) * sigma.map_or(1.0, |g| g[l].max(0.0));
+            (s + w * size(l).ln(), ws + w)
+        });
+        if ws > 0.0 { (s / ws).exp() } else { size(0) }
+    };
+    (mean(LAYERS_Y, &|l| luma_factor(l, dy)), mean(LAYERS_C, &|l| color_factor(l, dc)))
 }
 
 /// Everything another implementation (GPU, `rawdev::gpu`) needs for [`apply`].
@@ -480,10 +508,13 @@ pub struct Parameter {
     pub y: Vec<f32>,
     pub u: Vec<f32>,
     pub v: Vec<f32>,
+    /// luminance weights (sum 1) when the colour step keeps the luminance per pixel ([`keep_luminance`]); `None`:
+    /// as before (also whenever the colour step is off)
+    pub keep_luminance: Option<[f32; 3]>,
 }
 
 /// Parameters for [`apply`] (None: nothing to do).
-pub fn parameter(profile: &Profile, r: &NoiseReduction, w: usize, h: usize) -> Option<Parameter> {
+pub fn parameter(profile: &Profile, r: &NoiseReduction, w: usize, h: usize, keep_luminance: Option<[f32; 3]>) -> Option<Parameter> {
     if !r.active() || w < 16 || h < 16 {
         return None;
     }
@@ -496,11 +527,47 @@ pub fn parameter(profile: &Profile, r: &NoiseReduction, w: usize, h: usize) -> O
         y: if r.luminance > 0.0 { t[0][..LAYERS_Y].to_vec() } else { Vec::new() },
         u: if r.color > 0.0 { t[1].to_vec() } else { Vec::new() },
         v: if r.color > 0.0 { t[2].to_vec() } else { Vec::new() },
+        keep_luminance: keep_luminance.filter(|_| r.color > 0.0),
     })
 }
 
+/// Luminance weights of linear Rec. 709 / sRGB (fallback when the camera matrix is unknown, finished images).
+pub const REC709_LUMINANCE: [f32; 3] = [0.2126, 0.7152, 0.0722];
+
+/// Luminance weights for [`apply`] from the Y row of the matrix that maps the (white-balanced) camera RGB of the image
+/// to XYZ: negative parts dropped, normalised to sum 1 (so that the additive correction near black changes Y by exactly
+/// the difference). Falls back to [`REC709_LUMINANCE`] when the row is unusable.
+pub fn luminance_weights(y_row: [f32; 3]) -> [f32; 3] {
+    let w = y_row.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
+    let s = w[0] + w[1] + w[2];
+    if s > 1e-6 { w.map(|v| v / s) } else { REC709_LUMINANCE }
+}
+
+/// Below this luminance (linear, white = 1) the correction is additive instead of a factor.
+const KEEP_ADDITIVE_BELOW: f32 = 1e-4;
+
+/// Put the luminance of `p` back to `y_ref` (weights `w`, sum 1): the colour step should only change the colour.
+/// Multiplicative (hue and saturation of the result stay, factor limited to ¼…4), near or below zero additive.
+#[inline]
+pub fn keep_luminance(p: [f32; 3], w: [f32; 3], y_ref: f32) -> [f32; 3] {
+    let y = w[0] * p[0] + w[1] * p[1] + w[2] * p[2];
+    if y > KEEP_ADDITIVE_BELOW && y_ref > 0.0 {
+        let k = (y_ref / y).clamp(0.25, 4.0);
+        p.map(|v| v * k)
+    } else {
+        let d = y_ref - y;
+        p.map(|v| v + d)
+    }
+}
+
 /// Denoise (linear, white-balanced camera RGB, w×h). Unchanged when the sliders are inactive.
-pub fn apply(px: &mut [[f32; 3]], w: usize, h: usize, profile: &Profile, r: &NoiseReduction) {
+///
+/// `keep_luminance`: luminance weights of the image's camera RGB ([`luminance_weights`]). With them the colour step
+/// keeps the luminance per pixel: the reference is the luminance after the luminance step and before the colour step
+/// (one extra plane), set back after the inverse transform ([`keep_luminance`]). Without it (older process versions),
+/// the colour step keeps only the unweighted mean of the stabilised channels, so small saturated blue details get
+/// brighter and green ones darker. Only acts when the colour slider is on.
+pub fn apply(px: &mut [[f32; 3]], w: usize, h: usize, profile: &Profile, r: &NoiseReduction, keep_luminance: Option<[f32; 3]>) {
     if !r.active() || w < 16 || h < 16 {
         return;
     }
@@ -520,13 +587,34 @@ pub fn apply(px: &mut [[f32; 3]], w: usize, h: usize, profile: &Profile, r: &Noi
     if r.luminance > 0.0 {
         denoise_plane(&mut y, w, h, &t[0][..LAYERS_Y]);
     }
+    let keep = keep_luminance.filter(|_| r.color > 0.0);
+    // reference luminance: after the luminance step, before the colour step; without a luminance step the input
+    // itself (the inverse transform of an undenoised value is not exact in deep shadows)
+    let y_ref: Vec<f32> = match keep {
+        Some(wt) if r.luminance <= 0.0 => px.par_iter().map(|p| wt[0] * p[0] + wt[1] * p[1] + wt[2] * p[2]).collect(),
+        Some(wt) => y
+            .par_iter()
+            .zip(u.par_iter())
+            .zip(v.par_iter())
+            .map(|((&y, &u), &v)| {
+                let q = from_yuv(y, u, v);
+                let p = [anscombe[0].inverse(q[0]), anscombe[1].inverse(q[1]), anscombe[2].inverse(q[2])];
+                wt[0] * p[0] + wt[1] * p[1] + wt[2] * p[2]
+            })
+            .collect(),
+        None => Vec::new(),
+    };
     if r.color > 0.0 {
         denoise_plane(&mut u, w, h, &t[1]);
         denoise_plane(&mut v, w, h, &t[2]);
     }
-    px.par_iter_mut().zip(y.par_iter()).zip(u.par_iter()).zip(v.par_iter()).for_each(|(((p, &y), &u), &v)| {
+    px.par_iter_mut().zip(y.par_iter()).zip(u.par_iter()).zip(v.par_iter()).enumerate().for_each(|(i, (((p, &y), &u), &v))| {
         let q = from_yuv(y, u, v);
-        *p = [anscombe[0].inverse(q[0]), anscombe[1].inverse(q[1]), anscombe[2].inverse(q[2])];
+        let out = [anscombe[0].inverse(q[0]), anscombe[1].inverse(q[1]), anscombe[2].inverse(q[2])];
+        *p = match keep {
+            Some(wt) => self::keep_luminance(out, wt, y_ref[i]),
+            None => out,
+        };
     });
 }
 
@@ -649,5 +737,169 @@ mod tests {
         let q = to_yuv(0.3, 0.5, 0.9);
         let p = from_yuv(q[0], q[1], q[2]);
         assert!((p[0] - 0.3).abs() < 1e-6 && (p[1] - 0.5).abs() < 1e-6 && (p[2] - 0.9).abs() < 1e-6);
+    }
+
+    // ---- keeping the luminance in the colour step (process 3) ----
+
+    /// L* of a linear luminance (white = 1).
+    fn lstar(y: f64) -> f64 {
+        let f = if y > 216.0 / 24389.0 { y.cbrt() } else { (24389.0 / 27.0 * y + 16.0) / 116.0 };
+        116.0 * f - 16.0
+    }
+
+    type Regions = Vec<(&'static str, Vec<usize>)>;
+
+    /// Synthetic scene (camera RGB = linear sRGB): small saturated details, edges, areas and skin on grey, as in the
+    /// measurement of the colour noise reduction. Returns the image and the named regions (pixel indices).
+    fn scene(noise: Option<NoiseModel>) -> (Vec<[f32; 3]>, usize, usize, Regions) {
+        const W: usize = 384;
+        const H: usize = 256;
+        const GREY: [f32; 3] = [0.18; 3];
+        const BLUE: [f32; 3] = [0.03, 0.06, 0.65];
+        const GREEN: [f32; 3] = [0.06, 0.45, 0.04];
+        const RED: [f32; 3] = [0.6, 0.05, 0.04];
+        const SKIN: [f32; 3] = [0.45, 0.28, 0.2];
+        let mut px = vec![GREY; W * H];
+        let mut regions: Regions = Vec::new();
+        // cells of 64×64, one feature each
+        let origin = |cell: usize| ((cell % 6) * 64, (cell / 6) * 64);
+        let dot = |r: f32, c: [f32; 3], bg: [f32; 3]| move |x: usize, y: usize| if (x as f32 - 32.0).hypot(y as f32 - 32.0) <= r { Some(c) } else { Some(bg) };
+        let line = |wd: usize, c: [f32; 3]| move |x: usize, _y: usize| if (32..32 + wd).contains(&x) { Some(c) } else { None };
+        let area = |c: [f32; 3]| move |_x: usize, _y: usize| Some(c);
+        let features: Vec<(&'static str, Box<dyn Fn(usize, usize) -> Option<[f32; 3]>>, bool)> = vec![
+            ("blue dot r=1", Box::new(dot(1.0, BLUE, GREY)), false),
+            ("blue dot r=4", Box::new(dot(4.0, BLUE, GREY)), false),
+            ("green dot r=1", Box::new(dot(1.0, GREEN, GREY)), false),
+            ("green dot r=4", Box::new(dot(4.0, GREEN, GREY)), false),
+            ("blue line 1 px", Box::new(line(1, BLUE)), false),
+            ("green line 1 px", Box::new(line(1, GREEN)), false),
+            ("skin dot r=1", Box::new(dot(1.0, SKIN, GREY)), false),
+            ("red line 1 px", Box::new(line(1, RED)), false),
+            ("blue area", Box::new(area(BLUE)), true),
+            ("green area", Box::new(area(GREEN)), true),
+            ("skin area", Box::new(area(SKIN)), true),
+            ("dark: blue dot r=1", Box::new(dot(1.0, BLUE.map(|v| v * 0.15), [0.03; 3])), false),
+        ];
+        for (cell, (name, f, all)) in features.iter().enumerate() {
+            let (cx, cy) = origin(cell);
+            let mut idx = Vec::new();
+            for y in cy..cy + 64 {
+                for x in cx..cx + 64 {
+                    if let Some(c) = f(x - cx, y - cy) {
+                        px[y * W + x] = c;
+                        // the feature itself (not the grey around it), whole cell for areas
+                        if *all || c != GREY && c != [0.03; 3] {
+                            idx.push(y * W + x);
+                        }
+                    }
+                }
+            }
+            regions.push((name, idx));
+        }
+        // edges: 2 px on both sides of a vertical colour/grey edge
+        for (k, (name_in, name_out, c)) in [("blue edge inside", "blue edge grey side", BLUE), ("green edge inside", "green edge grey side", GREEN)].into_iter().enumerate() {
+            let (cx, cy) = origin(features.len() + k);
+            let (mut inner, mut outer) = (Vec::new(), Vec::new());
+            for y in cy..cy + 64 {
+                for x in cx..cx + 64 {
+                    if x - cx >= 32 {
+                        px[y * W + x] = c;
+                    }
+                    match x - cx {
+                        32 | 33 => inner.push(y * W + x),
+                        30 | 31 => outer.push(y * W + x),
+                        _ => {}
+                    }
+                }
+            }
+            regions.push((name_in, inner));
+            regions.push((name_out, outer));
+        }
+        if let Some(m) = noise {
+            let mut rng = Rng(0x5EED);
+            for p in px.iter_mut() {
+                for c in 0..3 {
+                    p[c] += m.sigma(c, p[c]) * rng.gauss();
+                }
+            }
+        }
+        (px, W, H, regions)
+    }
+
+    /// Largest |ΔL*| of the region means against the reference, and that region.
+    fn worst_shift(a: &[[f32; 3]], reference: &[[f32; 3]], regions: &Regions) -> (f64, &'static str) {
+        let yl = |p: &[f32; 3]| REC709_LUMINANCE.iter().zip(p).map(|(w, v)| (*w * *v) as f64).sum::<f64>();
+        let mut worst = (0.0, "");
+        for (name, idx) in regions {
+            let mean = |img: &[[f32; 3]]| idx.iter().map(|&i| yl(&img[i])).sum::<f64>() / idx.len() as f64;
+            let d = (lstar(mean(a)) - lstar(mean(reference))).abs();
+            if d > worst.0 {
+                worst = (d, *name);
+            }
+        }
+        worst
+    }
+
+    /// High ISO as in the measurement: variance = a·v + b.
+    const HIGH_ISO: NoiseModel = NoiseModel { a: [0.005, 0.0025, 0.004], b: [2e-5, 1e-5, 1.6e-5] };
+
+    /// Process 3: the colour step keeps the luminance of small saturated details, edges and areas (|ΔL*| ≤ 0.5 against
+    /// the image before the colour step); without it (processes 1/2) the known shift is there.
+    #[test]
+    fn color_step_keeps_luminance() {
+        let profile = image_profile_exact(HIGH_ISO, 1.0);
+        for noisy in [false, true] {
+            let (src, w, h, regions) = scene(noisy.then_some(HIGH_ISO));
+            for luminance in [0.0f32, 30.0] {
+                // reference: the image after the luminance step only
+                let mut reference = src.clone();
+                apply(&mut reference, w, h, &profile, &NoiseReduction { luminance, color: 0.0, ..Default::default() }, Some(REC709_LUMINANCE));
+                for color in [25.0f32, 100.0] {
+                    let r = NoiseReduction { luminance, color, ..Default::default() };
+                    let mut old = src.clone();
+                    apply(&mut old, w, h, &profile, &r, None);
+                    let mut new = src.clone();
+                    apply(&mut new, w, h, &profile, &r, Some(REC709_LUMINANCE));
+                    let (d_old, n_old) = worst_shift(&old, &reference, &regions);
+                    let (d_new, n_new) = worst_shift(&new, &reference, &regions);
+                    eprintln!("noise {noisy} luminance {luminance} colour {color}: without {d_old:.2} ({n_old}), with {d_new:.3} ({n_new})");
+                    assert!(d_new <= 0.5, "colour {color}, luminance {luminance}, noise {noisy}: ΔL* {d_new:.3} at {n_new}");
+                    if color == 100.0 {
+                        assert!(d_old > 3.0, "the scene no longer shows the shift (ΔL* {d_old:.2}): the test lost its meaning");
+                    }
+                    // the colour is still smoothed: the blue dot loses saturation as before
+                    let sat = |img: &[[f32; 3]]| regions[0].1.iter().map(|&i| (img[i][2] - img[i][1]) as f64).sum::<f64>();
+                    assert!(sat(&new) < 0.9 * sat(&reference), "blue dot not desaturated");
+                }
+            }
+        }
+    }
+
+    /// Processes 1/2 (`keep_luminance` None) and a colour step that is off ignore the weights: same bytes.
+    #[test]
+    fn without_colour_step_the_bytes_stay() {
+        let profile = image_profile_exact(HIGH_ISO, 1.0);
+        let (src, w, h, _) = scene(Some(HIGH_ISO));
+        let r = NoiseReduction { luminance: 30.0, color: 0.0, ..Default::default() };
+        let mut a = src.clone();
+        apply(&mut a, w, h, &profile, &r, None);
+        let mut b = src.clone();
+        apply(&mut b, w, h, &profile, &r, Some(REC709_LUMINANCE));
+        assert!(a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| x.to_bits() == y.to_bits()));
+        let p = parameter(&profile, &r, w, h, Some(REC709_LUMINANCE)).unwrap();
+        assert!(p.keep_luminance.is_none());
+    }
+
+    #[test]
+    fn luminance_weights_and_correction() {
+        let w = luminance_weights([0.4, 1.2, -0.05]);
+        assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-6 && w[2] == 0.0);
+        assert_eq!(luminance_weights([f32::NAN, 0.0, 0.0]), REC709_LUMINANCE);
+        // additive near black, factor otherwise; the luminance hits the reference
+        for (p, yr) in [([0.1f32, 0.3, 0.05], 0.2f32), ([0.0, 0.00001, 0.0], 0.001), ([0.2, 0.2, 0.2], -0.01)] {
+            let q = keep_luminance(p, REC709_LUMINANCE, yr);
+            let y: f32 = q.iter().zip(REC709_LUMINANCE).map(|(a, b)| a * b).sum();
+            assert!((y - yr).abs() < 1e-6, "{p:?} → {q:?}");
+        }
     }
 }

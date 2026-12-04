@@ -13,6 +13,7 @@ pub mod calibration;
 pub mod gpu;
 pub mod lens_shots;
 pub mod learn;
+pub mod linear_highlights;
 pub mod looks;
 pub mod look_lut;
 pub mod lightroom;

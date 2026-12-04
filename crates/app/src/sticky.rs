@@ -3,7 +3,7 @@
 //! out of view (as in lists on the iPhone).
 //!
 //! Usage: wrap the content of the ScrollArea in [`scope`]. Headers register themselves while drawing with
-//! [`register`] (`lr::section*`, `lr::category` and the package header of the Film & Look list do this on their own);
+//! [`register`] (`sections::Section`, `lr::category` and the package header of the Film & Look list do this on their own);
 //! outside a `scope` this costs nothing. At the end of the area `scope` draws the sticky header as an
 //! overlay into the visible area. The positions come from the same frame, so there is no
 //! delay, and the list itself does not change (no layout jumps).
@@ -11,7 +11,7 @@
 //! The pure selection computation ([`pick`]) only knows the top edge and height of the headers and is tested.
 
 use eframe::egui;
-use egui::{Color32, Id, Pos2, Rect};
+use egui::{Id, Pos2, Rect};
 use std::cell::RefCell;
 
 /// Header of a group in the content of the list: top edge and height in the same coordinate axis as the view.
@@ -58,39 +58,23 @@ struct Entry {
     paint: Paint,
 }
 
+/// The headers collected by a [`scope`] (or none by [`without`]).
 struct Collect {
     entries: Vec<Entry>,
-    /// > 0: we are currently drawing the content of a section (nested headers do not stick)
-    depth: usize,
 }
 
 thread_local!(static STACK: RefCell<Vec<Collect>> = const { RefCell::new(Vec::new()) });
 
 /// A header registers. `bar` is the band of the header (full width), `id` identifies it for clicks.
-/// `paint(painter, band, hover)` draws the header into the given band (without background).
+/// `paint(painter, band, hover)` draws the header into the given band (without background). Headers inside a section's
+/// body or a [`without`] do not stick (`sections::context::sticks`).
 pub fn register(rank: u8, id: Id, bar: Rect, paint: impl FnOnce(&egui::Painter, Rect, bool) + 'static) {
+    if !crate::sections::context::sticks() {
+        return;
+    }
     STACK.with(|s| {
         if let Some(c) = s.borrow_mut().last_mut() {
-            if c.depth == 0 {
-                c.entries.push(Entry { rank, id, left: bar.left(), right: bar.right(), head: Head { top: bar.top(), height: bar.height() }, paint: Box::new(paint) });
-            }
-        }
-    });
-}
-
-/// The content of a section begins/ends (headers registered there do not stick).
-pub fn enter() {
-    STACK.with(|s| {
-        if let Some(c) = s.borrow_mut().last_mut() {
-            c.depth += 1;
-        }
-    });
-}
-
-pub fn leave() {
-    STACK.with(|s| {
-        if let Some(c) = s.borrow_mut().last_mut() {
-            c.depth = c.depth.saturating_sub(1);
+            c.entries.push(Entry { rank, id, left: bar.left(), right: bar.right(), head: Head { top: bar.top(), height: bar.height() }, paint: Box::new(paint) });
         }
     });
 }
@@ -114,8 +98,8 @@ pub fn take_click(ui: &egui::Ui, id: Id) -> bool {
 
 /// Wrap the content of a ScrollArea: collects the headers and draws the sticky one at the end.
 pub fn scope<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    STACK.with(|s| s.borrow_mut().push(Collect { entries: Vec::new(), depth: 0 }));
-    let result = add(ui);
+    STACK.with(|s| s.borrow_mut().push(Collect { entries: Vec::new() }));
+    let result = crate::sections::context::sticky(true, || add(ui));
     let collect = STACK.with(|s| s.borrow_mut().pop());
     if let Some(c) = collect {
         paint_stuck(ui, c.entries);
@@ -126,16 +110,13 @@ pub fn scope<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 /// Draw `add` without sticky headers: headers registered inside neither stick here nor reach an enclosing [`scope`]
 /// (a section drawn into a zone of a side panel, `panel_zones`, lies outside the tray's scroll area).
 pub fn without<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    STACK.with(|s| s.borrow_mut().push(Collect { entries: Vec::new(), depth: 1 }));
-    let result = add(ui);
-    STACK.with(|s| s.borrow_mut().pop());
-    result
+    crate::sections::context::sticky(false, || add(ui))
 }
 
 fn paint_stuck(ui: &mut egui::Ui, mut entries: Vec<Entry>) {
     let Some(rank) = entries.iter().map(|e| e.rank).max() else { return };
     entries.retain(|e| e.rank == rank);
-    // headers in the order they stand on screen (concept B places pinned sections above sections drawn earlier)
+    // headers in the order they stand on screen (a tray places sections drawn later above those drawn earlier)
     entries.sort_by(|a, b| a.head.top.total_cmp(&b.head.top));
     let view = ui.clip_rect();
     let heads: Vec<Head> = entries.iter().map(|e| e.head).collect();
@@ -166,6 +147,23 @@ fn paint_stuck(ui: &mut egui::Ui, mut entries: Vec<Entry>) {
         ui.ctx().data_mut(|d| d.insert_temp(click_slot(), id));
         ui.ctx().request_repaint();
     }
+    let nr = ui.ctx().cumulative_frame_nr();
+    ui.ctx().data_mut(|d| {
+        let list = d.get_temp_mut_or_default::<Vec<(Rect, u64)>>(covered_slot());
+        list.retain(|(_, at)| *at + 1 >= nr);
+        list.push((clip, nr));
+    });
+}
+
+fn covered_slot() -> Id {
+    Id::new("sticky-head-rects")
+}
+
+/// Does a sticky header (drawn this frame or the last one) lie over `pos`? A header underneath must not take a click
+/// there as its own: the sticky copy takes it and hands it on ([`take_click`]); both together toggled it twice.
+pub fn covers(ctx: &egui::Context, pos: Pos2) -> bool {
+    let nr = ctx.cumulative_frame_nr();
+    ctx.data(|d| d.get_temp::<Vec<(Rect, u64)>>(covered_slot()).is_some_and(|l| l.iter().any(|(r, at)| *at + 1 >= nr && r.contains(pos))))
 }
 
 #[cfg(test)]

@@ -100,7 +100,7 @@ fn write_secret(path: &Path, seed: &str) -> Result<()> {
 }
 
 fn manifest(args: &[String]) -> Result<()> {
-    let usage = "usage: graineo-dev update-manifest OUT --version V [--base LATEST_JSON] [--date D] [--notes MD] [--notes-de MD] --asset KEY FILE URL …";
+    let usage = "usage: graineo-dev update-manifest OUT --version V [--base LATEST_JSON] [--date D] [--notes MD] [--notes-de MD] [--sequence N] --asset KEY FILE URL …";
     let out = args.first().context(usage)?;
     let version = option(args, "--version").context(usage)?;
     anyhow::ensure!(library::update::parse_version(&version).is_some(), "invalid version {version}");
@@ -144,7 +144,15 @@ fn manifest(args: &[String]) -> Result<()> {
     anyhow::ensure!(!assets.is_empty(), "{usage}");
     let notes = read("--notes")?.or_else(|| base.as_ref().map(|m| m.notes.clone())).unwrap_or_default();
     let notes_de = read("--notes-de")?.or_else(|| base.as_ref().and_then(|m| m.notes_de.clone()));
-    let m = library::update::Manifest { version, date, notes, notes_de, assets };
+    // signed issue counter: Unix seconds now, always above the base list's (the freeze protection orders lists by it,
+    // so a withdrawn release can be replaced by a list with a lower version)
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let sequence = match option(args, "--sequence") {
+        Some(q) => q.parse::<u64>().with_context(|| format!("invalid --sequence {q}"))?,
+        None => now,
+    };
+    let sequence = base.as_ref().and_then(|m| m.sequence).map_or(sequence, |b| sequence.max(b + 1));
+    let m = library::update::Manifest { version, date, notes, notes_de, assets, sequence: Some(sequence) };
     let text = library::update::manifest_json(&m);
     // the file must be accepted by the app's own parser
     library::update::parse_manifest(text.as_bytes(), true).map_err(anyhow::Error::msg)?;

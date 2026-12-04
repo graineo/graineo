@@ -61,6 +61,25 @@ pub fn find(db: &Db, vectors: Option<&Vectors>) -> Result<Vec<Group>, String> {
             }
         }
     }
+    // identical without capture time (e.g. PNG, some TIFF): same size and the stored partial checksum, as the check
+    // when photos are taken in leaves it ([`crate::folder_model::content_twins`])
+    {
+        let mut st = db
+            .conn
+            .prepare(
+                "SELECT id, size, partial_hash FROM file WHERE capture_time IS NULL AND partial_hash IS NOT NULL AND size > 0 AND (size, partial_hash) IN
+                   (SELECT size, partial_hash FROM file WHERE capture_time IS NULL AND partial_hash IS NOT NULL AND size > 0 GROUP BY size, partial_hash HAVING count(*) > 1)",
+            )
+            .map_err(f)?;
+        let mut per: HashMap<(i64, String), Vec<i64>> = HashMap::new();
+        for (id, size, sum) in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))).map_err(f)?.flatten() {
+            per.entry((size, sum)).or_default().push(id);
+        }
+        for (_, ids) in per {
+            equal_ids.extend(ids.iter().copied());
+            groups.push(Group { kind: Kind::Identical, files: ids, verified: true, score: 1.0 });
+        }
+    }
     // similar (per capture day)
     if let Some(v) = vectors {
         let mut st = db.conn.prepare("SELECT id, substr(capture_time, 1, 10) FROM file WHERE capture_time IS NOT NULL ORDER BY capture_time").map_err(f)?;

@@ -90,13 +90,18 @@ pub fn rows(level: u8, name: &str, camera: Option<&str>, exposure: Option<&str>,
     if level == 0 {
         return v;
     }
+    // an empty `name`: the filmstrip header already shows it, the camera then starts the row
     if level >= 2 {
-        v.push(Row { strong: true, ..Row::new(name, camera.unwrap_or_default()) });
+        match (name.is_empty(), camera) {
+            (false, c) => v.push(Row { strong: true, ..Row::new(name, c.unwrap_or_default()) }),
+            (true, Some(c)) => v.push(Row::new(c, "")),
+            (true, None) => {}
+        }
     }
     // the exposure row stays even when the value is missing (a still loading photo: its name at level 1)
     match exposure {
         Some(e) => v.push(Row::new(e, "")),
-        None if level == 1 => v.push(Row { strong: true, ..Row::new(name, "") }),
+        None if level == 1 && !name.is_empty() => v.push(Row { strong: true, ..Row::new(name, "") }),
         None => {}
     }
     if level >= 3 {
@@ -118,7 +123,39 @@ struct Layout {
     rect: egui::Rect,
 }
 
+/// Where the filmstrip stands this frame (the panel layout in `main.rs` and the info bar read the same state).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StripVisibility {
+    /// no filmstrip in this view at all (the grid without a comparison)
+    pub no_strip: bool,
+    /// the strip itself is shown (pinned or peeking)
+    pub shown: bool,
+    /// collapsed, its header alone stays as a slim bar
+    pub bar: bool,
+}
+
+impl StripVisibility {
+    /// Its header row ("Ordner · 1 Foto / NAME") is on screen, open or collapsed.
+    pub(crate) fn header(&self) -> bool {
+        self.shown || self.bar
+    }
+}
+
 impl App {
+    /// The filmstrip's visibility: not in the grid (except a comparison), not in the darkroom's "image only", only the
+    /// strip itself in the fullscreen preview (F), never in Print and the slideshow (they draw their own).
+    pub(crate) fn strip_visibility(&self) -> StripVisibility {
+        let no_strip = self.in_grid() && !self.lib.compare_open();
+        let image_only = self.darkroom_active() && self.darkroom.image_only;
+        let other = self.print_room.open || self.slideshow.open;
+        let full = self.preview_full.is_some();
+        StripVisibility {
+            no_strip,
+            shown: !no_strip && !other && (self.show_filmstrip || self.peek[1]) && !image_only,
+            bar: !no_strip && !other && !full && !image_only,
+        }
+    }
+
     /// The info bar's rows for the active photo at the current level (none when it is off or nothing is shown).
     fn info_bar_rows(&self, ctx: &egui::Context) -> Option<(Vec<Row>, Option<String>)> {
         if self.info_level == 0 {
@@ -145,7 +182,9 @@ impl App {
         });
         let format = format_of(&e.path);
         let (camera, lens, date) = (field("Kamera"), field("Objektiv"), field("Aufnahme"));
-        let mut v = rows(self.info_level, &e.name, camera.as_deref(), exposure.as_deref(), lens.as_deref(), date.as_deref(), size.as_deref(), format.as_deref());
+        // the file name only when the filmstrip header does not already show it
+        let name = if self.strip_visibility().header() { "" } else { e.name.as_str() };
+        let mut v = rows(self.info_level, name, camera.as_deref(), exposure.as_deref(), lens.as_deref(), date.as_deref(), size.as_deref(), format.as_deref());
         if let Some(note) = crate::library_ui::virtual_note(e.file, e.state as i64) {
             v.push(Row::new(note, ""));
         }
@@ -155,6 +194,10 @@ impl App {
         }
         // a single exposure of a merged photo is shown (held down in the tool): said first, thin gold frame
         let peek = self.merge_info().and_then(|mi| crate::hdr_paint::peek_label(ctx, &mi));
+        // nothing known yet and the name stands in the filmstrip header: no empty bar
+        if v.is_empty() && peek.is_none() {
+            return None;
+        }
         Some((v, peek))
     }
 
@@ -309,6 +352,18 @@ mod tests {
         assert_eq!((four[3].a.as_str(), four[3].b.as_str()), ("8256 × 5504", "NEF · RAW"));
         // still loading, nothing known yet: the name instead of an empty bar
         assert_eq!(rows(1, "X.ARW", None, None, None, None, None, None)[0].a, "X.ARW");
+    }
+
+    #[test]
+    fn name_left_out_when_the_filmstrip_header_shows_it() {
+        // the camera starts the first row, nothing else moves
+        let two = rows(2, "", Some("NIKON D850"), Some("1/160 s"), None, None, None, None);
+        assert_eq!(two, vec![Row::new("NIKON D850", ""), Row::new("1/160 s", "")]);
+        assert_eq!(rows(2, "", None, Some("1/160 s"), None, None, None, None), vec![Row::new("1/160 s", "")]);
+        assert!(rows(1, "", None, None, None, None, None, None).is_empty());
+        // the header row: open strip or its collapsed bar
+        let v = |shown, bar| StripVisibility { no_strip: false, shown, bar }.header();
+        assert!(v(true, true) && v(false, true) && v(true, false) && !v(false, false));
     }
 
     #[test]

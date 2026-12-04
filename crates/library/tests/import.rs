@@ -174,13 +174,13 @@ fn import_reconcile_repeatable() {
     assert_eq!(a.missing, 2, "{:?}", a.missing_list); // R0001.DNG, DSCF1.RAF
     assert!(a.missing_list.iter().any(|p| p.ends_with("R0001.DNG")) && a.missing_list.iter().any(|p| p.ends_with("DSCF1.RAF")));
     assert_eq!(a.newly_added, 2); // NEU_1.jpg, SDIM0001.X3F
+    // Unbekannt/a.jpg: a new folder in a Lightroom root folder waits for the one-time question (held_folders)
+    assert_eq!((a.held_folders, a.held_images), (1, 1), "{}", a.json());
     assert_eq!(a.sidecars, 1); // IMG_1.jpg
-    assert_eq!(a.unknown_folders.len(), 1);
-    assert!(a.unknown_folders.keys().next().unwrap().ends_with("Unbekannt/"));
-    // "Nicht im Katalog" lists the same folder
+    assert!(a.unknown_folders.is_empty(), "{:?}", a.unknown_folders);
+    // "Nicht im Katalog" lists only the held folder
     let nic = library::not_in_catalog::search(&db, &|_| {}).unwrap();
-    assert_eq!(nic.len(), 1, "{nic:?}");
-    assert!(nic[0].rel.ends_with("Unbekannt/") && nic[0].count >= 1, "{nic:?}");
+    assert_eq!(nic.iter().map(|e| e.rel.as_str()).collect::<Vec<_>>(), ["Unbekannt/"], "{nic:?}");
     assert_eq!(a.conflicts.len(), 0, "{:?}", a.conflicts); // X3F: only the own sidecar counts
     assert_eq!(count_rows(&db, "SELECT status FROM file WHERE lr_id=103"), 1);
     assert_eq!(count_rows(&db, "SELECT status FROM file WHERE lr_id=104"), 2);
@@ -685,6 +685,8 @@ fn not_in_catalog_find_add_ignore() {
     db.conn.execute("INSERT INTO root_folder(path, name, origin) VALUES(?1, 'Fotos', 'lightroom')", [format!("{}/", root_dir.display())]).unwrap();
     let root = db.conn.last_insert_rowid();
     db.create_folder(root, "", None).unwrap();
+    // a selection (only chosen photos): new folders do not come in by themselves, they are listed here
+    db.conn.execute("INSERT INTO excluded_path(root, rel, time) VALUES(?1, '*', 0)", [root]).unwrap();
 
     let all = nic::search(&db, &|_| {}).unwrap();
     assert_eq!(all.iter().map(|e| (e.rel.as_str(), e.count)).collect::<Vec<_>>(), vec![("A/", 1), ("B/C/", 2)], "{all:?}");
@@ -1259,7 +1261,7 @@ fn import_takes_only_the_chosen_photos() {
     // the sync (full and quick) and a new file in the folder: nothing comes in by itself
     write(&q, &["R7.JPG"]);
     reconcile::reconcile(&db, None, &|_| {}).unwrap();
-    let quick = reconcile::Options { depth: reconcile::Depth::Quick, write_now: Some(false), progress: &|_| {}, count: &|_, _| {}, pause: &|| {} };
+    let quick = reconcile::Options { depth: reconcile::Depth::Quick, write_now: Some(false), progress: &|_| {}, count: &|_, _| {}, pause: &|| {}, ask_large: false, stop: None };
     reconcile::run(&db, None, &quick).unwrap();
     assert_eq!(state(&["R1.JPG", "R2.JPG", "R3.JPG", "R4.JPG", "R5.JPG", "R6.JPG", "R7.JPG", "S1.JPG"]), vec![0, 1, 0, 0, 1, 0, 0, 0]);
 

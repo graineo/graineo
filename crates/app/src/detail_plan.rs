@@ -46,6 +46,8 @@ pub struct Facts<'a> {
     pub since_view_change: f64,
     /// seconds the current settings have been resting
     pub settings_rest: f64,
+    /// while the settings move, ask for the visible part without margin (`sharp_hold::crop_region`)
+    pub tight_while_editing: bool,
     /// HDR gain map: its EDR layer works on crops, never the whole image
     pub has_gain_map: bool,
     /// Whether a full-resolution whole-image texture is allowed in this view.
@@ -120,13 +122,14 @@ pub fn decide(f: &Facts) -> Decision {
     let request = with_margin(f.region, MARGIN, f.full);
     let nearly_all = f.factor == 1 && (request[2] * request[3]) as f64 >= NEARLY_ALL * (fw * fh) as f64;
     let resting = f.settings_rest >= SETTINGS_REST;
+    let crop = crate::sharp_hold::crop_region(f.tight_while_editing, !resting, f.region, request);
     let ready = || (f.ready)(s);
     let request = if stale && !f.detail_pending && !f.blocked && settled && !ready() {
         Request::WaitForSpp
     } else if stale && full_free && nearly_all && settled && ready() {
         Request::Full { nearly_all: true }
     } else if stale && !(nearly_all && full_running) && !f.detail_pending && !f.blocked && settled {
-        Request::Region { hover: false, region: request }
+        Request::Region { hover: false, region: crop }
     } else if !stale && full_free && resting && !f.detail_pending && ready() {
         Request::Full { nearly_all: false }
     } else if !stale && full_free && !resting {
@@ -150,6 +153,7 @@ mod tests {
             factor: 1,
             since_view_change: 1.0,
             settings_rest: 1.0,
+            tight_while_editing: true,
             has_gain_map: false,
             allow_full: true,
             settings: s,

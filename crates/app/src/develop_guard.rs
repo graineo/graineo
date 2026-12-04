@@ -160,7 +160,7 @@ mod tests {
         assert_eq!(stop(check(Some(&unknown)), false), Some(Err(newer_text())));
         assert_eq!(stop(Ok(()), false), None, "readable: saving goes on");
         // what 1.7 writes for an edit with process 2: readable here, refused by the guard of 1.6 (`readerFormat` above 1)
-        let v17 = serde_json::to_value(Settings { exposure: 0.3, process: develop::process::CURRENT, ..Default::default() }).unwrap();
+        let v17 = serde_json::to_value(Settings { exposure: 0.3, process: develop::process::MODERN, ..Default::default() }).unwrap();
         let n = v17[READER_FORMAT_KEY].as_u64().unwrap();
         assert!(n > 1, "1.6 (READER_FORMAT 1) refuses to overwrite it");
         assert!(matches!(read_value(Some(&v17)), Stored::Readable(_)));

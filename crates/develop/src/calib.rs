@@ -1217,6 +1217,7 @@ impl Calibration {
         self.cam_to_srgb(s.color_mode.as_deref(), s.white_balance.as_deref())
             .mul(&Mat3::diag(self.wb_ratio(s)))
             .pipe(|m| Mat3::diag(temp_tint_gains(s.wb_temp, s.wb_tint)).mul(&m))
+            .pipe(|m| crate::color_checker::sigma_matrix(s).map_or(m, |k| k.mul(&m)))
     }
 
     pub fn mode(&self, name: Option<&str>) -> &ColorMode {

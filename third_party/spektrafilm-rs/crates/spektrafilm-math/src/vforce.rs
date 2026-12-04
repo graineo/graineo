@@ -15,7 +15,9 @@
 //! On non-Apple targets the fallbacks loop over the slice scalar-style
 //! so callers can use these unconditionally.
 
+// graineo: links Accelerate itself (it used to come in with the BLAS crates, see `gemm.rs`).
 #[cfg(target_vendor = "apple")]
+#[link(name = "Accelerate", kind = "framework")]
 unsafe extern "C" {
     /// `y[i] = base[i] ^ exp[i]`. Note the order: exponent first, base
     /// second — Apple's vForce convention, not the math one.

@@ -20,7 +20,7 @@ fn thirds(seed: u16) -> Arc<DepthData> {
 }
 
 fn depth_leaf(id: &str, classes: &[DepthClass], toggled: &[u16]) -> Mask {
-    Mask::Raster { raster: id.into(), source: RasterSource::Depth { model: "depth".into(), classes: classes.to_vec(), toggled: toggled.to_vec() }, feather: 0.0, range: None, edge: 0.0 }
+    Mask::Raster { raster: id.into(), source: RasterSource::Depth { model: "depth".into(), classes: classes.to_vec(), toggled: toggled.to_vec(), ranks: String::new(), band: None }, feather: 0.0, range: None, edge: 0.0 }
 }
 
 fn weights(m: &Mask, w: usize, h: usize) -> Vec<f32> {
@@ -109,7 +109,7 @@ fn paste_keeps_the_classes_but_not_the_raster_or_the_clicked_segments() {
     let other = other.unwrap();
     assert_eq!(other.version, 4);
     match &other.layers[0].mask {
-        Mask::Raster { raster, source: RasterSource::Depth { model, classes, toggled }, range, .. } => {
+        Mask::Raster { raster, source: RasterSource::Depth { model, classes, toggled, .. }, range, .. } => {
             assert!(raster.is_empty(), "pending on the other photo");
             assert_eq!(model, "depth");
             assert_eq!(classes, &vec![DepthClass::Far]);

@@ -1,7 +1,7 @@
 //! The rows around the display at the top of the Edit tray (1.7, design "Histogramm-Block"):
 //!
 //! - **head row** above the display, always shown: the kind of display on the left (histogram, waveform, RGB parade,
-//!   vectorscope), size S/M/L and "Oben festhalten" (pin) on the right. Plain symbol cells without a frame, the active
+//!   vectorscope), the menu "⋮" (size S/M/L, pointer marks) and "Oben festhalten" (pin) on the right. Plain symbol cells without a frame, the active
 //!   one lightly filled. It replaces the "⋯" menu that appeared on the display while hovering it, so nothing lies over
 //!   the display any more (it stays a display and the drag area of the exposure).
 //! - **auto row** under the display (Edit tray only): "AUTO" and four buttons in the order of the work – white
@@ -23,12 +23,11 @@ use crate::{history, lr, App};
 pub const ROW_H: f32 = 26.0;
 /// Width of a symbol cell.
 const CELL: f32 = 26.0;
-/// Width of a size cell (S, M, L).
-const SIZE_CELL: f32 = 24.0;
 /// Gap between cells.
 const GAP: f32 = 2.0;
-/// Gap between the buttons of the auto row (they are text buttons: the least gap of two controls).
-const AUTO_GAP: f32 = crate::ui_overlap::GAP_CONTROLS;
+/// Gap between the buttons of the auto row: a blocked button (photo loading, not possible for this photo) only shows
+/// its word and counts as a text beside a control, so the row keeps the gap of a text and a control.
+const AUTO_GAP: f32 = crate::lr::ITEM_GAP;
 /// Space between a row and the display.
 pub const SPACE: f32 = 4.0;
 /// Corner radius of a cell.
@@ -267,7 +266,7 @@ fn paint_glyph(p: &egui::Painter, r: Rect, g: Glyph, c: Color32) {
     }
 }
 
-/// Test hook (only with `GRAINEO_DATA_DIR`): `GRAINEO_HIST_TIP=<cell>` (`kind0`…`kind3`, `size0`…`size2`, `pin`,
+/// Test hook (only with `GRAINEO_DATA_DIR`): `GRAINEO_HIST_TIP=<cell>` (`kind0`…`kind3`, `more`, `menu`, `pin`,
 /// `auto0`…`auto3`) shows that cell's tooltip and hover fill as if the pointer were on it (screenshots without mouse
 /// control).
 fn test_hover(cell: &str) -> bool {
@@ -283,11 +282,12 @@ fn test_tip(ui: &egui::Ui, resp: &egui::Response, cell: &str, text: &str) {
     }
 }
 
-/// Fill of a cell: lightly filled when active, the hover fill under the pointer, otherwise none (no frame).
-fn paint_cell(ui: &egui::Ui, r: Rect, resp: &egui::Response, on: bool, enabled: bool, key: &str) {
+/// Fill of a cell: lightly filled when active, the hover fill under the pointer (or `test`: as if it were), otherwise
+/// none (no frame). Also the pin cell of other blocks (tray_pin.rs).
+pub(crate) fn paint_cell(ui: &egui::Ui, r: Rect, resp: &egui::Response, on: bool, enabled: bool, test: bool) {
     let fill = if on {
         lr::ICON_BTN_ON()
-    } else if enabled && (resp.hovered() || resp.is_pointer_button_down_on() || test_hover(key)) {
+    } else if enabled && (resp.hovered() || resp.is_pointer_button_down_on() || test) {
         lr::HOVER_FILL()
     } else {
         return;
@@ -296,7 +296,7 @@ fn paint_cell(ui: &egui::Ui, r: Rect, resp: &egui::Response, on: bool, enabled: 
 }
 
 /// Colour of a symbol or word in a cell.
-fn ink(resp: &egui::Response, on: bool, enabled: bool) -> Color32 {
+pub(crate) fn ink(resp: &egui::Response, on: bool, enabled: bool) -> Color32 {
     if !enabled {
         lr::DIMMED()
     } else if on || resp.hovered() {
@@ -321,7 +321,7 @@ pub fn head_row(ui: &mut egui::Ui, sel: &mut u8) {
         let r = Rect::from_min_size(pos2(x, row.top()), vec2(CELL, ROW_H));
         let resp = ui.interact(r, id.with(("kind", k)), Sense::click());
         let on = *sel == k;
-        paint_cell(ui, r, &resp, on, enabled, &format!("kind{}", x_index(k)));
+        paint_cell(ui, r, &resp, on, enabled, test_hover(&format!("kind{}", x_index(k))));
         paint_glyph(ui.painter(), Rect::from_center_size(r.center(), vec2(15.0, 15.0)), g, ink(&resp, on, enabled));
         lr::hover_tip(ui, &resp, crate::tr(name));
         test_tip(ui, &resp, &format!("kind{}", x_index(k)), name);
@@ -330,36 +330,57 @@ pub fn head_row(ui: &mut egui::Ui, sel: &mut u8) {
         }
         x += CELL + GAP;
     }
-    // right: S M L, then the pin at the right edge
+    // right: the "⋮" menu (size, pointer marks; as wide as the menu buttons of the section headers), then the pin at
+    // the right edge
     let pin = Rect::from_min_size(pos2(row.right() - CELL, row.top()), vec2(CELL, ROW_H));
-    let step = crate::histogram_pin::size_step();
-    let mut x = pin.left() - GAP * 3.0 - 3.0 * SIZE_CELL - GAP * 2.0;
-    // a segmented choice like every other (frame, chosen segment filled, no divider); the cells keep their places
-    lr::seg_frame(ui.painter(), Rect::from_min_size(pos2(x, row.top()), vec2(3.0 * SIZE_CELL + 2.0 * GAP, ROW_H)));
-    for (i, label) in ["S", "M", "L"].into_iter().enumerate() {
-        let r = Rect::from_min_size(pos2(x, row.top()), vec2(SIZE_CELL, ROW_H));
-        let resp = ui.interact(r, id.with(("size", i)), Sense::click());
-        let on = step == i;
-        let hot = enabled && (resp.hovered() || resp.is_pointer_button_down_on() || test_hover(&format!("size{i}")));
-        lr::seg_ground(ui.painter(), r, on, hot, lr::SEG_ACTIVE());
-        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(10.5), ink(&resp, on, enabled));
-        let tip = crate::trf!("Größe der Anzeige: {s} (Doppelklick auf die Anzeige: nächste Größe)", s = label);
-        lr::hover_tip(ui, &resp, &tip);
-        test_tip(ui, &resp, &format!("size{i}"), &tip);
-        if resp.clicked() && enabled {
+    let more = Rect::from_center_size(pos2(pin.left() - GAP - lr::DRAWN_ICON_BUTTON.x / 2.0, row.center().y), lr::DRAWN_ICON_BUTTON);
+    more_menu(ui, more, id, enabled, *sel == 3);
+    // the pin of every pinnable block (tray_pin.rs)
+    crate::tray_pin::button(ui, pin, id.with("pin"), &crate::histogram_pin::PIN, &lr::with_shortcut("Oben festhalten", crate::histogram_pin::SHORTCUT), test_hover("pin"));
+}
+
+/// Test hook (own data folder only): `GRAINEO_HIST_TIP=menu` shows the "⋮" menu of the head row open.
+fn more_menu(ui: &mut egui::Ui, r: Rect, id: egui::Id, enabled: bool, vectorscope: bool) {
+    let resp = ui.interact(r, id.with("more"), Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    lr::head_button_paint(ui.painter(), r, lr::Icon::DotsThreeVertical, enabled && (resp.hovered() || open || test_hover("more")));
+    lr::hover_tip(ui, &resp, crate::tr("Weitere Optionen der Anzeige"));
+    test_tip(ui, &resp, "more", "Weitere Optionen der Anzeige");
+    let mut popup = egui::Popup::menu(&resp).align(egui::RectAlign::BOTTOM_END);
+    if test_hover("menu") {
+        popup = popup.open(true);
+    }
+    use crate::scope_pointer::{self as sp, Mode};
+    let now = sp::mode();
+    popup.show(|ui| {
+        ui.set_min_width(230.0);
+        if let Some(i) = lr::size_menu(ui, crate::histogram_pin::size_step(), enabled) {
             crate::histogram_pin::set_size_step(i);
         }
-        x += SIZE_CELL + GAP;
-    }
-    let resp = ui.interact(pin, id.with("pin"), Sense::click());
-    let on = crate::histogram_pin::pinned();
-    paint_cell(ui, pin, &resp, on, enabled, "pin");
-    lr::paint_icon(ui.painter(), Rect::from_center_size(pin.center(), vec2(15.0, 15.0)), lr::Icon::PushPin, ink(&resp, on, enabled));
-    lr::tip_key(ui, &resp, "Oben festhalten", crate::histogram_pin::SHORTCUT);
-    test_tip(ui, &resp, "pin", &lr::with_shortcut("Oben festhalten", crate::histogram_pin::SHORTCUT));
-    if resp.clicked() && enabled {
-        crate::histogram_pin::set_pinned(!on);
-    }
+        ui.separator();
+        let title = egui::RichText::new(crate::tr("Zeiger im Diagramm")).size(lr::UI_SIZE - 1.0).color(lr::TEXT_DIM());
+        ui.label(title);
+        for m in Mode::ALL {
+            // a choice of one: the chosen kind with a checked circle, the others with an empty one
+            let icon = if m == now { lr::Icon::CheckCircle } else { lr::Icon::Circle };
+            if lr::menu_item_icon(ui, icon, m.label(), enabled) {
+                sp::set_mode(m);
+            }
+        }
+        if vectorscope {
+            // radial scale of the vectorscope: compressed (square root, as the colour grading circle) or linear
+            ui.separator();
+            ui.label(egui::RichText::new(crate::tr("Skala")).size(lr::UI_SIZE - 1.0).color(lr::TEXT_DIM()));
+            let compressed = crate::vectorscope::compressed();
+            for (on, label) in [(true, crate::tr("Gestaucht (Standard)")), (false, crate::tr("Linear"))] {
+                let icon = if on == compressed { lr::Icon::CheckCircle } else { lr::Icon::Circle };
+                if lr::menu_item_icon(ui, icon, label, enabled) && on != compressed {
+                    crate::vectorscope::set_compressed(on);
+                    crate::vectorscope::request_new_image();
+                }
+            }
+        }
+    });
 }
 
 impl App {
@@ -438,6 +459,25 @@ impl App {
         self.notes.done(text, now);
     }
 
+    /// Tooltip of the automatic setting `a` as the auto row shows it: title and shortcut, the number of photos when
+    /// several are selected, or why it cannot act now. Also for its compact button in a section header.
+    pub(crate) fn auto_tip(&self, a: Auto) -> String {
+        self.auto_tip_for(a, self.auto_blocked(a))
+    }
+
+    fn auto_tip_for(&self, a: Auto, blocked: Option<&str>) -> String {
+        // several photos selected: the buttons act on all of them, the tooltip says how many
+        let photos = match self.auto_selection().len() {
+            0 => 1,
+            n => n + 1,
+        };
+        match blocked {
+            None if photos > 1 => crate::trf!("{t} – für {n} Fotos, jedes mit eigenem Ergebnis", t = lr::with_shortcut(a.title(), a.shortcut()), n = photos),
+            None => lr::with_shortcut(a.title(), a.shortcut()),
+            Some(why) => format!("{} – {}", crate::tr(a.title()), crate::tr(why)),
+        }
+    }
+
     /// The auto row under the display (Edit tray).
     pub(crate) fn auto_row(&mut self, ui: &mut egui::Ui) {
         let enabled = ui.is_enabled();
@@ -453,18 +493,13 @@ impl App {
         let now = ui.input(|i| i.time);
         let mut x = left;
         let mut run = None;
-        // several photos selected: the buttons act on all of them, the tooltip says how many
-        let photos = match self.auto_selection().len() {
-            0 => 1,
-            n => n + 1,
-        };
         for (i, a) in Auto::ALL.into_iter().enumerate() {
             let r = Rect::from_min_size(pos2(x, row.top()), vec2(widths[i], ROW_H));
             x += widths[i] + AUTO_GAP;
             let blocked = if enabled { self.auto_blocked(a) } else { Some("Das Foto lädt noch") };
             let on = blocked.is_none();
             let resp = ui.interact(r, id.with(i), if on { Sense::click() } else { Sense::hover() });
-            paint_cell(ui, r, &resp, false, on, &format!("auto{i}"));
+            paint_cell(ui, r, &resp, false, on, test_hover(&format!("auto{i}")));
             let c = ink(&resp, false, on);
             if words {
                 paint_glyph(ui.painter(), Rect::from_center_size(pos2(r.left() + 7.0 + 7.5, r.center().y), vec2(15.0, 15.0)), a.glyph(), c);
@@ -473,11 +508,7 @@ impl App {
             } else {
                 paint_glyph(ui.painter(), Rect::from_center_size(r.center(), vec2(15.0, 15.0)), a.glyph(), c);
             }
-            let tip = match blocked {
-                None if photos > 1 => crate::trf!("{t} – für {n} Fotos, jedes mit eigenem Ergebnis", t = lr::with_shortcut(a.title(), a.shortcut()), n = photos),
-                None => lr::with_shortcut(a.title(), a.shortcut()),
-                Some(why) => format!("{} – {}", crate::tr(a.title()), crate::tr(why)),
-            };
+            let tip = self.auto_tip_for(a, blocked);
             lr::hover_tip(ui, &resp, &tip);
             test_tip(ui, &resp, &format!("auto{i}"), &tip);
             if resp.clicked() && on {
@@ -553,7 +584,7 @@ mod tests {
     fn the_head_row_fits_the_narrowest_tray() {
         let room = 264.0 - 2.0 * 10.0 - lr::SCROLL_BAND;
         let kinds = 4.0 * CELL + 3.0 * GAP;
-        let right = 3.0 * SIZE_CELL + 2.0 * GAP + 3.0 * GAP + CELL;
+        let right = lr::DRAWN_ICON_BUTTON.x + GAP + CELL;
         assert!(kinds + right + 8.0 <= room, "{room}");
     }
 

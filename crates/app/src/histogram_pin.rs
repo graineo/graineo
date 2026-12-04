@@ -1,7 +1,8 @@
 //! The display at the top of the Edit, Masks and Retouch trays (histogram / parade / waveform / vectorscope, with the
 //! head row above it and, in Edit, the auto row below it: hist_block.rs) and its pin: pinned, the display stays at the
 //! top while the tray below it scrolls. The choice is a program setting (`settings.json`, key [`KEY`], default off) and
-//! applies to every tray with this display.
+//! applies to every tray with this display. The pin mechanics (setting, pin cell, card above the scroll area) are shared
+//! with the masks card of the Masks tool: tray_pin.rs.
 //!
 //! Pinned and unpinned the display sits in the same place (the scroll area starts right below it), so switching does
 //! not move anything while the tray is scrolled to the top. In a low window the pinned display gets lower; if even
@@ -72,36 +73,23 @@ pub fn display_height() -> f32 {
 
 /// Lowest height of the pinned display (below that it is not pinned).
 pub const MIN_H: f32 = 56.0;
-/// The scroll area under the pinned display keeps at least this height.
-pub const MIN_SCROLL: f32 = 240.0;
+/// The scroll area under the pinned display keeps at least this height (the same for every pinned block).
+pub const MIN_SCROLL: f32 = crate::tray_pin::MIN_SCROLL;
 /// Height of the rows around the display with their spacing (head row above, auto row below: hist_block.rs). The
 /// trays without the auto row (Masks, Retouch) count it too, so the pinned display has the same height in all of them.
 pub const OVERHEAD: f32 = 2.0 * crate::hist_block::ROW_H + 2.0 * crate::hist_block::SPACE + 6.0;
 
-/// 0 = not read yet, 1 = off, 2 = on (read once from the settings, then kept here).
-static PINNED: AtomicU8 = AtomicU8::new(0);
-
-/// The setting from a value of `settings.json` (missing or not a boolean: off).
-pub fn from_value(v: &serde_json::Value) -> bool {
-    v.as_bool().unwrap_or(false)
-}
+/// The setting (`settings.json`, key [`KEY`]), shared pin mechanics (tray_pin.rs).
+pub static PIN: crate::tray_pin::Pin = crate::tray_pin::Pin::new(KEY);
 
 /// Is the display pinned (setting)?
 pub fn pinned() -> bool {
-    match PINNED.load(Ordering::Relaxed) {
-        0 => {
-            let on = from_value(&library::settings::value(KEY));
-            PINNED.store(if on { 2 } else { 1 }, Ordering::Relaxed);
-            on
-        }
-        v => v == 2,
-    }
+    PIN.on()
 }
 
 /// Pin or release the display and remember it.
 pub fn set_pinned(on: bool) {
-    PINNED.store(if on { 2 } else { 1 }, Ordering::Relaxed);
-    library::settings::set(KEY, serde_json::json!(on));
+    PIN.set(on);
 }
 
 /// Height of the pinned display of the wanted height (size step) for a tray of `available` height, or `None`: not
@@ -242,13 +230,12 @@ fn take(index: usize) -> Option<egui::ColorImage> {
 }
 
 /// Frame state: the display was drawn above the scroll area (by [`App::pinned_histogram`]) with this drag of the
-/// histogram, which the sliders below take over.
+/// histogram, which the sliders below take over (tray_pin.rs `note_drawn`).
 #[derive(Clone, Copy, Default)]
 struct Drawn(Option<(lr::HistRegion, f32)>);
 
-fn drawn_id() -> egui::Id {
-    egui::Id::unique("histogram-pinned-drawn")
-}
+/// Name of the display among the pinned blocks (tray_pin.rs).
+const BLOCK: &str = "histogram";
 
 impl App {
     /// Tone curve auto of the open photo from its histogram (curve_auto.rs), as the buttons of the curve section and
@@ -271,25 +258,19 @@ impl App {
         if crate::shortcuts::pressed(ui.ctx(), SHORTCUT) {
             set_pinned(!pinned());
         }
-        ui.ctx().data_mut(|d| d.remove_temp::<Drawn>(drawn_id()));
+        crate::tray_pin::clear_drawn::<Drawn>(ui.ctx(), BLOCK);
         if !with_display || self.current.is_none() || !pinned() {
             return;
         }
         let Some(h) = pinned_height(ui.available_height(), display_height()) else { return };
-        // as wide as inside the scroll area, where the band of the scroll bar stays free: pinning moves nothing sideways
-        let drag = ui
-            .scope(|ui| {
-                ui.set_max_width((ui.available_width() - lr::SCROLL_BAND).max(0.0));
-                ui.add_enabled_ui(enabled, |ui| self.histogram_head(ui, h)).inner
-            })
-            .inner;
-        ui.ctx().data_mut(|d| d.insert_temp(drawn_id(), Drawn(drag)));
+        let drag = crate::tray_pin::above_scroll(ui, |ui| ui.add_enabled_ui(enabled, |ui| self.histogram_head(ui, h)).inner);
+        crate::tray_pin::note_drawn(ui.ctx(), BLOCK, Drawn(drag));
     }
 
     /// The display at the top of the tray (inside the scroll area when it is not pinned). Returns the drag of the
     /// histogram (shadows / exposure / highlights).
     pub(crate) fn histogram_display(&mut self, ui: &mut egui::Ui) -> Option<(lr::HistRegion, f32)> {
-        if let Some(Drawn(drag)) = ui.ctx().data_mut(|d| d.remove_temp::<Drawn>(drawn_id())) {
+        if let Some(Drawn(drag)) = crate::tray_pin::take_drawn::<Drawn>(ui.ctx(), BLOCK) {
             return drag;
         }
         self.histogram_head(ui, display_height())
@@ -329,11 +310,23 @@ impl App {
         let tex = c.wave_tex.clone();
         let small = size_step() == 0;
         let mut recompute = false;
+        // the pixel under the pointer on the photo: exact mean for the box, glided marks in the display
+        // (scope_pointer.rs); a repaint only while the marks move
+        let probe = self.pointer_probe();
+        let now = ui.input(|i| i.time);
+        if self.scope_glide.step(probe.map(|(p, u)| [p.mean[0], p.mean[1], p.mean[2], u * 255.0]), now) {
+            ui.ctx().request_repaint();
+        }
+        let pointer_mode = crate::scope_pointer::mode();
+        // the clipping rings follow the pixel at once (exact, steady), only the place glides
+        let clipped = probe.map_or([crate::scope_pointer::Clip::None; 3], |(p, _)| p.clips());
+        let mark = self.scope_glide.mark().filter(|_| pointer_mode != crate::scope_pointer::Mode::Off).map(|m| crate::scope_pointer::Mark { clipped, ..m });
         // 1.7 (design): the display on the photo ground ([`lr::IMAGE_BG`]), rounded inside the panel
         let display = egui::Rect::from_min_size(ui.available_rect_before_wrap().min, egui::vec2(ui.available_width(), h));
         ui.painter().rect_filled(display, lr::RADIUS_INNER, lr::IMAGE_BG());
         // (pointer in the display: tone value 0–1, the SDR part of a histogram for the marks)
         let mut readout_at: (Option<f32>, Option<egui::Rect>) = (None, None);
+        let mut readout_plot: Option<(egui::Rect, Vec<egui::Pos2>)> = None;
         let double = match sel {
             0 => match &c.out_hist {
                 Some(hist) => {
@@ -345,6 +338,9 @@ impl App {
                     }
                     hist_drag = r.drag;
                     readout_at = (r.hover, r.marks);
+                    if let (Some(m), Some(rect), None) = (mark, r.marks, r.hover) {
+                        crate::scope_pointer::paint_histogram(&ui.painter().with_clip_rect(display), rect, m, pointer_mode);
+                    }
                     r.double_clicked
                 }
                 // not computed yet: keep its place
@@ -355,11 +351,16 @@ impl App {
                 let r = lr::scope_view_drag(ui, tex.as_ref(), if sel == 1 { lr::Scope::Parade } else { lr::Scope::RgbWaveform }, h, true);
                 hist_drag = r.drag;
                 readout_at = (r.hover, None);
+                // the readout box stays in the plot, clear of the scale labels and of the dots (hist_readout.rs)
+                readout_plot = r.plot.map(|plot| (plot, mark.map(|m| crate::scope_pointer::lane_points(plot, m, sel == 1).to_vec()).unwrap_or_default()));
+                if let (Some(m), Some(plot), None) = (mark, r.plot, r.hover) {
+                    crate::scope_pointer::paint_lanes(&ui.painter().with_clip_rect(display), plot, m, pointer_mode, sel == 1);
+                }
                 r.double_clicked
             }
             _ => {
-                let r = vectorscope::view(ui, tex.as_ref(), h, small);
-                recompute = r.zoom_changed;
+                let r = vectorscope::view(ui, tex.as_ref(), h, small, mark.map(|m| (m, pointer_mode)));
+                recompute = r.zoom_changed || crate::vectorscope::take_new_image();
                 r.double_clicked
             }
         };
@@ -382,7 +383,7 @@ impl App {
         }
         // values under the pointer, on the photo or in the display: a box in a top corner (hist_readout.rs)
         if sel < 3 {
-            self.paint_readout(ui, display, readout_at);
+            self.paint_readout(ui, display, readout_at, readout_plot, probe.map(|p| p.0), sel == 1);
         }
         ui.add_space(crate::hist_block::SPACE);
         if self.tool_rail_active() == crate::workspace::ToolTab::Edit {
@@ -393,41 +394,56 @@ impl App {
     }
 
     /// The readout box of the display: pointer in the display → its tone value, on the photo → the pixel's R G B.
-    fn paint_readout(&self, ui: &egui::Ui, display: egui::Rect, (hover, marks): (Option<f32>, Option<egui::Rect>)) {
-        use crate::hist_readout::{self as hr, Readout, TestPointer};
-        let test = hr::test_pointer();
-        let photo = match test {
-            Some(TestPointer::Photo(u, v)) => Some([u, v]),
-            Some(TestPointer::Display(_)) => None,
-            None => self.readout,
+    /// The pixel under the pointer on the photo (or the test position of `GRAINEO_HIST_TEST="photo=u,v"`): mean
+    /// R G B (0–255) of [`crate::scope_pointer::SPAN_PT`] screen points around it, and its column u (0–1).
+    fn pointer_probe(&self) -> Option<(crate::scope_pointer::Probe, f32)> {
+        use crate::hist_readout::{self as hr, TestPointer};
+        let (u, v) = match hr::test_pointer() {
+            Some(TestPointer::Photo(u, v)) => (u, v),
+            Some(TestPointer::Display(_)) => return None,
+            None => {
+                let [u, v] = self.readout?;
+                (u, v)
+            }
         };
-        let hover = match test {
+        let c = self.current.as_ref()?;
+        let e = self.entries.get(c.index)?;
+        let (w, h, px) = crate::photo_copy::view_of(e.image, e.copy.as_deref())?;
+        let mut p = crate::scope_pointer::probe(w, h, &px, u, v, self.readout_span)?;
+        // RAW clipping in the same neighbourhood, once the map of the photo is there (raw_clip.rs)
+        if let Some(([su, sv], span)) = self.readout_src {
+            p.raw_clipped = crate::raw_clip::at(&e.path, su, sv, span).unwrap_or([false; 3]);
+        }
+        Some((p, u))
+    }
+
+    /// The readout box of the display: pointer in the display → its tone value, on the photo → the pixel's R G B
+    /// (`pixel`: the spatial mean of [`Self::pointer_probe`], without the glide of the marks).
+    fn paint_readout(&self, ui: &egui::Ui, display: egui::Rect, (hover, marks): (Option<f32>, Option<egui::Rect>), plot: Option<(egui::Rect, Vec<egui::Pos2>)>, pixel: Option<crate::scope_pointer::Probe>, parade: bool) {
+        use crate::hist_readout::{self as hr, Readout, TestPointer};
+        let hover = match hr::test_pointer() {
             Some(TestPointer::Display(t)) => Some(t),
             _ => hover,
         };
-        let pixel = || {
-            let c = self.current.as_ref()?;
-            let e = self.entries.get(c.index)?;
-            let [u, v] = photo?;
-            let (w, h, px) = crate::photo_copy::view_of(e.image, e.copy.as_deref())?;
-            hr::sample(w, h, &px, u, v)
-        };
-        let (r, pointer_x) = match (hover, pixel()) {
+        let pixel = pixel.map(|p| (p.mean.map(|c| c.round().clamp(0.0, 255.0) as u8), p.clips()));
+        let (r, pointer_x) = match (hover, pixel) {
             (Some(t), _) => {
                 // histogram: x of the pointer, so the box makes way; parade and waveform: the pointer is above it only
                 let x = marks.map(|m| m.left() + m.width() * t).or_else(|| ui.ctx().pointer_hover_pos().map(|p| p.x));
                 (Readout::Tone(t), x)
             }
-            (None, Some(v)) => (Readout::Pixel(v), None),
+            (None, Some((v, c))) => (Readout::Pixel(v, c), None),
             (None, None) => return,
         };
-        hr::paint(ui, egui::Id::unique("hist-readout"), display, marks, r, pointer_x);
+        let (plot, points) = plot.map_or((None, Vec::new()), |(p, d)| (Some(p), d));
+        hr::paint(ui, egui::Id::unique("hist-readout"), display, marks, plot, &points, r, pointer_x, crate::scope_pointer::mode(), parade);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tray_pin::from_value;
 
     #[test]
     fn the_setting_is_off_unless_stored_as_true() {

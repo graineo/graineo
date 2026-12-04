@@ -5,6 +5,7 @@
 //! Ratings apply immediately (grid, filmstrip); [`crate::rating::Writer`] writes the database and
 //! sidecars in the background in key order.
 
+use crate::sections::Section;
 use crate::menu::i18n::DeComma as _;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,6 +22,12 @@ static VIEW_TEST_PENDING: std::sync::Mutex<Option<String>> = std::sync::Mutex::n
 
 #[path = "not_in_catalog_ui.rs"]
 mod not_in_catalog_ui;
+#[path = "folder_tree.rs"]
+mod folder_tree;
+#[path = "folder_model_ui.rs"]
+mod folder_model_ui;
+#[path = "held_folders_ui.rs"]
+mod held_folders_ui;
 #[path = "import_ui.rs"]
 mod import_ui;
 #[path = "library_facets_job.rs"]
@@ -50,6 +57,9 @@ mod library_pairs;
 mod library_dupes;
 #[path = "library_series.rs"]
 mod library_series;
+// "Alle offenen Serien übernehmen …": the default choice for every open series shown, one ⌘Z
+#[path = "library_series_accept.rs"]
+mod library_series_accept;
 // HDR merge from the library (candidates, creating the merged photo, ⌘Z)
 #[path = "library_hdr.rs"]
 pub(crate) mod library_hdr;
@@ -66,6 +76,25 @@ mod search_job;
 #[path = "search_motion.rs"]
 mod search_motion;
 use search_suggest::Suggestion;
+
+/// Room for a mark left of the count of a folder row (ring of a selection, "not connected").
+const MARK_ROOM: f32 = 12.0;
+
+thread_local! {
+    /// The last row drawn by `list_row_sense` was shortened (its full name belongs in the tooltip).
+    static ROW_ELIDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tooltip of a tree row: `tip` (translated), with the full name in front when the row is shortened.
+fn row_tip(ui: &egui::Ui, resp: &egui::Response, name: &str, tip: Option<&str>) {
+    let elided = ROW_ELIDED.with(|c| c.get());
+    match (elided, tip) {
+        (true, Some(t)) => lr::hover_tip(ui, resp, &format!("{name}\n{}", crate::tr(t))),
+        (true, None) => lr::hover_tip(ui, resp, name),
+        (false, Some(t)) => lr::hover_tip(ui, resp, t),
+        (false, None) => {}
+    }
+}
 /// Field table of the search card.
 pub fn search_field_table(ui: &mut egui::Ui) {
     search_suggest::field_table(ui);
@@ -88,6 +117,15 @@ mod view_exif;
 // "Ordner ansehen": photos of the viewed folder that are in the library, adding a selection, "Nicht in der Bibliothek"
 #[path = "view_folder_library.rs"]
 pub mod view_folder_library;
+#[cfg(test)]
+#[path = "add_folder_test.rs"]
+mod add_folder_test;
+#[cfg(test)]
+#[path = "folder_model_test.rs"]
+mod folder_model_test;
+#[cfg(test)]
+#[path = "held_folders_test.rs"]
+mod held_folders_test;
 #[cfg(test)]
 #[path = "library_rows_test.rs"]
 mod rows_test;
@@ -134,6 +172,8 @@ pub enum Action {
     CopySettings(i64),
     /// paste the copied settings onto the selection (context menu)
     PasteSettings,
+    /// "Auto anwenden ▸" on the selection (context menu; bit i = `hist_block::Auto::ALL[i]`, auto_multi.rs)
+    Auto(u8),
     /// move the selection to the current process version (context menu, `develop::process`)
     UpdateProcess,
     /// turn the selected photos by 90° (buttons above the grid; `true` = clockwise)
@@ -358,7 +398,7 @@ impl Filter {
 }
 
 /// Node in the folder tree.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Node {
     root: i64,
     path: String,
@@ -371,6 +411,49 @@ struct Node {
     disk_only: bool,
     /// this folder itself contains photos the catalog doesn't know (count)
     disk: Option<usize>,
+    /// group node: a common parent of folders of the library, not in it itself (`root` = [`folder_tree::GROUP`],
+    /// `path` absolute)
+    group: bool,
+    /// a selection: only the photos chosen are in the library (`library::folder_model`)
+    selection: bool,
+    parent: Option<usize>,
+}
+
+/// Stop flags of the background jobs of library views ([`LibraryView::start_job`]) still running in this process.
+static JOBS_RUNNING: Mutex<Vec<Arc<AtomicBool>>> = Mutex::new(Vec::new());
+
+/// Registers a running background job for [`jobs_orphaned`] while it lives (also when its thread panics).
+struct JobRunning(Arc<AtomicBool>);
+
+impl JobRunning {
+    fn new(stop: &Arc<AtomicBool>) -> JobRunning {
+        JOBS_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(stop.clone());
+        JobRunning(stop.clone())
+    }
+}
+
+impl Drop for JobRunning {
+    fn drop(&mut self) {
+        let mut v = JOBS_RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = v.iter().position(|s| Arc::ptr_eq(s, &self.0)) {
+            v.swap_remove(i);
+        }
+    }
+}
+
+/// Background jobs still running although their library view is gone (they stop at their next step). The window
+/// tests wait for 0 before the next app starts (`ui_test::app_lock`).
+#[cfg(test)]
+pub fn jobs_orphaned() -> usize {
+    JOBS_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|s| s.load(Ordering::Relaxed)).count()
+}
+
+impl Drop for LibraryView {
+    /// The view goes away (app quitting, test app dropped): its background job stops at its next step instead of
+    /// running on against the library (it only stops where nothing is half written, see `library::reconcile::Options::stop`).
+    fn drop(&mut self) {
+        self.job_stop.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Background work (Lightroom import, sync, add folder).
@@ -413,10 +496,10 @@ pub fn running_job() -> Option<crate::dialog::Running> {
     JOB_NOW.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Maximum number of thumbnail textures held at once (≈ 200 KB each on the GPU).
-const TEXTURES_MAX: usize = 700;
 /// Maximum number of new textures per frame – keeps scrolling smooth.
 const TEXTURES_PER_FRAME: usize = 48;
+/// Open background previews from which the generator catches up faster while the user is idle (`Generator::set_bulk`).
+const BULK_PREVIEWS: usize = 300;
 /// at most this many textures of the large level (single image and the ones decoded ahead while paging: the current,
 /// three ahead, one behind and the last few seen – ≈ 17 MB each at 2560 px, ≈ 43 MB at 4000 px)
 /// The comparison shows up to [`crate::photo_compare::MAX_ALL`] fields with large previews; one more for the photo of
@@ -435,6 +518,13 @@ fn tidy_previews(cache: &preview::Cache, why: &str) {
     let t = std::time::Instant::now();
     let (derived, removed) = cache.tidy_levels(small, large, &|| (preview::small(), preview::large()) == (small, large));
     crate::log(&format!("previews tidied ({why}): {derived} derived from larger levels, {removed} of other levels removed, {:.1} s", t.elapsed().as_secs_f64()));
+}
+
+/// What the sections of the Info tray share while they are drawn (`LibraryView::right`, `sections::dispatch`): the
+/// library view and the actions for the app.
+struct InfoPass<'a> {
+    lib: &'a mut LibraryView,
+    actions: &'a mut Vec<Action>,
 }
 
 pub struct LibraryView {
@@ -472,6 +562,15 @@ pub struct LibraryView {
     nodes: Vec<Node>,
     /// root node per root folder (root, node index)
     root_rows: Vec<(Root, usize)>,
+    /// FOLDERS per volume (`folder_tree.rs`)
+    volumes: Vec<folder_tree::Volume>,
+    /// folder to expand and select once the tree holds it
+    pending_reveal: Option<(i64, String)>,
+    /// selection folders (root, relative path), `library::folder_model::selection_folders`
+    selections: HashSet<(i64, String)>,
+    /// "Ganzen Ordner aufnehmen" / "+" on a folder only partly in the library (`folder_model_ui.rs`)
+    whole: folder_model_ui::WholeAsk,
+    held: held_folders_ui::HeldAsk,
     open_folders: HashSet<(i64, String)>,
     /// By date: year → month → day with count; plus the number of photos without date
     date_tree: Vec<DateYear>,
@@ -563,6 +662,8 @@ pub struct LibraryView {
     viewed: Option<(PathBuf, Vec<Row>)>,
     /// what "View folder" found (for the reason of an empty grid)
     viewed_listing: Option<crate::view_folder::Listing>,
+    /// list a viewed folder in the foreground (the folder from the command line at the start: before the window)
+    pub(crate) view_list_now: bool,
     /// tree of the viewed folder (left panel), shown folder, refreshing
     view_tree: Option<view_folder_tree::ViewTree>,
     /// the viewed folder's photos that are in the library (view_folder_library.rs)
@@ -649,6 +750,8 @@ pub struct LibraryView {
     /// the comparison's hints by file (a copy, readable while the app draws the comparison)
     compare_hints: HashMap<i64, crate::photo_compare::Hint>,
     manage_message: Option<String>,
+    /// folders chosen with "+" in FOLDERS, added one after the other once no other job runs (library_views.rs)
+    queued_folders: Vec<PathBuf>,
     /// active image (image ID)
     active: Option<i64>,
     pub loupe: bool,
@@ -676,6 +779,8 @@ pub struct LibraryView {
     pan: egui::Vec2,
     // background work
     work: Arc<Mutex<Work>>,
+    /// set when this view goes away (app quitting, test app dropped): its background job stops between steps
+    job_stop: Arc<AtomicBool>,
     pub lr_window: bool,
     /// state of the Lightroom dialog (catalog, last import, last handover) – read when opening and after each run
     lr_state: Option<crate::lightroom_state::LrState>,
@@ -778,6 +883,8 @@ pub struct LibraryView {
     reachable: HashMap<i64, bool>,
     /// root folders the last sync found unreachable (see [`sync_changed_nothing`] and the mount check in `maintenance`)
     offline_roots: HashSet<i64>,
+    /// volume answers (`path_check`, never waited for) the folder tree was built with: a changed answer rebuilds it
+    tree_volumes: Vec<(PathBuf, Option<bool>)>,
     import: Option<import_ui::Import>,
     backup_status: Arc<Mutex<Option<String>>>,
     // semantic search
@@ -981,6 +1088,11 @@ impl LibraryView {
             folder: Vec::new(),
             nodes: Vec::new(),
             root_rows: Vec::new(),
+            volumes: Vec::new(),
+            pending_reveal: None,
+            selections: HashSet::new(),
+            whole: Default::default(),
+            held: Default::default(),
             open_folders: HashSet::new(),
             date_tree: Vec::new(),
             without_date: 0,
@@ -1039,6 +1151,7 @@ impl LibraryView {
             remembered_active: None,
             viewed: None,
             viewed_listing: None,
+            view_list_now: false,
             view_tree: None,
             view_lib: Default::default(),
             view_exif: Default::default(),
@@ -1092,6 +1205,7 @@ impl LibraryView {
             compare_requested: Vec::new(),
             compare_hints: HashMap::new(),
             manage_message: None,
+            queued_folders: Vec::new(),
             active: None,
             loupe: false,
             cell_size: 180.0,
@@ -1111,6 +1225,7 @@ impl LibraryView {
             zoom100: false,
             pan: egui::Vec2::ZERO,
             work: Arc::new(Mutex::new(Work::default())),
+            job_stop: Arc::default(),
             lr_window: false,
             lr_state: None,
             lr_check: Arc::new(Mutex::new(None)),
@@ -1172,6 +1287,7 @@ impl LibraryView {
             net_round: std::time::Instant::now(),
             reachable: HashMap::new(),
             offline_roots: HashSet::new(),
+            tree_volumes: Vec::new(),
             import: None,
             backup_status: Arc::new(Mutex::new(None)),
             semantic: Arc::new(Mutex::new(None)),
@@ -1340,6 +1456,11 @@ impl LibraryView {
                 }
                 "cell" => self.cell_size = v.parse().unwrap_or(self.cell_size),
                 "source" if v == "all" => self.set_source(Source::All),
+                // the overview "Nicht in der Bibliothek", as a click on its row (count and list side by side)
+                "source" if v == "notincat" => {
+                    self.set_source(Source::NotInCatalog);
+                    self.not_in_catalog.trigger_research();
+                }
                 "columns" => self.columns_open = v == "1",
                 "sort" => {
                     self.sort_order = match v { "name" => SortOrder::Name, "stars" => SortOrder::Stars, _ => SortOrder::CaptureTime };
@@ -1465,7 +1586,7 @@ impl LibraryView {
                     self.smart_window = true;
                 }
                 // add a folder to the library like "+" in FOLDERS (test libraries under /private/tmp)
-                "add" => self.start_job(&ctx, "folder", Some(PathBuf::from(v))),
+                "add" => self.queue_add_folder(PathBuf::from(v)),
                 // "Similar photos" of the active photo (chip test); `active=<n>` before it picks the photo
                 "similar" => {
                     self.apply_filter();
@@ -1667,6 +1788,13 @@ impl LibraryView {
         self.build_tree_with(None);
     }
 
+    /// Per frame: a volume answer that came in since the tree was built (checked off the UI thread) rebuilds it.
+    pub(super) fn tree_volumes_changed(&mut self) {
+        if self.tree_volumes.iter().any(|(p, v)| crate::path_check::peek(p, crate::path_check::Kind::Volume) != *v) {
+            self.build_tree();
+        }
+    }
+
     /// Folder tree and date list; `dates` already counted (by a load in the background) or counted here.
     fn build_tree_with(&mut self, dates: Option<(Vec<DateYear>, usize)>) {
         (self.date_tree, self.without_date) = dates.unwrap_or_else(|| library_load::dates_of(&self.rows));
@@ -1730,12 +1858,77 @@ impl LibraryView {
                 }
             }
         }
+        for k in &mut self.nodes {
+            k.selection = self.selections.contains(&(k.root, k.path.clone()));
+        }
+        let nested = self.nest_roots(&mut pos);
         // children alphabetically
         let names: Vec<String> = self.nodes.iter().map(|k| k.name.to_lowercase()).collect();
         for k in &mut self.nodes {
             k.children.sort_by(|a, b| names[*a].cmp(&names[*b]));
         }
         self.not_in_catalog_in_tree();
+        // every root folder at its real place, per volume (the Photos library on its own)
+        let tops: Vec<(usize, String, bool)> = self
+            .root_rows
+            .iter()
+            .filter(|(s, _)| !nested.contains(&s.id) && s.origin != library::apple_photos::ORIGIN)
+            .map(|(s, i)| (*i, s.path.clone(), self.offline_roots.contains(&s.id) || !crate::path_check::folder_shown(Path::new(&s.path)) || !crate::path_check::volume_shown(Path::new(&s.path))))
+            .collect();
+        self.place_tops(&tops);
+        self.tree_volumes = self.root_rows.iter().map(|(s, _)| PathBuf::from(&s.path)).map(|p| { let v = crate::path_check::peek(&p, crate::path_check::Kind::Volume); (p, v) }).collect();
+        let apple: Vec<usize> = self.root_rows.iter().filter(|(s, _)| s.origin == library::apple_photos::ORIGIN).map(|(_, i)| *i).collect();
+        if !apple.is_empty() {
+            self.volumes.push(folder_tree::Volume { name: crate::tr("Apple Fotos").to_string(), offline: false, rows: apple });
+        }
+        self.link_parents();
+        self.reveal_pending();
+        self.reveal_waiting_dir();
+    }
+
+    /// A root folder inside another root folder (a Lightroom one, or one the merge left as it was,
+    /// `library::folder_model`): shown once, at its place below its parent (not at the top of the tree as well). Its
+    /// count is added to the parent's folders above it. Returns the root folders placed this way.
+    fn nest_roots(&mut self, pos: &mut HashMap<(i64, String), usize>) -> HashSet<i64> {
+        let mut nested = HashSet::new();
+        let mut roots: Vec<(i64, String)> = self.roots.iter().filter(|s| s.origin != library::apple_photos::ORIGIN).map(|s| (s.id, s.path.clone())).collect();
+        // innermost first: a root folder's count already holds those nested in it when it is added to the one around
+        // it (three levels: the outermost counts all, whatever the order of the list)
+        roots.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
+        for (inner, inner_path) in &roots {
+            // the closest root folder around it
+            let Some((outer, outer_path)) = roots.iter().filter(|(id, p)| id != inner && p.len() < inner_path.len() && inner_path.starts_with(p.as_str()) && p.ends_with('/')).max_by_key(|(_, p)| p.len()) else { continue };
+            let (Some(&top), Some(&outer_top)) = (pos.get(&(*inner, String::new())), pos.get(&(*outer, String::new()))) else { continue };
+            let rel = &inner_path[outer_path.len()..];
+            let parts: Vec<&str> = rel.split('/').filter(|t| !t.is_empty()).collect();
+            let Some((last, between)) = parts.split_last() else { continue };
+            let count = self.nodes[top].count;
+            // the folders between the two (created when they hold no photos of the outer root folder)
+            let mut parent = outer_top;
+            self.nodes[outer_top].count += count;
+            let mut path = String::new();
+            for part in between {
+                path.push_str(part);
+                path.push('/');
+                let key = (*outer, path.clone());
+                let i = match pos.get(&key) {
+                    Some(&i) => i,
+                    None => {
+                        let i = self.nodes.len();
+                        self.nodes.push(Node { root: *outer, path: path.clone(), name: part.to_string(), ..Default::default() });
+                        self.nodes[parent].children.push(i);
+                        pos.insert(key, i);
+                        i
+                    }
+                };
+                self.nodes[i].count += count;
+                parent = i;
+            }
+            self.nodes[top].name = last.to_string();
+            self.nodes[parent].children.push(top);
+            nested.insert(*inner);
+        }
+        nested
     }
 
     /// "By date" list: years, expanded months, within them days.
@@ -1907,7 +2100,18 @@ impl LibraryView {
             );
         }
         let folder_ids: Option<HashSet<i64>> = match &self.source {
-            Source::Folder(root, path) => Some(self.folder.iter().filter(|o| o.root == *root && o.path.starts_with(path.as_str())).map(|o| o.id).collect()),
+            // every folder at or below its absolute path, whichever root folder holds it (a Lightroom root folder lying
+            // inside an own one is shown below it)
+            Source::Folder(root, path) => {
+                let top = self.roots.iter().find(|r| r.id == *root).map(|r| library::path_key(&format!("{}{path}", library::slash_path(&r.path))));
+                Some(
+                    self.folder
+                        .iter()
+                        .filter(|o| (o.root == *root && o.path.starts_with(path.as_str())) || top.as_ref().is_some_and(|t| self.folder_paths.get(&o.id).is_some_and(|p| library::path_key(p).starts_with(t.as_str()))))
+                        .map(|o| o.id)
+                        .collect(),
+                )
+            }
             _ => None,
         };
         let run = self.last_run;
@@ -2431,6 +2635,8 @@ impl LibraryView {
         let Some(e) = &self.generator else { return };
         // a second offline copy only while nothing happens (paging and editing keep the processor)
         e.set_heavy_limit(if crate::jobs::idle() { 2 } else { 1 });
+        // catch-up for a large backlog (new library, large import): faster while nobody works, quiet again below it
+        e.set_bulk(crate::jobs::idle() && e.open_set() >= BULK_PREVIEWS);
         self.queue.extend(e.fetch());
         // at most one large preview per frame: each is up to 16 MP – converting and uploading several in one frame
         // (the large previews decoded ahead arrive together) stalled the window while paging
@@ -2461,7 +2667,10 @@ impl LibraryView {
                 self.clock += 1;
                 self.textures.insert((r.file, r.level), (tex, self.clock));
             }
-            self.requested.retain(|k| *k != (r.file, r.level));
+            // a failed one stays requested: the generator tries it again after a growing wait (preview.rs, RETRY_DELAYS)
+            if r.error.is_none() {
+                self.requested.retain(|k| *k != (r.file, r.level));
+            }
         }
         if !self.queue.is_empty() {
             ctx.request_repaint();
@@ -2501,13 +2710,11 @@ impl LibraryView {
                 }
             }
         }
-        // LRU of the textures
-        if self.textures.len() > TEXTURES_MAX {
-            let mut all: Vec<((i64, u32), u64)> = self.textures.iter().map(|(k, v)| (*k, v.1)).collect();
-            all.sort_by_key(|e| e.1);
-            for (k, _) in all.iter().take(self.textures.len() - TEXTURES_MAX * 9 / 10) {
-                self.textures.remove(k);
-            }
+        // LRU of the thumbnails within a memory budget (texture_budget.rs)
+        let large_bytes: u64 = self.textures.iter().filter(|(k, _)| k.1 == large && large > preview::small()).map(|(_, v)| crate::texture_budget::bytes(&v.0)).sum();
+        let thumbs: Vec<((i64, u32), u64, u64)> = self.textures.iter().filter(|(k, _)| !(k.1 == large && large > preview::small())).map(|(k, v)| (*k, v.1, crate::texture_budget::bytes(&v.0))).collect();
+        for k in crate::texture_budget::to_drop(thumbs, crate::texture_budget::for_thumbnails(large_bytes)) {
+            self.textures.remove(&k);
         }
     }
 
@@ -2617,13 +2824,18 @@ impl LibraryView {
             *a = Work { running: true, kind, message: crate::tr("Beginne …").into(), fraction: None, handover_seen: false, outcome: None, interim: false, started: Some(std::time::Instant::now()), last: None };
         }
         let work = self.work.clone();
+        let stop = self.job_stop.clone();
         let c = ctx.clone();
         if matches!(kind, "lightroom" | "lr_handover") {
             self.lr_job_catalog = arg.clone();
         }
         // the catalog's collections go into this set (empty: at the top level as in Lightroom)
         let lr_options = library::lightroom::Options { collection_set: self.lr_set_name.clone().filter(|n| !n.trim().is_empty()) };
+        let running = JobRunning::new(&stop);
         std::thread::spawn(move || {
+            let _running = running;
+            let started = std::time::Instant::now();
+            let stopped = || stop.load(Ordering::Relaxed);
             // automatic syncs nobody waits for: lowest priority (efficiency cores), they pause while the user works;
             // what the user started runs at "utility"
             library::platform::set_priority(if automatic(kind) { library::platform::Priority::Background } else { library::platform::Priority::Utility });
@@ -2644,8 +2856,12 @@ impl LibraryView {
                 work.lock().unwrap_or_else(|e| e.into_inner()).fraction = Some(done as f32 / total.max(1) as f32);
                 c.request_repaint();
             };
+            // waits while the user works (at most 30 s), not once the view is gone
             let sync_pause = || {
-                crate::jobs::wait_for_foreground(std::time::Duration::from_secs(30));
+                let t = std::time::Instant::now();
+                while !stopped() && crate::jobs::foreground_busy() && t.elapsed() < std::time::Duration::from_secs(30) {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
             };
             if crate::move_folder_ui::resuming() {
                 step(None, crate::tr("Unterbrochenes Verschieben wird abgeschlossen …"));
@@ -2655,6 +2871,9 @@ impl LibraryView {
                 work.lock().unwrap_or_else(|e| e.into_inner()).last = crate::lightroom_state::newest_sync_duration(&library::data_dir().join("reports"));
             }
             let outcome = (|| -> Result<serde_json::Value, String> {
+                if stopped() {
+                    return Err(library::reconcile::STOPPED.to_string());
+                }
                 let db = Db::standard().map_err(|e| e.to_string())?;
                 match kind {
                     "lightroom" => {
@@ -2680,15 +2899,22 @@ impl LibraryView {
                     }
                     "folder" => {
                         let o = arg.ok_or(crate::tr("kein Ordner"))?;
-                        let (_, a) = library::reconcile::add_root(&db, &o, &report)?;
-                        // "+" in FOLDERS is no import from the import window: not "Zuletzt importiert" (`Db::last_import`)
-                        let _ = db.mark_run(a.run, "root_folder");
-                        Ok(serde_json::json!({"kind": "folder", "folder": o, "sync": a.json()}))
+                        crate::log(&format!("add folder: start {}", o.display()));
+                        // a folder that is gone (or a drive that is not connected) is not added as a root folder
+                        if !o.is_dir() {
+                            return Err(missing_folder_reason(&o));
+                        }
+                        let (_, a, added) = library::reconcile::add_folder(&db, &o, &report).inspect_err(|e| crate::log(&format!("add folder: failed: {e}")))?;
+                        crate::log(&format!("add folder: done, {} new, {} existing, {} subfolders ({} new)", added.new, added.existing, added.subfolders, added.new_subfolders));
+                        // "+" counts as an import ("Zuletzt importiert", folder model F6): `add_folder` marks its run
+                        Ok(serde_json::json!({"kind": "folder", "folder": o, "sync": a.json(), "added": added.json()}))
                     }
                     "index" => Ok(serde_json::json!({"kind": "index"})),
+                    // the answer to the question for held folders (held_folders_ui.rs)
+                    "held" => held_folders_ui::run_answer(&db, &report),
                     "check" => {
                         let t = std::time::Instant::now();
-                        let a = library::reconcile::run(&db, None, &library::reconcile::Options { depth: library::reconcile::Depth::Full, write_now: None, progress: &sync_text, count: &sync_count, pause: &|| {} })?;
+                        let a = library::reconcile::run(&db, None, &library::reconcile::Options { depth: library::reconcile::Depth::Full, write_now: None, progress: &sync_text, count: &sync_count, pause: &|| {}, ask_large: true, stop: Some(&stop) })?;
                         Ok(serde_json::json!({"kind": "check", "sync": a.json(), "duration_ms": t.elapsed().as_millis()}))
                     }
                     "rebuild" => {
@@ -2707,31 +2933,44 @@ impl LibraryView {
                         // file by file); a full check once a day while the user is away, or when asked for
                         let root = arg.as_deref().and_then(|p| db.root_to_path(p)).map(|s| s.id);
                         let depth = if kind == "sync_full" { library::reconcile::Depth::Full } else { library::reconcile::Depth::Quick };
-                        let a = library::reconcile::run(&db, root, &library::reconcile::Options { depth, write_now: None, progress: &sync_text, count: &sync_count, pause: &sync_pause })?;
+                        let a = library::reconcile::run(&db, root, &library::reconcile::Options { depth, write_now: None, progress: &sync_text, count: &sync_count, pause: &sync_pause, ask_large: true, stop: Some(&stop) })?;
                         Ok(serde_json::json!({"kind": "sync", "sync": a.json()}))
                     }
                 }
                 .and_then(|mut v| {
-                    // post-processing: missing capture dates, search index
+                    // post-processing: missing capture dates, search index. Each step commits in batches and stops
+                    // between them once the view is gone; what is left comes at the next start
                     let new = v["sync"]["newly_added"].as_u64().unwrap_or(0) > 0;
                     if automatic(kind) {
                         sync_pause();
+                    }
+                    if stopped() {
+                        return Err(library::reconcile::STOPPED.to_string());
                     }
                     report("Aufnahmedaten lesen …");
                     // files changed since their shooting data were read (and, once per library, photos with empty
                     // date or camera): read again from the file, quietly (`library::metadata_reread`)
                     let _ = library::metadata_reread::mark_empty_once(&db);
-                    let _ = library::metadata_reread::refresh_stale(&db, 100_000, &std::sync::atomic::AtomicBool::new(false));
-                    let _ = library::exif::backfill_with(&db, 100_000, &std::sync::atomic::AtomicBool::new(false), &|_| {
+                    let _ = library::metadata_reread::refresh_stale(&db, 100_000, &stop);
+                    let _ = library::exif::backfill_with(&db, 100_000, &stop, &|_| {
                         work.lock().unwrap_or_else(|e| e.into_inner()).interim = true;
                         c.request_repaint();
                     });
+                    if stopped() {
+                        return Err(library::reconcile::STOPPED.to_string());
+                    }
                     report(crate::tr("Texte in den Dateien lesen …"));
-                    let _ = library::textmeta::backfill(&db, 100_000, &std::sync::atomic::AtomicBool::new(false));
+                    let _ = library::textmeta::backfill(&db, 100_000, &stop);
+                    if stopped() {
+                        return Err(library::reconcile::STOPPED.to_string());
+                    }
                     // place names of the GPS positions (offline); new names make the photos searchable by place. The
                     // grid shows no place: no interim reload for them. First the positions the database knows (quick)…
                     report(crate::tr("Ortsnamen bestimmen …"));
-                    let known = library::places::backfill_known(&db, 100_000, &std::sync::atomic::AtomicBool::new(false), &|_| {}).unwrap_or_default();
+                    let known = library::places::backfill_known(&db, 100_000, &stop, &|_| {}).unwrap_or_default();
+                    if stopped() {
+                        return Err(library::reconcile::STOPPED.to_string());
+                    }
                     // The search index is rebuilt completely (over 10 s write lock) – after automatic syncs at most
                     // every 10 minutes. It comes before reading GPS blocks from the files: without an index (restored
                     // backup, first start) the search finds nothing, and the file pass can take minutes (network drive)
@@ -2752,13 +2991,16 @@ impl LibraryView {
                     }
                     // …then the GPS blocks of files never looked at; their new names go into the index entry by entry
                     report(crate::tr("Ortsnamen bestimmen …"));
-                    let files = library::places::backfill_files(&db, 100_000, &std::sync::atomic::AtomicBool::new(false), &|_| {}).unwrap_or_default();
+                    let files = library::places::backfill_files(&db, 100_000, &stop, &|_| {}).unwrap_or_default();
                     if !files.named.is_empty() {
                         let _ = library::search::update_files(&db, &files.named);
                     }
                     Ok(v)
                 })
             })();
+            if stopped() {
+                crate::log(&format!("library job {kind}: stopped after {} ms (view gone)", started.elapsed().as_millis()));
+            }
             // report as a file (for "Show report")
             if let Ok(v) = &outcome {
                 let dir = library::data_dir().join("reports");
@@ -2812,8 +3054,17 @@ impl LibraryView {
                 // root folders the sync found unreachable: when they come back, the next round syncs them, also when
                 // they were connected before the first round looked (start with the network drive still mounting)
                 if v["kind"] == "sync" {
+                    // a root folder entered since the view last loaded (by an import, another window) is not in
+                    // `self.roots` yet: looked up in the library, else its mark was lost and the volume showed as
+                    // connected until the next sync
+                    let mut entered: Option<Vec<library::db::Root>> = None;
                     for o in v["sync"]["offline"].as_array().into_iter().flatten() {
-                        if let Some(id) = o["path"].as_str().and_then(|p| self.roots.iter().find(|s| s.path == p)).map(|s| s.id) {
+                        let Some(p) = o["path"].as_str() else { continue };
+                        let id = self.roots.iter().find(|s| s.path == p).map(|s| s.id).or_else(|| {
+                            let all = entered.get_or_insert_with(|| self.db.as_ref().and_then(|d| d.roots().ok()).unwrap_or_default());
+                            all.iter().find(|s| s.path == p).map(|s| s.id)
+                        });
+                        if let Some(id) = id {
                             self.offline_roots.insert(id);
                         }
                     }
@@ -2821,9 +3072,25 @@ impl LibraryView {
                 if !nothing {
                     self.reload();
                 }
+                // new folders held back by the sync: the question (held_folders_ui.rs)
+                if matches!(v["kind"].as_str(), Some("sync" | "check" | "lightroom" | "folder" | "held")) {
+                    self.held_after_sync(&v);
+                }
+                if v["kind"] == "held" {
+                    let n = v["added"].as_u64().unwrap_or(0) as usize;
+                    if n > 0 {
+                        self.duplicates_stale();
+                    }
+                    return Some(Action::Status(crate::trf!("{a} aufgenommen, {b} ausgelassen", a = crate::dialog::count(n, crate::tr("Foto"), crate::tr("Fotos")), b = crate::dialog::count(v["left_out"].as_u64().unwrap_or(0) as usize, crate::tr("Ordner"), crate::tr("Ordner")))));
+                }
+                // new files in a selection: one line, once per change (folder model F4)
+                let notice = if v["kind"] == "sync" || v["kind"] == "check" { folder_model_ui::selection_notice(&v) } else { None };
                 // silent sync without change: no message
                 if nothing {
-                    return None;
+                    return notice.map(Action::Status);
+                }
+                if let Some(n) = notice.filter(|_| quiet) {
+                    return Some(Action::Status(n));
                 }
                 let text = if v["kind"] == "index" {
                     crate::trf!("Suchindex fertig ({a} Fotos, {b} ms)", a = v["index"]["images"], b = v["index"]["ms"])
@@ -2841,11 +3108,31 @@ impl LibraryView {
                     self.lr_window = true;
                     if handover { crate::tr("Lightroom-Bearbeitungen übernommen").to_string() } else { crate::tr("Bibliothek aktualisiert").to_string() }
                 } else {
+                    // added folder: expanded, selected and in view (folder model F2); photos already elsewhere in the
+                    // library named with "Zeigen" (F5); the duplicate search is out of date
+                    if v["kind"] == "folder" {
+                        if let Some(dir) = v["folder"].as_str() {
+                            self.reveal_after_reload(PathBuf::from(dir));
+                        }
+                        let ids = |k: &str| v["added"][k].as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect::<Vec<i64>>()).unwrap_or_default();
+                        let (new, others) = (ids("twins_new"), ids("twins_others"));
+                        self.whole.twins = new.iter().chain(&others).copied().collect();
+                        if v["added"]["new"].as_u64().unwrap_or(0) > 0 {
+                            self.duplicates_stale();
+                        }
+                    }
                     // check of the library, added folder: result in its own dialog
-                    self.dialog = Some(sync_outcome(if v["kind"] == "check" { crate::tr("Bibliothek geprüft") } else { crate::tr("Bibliothek aktualisiert") }, &v));
-                    crate::tr("Bibliothek aktualisiert").to_string()
+                    self.dialog = Some(if v["kind"] == "folder" { folder_outcome(&v) } else { sync_outcome(if v["kind"] == "check" { crate::tr("Bibliothek geprüft") } else { crate::tr("Bibliothek aktualisiert") }, &v) });
+                    if v["kind"] == "folder" { crate::tr("Ordner hinzugefügt").to_string() } else { crate::tr("Bibliothek aktualisiert").to_string() }
                 };
                 Some(Action::Status(text))
+            }
+            // "+" in FOLDERS: always a window, also when it failed, with the reason
+            Err(e) if kind == "folder" => {
+                crate::log(&format!("add folder: failed: {e}"));
+                let reason = if e.contains("locked") || e.contains("busy") { crate::tr("Die Bibliothek war gerade belegt. Bitte den Ordner noch einmal hinzufügen.").to_string() } else { crate::menu::i18n::tr_msg(&e).into_owned() };
+                self.dialog = Some(Dialog::Error(crate::trf!("Ordner nicht hinzugefügt: {e}", e = reason)));
+                Some(Action::Status(crate::tr("Ordner nicht hinzugefügt").into()))
             }
             // "database is locked": another part wrote longer than the timeout; the sync catches up later
             Err(e) if e.contains("locked") || e.contains("busy") => Some(Action::Status(crate::tr("Bibliothek war gerade belegt – der Vorgang wurde abgebrochen, der automatische Abgleich läuft später erneut").into())),
@@ -3052,6 +3339,12 @@ impl LibraryView {
     /// Step in the grid (arrow keys, ⇧ after rating).
     pub fn step_external(&mut self, d: isize) {
         self.step(d);
+    }
+
+    /// Flags of the photos of the view in their order and the position of the active one (auto advance).
+    pub fn view_flags(&self) -> Option<(Vec<i8>, usize)> {
+        let p = self.position_of(self.active?)?;
+        Some((self.visible.iter().map(|&i| self.rows[i].flag).collect(), p))
     }
 
     /// Columns of the grid (↑/↓ jump one row).
@@ -3285,6 +3578,7 @@ impl LibraryView {
         if let Some(a) = self.check_work() {
             actions.push(a);
         }
+        self.take_added_folders(ctx);
         for f in self.writer.error() {
             actions.push(Action::Status(f));
         }
@@ -3362,7 +3656,7 @@ impl LibraryView {
         let _t = crate::frame_watch::section("library: info");
         if in_grid && crate::people_ui::is_open() {
             // people view: navigator with the chosen face, below it the details of its photo
-            lr::section(ui, "Navigator", true, |ui| crate::people_ui::navigator(ui));
+            Section::new("Navigator").show(ui, |ui| crate::people_ui::navigator(ui));
             let shown = crate::people_ui::focus_image().filter(|i| self.index.contains_key(i));
             // the library's own choice stays as it is (the grid finds it again when the people view closes)
             let kept = (self.active, std::mem::take(&mut self.selection), self.jump_request);
@@ -3575,6 +3869,7 @@ impl LibraryView {
         self.pairs_dialogs(ctx, &mut actions);
         self.dupes_dialogs(ctx, &mut actions);
         self.series_dialogs(ctx, &mut actions);
+        self.series_accept_dialog(ctx);
         self.paint_drag(ctx);
         let cache = self.generator.as_ref().map(|g| g.cache().clone());
         let job = self.running();
@@ -3746,14 +4041,16 @@ impl LibraryView {
 
     #[allow(clippy::too_many_arguments)]
     fn list_row_icon(ui: &mut egui::Ui, icon: Option<lr::Icon>, text: &str, right: Option<String>, active: bool, depth: usize, open: Option<bool>, dimmed: bool) -> (bool, bool, egui::Response) {
-        Self::list_row_sense(ui, egui::Sense::click(), icon, text, right, active, depth, open, dimmed)
+        Self::list_row_sense(ui, egui::Sense::click(), icon, text, right, active, depth, open, dimmed, 0.0)
     }
 
     /// [`Self::list_row_icon`] with its own sense (collections: click and drag).
     #[allow(clippy::too_many_arguments)]
-    fn list_row_sense(ui: &mut egui::Ui, sense: egui::Sense, icon: Option<lr::Icon>, text: &str, right: Option<String>, active: bool, depth: usize, open: Option<bool>, dimmed: bool) -> (bool, bool, egui::Response) {
+    /// `reserve`: extra room kept free left of the count (a mark drawn there by the caller, e.g. the ring of a selection).
+    fn list_row_sense(ui: &mut egui::Ui, sense: egui::Sense, icon: Option<lr::Icon>, text: &str, right: Option<String>, active: bool, depth: usize, open: Option<bool>, dimmed: bool, reserve: f32) -> (bool, bool, egui::Response) {
         // 1.7 (design): rows of 28 pt, the hover and the marked row a rounded fill in [`lr::HOVER_FILL`]
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), LIST_ROW_H), sense);
+        ROW_ELIDED.with(|c| c.set(false));
         if !ui.is_rect_visible(rect) {
             return (false, false, resp);
         }
@@ -3770,7 +4067,7 @@ impl LibraryView {
         }
         let color = if dimmed { crate::lr::DIMMED() } else if active || resp.hovered() { crate::lr::TEXT_STRONG() } else { lr::TEXT() };
         let font = egui::TextStyle::Body.resolve(ui.style());
-        let right_free = 52.0;
+        let right_free = 52.0 + reserve;
         // symbol (special rows only) in the marker column of the rows – where the other sections show the triangle of
         // a folder –, so its left edge keeps the same indent as their content; the names follow flush
         let tx = if let Some(icon) = icon {
@@ -3781,7 +4078,12 @@ impl LibraryView {
             x0 + 14.0
         };
         let max_w = rect.right() - right_free - tx;
-        let galley = ui.painter().layout(text.to_string(), font.clone(), color, f32::INFINITY);
+        // too wide: shortened in the middle ("~/Pictures/…/2026-08-14"), the full name as tooltip
+        let width = |s: &str| ui.painter().layout_no_wrap(s.to_string(), font.clone(), color).size().x;
+        let shown = folder_tree::elide_path(text, |s| width(s) <= max_w.max(10.0));
+        let elided = shown != text;
+        ROW_ELIDED.with(|c| c.set(elided));
+        let galley = ui.painter().layout(shown, font.clone(), color, f32::INFINITY);
         let painter = ui.painter_at(egui::Rect::from_min_max(egui::pos2(tx, rect.top()), egui::pos2(tx + max_w.max(10.0), rect.bottom())));
         painter.galley(egui::pos2(tx, rect.center().y - galley.size().y / 2.0), galley, color);
         if let Some(t) = right {
@@ -3794,11 +4096,11 @@ impl LibraryView {
     fn left_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         // 1.7: Import and Export are icon buttons of the top bar (main.rs `import_export_buttons`); importing from
         // Lightroom is in the menu (File → Import from Lightroom …), on the tiles of the empty library and in the settings.
-        let w = ui.available_width();
         let [n_recent, n_missing, n_offline] = self.catalog_counts();
-        let out = egui::ScrollArea::vertical().id_salt("bib-links-scroll").auto_shrink([false; 2]).max_width(w).show(ui, |ui| crate::sticky::scope(ui, |ui| {
-            // inside the scroll area: never wider than its viewport (it keeps a band free for the bar)
-            ui.set_max_width(ui.available_width().min(w));
+        // the scroll area of every side panel (sections::host): a list of rows with sticky headers; it holds a header
+        // clicked in solo mode in place and keeps its scroll bar while sections open and close; its fades and the need
+        // of the home zone for the heights of the zones below (panel_zones.rs)
+        crate::sections::host::TrayHost::new(ui).id_salt("bib-links-scroll").max_width().list().hold("library-left").home(crate::panel_zones::Side::Left, 0.0).show(ui, |ui| {
             self.collection_drag.content_top = ui.cursor().min.y;
             if let Some(f) = &self.error {
                 ui.label(egui::RichText::new(crate::menu::i18n::tr_msg(f)).color(crate::lr::STATE_ERROR()));
@@ -3808,7 +4110,7 @@ impl LibraryView {
             let empty = self.library_is_empty();
             let n_all = self.library_photo_count();
             // a folder only being viewed (⌘O): the block "OFFENER ORDNER" above, this list is then not drawn (main.rs)
-            lr::section(ui, "Bibliothek", true, |ui| {
+            Section::new("Bibliothek").show(ui, |ui| {
                 for (q, icon, name, n) in [
                     (Source::All, lr::Icon::SquaresFour, crate::tr("Alle Fotos"), n_all),
                     (Source::Quick, lr::Icon::PlusCircle, crate::tr("Schnellsammlung +"), self.quick.len()),
@@ -3845,6 +4147,7 @@ impl LibraryView {
                 }
                 let n_dup = self.dup.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|g| g.iter().map(|x| x.files.len()).sum::<usize>());
                 if Self::special_row(ui, lr::Icon::Copy, crate::tr("Duplikate"), n_dup, self.source_marked(&Source::Duplicates), false).0 {
+                    self.dupes_only(None);
                     self.show_duplicates();
                 }
                 self.series_row(ui);
@@ -3875,16 +4178,14 @@ impl LibraryView {
                 }
             });
             if !empty {
-                lr::section(ui, "Nach Datum", false, |ui| self.date_list(ui));
+                Section::new("Nach Datum").show(ui, |ui| self.date_list(ui));
             }
             // "+" on the right of the ORDNER header: add a folder to the library (library_views.rs)
             let (folders_top, folders_right) = (ui.cursor().min.y, ui.max_rect().right());
-            lr::section(ui, "Ordner", true, |ui| {
-                let root_rows = self.root_rows.clone();
-                for (s, k) in root_rows {
-                    let reachable = crate::path_check::folder_exists(std::path::Path::new(&s.path));
-                    self.folder_node(ui, k, 0, !reachable);
-                }
+            Section::new("Ordner").show(ui, |ui| {
+                // new folders waiting for the user's decision (held_folders_ui.rs)
+                self.held_row(ui);
+                self.folder_volumes(ui);
                 if self.root_rows.is_empty() && !self.first_loading() {
                     ui.label(egui::RichText::new(crate::tr("Noch keine Ordner")).color(lr::TEXT_DIM()));
                 }
@@ -3894,7 +4195,7 @@ impl LibraryView {
             let header_top = ui.cursor().min.y;
             let header_right = ui.max_rect().right();
             // own order per level (collection_order_ui.rs), dragging (collection_drag.rs)
-            lr::section(ui, "Sammlungen", true, |ui| self.collection_list(ui));
+            Section::new("Sammlungen").show(ui, |ui| self.collection_list(ui));
             self.collections_header_menu(ui, egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), header_top), egui::pos2(header_right, header_top + 28.0)));
             self.remember_open_collections();
             {
@@ -3911,19 +4212,36 @@ impl LibraryView {
                     }
                 });
             }
-        }));
-        // what the library needs, for the heights of the zones of the left panel (panel_zones.rs)
-        crate::panel_zones::note_home(crate::panel_zones::Side::Left, out.inner_rect.top(), out.content_size.y);
-        crate::lr::panel_scroll_fades(ui, &out);
+            ((), false)
+        });
     }
 
     fn folder_node(&mut self, ui: &mut egui::Ui, k: usize, depth: usize, offline: bool) {
-        let (root, path, name, n, has_children, disk_only, disk, foreign) = {
+        let (root, path, name, n, has_children, disk_only, disk, foreign, group, selection) = {
             let node = &self.nodes[k];
-            (node.root, node.path.clone(), node.name.clone(), node.count, !node.children.is_empty(), node.disk_only, node.disk, node.foreign)
+            (node.root, node.path.clone(), node.name.clone(), node.count, !node.children.is_empty(), node.disk_only, node.disk, node.foreign, node.group, node.selection)
         };
         let key = (root, path.clone());
         let open = self.open_folders.contains(&key);
+        // a group node: common parent of folders of the library, not in it itself – grey, only groups (folder model F2)
+        if group {
+            let (click, triangle, resp) = Self::list_row_text(ui, &name, Some(thousands(n)), false, depth, Some(open), true);
+            row_tip(ui, &resp, &name, Some("Nicht selbst in der Bibliothek – enthält Ordner der Bibliothek"));
+            resp.context_menu(|ui| self.group_menu(ui, &path));
+            if click || triangle {
+                if open {
+                    self.open_folders.remove(&key);
+                } else {
+                    self.open_folders.insert(key.clone());
+                }
+            }
+            if self.open_folders.contains(&key) {
+                for c in self.nodes[k].children.clone() {
+                    self.folder_node(ui, c, depth + 1, offline);
+                }
+            }
+            return;
+        }
         let active = if disk_only {
             match &self.source {
                 Source::Browse(p) if !self.grid_replaced() => self.root_rows.iter().find(|(s, _)| s.id == root).is_some_and(|(s, _)| p == &PathBuf::from(format!("{}{}", s.path, path.trim_end_matches('/')))),
@@ -3936,7 +4254,21 @@ impl LibraryView {
         let display = name;
         // folder only on disk: dimmed, "+count" on the right instead of the catalog count
         let (number, dimmed) = if disk_only { (Some(format!("+{}", thousands(disk.unwrap_or(foreign)))), true) } else { (Some(thousands(n)), offline) };
-        let (click, triangle, resp) = Self::list_row_text(ui, &display, number, active, depth, has_children.then_some(open), dimmed);
+        // the ring of a selection and the mark of an unreachable root sit left of the count: the name stops before them
+        let marked = (selection && !disk_only) || (offline && depth == 0);
+        let (click, triangle, resp) = Self::list_row_sense(ui, egui::Sense::click(), None, &display, number, active, depth, has_children.then_some(open), dimmed, if marked { MARK_ROOM } else { 0.0 });
+        let selection_tip = (selection && !disk_only).then_some("Nur ausgewählte Fotos – neue Dateien in diesem Ordner kommen nicht von selbst dazu");
+        row_tip(ui, &resp, &display, selection_tip);
+        // a selection: only the photos chosen are in the library, nothing new comes in by itself (folder model F4) –
+        // a small ring with a dot before the count
+        if selection && !disk_only {
+            if ui.is_rect_visible(resp.rect) {
+                let c = egui::pos2(resp.rect.right() - 48.0, resp.rect.center().y);
+                let col = crate::lr::gray(0x9a);
+                ui.painter().circle_stroke(c, 4.5, egui::Stroke::new(1.2, col));
+                ui.painter().circle_filled(c, 1.8, col);
+            }
+        }
         // root folder on an unreachable location: small "not connected" mark (crossed-out circle) before the count
         if offline && depth == 0 && ui.is_rect_visible(resp.rect) {
             let c = egui::pos2(resp.rect.right() - 48.0, resp.rect.center().y);
@@ -3961,7 +4293,8 @@ impl LibraryView {
                     }
                 }
                 ui.separator();
-                if depth > 0 && lr::menu_item(ui, crate::tr("Ordner umbenennen …"), "", folder_id.is_some()) {
+                // (not a root folder shown again inside its parent, `nest_roots`)
+                if depth > 0 && !path.is_empty() && lr::menu_item(ui, crate::tr("Ordner umbenennen …"), "", folder_id.is_some()) {
                     if let Some(o) = folder_id {
                         let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string();
                         self.dialog = Some(Dialog::RenameFolder { folder: o, name });
@@ -3979,8 +4312,9 @@ impl LibraryView {
                 if let (Some(o), Some(s), false) = (folder_id, self.roots.iter().find(|x| x.id == root), apple) {
                     let here = PathBuf::from(format!("{}{}", s.path, path).trim_end_matches('/'));
                     let root_there = depth == 0 || !offline;
-                    let volume = library::relink::volume_root(&here).is_none_or(|v| crate::path_check::folder_exists(&v));
-                    if root_there && volume && !crate::path_check::da(&here) {
+                    // the menu is drawn every frame: no waiting, the entry appears once the check said "missing"
+                    let volume = library::relink::volume_root(&here).is_none_or(|v| crate::path_check::folder_shown(&v));
+                    if root_there && volume && crate::path_check::peek(&here, crate::path_check::Kind::Any) == Some(false) {
                         let free = !self.relink.busy() && !self.move_folder.busy() && !library::move_job::active();
                         if lr::menu_item(ui, crate::tr("Fehlenden Ordner suchen …"), "", free) {
                             self.relink.request(ui.ctx(), o, here);
@@ -3989,7 +4323,15 @@ impl LibraryView {
                 }
                 // "Neue Fotos automatisch aufnehmen": off = fenced (only the photos in the library now, the sync takes in
                 // nothing new there, `library::manage::set_takes_new`); on again: the next sync takes in what is new
-                if let (Some(s), false) = (self.roots.iter().find(|x| x.id == root), apple) {
+                if let (Some(s), false, true) = (self.roots.iter().find(|x| x.id == root), apple, selection) {
+                    // a selection: taken in as a whole only after a question with the numbers (F10)
+                    let here = PathBuf::from(format!("{}{}", s.path, path).trim_end_matches('/'));
+                    ui.separator();
+                    if lr::menu_item(ui, crate::tr("Ganzen Ordner aufnehmen …"), "", !self.work.lock().unwrap_or_else(|e| e.into_inner()).running) {
+                        self.ask_whole_folder(ui.ctx(), here);
+                        ui.close();
+                    }
+                } else if let (Some(s), false) = (self.roots.iter().find(|x| x.id == root), apple) {
                     let here = PathBuf::from(format!("{}{}", s.path, path).trim_end_matches('/'));
                     if let Some(was) = self.db.as_ref().and_then(|db| library::manage::takes_new(db, &here)) {
                         ui.separator();
@@ -3997,14 +4339,21 @@ impl LibraryView {
                         let r = lr::switch_text(ui, &mut on, "Neue Fotos automatisch aufnehmen");
                         lr::hover_tip(ui, &r, "Aus: nur die Fotos, die jetzt in der Bibliothek sind; neue Dateien in diesem Ordner und darunter kommen nicht dazu");
                         if on != was {
-                            if let Some(db) = self.db.as_ref() {
-                                if let Err(e) = library::manage::set_takes_new(db, &here, on) {
-                                    eprintln!("folder {}: switching new photos failed: {e}", here.display());
-                                }
-                            }
-                            if on {
-                                self.start_job(ui.ctx(), "sync", None);
-                            }
+                            // written by the background writer (the UI never waits for the library lock); the
+                            // sync that takes in the new photos starts once the switch is stored
+                            let at = here.clone();
+                            self.in_background(
+                                move |db| library::manage::set_takes_new(db, &at, on).map_err(|e| e.to_string()),
+                                move |b, _, r| match r {
+                                    Err(e) => eprintln!("folder {}: switching new photos failed: {e}", here.display()),
+                                    Ok(_) if on => {
+                                        if let Some(ctx) = b.quick_ctx.clone() {
+                                            b.start_job(&ctx, "sync", None);
+                                        }
+                                    }
+                                    Ok(_) => {}
+                                },
+                            );
                             ui.close();
                         }
                     }
@@ -4046,6 +4395,15 @@ impl LibraryView {
 
     /// "View folder" without photos: says why instead of an empty grid.
     fn browse_empty(&mut self, ui: &mut egui::Ui) {
+        if let Some(since) = self.view_listing_since() {
+            ui.add_space(36.0);
+            ui.vertical_centered(|ui| {
+                crate::activity::calm_spinner(ui, 16.0, lr::TEXT_DIM());
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(view_folder_tree::reading_text(since)).size(16.0).color(lr::TEXT()));
+            });
+            return;
+        }
         let Some(reason) = self.viewed_listing.as_ref().and_then(|l| l.empty_reason()) else { return };
         ui.add_space(36.0);
         ui.vertical_centered(|ui| {
@@ -4477,6 +4835,8 @@ impl LibraryView {
                 let w = (ui.available_width() * 0.4).clamp(60.0, 230.0);
                 ui.add_space(12.0);
                 ui.add_sized([w, 18.0], egui::Label::new(egui::RichText::new(crate::tr("Vorschauen pausiert: wenig Platz")).small().color(lr::TEXT_DIM())).truncate());
+                // clear of the place and count on its left (lr::ITEM_GAP)
+                ui.add_space(lr::ITEM_GAP);
             }
             if matches!(self.source, Source::Missing) && !self.visible.is_empty() {
                 ui.add_space(12.0);
@@ -4593,9 +4953,16 @@ impl LibraryView {
             v.push(Task::new(Rank::Visible, crate::trf!("Vorschauen hier: noch {a}", a = thousands(visible_missing))));
         }
         if let Some(e) = self.generator.as_ref() {
-            let open = e.open_set();
-            if !e.cache().paused() && open > 0 && e.background_running() {
-                v.push(Task::new(Rank::Previews, crate::trf!("Vorschauen: noch {a}", a = thousands(open))));
+            let (small, offline) = e.open_split();
+            if !e.cache().paused() && small + offline > 0 && e.background_running() {
+                // offline copies (a development per RAW on another drive) are named apart: they take most of the time
+                // (tester feedback 1.7.0: an hour for 5000 photos on an external SSD, without saying why)
+                let text = match (small, offline) {
+                    (0, o) => crate::trf!("Offline-Kopien: noch {a}", a = thousands(o)),
+                    (s, 0) => crate::trf!("Vorschauen: noch {a}", a = thousands(s)),
+                    (s, o) => crate::trf!("Vorschauen: noch {a} · Offline-Kopien: noch {b}", a = thousands(s), b = thousands(o)),
+                };
+                v.push(Task::new(Rank::Previews, text));
             }
         }
         v
@@ -4975,7 +5342,9 @@ impl LibraryView {
         if let Some(b) = double_click {
             self.active = Some(b);
             // the view "Serien" shows one tile per series: a double click opens the series in the comparison
-            match (self.source == Source::Series).then(|| self.series.of(b)).flatten() {
+            // (a series opened there shows its photos: a double click on one of them opens it as everywhere)
+            let tile = self.series.marks.get(&b).is_some_and(|m| m.collapsed);
+            match (self.source == Source::Series && tile).then(|| self.series.of(b)).flatten() {
                 Some(k) => self.request_compare(Some(self.series.stacks[k].id), None),
                 None => self.open(b, actions),
             }
@@ -5347,20 +5716,17 @@ impl LibraryView {
     }
 
     /// The Info panel: in the grid the photo on top (design), then the sections rating, metadata, AI, people,
-    /// keywords, collections – concept B (pin, re-sort, detach as floating fields) as in the Edit panel.
+    /// keywords, collections – a tray like Edit (re-sorted, moved into zones, detached as floating fields).
     fn right(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>, preview: bool) {
         // content never wider than the panel (otherwise it grows to the left over the centre)
-        let w = ui.available_width();
-        let mut area = egui::ScrollArea::vertical().id_salt("bib-rechts-scroll").auto_shrink([false; 2]).max_width(w);
         // test hook GRAINEO_SIDEBAR_SCROLL also scrolls the info panel (screenshots of its lower sections)
-        if let Some(px) = crate::scroll_hold::first_offset(ui, "library-info", !self.rows.is_empty()) {
-            area = area.vertical_scroll_offset(px);
-        }
-        let out = area.show(ui, |ui| crate::sticky::scope(ui, |ui| {
-            // inside the scroll area: never wider than its viewport (it keeps a band free for the bar)
-            ui.set_max_width(ui.available_width().min(w));
+        let ready = !self.rows.is_empty();
+        // the tray's scroll area as every tray's (sections::host): never wider than its viewport, the bar's band always
+        // kept free (no trembling), sections as cards (sections/card.rs)
+        crate::sections::host::TrayHost::new(ui).id_salt("bib-rechts-scroll").max_width().test_scroll(ui, "library-info", ready).home(crate::panel_zones::Side::Right, 0.0).show(ui, |ui| {
+            let mut info = |ui: &mut egui::Ui| {
             let Some(&i) = self.active.and_then(|a| self.index.get(&a)) else {
-                lr::section(ui, "Metadaten", true, |ui| {
+                Section::new("Metadaten").show(ui, |ui| {
                     ui.label(egui::RichText::new(crate::tr("Kein Foto gewählt")).color(lr::TEXT_DIM()));
                 });
                 return;
@@ -5372,84 +5738,104 @@ impl LibraryView {
             crate::section_dock::scope(ui, "info", |ui| {
             // a viewed folder: rating only with the switch of its bar; locked controls say why
             let locked = z.folder == VIEW_FOLDER && !view_folder_sidecars();
-            lr::section(ui, "Bewertung", true, |ui| {
-                if locked {
-                    ui.add(egui::Label::new(egui::RichText::new(crate::tr(RATING_REFUSED)).small().color(lr::TEXT_DIM())).wrap());
-                }
-                ui.add_enabled_ui(!locked, |ui| {
-                ui.horizontal(|ui| {
-                    lr::field_label(ui, crate::tr("Sterne"));
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    for n in 1..=5u8 {
-                        let on = z.stars >= n;
-                        let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 24.0), egui::Sense::click());
-                        lr::paint_icon(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(15.0, 15.0)), lr::Icon::Star, if on || resp.hovered() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
-                        lr::hover_tip(ui, &resp, &format!("{} ({n})", if n == 1 { crate::tr("1 Stern").to_string() } else { crate::trf!("{n} Sterne", n = n) }));
-                        if resp.clicked() {
-                            self.rate(Some(if z.stars == n { 0 } else { n }), None, None, actions);
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    lr::field_label(ui, crate::tr("Markierung"));
-                    // Tick / circle / cross, the active one filled on a light ground
-                    let tips = [lr::with_shortcut("Als Auswahl markieren", "pick"), lr::with_shortcut("Markierung aufheben", "unflag"), lr::with_shortcut("Ablehnen", "reject")];
-                    let cells = [(lr::Cell::Flag(1), z.flag == 1, tips[0].as_str()), (lr::Cell::Flag(0), z.flag == 0, tips[1].as_str()), (lr::Cell::Flag(-1), z.flag == -1, tips[2].as_str())];
-                    if let Some(k) = lr::seg_cells(ui, "info-markierung", &cells, &[28.0; 3], 28.0) {
-                        let m = [1i8, 0, -1][k];
-                        if m != z.flag {
-                            self.rate(None, Some(m), None, actions);
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    lr::field_label(ui, crate::tr("Etikett"));
-                    // the same rectangular cells as the filter bar and the import window
-                    let names = ["Etikett Rot", "Etikett Gelb", "Etikett Grün", "Etikett Blau", "Etikett Lila"];
-                    let tips: Vec<String> = (1..=5u8).map(|e| if e <= 4 { format!("{} ({})", crate::tr(names[e as usize - 1]), e + 5) } else { crate::tr(names[e as usize - 1]).to_string() }).collect();
-                    let cells: Vec<_> = (1..=5u8).map(|e| {
-                        (lr::Cell::Color(lr::LABEL(e)), z.label == e, tips[e as usize - 1].as_str())
-                    }).collect();
-                    if let Some(i) = lr::seg_cells(ui, "info-etikett", &cells, &[22.0; 5], 28.0) {
-                        self.rate(None, None, Some(i as u8 + 1), actions);
-                    }
-                });
-                });
-            });
-            lr::section(ui, "Metadaten", true, |ui| {
-                let mut rows = self.meta_rows(&z);
-                // several selected: fields that differ show "‹verschieden›" instead of the active photo's value
-                let differing = self.meta_differing();
-                for (k, v) in rows.iter_mut() {
-                    if differing.contains(*k) {
-                        *v = crate::tr("‹verschieden›").to_string();
-                    }
-                }
-                let name_key = crate::tr("Dateiname");
-                let folder_key = crate::tr("Ordner");
-                // the folder leads to its photos in the Bibliothek, only for photos in the library (a folder only
-                // viewed with ⌘O has no library folder)
-                let in_library = z.image > 0 && self.folder.iter().any(|o| o.id == z.folder);
-                let folder_tip = lr::with_shortcut("In der Bibliothek zeigen", "show_in_library_folder");
-                for (k, v) in rows {
-                    let folder = k == folder_key && in_library && !differing.contains(k);
-                    let clickable = k == name_key && !differing.contains(k) || folder;
-                    let tip = if folder { folder_tip.as_str() } else { "" };
-                    if lr::kv_row_tip(ui, k, &v, clickable, tip).clicked() {
-                        if folder {
-                            actions.push(Action::ShowFolder(z.image));
-                        } else if clickable {
-                            self.jump_request = true;
-                        }
-                    }
-                }
-            });
             // details from the opened file (only in Develop, once the photo is loaded): what the library does not know
             // Only what METADATEN does not show, in groups (technique · sensor · camera)
-            if let Some((_, details)) = self.file_details.as_ref().filter(|(img, _)| *img == z.image) {
-                let groups = crate::info_rows::groups(details);
-                if groups.iter().any(|g| !g.is_empty()) {
-                    lr::section(ui, "Aufnahmedetails", false, |ui| {
+            let details = self.file_details.as_ref().filter(|(img, _)| *img == z.image).map(|(_, d)| crate::info_rows::groups(d)).filter(|groups| groups.iter().any(|g| !g.is_empty()));
+            // keywords with their id: removing and the keyword sets act on exactly the keyword meant
+            let (keywords, collections) = self.db.as_ref().map_or((Vec::new(), Vec::new()), |d| (library::keywords::shown_of(&d.conn, z.image).unwrap_or_default(), d.collections_of(z.image).unwrap_or_default()));
+            // AI keywords in Lightroom (written by an AI tool, mostly without a parent term, partly under
+            // "KI-Stichworte"/"KI-Analyse") visibly separated: same words as in the AI description
+            let ai = self.db.as_ref().and_then(|d| d.ai_of(z.file));
+            let ai_set: HashSet<String> = ai.as_ref().map(|k| k.keywords.iter().map(|w| search::fold_text(w)).collect()).unwrap_or_default();
+            let (ai_kw, keywords): (Vec<(i64, String)>, Vec<(i64, String)>) =
+                keywords.into_iter().partition(|(_, s)| s.starts_with("KI-") || ai_set.contains(&search::fold_text(s.rsplit(" › ").next().unwrap_or(s))));
+            let words = search::free_words(&self.query);
+            // people in the photo: confirmed names, suggestions to confirm, faces without names
+            let faces = self.db.as_ref().map(|d| library::people::faces_to_image(&d.conn, z.image)).unwrap_or_default();
+            // the sections in the order they are shown (sections::dispatch)
+            let mut tray = crate::sections::dispatch::Tray::<InfoPass>::new();
+            tray.add("Bewertung", |ui: &mut egui::Ui, cx: &mut InfoPass| {
+                let InfoPass { lib: this, actions } = cx;
+                Section::new("Bewertung").show(ui, |ui| {
+                    if locked {
+                        ui.add(egui::Label::new(egui::RichText::new(crate::tr(RATING_REFUSED)).small().color(lr::TEXT_DIM())).wrap());
+                    }
+                    ui.add_enabled_ui(!locked, |ui| {
+                    ui.horizontal(|ui| {
+                        lr::field_label(ui, crate::tr("Sterne"));
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for n in 1..=5u8 {
+                            let on = z.stars >= n;
+                            let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 24.0), egui::Sense::click());
+                            lr::paint_icon(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(15.0, 15.0)), lr::Icon::Star, if on || resp.hovered() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
+                            lr::hover_tip(ui, &resp, &format!("{} ({n})", if n == 1 { crate::tr("1 Stern").to_string() } else { crate::trf!("{n} Sterne", n = n) }));
+                            if resp.clicked() {
+                                this.rate(Some(if z.stars == n { 0 } else { n }), None, None, actions);
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        lr::field_label(ui, crate::tr("Markierung"));
+                        // Tick / circle / cross, the active one filled on a light ground
+                        let tips = [lr::with_shortcut("Als Auswahl markieren", "pick"), lr::with_shortcut("Markierung aufheben", "unflag"), lr::with_shortcut("Ablehnen", "reject")];
+                        let cells = [(lr::Cell::Flag(1), z.flag == 1, tips[0].as_str()), (lr::Cell::Flag(0), z.flag == 0, tips[1].as_str()), (lr::Cell::Flag(-1), z.flag == -1, tips[2].as_str())];
+                        if let Some(k) = lr::seg_cells(ui, "info-markierung", &cells, &[28.0; 3], 28.0) {
+                            let m = [1i8, 0, -1][k];
+                            if m != z.flag {
+                                this.rate(None, Some(m), None, actions);
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        lr::field_label(ui, crate::tr("Etikett"));
+                        // the same rectangular cells as the filter bar and the import window
+                        let names = ["Etikett Rot", "Etikett Gelb", "Etikett Grün", "Etikett Blau", "Etikett Lila"];
+                        let tips: Vec<String> = (1..=5u8).map(|e| if e <= 4 { format!("{} ({})", crate::tr(names[e as usize - 1]), e + 5) } else { crate::tr(names[e as usize - 1]).to_string() }).collect();
+                        let cells: Vec<_> = (1..=5u8).map(|e| {
+                            (lr::Cell::Color(lr::LABEL(e)), z.label == e, tips[e as usize - 1].as_str())
+                        }).collect();
+                        if let Some(i) = lr::seg_cells(ui, "info-etikett", &cells, &[22.0; 5], 28.0) {
+                            this.rate(None, None, Some(i as u8 + 1), actions);
+                        }
+                    });
+                    });
+                });
+            });
+            tray.add("Metadaten", |ui: &mut egui::Ui, cx: &mut InfoPass| {
+                let InfoPass { lib: this, actions } = cx;
+                Section::new("Metadaten").show(ui, |ui| {
+                    let mut rows = this.meta_rows(&z);
+                    // several selected: fields that differ show "‹verschieden›" instead of the active photo's value
+                    let differing = this.meta_differing();
+                    for (k, v) in rows.iter_mut() {
+                        if differing.contains(*k) {
+                            *v = crate::tr("‹verschieden›").to_string();
+                        }
+                    }
+                    let name_key = crate::tr("Dateiname");
+                    let folder_key = crate::tr("Ordner");
+                    // the folder leads to its photos in the Bibliothek, only for photos in the library (a folder only
+                    // viewed with ⌘O has no library folder)
+                    let in_library = z.image > 0 && this.folder.iter().any(|o| o.id == z.folder);
+                    let folder_tip = lr::with_shortcut("In der Bibliothek zeigen", "show_in_library_folder");
+                    for (k, v) in rows {
+                        let folder = k == folder_key && in_library && !differing.contains(k);
+                        let clickable = k == name_key && !differing.contains(k) || folder;
+                        let tip = if folder { folder_tip.as_str() } else { "" };
+                        if lr::kv_row_tip(ui, k, &v, clickable, tip).clicked() {
+                            if folder {
+                                actions.push(Action::ShowFolder(z.image));
+                            } else if clickable {
+                                this.jump_request = true;
+                            }
+                        }
+                    }
+                });
+            });
+            if let Some(groups) = &details {
+                tray.add("Aufnahmedetails", |ui: &mut egui::Ui, cx: &mut InfoPass| {
+                    let _ = cx;
+                    Section::new("Aufnahmedetails").show(ui, |ui| {
                         let mut first = true;
                         for (n, group) in groups.iter().enumerate().filter(|(_, g)| !g.is_empty()) {
                             if !first {
@@ -5467,309 +5853,312 @@ impl LibraryView {
                             }
                         }
                     });
-                }
+                });
             }
-            // keywords with their id: removing and the keyword sets act on exactly the keyword meant
-            let (keywords, collections) = self.db.as_ref().map_or((Vec::new(), Vec::new()), |d| (library::keywords::shown_of(&d.conn, z.image).unwrap_or_default(), d.collections_of(z.image).unwrap_or_default()));
-            // AI keywords in Lightroom (written by an AI tool, mostly without a parent term, partly under
-            // "KI-Stichworte"/"KI-Analyse") visibly separated: same words as in the AI description
-            let ai = self.db.as_ref().and_then(|d| d.ai_of(z.file));
-            let ai_set: HashSet<String> = ai.as_ref().map(|k| k.keywords.iter().map(|w| search::fold_text(w)).collect()).unwrap_or_default();
-            let (ai_kw, keywords): (Vec<(i64, String)>, Vec<(i64, String)>) =
-                keywords.into_iter().partition(|(_, s)| s.starts_with("KI-") || ai_set.contains(&search::fold_text(s.rsplit(" › ").next().unwrap_or(s))));
-            let words = search::free_words(&self.query);
-            let mut search_word: Option<String> = None;
-            lr::section(ui, "KI", true, |ui| {
-                match &ai {
-                    None => {
-                        ui.label(egui::RichText::new(crate::tr("Keine KI-Beschreibung")).color(lr::TEXT_DIM()));
-                    }
-                    Some(k) => {
-                        let q = k.quality.map_or("–", |q| ["Ausschuss", "mittel", "gut"][q as usize % 3]);
-                        lr::kv_row(ui, crate::tr("Qualität"), crate::tr(q), false);
-                        lr::kv_row(ui, crate::tr("Technik"), &k.technical.map_or("–".into(), |v| format!("{v:.1}").de_comma()), false);
-                        lr::kv_row(ui, crate::tr("Aussortieren"), &k.delete.map_or("–".into(), |v| format!("{v:.1}").de_comma()), false);
-                        ui.add_space(4.0);
-                        for t in [&k.scene, &k.reason].into_iter().flatten() {
-                            highlighted(ui, t, &words);
-                            ui.add_space(3.0);
+            tray.add("KI", |ui: &mut egui::Ui, cx: &mut InfoPass| {
+                let this = &mut *cx.lib;
+                let mut search_word: Option<String> = None;
+                Section::new("KI").show(ui, |ui| {
+                    match &ai {
+                        None => {
+                            ui.label(egui::RichText::new(crate::tr("Keine KI-Beschreibung")).color(lr::TEXT_DIM()));
                         }
-                        let chips: Vec<String> = if k.keywords.is_empty() { ai_kw.iter().map(|(_, s)| s.rsplit(" › ").next().unwrap_or(s).to_string()).collect() } else { k.keywords.clone() };
-                        if let Some(w) = chips_row(ui, &chips) {
-                            search_word = Some(w);
+                        Some(k) => {
+                            let q = k.quality.map_or("–", |q| ["Ausschuss", "mittel", "gut"][q as usize % 3]);
+                            lr::kv_row(ui, crate::tr("Qualität"), crate::tr(q), false);
+                            lr::kv_row(ui, crate::tr("Technik"), &k.technical.map_or("–".into(), |v| format!("{v:.1}").de_comma()), false);
+                            lr::kv_row(ui, crate::tr("Aussortieren"), &k.delete.map_or("–".into(), |v| format!("{v:.1}").de_comma()), false);
+                            ui.add_space(4.0);
+                            for t in [&k.scene, &k.reason].into_iter().flatten() {
+                                highlighted(ui, t, &words);
+                                ui.add_space(3.0);
+                            }
+                            let chips: Vec<String> = if k.keywords.is_empty() { ai_kw.iter().map(|(_, s)| s.rsplit(" › ").next().unwrap_or(s).to_string()).collect() } else { k.keywords.clone() };
+                            if let Some(w) = chips_row(ui, &chips) {
+                                search_word = Some(w);
+                            }
+                            if k.nonsense {
+                                ui.label(egui::RichText::new(crate::tr("KI-Beschreibung als unsicher markiert")).small().color(lr::TEXT_DIM()));
+                            }
+                            ui.label(egui::RichText::new(k.model.clone().unwrap_or_default()).small().color(crate::lr::gray(0x9a)));
                         }
-                        if k.nonsense {
-                            ui.label(egui::RichText::new(crate::tr("KI-Beschreibung als unsicher markiert")).small().color(lr::TEXT_DIM()));
+                    }
+                    ui.add_space(2.0);
+                    let state = this.similar_state.as_ref().map(|(_, s)| s.clone());
+                    let waiting = matches!(state, Some(SimilarState::Load | SimilarState::Computing));
+                    let viewed = view_folder_guard::viewed(z.image);
+                    let r = ui.add_enabled_ui(!waiting && !viewed, |ui| lr::secondary_button(ui, None, "Ähnliche Fotos")).inner;
+                    if viewed {
+                        view_folder_guard::why_tip(ui, &r);
+                    }
+                    if r.clicked() {
+                        this.show_similar(ui.ctx());
+                    }
+                    // status right here, not down in the status bar
+                    match state {
+                        Some(SimilarState::Load) => {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add(egui::Spinner::new().size(11.0));
+                                ui.label(egui::RichText::new(crate::tr("Bildvektoren werden geladen …")).small().color(lr::TEXT_DIM()));
+                            });
                         }
-                        ui.label(egui::RichText::new(k.model.clone().unwrap_or_default()).small().color(crate::lr::gray(0x9a)));
+                        Some(SimilarState::Computing) => {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add(egui::Spinner::new().size(11.0));
+                                ui.label(egui::RichText::new(crate::tr("Bildvektor für dieses Foto wird berechnet …")).small().color(lr::TEXT_DIM()));
+                            });
+                        }
+                        Some(SimilarState::Error(e)) => {
+                            ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(&e)).small().color(lr::TEXT_DIM())).wrap());
+                        }
+                        None => {}
                     }
-                }
-                ui.add_space(2.0);
-                let state = self.similar_state.as_ref().map(|(_, s)| s.clone());
-                let waiting = matches!(state, Some(SimilarState::Load | SimilarState::Computing));
-                let viewed = view_folder_guard::viewed(z.image);
-                let r = ui.add_enabled_ui(!waiting && !viewed, |ui| lr::secondary_button(ui, None, "Ähnliche Fotos")).inner;
-                if viewed {
-                    view_folder_guard::why_tip(ui, &r);
-                }
-                if r.clicked() {
-                    self.show_similar(ui.ctx());
-                }
-                // status right here, not down in the status bar
-                match state {
-                    Some(SimilarState::Load) => {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add(egui::Spinner::new().size(11.0));
-                            ui.label(egui::RichText::new(crate::tr("Bildvektoren werden geladen …")).small().color(lr::TEXT_DIM()));
-                        });
-                    }
-                    Some(SimilarState::Computing) => {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add(egui::Spinner::new().size(11.0));
-                            ui.label(egui::RichText::new(crate::tr("Bildvektor für dieses Foto wird berechnet …")).small().color(lr::TEXT_DIM()));
-                        });
-                    }
-                    Some(SimilarState::Error(e)) => {
-                        ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(&e)).small().color(lr::TEXT_DIM())).wrap());
-                    }
-                    None => {}
+                });
+                if let Some(w) = search_word {
+                    let q = if w.contains(' ') { format!("\"{w}\"") } else { w };
+                    let t = this.filter.text.trim().to_string();
+                    this.filter.text = if t.is_empty() { q } else { format!("{t} {q}") };
+                    this.refilter = true;
                 }
             });
-            if let Some(w) = search_word {
-                let q = if w.contains(' ') { format!("\"{w}\"") } else { w };
-                let t = self.filter.text.trim().to_string();
-                self.filter.text = if t.is_empty() { q } else { format!("{t} {q}") };
-                self.refilter = true;
-            }
-            // people in the photo: confirmed names, suggestions to confirm, faces without names
-            let faces = self.db.as_ref().map(|d| library::people::faces_to_image(&d.conn, z.image)).unwrap_or_default();
-            let mut suggestion_answer: Option<(i64, bool)> = None;
-            let mut person_search: Option<String> = None;
             if !faces.is_empty() {
-                lr::section(ui, "Personen", true, |ui| {
-                    let mut without = 0;
-                    for g in &faces {
-                        match g.status.as_str() {
-                            "confirmed" => {
-                                // name as a link: click searches all photos of this person
-                                let r = lr::link_text(ui, egui::RichText::new(&g.name), lr::TEXT());
-                                if r.clicked() {
-                                    person_search = Some(g.name.clone());
+                tray.add("Personen", |ui: &mut egui::Ui, cx: &mut InfoPass| {
+                    let this = &mut *cx.lib;
+                    let mut suggestion_answer: Option<(i64, bool)> = None;
+                    let mut person_search: Option<String> = None;
+                    Section::new("Personen").show(ui, |ui| {
+                        let mut without = 0;
+                        for g in &faces {
+                            match g.status.as_str() {
+                                "confirmed" => {
+                                    // name as a link: click searches all photos of this person
+                                    let r = lr::link_text(ui, egui::RichText::new(&g.name), lr::TEXT());
+                                    if r.clicked() {
+                                        person_search = Some(g.name.clone());
+                                    }
                                 }
+                                "suggested" => {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(egui::RichText::new(crate::trf!("Vorschlag: {a}", a = g.name)).color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0xc2, 0x4a))));
+                                        ui.label(egui::RichText::new(format!("{:.2}", g.confidence)).small().color(lr::TEXT_DIM()));
+                                        if crate::lr::secondary_button_sized(ui, None, "Ja", 0.0, 20.0).clicked() {
+                                            suggestion_answer = Some((g.id, true));
+                                        }
+                                        if crate::lr::secondary_button_sized(ui, None, "Nein", 0.0, 20.0).clicked() {
+                                            suggestion_answer = Some((g.id, false));
+                                        }
+                                    });
+                                }
+                                _ => without += 1,
                             }
-                            "suggested" => {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(egui::RichText::new(crate::trf!("Vorschlag: {a}", a = g.name)).color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0xc2, 0x4a))));
-                                    ui.label(egui::RichText::new(format!("{:.2}", g.confidence)).small().color(lr::TEXT_DIM()));
-                                    if ui.small_button(crate::tr("Ja")).clicked() {
-                                        suggestion_answer = Some((g.id, true));
-                                    }
-                                    if ui.small_button(crate::tr("Nein")).clicked() {
-                                        suggestion_answer = Some((g.id, false));
-                                    }
-                                });
-                            }
-                            _ => without += 1,
                         }
+                        if without > 0 {
+                            ui.label(egui::RichText::new(crate::trf!("{a} Gesichter ohne Namen", a = without)).small().color(lr::TEXT_DIM()));
+                        }
+                    });
+                    if let Some(n) = person_search {
+                        // exactly the faces confirmed as this person (live), not a free-text search of the name (index)
+                        this.filter.text = format!("person:\"{}\"", n.replace('"', ""));
+                        this.refilter = true;
                     }
-                    if without > 0 {
-                        ui.label(egui::RichText::new(crate::trf!("{a} Gesichter ohne Namen", a = without)).small().color(lr::TEXT_DIM()));
+                    if let Some((id, accept)) = suggestion_answer {
+                        this.in_background(move |d| library::people::answer_suggestion(d, id, accept), |b, _, _| b.review_checked = None);
+                        this.review_checked = None;
                     }
                 });
             }
-            if let Some(n) = person_search {
-                // exactly the faces confirmed as this person (live), not a free-text search of the name (index)
-                self.filter.text = format!("person:\"{}\"", n.replace('"', ""));
-                self.refilter = true;
-            }
-            if let Some((id, accept)) = suggestion_answer {
-                self.in_background(move |d| library::people::answer_suggestion(d, id, accept), |b, _, _| b.review_checked = None);
-                self.review_checked = None;
-            }
-            let mut kw_remove: Option<(i64, String)> = None;
-            let mut content_answer: Option<content_keywords_ui::Answer> = None;
-            // chosen keyword (id) or typed text (resolved in the background)
-            let mut kw_add: Option<(Option<i64>, String)> = None;
-            // a viewed folder: keywords live in the library only, the section is greyed with the reason
-            let kw_refused = self.needs_library(&self.target()) || view_folder_guard::viewed(z.image);
-            lr::section(ui, "Stichwörter", true, |ui| {
-                if kw_refused {
-                    ui.label(egui::RichText::new(crate::tr(view_folder_guard::NEEDS_LIBRARY)).small().color(lr::TEXT_DIM()));
-                    ui.disable();
-                }
-                let n = self.target().len();
-                if n > 1 {
-                    ui.label(egui::RichText::new(crate::trf!("Änderungen gelten für {n} Fotos", n = n)).small().color(lr::TEXT_DIM()));
-                }
-                if keywords.is_empty() && ai_kw.is_empty() && !kw_refused {
-                    ui.label(egui::RichText::new(crate::tr("Keine")).color(lr::TEXT_DIM()));
-                }
-                // keyword chips with × to remove; keywords that are also words of the AI description come
-                // after them, dimmed (a keyword added here that the AI also named must not disappear)
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                    for ((id, s), dim) in keywords.iter().map(|s| (s, false)).chain(ai_kw.iter().map(|s| (s, true))) {
-                        if chip_remove(ui, s, dim) {
-                            kw_remove = Some((*id, s.clone()));
-                        }
+            tray.add("Stichwörter", |ui: &mut egui::Ui, cx: &mut InfoPass| {
+                let InfoPass { lib: this, actions } = cx;
+                let mut kw_remove: Option<(i64, String)> = None;
+                let mut content_answer: Option<content_keywords_ui::Answer> = None;
+                // chosen keyword (id) or typed text (resolved in the background)
+                let mut kw_add: Option<(Option<i64>, String)> = None;
+                // a viewed folder: keywords live in the library only, the section is greyed with the reason
+                let kw_refused = this.needs_library(&this.target()) || view_folder_guard::viewed(z.image);
+                Section::new("Stichwörter").show(ui, |ui| {
+                    if kw_refused {
+                        ui.label(egui::RichText::new(crate::tr(view_folder_guard::NEEDS_LIBRARY)).small().color(lr::TEXT_DIM()));
+                        ui.disable();
                     }
-                });
-                // suggestions from the picture content (shown photo only)
-                content_answer = self.content_ideas_row(ui, z.image);
-                // add with completion ("Orte > Italien > Rom" for hierarchy). The suggestions depend on the focus
-                // at the start of the frame: a click on a suggestion takes the focus from the field in this frame
-                // (egui), and the list must still be there to receive that click.
-                let id = egui::Id::unique("library-keyword-input");
-                let focused = ui.memory(|m| m.has_focus(id));
-                let t = search::fold_text(self.kw_input.trim());
-                // a name in several branches ("Paris" below places and people) is not taken from the typed text alone:
-                // all of them come first in the list and one has to be chosen
-                let same_name = if t.contains(['>', '›', '|']) { 0 } else { self.keywords.iter().filter(|s| search::fold_text(&s.name) == t).count() };
-                let suggestions: Vec<(i64, String)> = if focused && (t.chars().count() >= 2 || same_name > 1) {
-                    let mut v: Vec<&Keyword> = self.keywords.iter().filter(|s| search::fold_text(&s.name).starts_with(t.as_str())).collect();
-                    v.sort_by(|a, b| (search::fold_text(&b.name) == t).cmp(&(search::fold_text(&a.name) == t)).then(b.count.cmp(&a.count)));
-                    v.into_iter().take(same_name.max(6)).map(|s| (s.id, self.kw_path(s.id))).collect()
-                } else {
-                    Vec::new()
-                };
-                // ↓/↑ choose a suggestion, ↩ takes it (or the typed text when none is chosen)
-                if suggestions.is_empty() {
-                    self.kw_pick = 0;
-                } else {
-                    ui.input_mut(|i| {
-                        if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
-                            self.kw_pick = (self.kw_pick + 1).min(suggestions.len());
-                        }
-                        if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
-                            self.kw_pick = self.kw_pick.saturating_sub(1);
-                        }
-                    });
-                    self.kw_pick = self.kw_pick.min(suggestions.len());
-                }
-                let r = crate::lr::quiet_field(ui, &mut self.kw_input, id, crate::tr("Stichwort hinzufügen"), ui.available_width() - 4.0, 28.0, lr::UI_SIZE, true);
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.kw_input.trim().is_empty() {
-                    match suggestions.get(self.kw_pick.wrapping_sub(1)) {
-                        Some((id, path)) => kw_add = Some((Some(*id), path.replace('|', " › "))),
-                        None if same_name > 1 => {
-                            // ambiguous: the field keeps the text, a suggestion has to be chosen
-                            ui.memory_mut(|m| m.request_focus(id));
-                        }
-                        None => kw_add = Some((None, self.kw_input.trim().to_string())),
+                    let n = this.target().len();
+                    if n > 1 {
+                        ui.label(egui::RichText::new(crate::trf!("Änderungen gelten für {n} Fotos", n = n)).small().color(lr::TEXT_DIM()));
                     }
-                }
-                if same_name > 1 && self.kw_pick == 0 {
-                    ui.label(egui::RichText::new(crate::trf!("„{a}“ gibt es mehrfach – bitte wählen", a = self.kw_input.trim())).small().color(lr::TEXT_DIM()));
-                }
-                for (n, (kid, path)) in suggestions.iter().enumerate() {
-                    if lr::list_item(ui, &path.replace('|', " › "), self.kw_pick == n + 1).clicked() {
-                        kw_add = Some((Some(*kid), path.replace('|', " › ")));
+                    if keywords.is_empty() && ai_kw.is_empty() && !kw_refused {
+                        ui.label(egui::RichText::new(crate::tr("Keine")).color(lr::TEXT_DIM()));
                     }
-                }
-                if kw_add.is_some() {
-                    // the field stays ready for the next keyword
-                    self.kw_input.clear();
-                    self.kw_pick = 0;
-                    ui.memory_mut(|m| m.request_focus(id));
-                }
-                // keyword sets: one click sets or removes the keyword
-                if !self.kw_sets.is_empty() {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        lr::field_label(ui, crate::tr("Satz"));
-                        let names: Vec<String> = self.kw_sets.iter().map(|x| x.0.clone()).collect();
-                        crate::lr::combo("bib-sw-satz").selected_text(names.get(self.kw_set).cloned().unwrap_or_default()).width(150.0).height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
-                            lr::list_menu(ui, "bib-sw-satz", names.len(), |ui, f| {
-                                for (i, n) in names.iter().enumerate().filter(|(_, n)| f.shows(n)) {
-                                    if ui.selectable_value(&mut self.kw_set, i, n).clicked() || f.take_enter() {
-                                        self.kw_set = i;
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        });
-                    });
-                    let set_words = self.kw_sets.get(self.kw_set).map(|x| x.1.clone()).unwrap_or_default();
+                    // keyword chips with × to remove; keywords that are also words of the AI description come
+                    // after them, dimmed (a keyword added here that the AI also named must not disappear)
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                        for w in &set_words {
-                            // the keyword of the photo this set word means: the same path, or for a plain name the same leaf
-                            let segs = library::keywords::split_typed(w);
-                            let leaf = segs.last().cloned().unwrap_or_default();
-                            let shown = segs.join(library::keywords::SHOWN_SEPARATOR);
-                            let have = keywords.iter().find(|(_, p)| search::fold_text(p) == search::fold_text(&shown) || segs.len() == 1 && search::fold_text(p.rsplit(" › ").next().unwrap_or(p)) == search::fold_text(&leaf));
-                            if ui.selectable_label(have.is_some(), &leaf).clicked() {
-                                match have {
-                                    Some(h) => kw_remove = Some(h.clone()),
-                                    None => kw_add = Some((None, w.clone())),
-                                }
+                        for ((id, s), dim) in keywords.iter().map(|s| (s, false)).chain(ai_kw.iter().map(|s| (s, true))) {
+                            if chip_remove(ui, s, dim) {
+                                kw_remove = Some((*id, s.clone()));
                             }
                         }
                     });
-                }
-                ui.add_space(6.0);
-                if ui.add_enabled(!keywords.is_empty(), egui::Button::new(crate::tr("Als Stichwortsatz sichern …")).small()).clicked() {
-                    let n = crate::trf!("Satz {a}", a = self.kw_sets.len() + 1);
-                    self.kw_set_dialog = Some((n, keywords.iter().map(|(_, s)| s.replace(" › ", "|")).collect()));
-                }
-            });
-            if kw_refused {
-                (kw_add, kw_remove, content_answer) = (None, None, None);
-            }
-            if let Some(a) = content_answer {
-                self.content_ideas_answer(z.image, a);
-            }
-            if kw_add.is_some() || kw_remove.is_some() {
-                self.forget_content_ideas();
-                let target = self.target();
-                let label = match (&kw_add, &kw_remove) {
-                    (Some((_, t)), _) => crate::trf!("Stichwort „{a}“ zugewiesen", a = t),
-                    (None, Some((_, t))) => crate::trf!("Stichwort „{a}“ entfernt", a = t),
-                    _ => String::new(),
-                };
-                // database and sidecars in the background, by id (exactly the keyword meant); ⌘Z takes it back
-                self.in_background(
-                    move |db| {
-                        let mut add = Vec::new();
-                        match kw_add {
-                            Some((Some(id), _)) => add.push(id),
-                            Some((None, text)) => match library::keywords::resolve(db, &text, true)? {
-                                library::keywords::Resolved::Existing(id) | library::keywords::Resolved::Created(id) => add.push(id),
-                                library::keywords::Resolved::Missing => {}
-                                library::keywords::Resolved::Ambiguous(paths) => return Err(library::keywords::ambiguous_message(&text, &paths)),
-                            },
-                            None => {}
+                    // suggestions from the picture content (shown photo only)
+                    content_answer = this.content_ideas_row(ui, z.image);
+                    // add with completion ("Orte > Italien > Rom" for hierarchy). The suggestions depend on the focus
+                    // at the start of the frame: a click on a suggestion takes the focus from the field in this frame
+                    // (egui), and the list must still be there to receive that click.
+                    let id = egui::Id::unique("library-keyword-input");
+                    let focused = ui.memory(|m| m.has_focus(id));
+                    let t = search::fold_text(this.kw_input.trim());
+                    // a name in several branches ("Paris" below places and people) is not taken from the typed text alone:
+                    // all of them come first in the list and one has to be chosen
+                    let same_name = if t.contains(['>', '›', '|']) { 0 } else { this.keywords.iter().filter(|s| search::fold_text(&s.name) == t).count() };
+                    let suggestions: Vec<(i64, String)> = if focused && (t.chars().count() >= 2 || same_name > 1) {
+                        let mut v: Vec<&Keyword> = this.keywords.iter().filter(|s| search::fold_text(&s.name).starts_with(t.as_str())).collect();
+                        v.sort_by(|a, b| (search::fold_text(&b.name) == t).cmp(&(search::fold_text(&a.name) == t)).then(b.count.cmp(&a.count)));
+                        v.into_iter().take(same_name.max(6)).map(|s| (s.id, this.kw_path(s.id))).collect()
+                    } else {
+                        Vec::new()
+                    };
+                    // ↓/↑ choose a suggestion, ↩ takes it (or the typed text when none is chosen)
+                    if suggestions.is_empty() {
+                        this.kw_pick = 0;
+                    } else {
+                        ui.input_mut(|i| {
+                            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                                this.kw_pick = (this.kw_pick + 1).min(suggestions.len());
+                            }
+                            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                                this.kw_pick = this.kw_pick.saturating_sub(1);
+                            }
+                        });
+                        this.kw_pick = this.kw_pick.min(suggestions.len());
+                    }
+                    let r = crate::lr::quiet_field(ui, &mut this.kw_input, id, crate::tr("Stichwort hinzufügen"), ui.available_width() - 4.0, 28.0, lr::UI_SIZE, true);
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !this.kw_input.trim().is_empty() {
+                        match suggestions.get(this.kw_pick.wrapping_sub(1)) {
+                            Some((id, path)) => kw_add = Some((Some(*id), path.replace('|', " › "))),
+                            None if same_name > 1 => {
+                                // ambiguous: the field keeps the text, a suggestion has to be chosen
+                                ui.memory_mut(|m| m.request_focus(id));
+                            }
+                            None => kw_add = Some((None, this.kw_input.trim().to_string())),
                         }
-                        let remove: Vec<i64> = kw_remove.into_iter().map(|x| x.0).collect();
-                        library::keywords::change(db, &target, &add, &remove)
-                    },
-                    move |b, actions, r| {
-                        match r {
-                            Ok((n, snap)) => {
-                                let text = crate::trf!("{a} ({n} Begleitdatei(en) geschrieben)", a = label, n = n);
-                                actions.push(Action::Status(library_manage::keyword_status(&text, &snap)));
-                                if !snap.is_empty() {
-                                    b.manage.push(library_manage::Undo::Snap { label, snap, keywords: true, smart: false });
+                    }
+                    if same_name > 1 && this.kw_pick == 0 {
+                        ui.label(egui::RichText::new(crate::trf!("„{a}“ gibt es mehrfach – bitte wählen", a = this.kw_input.trim())).small().color(lr::TEXT_DIM()));
+                    }
+                    for (n, (kid, path)) in suggestions.iter().enumerate() {
+                        if lr::list_item(ui, &path.replace('|', " › "), this.kw_pick == n + 1).clicked() {
+                            kw_add = Some((Some(*kid), path.replace('|', " › ")));
+                        }
+                    }
+                    if kw_add.is_some() {
+                        // the field stays ready for the next keyword
+                        this.kw_input.clear();
+                        this.kw_pick = 0;
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                    // keyword sets: one click sets or removes the keyword
+                    if !this.kw_sets.is_empty() {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            lr::field_label(ui, crate::tr("Satz"));
+                            let names: Vec<String> = this.kw_sets.iter().map(|x| x.0.clone()).collect();
+                            crate::lr::combo("bib-sw-satz").selected_text(names.get(this.kw_set).cloned().unwrap_or_default()).width(150.0).height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+                                lr::list_menu(ui, "bib-sw-satz", names.len(), |ui, f| {
+                                    for (i, n) in names.iter().enumerate().filter(|(_, n)| f.shows(n)) {
+                                        if ui.selectable_value(&mut this.kw_set, i, n).clicked() || f.take_enter() {
+                                            this.kw_set = i;
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                        let set_words = this.kw_sets.get(this.kw_set).map(|x| x.1.clone()).unwrap_or_default();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                            for w in &set_words {
+                                // the keyword of the photo this set word means: the same path, or for a plain name the same leaf
+                                let segs = library::keywords::split_typed(w);
+                                let leaf = segs.last().cloned().unwrap_or_default();
+                                let shown = segs.join(library::keywords::SHOWN_SEPARATOR);
+                                let have = keywords.iter().find(|(_, p)| search::fold_text(p) == search::fold_text(&shown) || segs.len() == 1 && search::fold_text(p.rsplit(" › ").next().unwrap_or(p)) == search::fold_text(&leaf));
+                                if ui.selectable_label(have.is_some(), &leaf).clicked() {
+                                    match have {
+                                        Some(h) => kw_remove = Some(h.clone()),
+                                        None => kw_add = Some((None, w.clone())),
+                                    }
                                 }
                             }
-                            Err(e) => actions.push(Action::Status(crate::trf!("Stichwörter: {e}", e = e))),
-                        }
-                        b.reload_keywords();
-                    },
-                );
-            }
-            lr::section(ui, "Sammlungen", false, |ui| {
-                if collections.is_empty() {
-                    ui.label(egui::RichText::new(crate::tr("Keine")).color(lr::TEXT_DIM()));
+                        });
+                    }
+                    ui.add_space(6.0);
+                    if ui.add_enabled(!keywords.is_empty(), egui::Button::new(crate::tr("Als Stichwortsatz sichern …")).small()).clicked() {
+                        let n = crate::trf!("Satz {a}", a = this.kw_sets.len() + 1);
+                        this.kw_set_dialog = Some((n, keywords.iter().map(|(_, s)| s.replace(" › ", "|")).collect()));
+                    }
+                });
+                if kw_refused {
+                    (kw_add, kw_remove, content_answer) = (None, None, None);
                 }
-                for s in collections {
-                    ui.label(s);
+                if let Some(a) = content_answer {
+                    this.content_ideas_answer(z.image, a);
+                }
+                if kw_add.is_some() || kw_remove.is_some() {
+                    this.forget_content_ideas();
+                    let target = this.target();
+                    let label = match (&kw_add, &kw_remove) {
+                        (Some((_, t)), _) => crate::trf!("Stichwort „{a}“ zugewiesen", a = t),
+                        (None, Some((_, t))) => crate::trf!("Stichwort „{a}“ entfernt", a = t),
+                        _ => String::new(),
+                    };
+                    // database and sidecars in the background, by id (exactly the keyword meant); ⌘Z takes it back
+                    this.in_background(
+                        move |db| {
+                            let mut add = Vec::new();
+                            match kw_add {
+                                Some((Some(id), _)) => add.push(id),
+                                Some((None, text)) => match library::keywords::resolve(db, &text, true)? {
+                                    library::keywords::Resolved::Existing(id) | library::keywords::Resolved::Created(id) => add.push(id),
+                                    library::keywords::Resolved::Missing => {}
+                                    library::keywords::Resolved::Ambiguous(paths) => return Err(library::keywords::ambiguous_message(&text, &paths)),
+                                },
+                                None => {}
+                            }
+                            let remove: Vec<i64> = kw_remove.into_iter().map(|x| x.0).collect();
+                            library::keywords::change(db, &target, &add, &remove)
+                        },
+                        move |b, actions, r| {
+                            match r {
+                                Ok((n, snap)) => {
+                                    let text = crate::trf!("{a} ({n} Begleitdatei(en) geschrieben)", a = label, n = n);
+                                    actions.push(Action::Status(library_manage::keyword_status(&text, &snap)));
+                                    if !snap.is_empty() {
+                                        b.manage.push(library_manage::Undo::Snap { label, snap, keywords: true, smart: false });
+                                    }
+                                }
+                                Err(e) => actions.push(Action::Status(crate::trf!("Stichwörter: {e}", e = e))),
+                            }
+                            b.reload_keywords();
+                        },
+                    );
                 }
             });
+            tray.add("Sammlungen", |ui: &mut egui::Ui, cx: &mut InfoPass| {
+                let _ = cx;
+                Section::new("Sammlungen").show(ui, |ui| {
+                    if collections.is_empty() {
+                        ui.label(egui::RichText::new(crate::tr("Keine")).color(lr::TEXT_DIM()));
+                    }
+                    for s in collections {
+                        ui.label(s);
+                    }
+                });
             });
-        }));
-        // what the Info tray needs, for the heights of the zones of the right panel (panel_zones.rs)
-        crate::panel_zones::note_home(crate::panel_zones::Side::Right, out.inner_rect.top(), out.content_size.y);
-        crate::lr::panel_scroll_fades(ui, &out);
+            let mut cx = InfoPass { lib: self, actions };
+            tray.run(ui, &mut cx);
+            });
+            };
+            info(ui);
+            ((), false)
+        });
     }
 
     /// The photo at the top of the Info panel (design): 3:2 on the window ground, the photo fitted in with rounded
@@ -6139,8 +6528,10 @@ impl LibraryView {
                     });
                 });
                 if st.catalog.is_none() && suggestion.is_none() && self.lr_found.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
-                    let dir = crate::lightroom_state::search_dir().map(|d| d.display().to_string()).unwrap_or_default();
-                    dialog::hint(ui, &crate::trf!("In „{a}“ ist keiner.", a = dir));
+                    // test runs without a search folder look nowhere: then there is nothing to say
+                    if let Some(dir) = crate::lightroom_state::search_dir() {
+                        dialog::hint(ui, &crate::trf!("In „{a}“ ist keiner.", a = dir.display()));
+                    }
                 }
                 if in_use {
                     dialog::warning(ui, crate::tr("Lightroom ist geöffnet. Am besten vorher beenden, sonst fehlen die neuesten Änderungen."));
@@ -6465,7 +6856,7 @@ fn lr_progress(ui: &mut egui::Ui, fraction: Option<f32>, message: &str, cancella
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), LR_ROW_H), egui::Layout::top_down(egui::Align::Min), |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if cancellable && ui.small_button(crate::tr("Abbrechen")).clicked() {
+            if cancellable && crate::lr::secondary_button_sized(ui, None, "Abbrechen", 0.0, 20.0).clicked() {
                 HANDOVER_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
             }
             let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
@@ -6651,8 +7042,43 @@ fn report_table(ui: &mut egui::Ui, v: &serde_json::Value) {
     });
 }
 
+/// Why a chosen folder cannot be added: its drive is not connected (macOS `/Volumes/<name>` missing) or the folder
+/// itself is gone.
+fn missing_folder_reason(o: &std::path::Path) -> String {
+    let mut c = o.components();
+    let drive_gone = matches!((c.next(), c.next(), c.next()), (Some(std::path::Component::RootDir), Some(v), Some(name)) if v.as_os_str() == "Volumes" && !std::path::Path::new("/Volumes").join(name).exists());
+    if drive_gone { crate::tr("Laufwerk nicht verbunden").to_string() } else { crate::tr("Ordner nicht gefunden").to_string() }
+}
+
 /// Result dialog of a check of the library (or a rebuild, an added folder): new, missing, conflicts; the counts
 /// below, the noteworthy sidecars as details.
+/// Result of "Ordner hinzufügen": one line on what came in (with subfolders), counted for the chosen folder only.
+fn folder_outcome(v: &serde_json::Value) -> Dialog {
+    let a = &v["sync"];
+    let d = &v["added"];
+    let u = |x: &serde_json::Value| x.as_u64().unwrap_or(0) as usize;
+    let (new, existing, subs, new_subs) = (u(&d["new"]), u(&d["existing"]), u(&d["subfolders"]), u(&d["new_subfolders"]));
+    let conflicts = a["conflicts"].as_array().map_or(0, |x| x.len());
+    let offline = a["offline"].as_array().is_some_and(|l| !l.is_empty());
+    let verdict = if conflicts > 0 || offline { crate::dialog::Verdict::Yellow } else { crate::dialog::Verdict::Green };
+    let summary = match (new, new_subs) {
+        (0, _) => crate::trf!("Nichts Neues – {e} Fotos schon in der Bibliothek", e = thousands(existing)),
+        (_, 0) => crate::trf!("{n} neu, {e} schon vorhanden", n = thousands(new), e = thousands(existing)),
+        (_, 1) => crate::trf!("{n} neu aus 1 Unterordner, {e} schon vorhanden", n = thousands(new), e = thousands(existing)),
+        _ => crate::trf!("{n} neu aus {k} Unterordnern, {e} schon vorhanden", n = thousands(new), k = new_subs, e = thousands(existing)),
+    };
+    let mut rows = vec![crate::trf!("Unterordner mit Fotos: {n}", n = subs)];
+    let twins = d["twins_new"].as_array().map_or(0, |a| a.len());
+    if twins > 0 {
+        rows.push(crate::trf!("{a} schon an anderer Stelle in der Bibliothek", a = crate::dialog::count(twins, crate::tr("Foto ist"), crate::tr("Fotos sind"))));
+    }
+    if offline {
+        rows.push(crate::tr("Laufwerk nicht verbunden").to_string());
+    }
+    let details: Vec<String> = a["conflicts"].as_array().map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    Dialog::Outcome { title: crate::tr("Ordner hinzugefügt").to_string(), verdict, summary, rows, details }
+}
+
 fn sync_outcome(title: &str, v: &serde_json::Value) -> Dialog {
     let a = &v["sync"];
     let n = |x: &serde_json::Value| thousands(x.as_u64().unwrap_or(0) as usize);
@@ -6948,6 +7374,13 @@ impl LibraryView {
                 let _ = photo_menu(ui, self.browse_menu(a), self.quick_possible(a).then(|| self.quick.contains(&a)), present, self.can_paste, self.removable_collection().as_deref(), self.is_merged_image(a), self.compare_count(a));
             });
         });
+        // the submenu "Auto anwenden ▸" beside it, as when the pointer rests on its entry
+        egui::Area::new(egui::Id::new("test-photo-menu-auto")).order(egui::Order::Foreground).fixed_pos(at + egui::vec2(306.0, 296.0)).show(ui.ctx(), |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                ui.set_width(180.0);
+                let _ = auto_menu(ui);
+            });
+        });
     }
 }
 
@@ -6983,6 +7416,9 @@ pub enum Menu {
     Time,
     CopySettings,
     PasteSettings,
+    /// "Auto anwenden ▸": automatic settings of the auto row on the selection, each photo measured on itself (bit i =
+    /// `hist_block::Auto::ALL[i]`)
+    Auto(u8),
     UpdateProcess,
     /// remove from the library (database only, the files stay)
     RemoveFromLibrary,
@@ -6998,6 +7434,21 @@ pub enum Menu {
     AddToLibrary,
     /// "Ordner ansehen": the photo's library folder, the photo active
     ShowInLibrary,
+}
+
+/// Submenu "Auto anwenden ▸" of the photo menu: the four settings of the auto row, then all four in its order.
+fn auto_menu(ui: &mut egui::Ui) -> Option<Menu> {
+    let mut auto = None;
+    for (i, a) in crate::hist_block::Auto::ALL.into_iter().enumerate() {
+        if lr::menu_item(ui, crate::tr(a.area()), "", true) {
+            auto = Some(Menu::Auto(1 << i));
+        }
+    }
+    ui.separator();
+    if lr::menu_item(ui, crate::tr("Alle vier"), "", true) {
+        auto = Some(Menu::Auto(0b1111));
+    }
+    auto
 }
 
 /// Context menu of a photo (grid; the filmstrip and the single image use the same order): frequent at the top,
@@ -7065,7 +7516,10 @@ fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>
     item(ui, Menu::VirtualCopy, crate::tr("Virtuelle Kopie anlegen"), display("virtual_copy"), true);
     item(ui, Menu::CopySettings, crate::tr("Einstellungen kopieren …"), display("copy_settings"), true);
     item(ui, Menu::PasteSettings, crate::tr("Einstellungen einfügen"), display("paste_settings"), can_paste);
-    item(ui, Menu::UpdateProcess, crate::tr("Bildberechnung aktualisieren"), String::new(), true);
+    // the four buttons of the auto row under the histogram for the selection, beside the other commands that change
+    // the settings of several photos; "Alle vier" runs them in the order of the row
+    let auto = ui.menu_button(crate::tr("Auto anwenden"), auto_menu).inner.flatten();
+    item(ui, Menu::UpdateProcess, &crate::process_ui::update_label(), String::new(), true);
     ui.separator();
     item(ui, Menu::Similar, crate::tr("Ähnliche Fotos"), String::new(), true);
     item(ui, Menu::Time, crate::tr("Aufnahmezeit bearbeiten …"), String::new(), true);
@@ -7086,7 +7540,7 @@ fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>
     // in a collection ⌫ only takes the photo out of it; ⌘⌫ moves it to the trash everywhere
     let trash_key = if collection.is_some() { display("trash_selected") } else { "⌫".into() };
     item(ui, Menu::Delete, crate::tr("In den Papierkorb …"), trash_key, present);
-    compare.or(chosen)
+    compare.or(auto).or(chosen)
 }
 
 
@@ -7247,6 +7701,7 @@ impl LibraryView {
             }
             Menu::CopySettings => actions.push(Action::CopySettings(z.image)),
             Menu::PasteSettings => actions.push(Action::PasteSettings),
+            Menu::Auto(m) => actions.push(Action::Auto(m)),
             Menu::UpdateProcess => actions.push(Action::UpdateProcess),
             Menu::RemoveFromLibrary => {
                 let target = self.target();
@@ -7418,7 +7873,9 @@ impl LibraryView {
                 dialog::Buttons::confirm(if *kind == 2 { crate::tr("Wiederherstellen") } else { crate::tr("Korrigieren") }, enabled)
             }
         };
-        let answer = dialog::show(
+        // the result of "+" with photos already elsewhere in the library: "Zeigen" beside "Schließen" (folder model F5)
+        let twins = matches!(d, Dialog::Outcome { .. }) && !self.whole.twins.is_empty();
+        let (answer, show_twins) = dialog::show_extra(
             ctx,
             "umbenennen",
             &title,
@@ -7474,7 +7931,16 @@ impl LibraryView {
                 }
             },
             buttons,
+            twins.then(|| crate::tr("Zeigen")),
         );
+        if show_twins {
+            let images = std::mem::take(&mut self.whole.twins);
+            self.show_twins(images);
+            return;
+        }
+        if answer != dialog::Answer::Open && matches!(d, Dialog::Outcome { .. }) {
+            self.whole.twins.clear();
+        }
         let go = answer == dialog::Answer::Primary && !matches!(d, Dialog::Error(_) | Dialog::Outcome { .. });
         if go {
             if let Dialog::Time { files, reference, kind, input, hours, .. } = &d {
@@ -7772,7 +8238,7 @@ impl LibraryView {
                 let p = Path::new(&s.path);
                 let da = crate::path_check::folder_exists(p);
                 let was = self.reachable.insert(s.id, da);
-                if da && (was == Some(false) || (self.offline_roots.contains(&s.id) && library::relink::volume_present(p))) {
+                if da && (was == Some(false) || (self.offline_roots.contains(&s.id) && crate::path_check::peek(p, crate::path_check::Kind::Volume) == Some(true))) {
                     self.offline_roots.remove(&s.id);
                     back.push(PathBuf::from(&s.path));
                 }
@@ -8115,7 +8581,7 @@ impl LibraryView {
         if due && on && !self.vector_job.load(std::sync::atomic::Ordering::Relaxed) && crate::env::var_os("GRAINEO_LIBRARY_NO_SYNC").is_none() {
             self.vector_round = Some(std::time::Instant::now());
             let (image_dir, text_model) = (library::semantic::image_folder(), library::semantic::description_model());
-            if image_dir.is_none() && text_model.is_none() {
+            if !vector_round_needed(image_dir.is_some(), text_model.is_some(), library::search_model::due().is_some()) {
                 return;
             }
             let run = self.vector_job.clone();
@@ -8141,6 +8607,14 @@ impl LibraryView {
 /// Do these completions from the preview generation bring a capture time (the series of that day change)?
 fn completes_capture_times(pending: &[(i64, preview::Meta)]) -> bool {
     pending.iter().any(|(_, m)| m.capture.is_some())
+}
+
+/// Is there anything for the vector round to do: CLIP image or description vectors, or the vectors of an active
+/// SigLIP stage for new photos. A library with only a SigLIP model installed (no CLIP modules) must still get the
+/// round: 1.7.0 returned early then, so "Aktiv · N neue Fotos folgen" never moved and the new photos stayed
+/// unsearchable (reported on Linux, the same on every system).
+fn vector_round_needed(clip_image: bool, clip_text: bool, siglip_due: bool) -> bool {
+    clip_image || clip_text || siglip_due
 }
 
 /// Compute missing image and description vectors (throttled). Returns: count.
@@ -8411,6 +8885,16 @@ impl LibraryView {
         self.db.as_ref().and_then(|d| d.title_of(image))
     }
 
+    /// The photos a command of the selection acts on, as (image, virtual copy, path, file name, file present or a
+    /// merged photo) – for work that needs no open photo ("Auto anwenden", auto_multi.rs).
+    pub fn target_files(&self) -> Vec<(i64, Option<String>, PathBuf, String, bool)> {
+        self.target_images()
+            .into_iter()
+            .filter_map(|image| self.row_of_image(image))
+            .map(|r| (r.image, r.copy.clone(), self.path_of(r), r.name.clone(), r.status == 0 || r.status as i64 == library::merge::STATUS_VIRTUAL))
+            .collect()
+    }
+
     /// The library row of an image (print captions: date, camera, exposure).
     pub fn row_of_image(&self, image: i64) -> Option<&Row> {
         match self.index.get(&image).and_then(|&i| self.rows.get(i)) {
@@ -8590,6 +9074,15 @@ impl LibraryView {
         Some((cache, jobs))
     }
 
+    /// Files of the tiles on screen (for background jobs that serve visible photos first).
+    pub fn on_screen_files(&self) -> Vec<i64> {
+        let shown: HashSet<i64> = self.on_screen.iter().copied().collect();
+        if shown.is_empty() {
+            return Vec::new();
+        }
+        self.rows.iter().filter(|z| shown.contains(&z.image)).map(|z| z.file).collect()
+    }
+
     /// Non-Sigma RAWs (originals) with their lens name, for [`crate::lens_matching`]. `None` until the library has been
     /// read.
     pub fn lens_matching_candidates(&self) -> Option<(Arc<preview::Cache>, Vec<(crate::sigma_refresh::Candidate, Option<String>)>)> {
@@ -8734,7 +9227,14 @@ impl LibraryView {
             Some((s, p)) => {
                 self.set_source(Source::Folder(s, p));
             }
-            None => self.view_open(dir),
+            None => {
+                self.view_open(dir);
+                // listed in the background: the file opened becomes active when the rows are there
+                let reading = self.view_listing_since().is_some();
+                if let Some(t) = self.view_tree.as_mut().filter(|_| reading) {
+                    t.want_active = active.map(Path::to_path_buf);
+                }
+            }
         }
         self.apply_filter();
         if let Some(a) = active {
@@ -8783,7 +9283,8 @@ impl LibraryView {
     /// a remembered folder is expanded in the tree so that it can be seen as selected.
     fn restore_source(&mut self) {
         match read_source() {
-            Some(Source::Browse(p)) if p.is_dir() => self.browse_folder(&p, None),
+            // checked off the UI thread (at most a short wait): a remembered folder on a stalled NAS must not hang the start
+            Some(Source::Browse(p)) if crate::path_check::folder_exists(&p) => self.browse_folder(&p, None),
             Some(Source::Browse(_)) | None => {}
             Some(q) => {
                 let q = self.existing_source(q);
@@ -8859,6 +9360,29 @@ mod request_order_tests {
 #[cfg(test)]
 mod media_library_tests {
     use super::*;
+
+    /// Three root folders inside each other (audit 03.12.2026): the outermost counts the photos of all three, whatever
+    /// the order of the root folders in the list.
+    #[test]
+    fn nested_root_counts_do_not_depend_on_order() {
+        let ctx = egui::Context::default();
+        let root = |id: i64, path: &str| library::db::Root { id, path: path.into(), name: path.into(), origin: "lightroom".into() };
+        let all = [root(1, "/x/"), root(2, "/x/b/"), root(3, "/x/b/c/")];
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0], [0, 2, 1]] {
+            let mut b = LibraryView::new(&ctx);
+            b.nodes.clear();
+            b.roots = order.iter().map(|&i| all[i].clone()).collect();
+            let mut pos = HashMap::new();
+            for (i, (id, count)) in [(1i64, 1usize), (2, 2), (3, 4)].into_iter().enumerate() {
+                b.nodes.push(Node { root: id, path: String::new(), name: String::new(), count, ..Default::default() });
+                pos.insert((id, String::new()), i);
+            }
+            let nested = b.nest_roots(&mut pos);
+            assert_eq!(nested, HashSet::from([2, 3]), "{order:?}");
+            assert_eq!((b.nodes[0].count, b.nodes[1].count, b.nodes[2].count), (7, 6, 4), "{order:?}");
+        }
+    }
+
     #[test]
     fn arrow_extension_keeps_main_photo_and_steps_from_head() {
         assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
@@ -9479,5 +10003,16 @@ pub(crate) fn special_bar_text(ui: &mut egui::Ui, place: &str, count: &str) {
             let r = ui.add(egui::Label::new(egui::RichText::new(count).font(font.clone()).color(lr::TEXT_DIM())).truncate());
             lr::hover_tip(ui, &r, count);
         });
+    }
+}
+
+#[cfg(test)]
+mod vector_round_tests {
+    #[test]
+    fn siglip_alone_still_gets_the_vector_round() {
+        assert!(super::vector_round_needed(false, false, true), "only SigLIP installed: new photos must be read in");
+        assert!(super::vector_round_needed(true, false, false));
+        assert!(super::vector_round_needed(false, true, false));
+        assert!(!super::vector_round_needed(false, false, false));
     }
 }

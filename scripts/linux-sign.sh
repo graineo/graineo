@@ -1,10 +1,10 @@
 #!/bin/bash
 # Follow-up step of a release for the Linux packages (run locally, after scripts/release.sh and the upload of the
 # release). CI cannot sign: the update signing key never leaves this machine. The Linux packages only exist once the
-# workflow "Linux (experimental)" has attached them to the release, so the signed update list gets their entries here:
+# workflow "Linux" has attached them to the release, so the signed update list gets their entries here:
 #
 #   1. gh workflow run linux.yml -f release_tag=v<version>     (builds and attaches the two .tar.gz and
-#      SHA256SUMS-linux-experimental; wait until it has finished)
+#      SHA256SUMS-linux; wait until it has finished)
 #   2. scripts/linux-sign.sh [<version>]                        downloads the packages and the published latest.json,
 #      checks them, writes latest.json with the Linux entries, signs it and verifies the signature
 #   3. UPLOAD=1 scripts/linux-sign.sh [<version>]                 the same and then replaces latest.json, latest.json.sig
@@ -31,12 +31,12 @@ REPO=$(grep -A2 'macro_rules! repo_url' crates/library/src/update.rs | grep -o '
 [[ -n "$REPO" ]] || { echo "repository address not found in crates/library/src/update.rs" >&2; exit 1; }
 SLUG=${REPO#https://github.com/}
 BASE="$REPO/releases/download/$TAG"
-SUMS=SHA256SUMS-linux-experimental
+SUMS=SHA256SUMS-linux
 
 rm -rf "$OUT"
 mkdir -p "$OUT/published"
 # packages and checksum list of the workflow, the published (signed) list and the checksums of the release
-gh release download "$TAG" --repo "$SLUG" --dir "$OUT" --pattern "*-linux-*-experimental.tar.gz" --pattern "$SUMS" || {
+gh release download "$TAG" --repo "$SLUG" --dir "$OUT" --pattern "*-linux-*.tar.gz" --pattern "$SUMS" || {
   echo "Linux packages not attached to $TAG yet: gh workflow run linux.yml --repo $SLUG -f release_tag=$TAG" >&2
   exit 1
 }
@@ -48,7 +48,7 @@ gh release download "$TAG" --repo "$SLUG" --dir "$OUT/published" --pattern lates
 # 2. each package: release version and processor
 ASSETS=()
 for ARCH in x86_64 aarch64; do
-  PKG="$APP_NAME-$VERSION-linux-$ARCH-experimental.tar.gz"
+  PKG="$APP_NAME-$VERSION-linux-$ARCH.tar.gz"
   [[ -f "$OUT/$PKG" ]] || { echo "missing package: $PKG" >&2; exit 1; }
   CHECK=$(mktemp -d)
   tar -xzf "$OUT/$PKG" -C "$CHECK" "$APP_NAME/README-linux.txt" "$APP_NAME/$APP_NAME" "$APP_NAME/install.sh"

@@ -262,11 +262,11 @@ pub fn ui(ctx: &egui::Context) -> Option<Applied> {
                     ui.label(egui::RichText::new(crate::tr("Noch kein eigenes Profil für diese Kamera")).small().color(lr::TEXT_DIM()));
                 }
                 ui.horizontal(|ui| {
-                    if ui.button(crate::tr("Neues Objektiv vermessen …")).clicked() {
+                    if crate::lr::secondary_button(ui, None, "Neues Objektiv vermessen …").clicked() {
                         open_wizard = true;
                     }
                     // the window OBJEKTIVE (own profiles, measuring assistant); the panel has no button for it
-                    if ui.button(crate::tr("Objektive verwalten …")).clicked() {
+                    if crate::lr::secondary_button(ui, None, "Objektive verwalten …").clicked() {
                         open_room = true;
                     }
                 });

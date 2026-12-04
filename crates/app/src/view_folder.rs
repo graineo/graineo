@@ -136,9 +136,9 @@ impl Listing {
         Some(if self.unreadable {
             crate::tr("Der Ordner ist nicht lesbar (keine Berechtigung oder Laufwerk nicht verbunden).").to_string()
         } else if !self.recursive && self.folders > 0 {
-            crate::trf!("Keine Fotos direkt in diesem Ordner. „Unterordner einbeziehen“ zeigt auch die {a} Unterordner.", a = self.folders)
+            crate::trf!("{a} Unterordner – „Unterordner einbeziehen“ zeigt sie", a = self.folders)
         } else if self.others > 0 {
-            crate::trf!("Keine Fotos oder Videos. Gefunden: {a} andere Dateien in diesem Ordner und {b} Unterordnern, keine in einem Format, das graineo zeigt.", a = self.others, b = self.folders)
+            crate::trf!("{a} andere Dateien in diesem Ordner und {b} Unterordnern, in keinem Format, das graineo zeigt", a = self.others, b = self.folders)
         } else if self.folders > 0 {
             crate::trf!("Keine Fotos oder Videos – auch nicht in den {a} Unterordnern.", a = self.folders)
         } else {

@@ -191,6 +191,28 @@ pub fn check_decodable(path: &Path) -> Result<()> {
     check_dimensions(&*decoder, &source, &params)
 }
 
+/// Kind of sensor data of the file, from the header only (`dummy` decode, no pixel data): the same answer as
+/// `RawFile::open(path)?.info.sensor` without decoding the image.
+pub fn sensor_of(path: &Path) -> Result<Sensor> {
+    let source = RawSource::new(path).map_err(|e| Error::Rawler(format!("{}: {e}", path.display())))?;
+    let decoder = rawler::get_decoder(&source).map_err(rl)?;
+    // lossy DNG: always interpolated RGB (own decoder, see `RawFile::open`)
+    if lossy_dng::detect(&*decoder, &source) {
+        return Ok(Sensor::Linear);
+    }
+    let params = RawDecodeParams::default();
+    let probe = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decoder.raw_image(&source, &params, true))).map_err(|_| Error::Rawler("panic in the decoder".into()))?.map_err(rl)?;
+    let sensor = match &probe.photometric {
+        RawPhotometricInterpretation::Cfa(cfg) if !cfg.cfa.is_rgb() => Sensor::OtherMosaic,
+        RawPhotometricInterpretation::Cfa(cfg) if cfg.sensor == SensorType::Xtrans => Sensor::XTrans,
+        RawPhotometricInterpretation::Cfa(_) => Sensor::Bayer,
+        RawPhotometricInterpretation::LinearRaw if probe.cpp == 1 => Sensor::Mono,
+        RawPhotometricInterpretation::LinearRaw => Sensor::Linear,
+        RawPhotometricInterpretation::BlackIsZero => Sensor::Mono,
+    };
+    Ok(if probe.cpp == 3 { Sensor::Linear } else { sensor })
+}
+
 /// Kind of sensor data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sensor {

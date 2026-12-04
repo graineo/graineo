@@ -28,7 +28,7 @@ pub fn scope<R>(ui: &mut egui::Ui, key: &str, add_contents: impl FnOnce(&mut egu
     let remembered = ui.ctx().data(|d| d.get_temp::<f32>(id));
     let now = ui.min_rect().bottom() - top;
     // Test hook (own data folder only): `GRAINEO_PANEL_HEIGHT=1` prints the content height whenever it changes
-    if !transient && crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var_os("GRAINEO_PANEL_HEIGHT").is_some() && remembered.is_none_or(|h| (h - now).abs() > 0.5) {
+    if !transient && crate::sections::test_hooks::panel_height() && remembered.is_none_or(|h| (h - now).abs() > 0.5) {
         eprintln!("panel-height {key} {now:.0}");
     }
     let (extra, keep) = pad(remembered, now, transient);

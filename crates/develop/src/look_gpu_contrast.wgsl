@@ -62,8 +62,9 @@ fn lc_moments(@builtin(global_invocation_id) g: vec3<u32>) {
     f3[2u * i + 1u] = c * c;
 }
 
-// Moments averaged over blocks of d × d pixels (the last row and column of blocks may be smaller) → f3.
-// Parameters: 0 width, 1 height, 2 d, 3 coarse width, 4 coarse height, 5 centre.
+// Moments averaged over blocks of d × d pixels (the first and last row and column of blocks may be smaller) → f3.
+// Parameters: 0 width, 1 height, 2 d, 3 coarse width, 4 coarse height, 5 centre, 6/7 shift of the grid in x/y (the
+// blocks lie on the grid of the whole image, `local_contrast::phase`).
 @compute @workgroup_size(256)
 fn lc_moments_down(@builtin(global_invocation_id) g: vec3<u32>) {
     let i = index(g);
@@ -77,12 +78,15 @@ fn lc_moments_down(@builtin(global_invocation_id) g: vec3<u32>) {
     let sx = i % sw;
     let sy = i / sw;
     let center = pf(5u);
-    let x0 = sx * d;
-    let x1 = min(x0 + d, w);
-    let y1 = min((sy + 1u) * d, h);
+    let px = pu(6u);
+    let py = pu(7u);
+    let x0 = max(sx * d, px) - px;
+    let x1 = min((sx + 1u) * d - px, w);
+    let y0 = max(sy * d, py) - py;
+    let y1 = min((sy + 1u) * d - py, h);
     var a = 0.0;
     var b = 0.0;
-    for (var y = sy * d; y < y1; y = y + 1u) {
+    for (var y = y0; y < y1; y = y + 1u) {
         var s1 = 0.0;
         var s2 = 0.0;
         for (var x = x0; x < x1; x = x + 1u) {
@@ -93,7 +97,7 @@ fn lc_moments_down(@builtin(global_invocation_id) g: vec3<u32>) {
         a = a + s1;
         b = b + s2;
     }
-    let n = f32((y1 - sy * d) * (x1 - x0));
+    let n = f32((y1 - y0) * (x1 - x0));
     f3[2u * i] = a / n;
     f3[2u * i + 1u] = b / n;
 }
@@ -102,7 +106,8 @@ fn lc_moments_down(@builtin(global_invocation_id) g: vec3<u32>) {
 // (f7). Parameters: 0 width, 1 height, 2 d (1 = moments at full resolution), 3 coarse width, 4 coarse height,
 // 5 centre, 6 gain of this level (clarity · coarse weight + texture · fine weight), 7 noise, 8 bias step to the next
 // level, 9 = 1 when there is a next level, 10 = 1: also write the next level's full-resolution moments (f4); 11 = 1:
-// two band sums (word 6 = weight of the coarse sum in f6, word 12 = weight of the fine sum in f5).
+// two band sums (word 6 = weight of the coarse sum in f6, word 12 = weight of the fine sum in f5); 13/14 shift of the
+// grid of the moments in x/y (see `lc_moments_down`).
 @compute @workgroup_size(256)
 fn lc_level(@builtin(global_invocation_id) g: vec3<u32>) {
     let i = index(g);
@@ -123,8 +128,8 @@ fn lc_level(@builtin(global_invocation_id) g: vec3<u32>) {
         let x = i % w;
         let y = i / w;
         let df = f32(d);
-        let fx = clamp((f32(x) + 0.5) / df - 0.5, 0.0, f32(sw - 1u));
-        let fy = clamp((f32(y) + 0.5) / df - 0.5, 0.0, f32(sh - 1u));
+        let fx = clamp((f32(x + pu(13u)) + 0.5) / df - 0.5, 0.0, f32(sw - 1u));
+        let fy = clamp((f32(y + pu(14u)) + 0.5) / df - 0.5, 0.0, f32(sh - 1u));
         let x0 = u32(fx);
         let x1 = min(x0 + 1u, sw - 1u);
         let tx = fx - f32(x0);

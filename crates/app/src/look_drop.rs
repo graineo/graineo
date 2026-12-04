@@ -7,7 +7,7 @@ use super::{work, SERIAL};
 use crate::{dialog, lr};
 use eframe::egui;
 use raw::film_profile::{self, FoundLooks, Report, Storage};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -22,6 +22,10 @@ pub(super) struct Added {
     pub added: usize,
     pub existing: usize,
     pub skipped: usize,
+    /// dropped looks whose table is already there under another file: (dropped name, name of the look shown).
+    /// The identifier of a LUT is its content, so the same table in a second file is the same look (saved look
+    /// choices keep working); the user is told under which name it is there.
+    pub duplicates: Vec<(String, String)>,
     pub messages: Vec<String>,
 }
 
@@ -91,15 +95,25 @@ pub fn dropped(ctx: &egui::Context, paths: Vec<PathBuf>) {
 
 /// Add the references of the drop and count what came in (by identifier, against the looks known before).
 pub(super) fn add(storage: &Storage, found: &FoundLooks) -> Added {
-    let known = |v: &[film_profile::FilmProfile]| -> HashSet<String> { v.iter().filter(|p| p.available).map(|p| p.uuid.clone()).collect() };
-    let before = known(&storage.search());
-    let report: Report = storage.add_folder(&found.references);
-    let after = known(&storage.search());
+    let known = |v: Vec<film_profile::FilmProfile>| -> HashMap<String, (String, PathBuf)> { v.into_iter().filter(|p| p.available).map(|p| (p.uuid, (p.name, p.path))).collect() };
+    let before = known(storage.search());
+    let same_file = |x: &Path, y: &Path| x == y || std::fs::canonicalize(x).ok().is_some_and(|c| std::fs::canonicalize(y).ok() == Some(c));
+    let duplicate_of = |l: &film_profile::FoundLook| before.get(&l.profile.uuid).filter(|(_, path)| !same_file(path, &l.profile.path));
+    // a single dropped file whose table is already a look is not referenced again: the newer file would win the
+    // shared identifier and rename the look the user knows
+    let references: Vec<PathBuf> = found.references.iter().filter(|r| !found.looks.iter().any(|l| same_file(&l.profile.path, r) && duplicate_of(l).is_some())).cloned().collect();
+    let report: Report = if references.is_empty() { Report::default() } else { storage.add_folder(&references) };
+    let after = known(storage.search());
     let mut a = Added { messages: report.messages, ..Default::default() };
     for l in &found.looks {
-        if before.contains(&l.profile.uuid) {
+        let shown = duplicate_of(l).or_else(|| after.get(&l.profile.uuid));
+        let other_file = shown.filter(|(_, path)| !same_file(path, &l.profile.path));
+        if let Some((name, _)) = other_file {
             a.existing += 1;
-        } else if after.contains(&l.profile.uuid) {
+            a.duplicates.push((l.profile.name.clone(), name.clone()));
+        } else if before.contains_key(&l.profile.uuid) {
+            a.existing += 1;
+        } else if after.contains_key(&l.profile.uuid) {
             a.added += 1;
         } else {
             a.skipped += 1;
@@ -107,6 +121,51 @@ pub(super) fn add(storage: &Storage, found: &FoundLooks) -> Added {
     }
     a.skipped += found.rejected.len();
     a
+}
+
+/// A LUT the app just saved, also offered as a look ("Auch als Look in graineo verfügbar machen"): where adding it
+/// stands. The file is referenced where it was saved (no second copy), like a single dropped file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SavedLook {
+    Adding,
+    /// it is a look now (`true`: it was known already)
+    Added(bool),
+    /// the same table is already a look under this name (another file)
+    Duplicate(String),
+    Failed,
+}
+
+/// Reference a saved `.cube` as a look in the background; `state` tells the dialog how it went.
+pub fn add_saved_lut(ctx: &egui::Context, path: PathBuf, state: std::sync::Arc<Mutex<Option<SavedLook>>>) {
+    *state.lock().unwrap_or_else(|e| e.into_inner()) = Some(SavedLook::Adding);
+    let ctx = ctx.clone();
+    let worker = state.clone();
+    let spawned = std::thread::Builder::new().name("lut-look-add".into()).spawn(move || {
+        let result = std::panic::catch_unwind(|| {
+            let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            let found = film_profile::detect_looks(std::slice::from_ref(&path));
+            if found.looks.is_empty() {
+                return SavedLook::Failed;
+            }
+            let a = add(&Storage::standard(), &found);
+            for m in &a.messages {
+                crate::log(&format!("lut look: {m}"));
+            }
+            film_profile::reread();
+            if let Some((_, name)) = a.duplicates.first() {
+                SavedLook::Duplicate(name.clone())
+            } else if a.added > 0 { SavedLook::Added(false) } else if a.existing > 0 { SavedLook::Added(true) } else { SavedLook::Failed }
+        })
+        .unwrap_or(SavedLook::Failed);
+        crate::log(&format!("lut look: {result:?}"));
+        *worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+        // the look list and the settings page read the sources again
+        work(&ctx, |_| Report::default());
+        ctx.request_repaint();
+    });
+    if spawned.is_err() {
+        *state.lock().unwrap_or_else(|e| e.into_inner()) = Some(SavedLook::Failed);
+    }
 }
 
 fn ask_body(ui: &mut egui::Ui, found: &FoundLooks) {
@@ -179,7 +238,7 @@ pub(super) fn frame(ctx: &egui::Context) {
         }
         Stage::Done(a) => {
             let title = if a.added > 0 { crate::trf!("{a} hinzugefügt", a = dialog::count(a.added, crate::tr("Look"), crate::tr("Looks"))) } else { crate::tr("Keine neuen Looks").to_string() };
-            let (answer, show) = dialog::show_extra(ctx, "look-drop", &title, 420.0, |_| {}, dialog::Buttons { cancel: "", primary: Some(("Fertig", dialog::Style::Normal, true)) }, Some("Looks ansehen"));
+            let (answer, show) = dialog::show_extra(ctx, "look-drop", &title, 420.0, |ui| duplicates_body(ui, &a.duplicates), dialog::Buttons { cancel: "", primary: Some(("Fertig", dialog::Style::Normal, true)) }, Some("Looks ansehen"));
             let answer = test_answer(ctx, answer, "done");
             if show || test_show(ctx) {
                 *g = None;
@@ -189,6 +248,16 @@ pub(super) fn frame(ctx: &egui::Context) {
                 *g = None;
             }
         }
+    }
+}
+
+/// Dropped looks that are already there under another name ("„B“ ist schon vorhanden als „A“").
+fn duplicates_body(ui: &mut egui::Ui, duplicates: &[(String, String)]) {
+    for (dropped, shown) in duplicates.iter().take(8) {
+        dialog::hint(ui, &crate::trf!("„{a}“ ist schon vorhanden als „{b}“.", a = dropped, b = shown));
+    }
+    if duplicates.len() > 8 {
+        dialog::hint(ui, &crate::trf!("… und {a} weitere schon vorhandene.", a = duplicates.len() - 8));
     }
 }
 
@@ -286,6 +355,13 @@ mod tests {
         let a = add(&storage, &found);
         assert_eq!((a.added, a.existing, a.skipped), (1, 0, 0));
         assert!(!storage.search().iter().any(|p| p.name == "D"), "only the dropped file, not its folder");
+        // the same table in a second file: one look (content identifier stays), the user learns under which name
+        std::fs::write(other.join("A copy.cube"), cube(17)).unwrap();
+        let found = film_profile::detect_looks(&[other.join("A copy.cube")]);
+        let a = add(&storage, &found);
+        assert_eq!((a.added, a.existing, a.skipped), (0, 1, 0));
+        assert_eq!(a.duplicates, vec![("A copy".to_string(), "A".to_string())]);
+        assert_eq!(storage.search().iter().filter(|p| p.name == "A" || p.name == "A copy").count(), 1);
     }
 
     /// A drop of photo sidecars only is no look: the hint, never the dialog or the settings.

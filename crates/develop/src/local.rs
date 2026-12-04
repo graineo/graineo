@@ -62,11 +62,12 @@ pub fn apply_view(img: &mut Rgb16, s: &Settings, view: Option<masks::View>) {
             }
         })
         .collect();
-    let result = masks::Image::new(img.width, img.height, &linear)
-        .and_then(|i| match view {
-            Some(v) => masks::gpu::apply_auto_view(i, doc, v),
-            None => masks::gpu::apply_auto(i, doc),
-        });
+    // process 3: colour grading of the layers with the kernel of the global grading
+    let tables = crate::mask_grading::tables(s, doc);
+    let result = masks::Image::new(img.width, img.height, &linear).and_then(|i| {
+        let v = view.unwrap_or_else(|| masks::View::whole(&i));
+        masks::gpu::apply_auto_view_graded(i, doc, v, &tables)
+    });
     match result {
         Ok(data) => img
             .data

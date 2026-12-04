@@ -34,15 +34,33 @@ pub struct Adjustments {
     /// −1…1: moves the border between shadows and highlights of the grading
     #[serde(skip_serializing_if = "zero")]
     pub grade_balance: f32,
+    /// global wheel of the grading: hue in degrees (0…360), strength 0…1; tints all tones alike
+    #[serde(skip_serializing_if = "no_grade")]
+    pub grade_global: [f32; 2],
+    /// −1…1: brightness of the grading per wheel (shadows, midtones, highlights, global)
+    #[serde(skip_serializing_if = "no_luminance")]
+    pub grade_luminance: [f32; 4],
+    /// −1 (soft) … +1 (hard): transition between the tonal ranges of the grading ("Übergang")
+    #[serde(skip_serializing_if = "zero")]
+    pub grade_blending: f32,
     /// point curve (input, output, each 0…1, sRGB-encoded values, as the global tone curve); empty = none
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub curve: Vec<[f32; 2]>,
+    /// 0…1: "Haut glätten", damps the fine detail scales of the brightness (see `skin_smooth`)
+    #[serde(skip_serializing_if = "zero")]
+    pub skin_smooth: f32,
+    /// 0…1: "Poren erhalten", how much of the finest scale (pores) the smoothing keeps
+    #[serde(skip_serializing_if = "zero")]
+    pub skin_pores: f32,
 }
 fn zero(v: &f32) -> bool {
     *v == 0.0
 }
 fn no_grade(v: &[f32; 2]) -> bool {
     *v == [0.0, 0.0]
+}
+fn no_luminance(v: &[f32; 4]) -> bool {
+    *v == [0.0; 4]
 }
 /// Most points of a mask's curve.
 pub const CURVE_POINTS_MAX: usize = 16;
@@ -54,7 +72,20 @@ impl Adjustments {
             || self.dehaze != 0.0
             || [self.grade_shadows, self.grade_midtones, self.grade_highlights].iter().any(|g| !no_grade(g))
             || self.grade_balance != 0.0
+            || !no_grade(&self.grade_global)
+            || !no_luminance(&self.grade_luminance)
+            || self.grade_blending != 0.0
             || !self.curve.is_empty()
+            || self.skin_smooth != 0.0
+            || self.skin_pores != 0.0
+    }
+    /// Does "Haut glätten" act?
+    pub fn smooths_skin(&self) -> bool {
+        self.skin_smooth > 0.0
+    }
+    /// Is "Haut glätten" all the layer does (the other sliders neutral)? Then the rest of the layer is skipped.
+    pub(crate) fn only_skin(&self) -> bool {
+        *self == Adjustments { skin_smooth: self.skin_smooth, skin_pores: self.skin_pores, ..Default::default() }
     }
     pub fn validate(&self) -> Result<()> {
         if !self.exposure.is_finite() || self.exposure.abs() > 10.0 {
@@ -77,11 +108,13 @@ impl Adjustments {
         {
             return Err("Korrekturparameter außerhalb des Bereichs".into());
         }
-        let grades = [self.grade_shadows, self.grade_midtones, self.grade_highlights];
-        if [self.whites, self.blacks, self.dehaze, self.grade_balance].iter().any(|v| !v.is_finite() || v.abs() > 1.0)
+        let grades = [self.grade_shadows, self.grade_midtones, self.grade_highlights, self.grade_global];
+        if [self.whites, self.blacks, self.dehaze, self.grade_balance, self.grade_blending].iter().chain(self.grade_luminance.iter()).any(|v| !v.is_finite() || v.abs() > 1.0)
             || grades.iter().any(|g| !g[0].is_finite() || !(0.0..=360.0).contains(&g[0]) || !unit(g[1]))
             || self.curve.len() > CURVE_POINTS_MAX
             || self.curve.iter().flatten().any(|v| !unit(*v))
+            || !unit(self.skin_smooth)
+            || !unit(self.skin_pores)
         {
             return Err("Korrekturparameter außerhalb des Bereichs".into());
         }
@@ -121,22 +154,61 @@ const VEIL: f32 = 0.35;
 const VEIL_AMOUNT: f32 = 0.15;
 
 /// The sliders of version 4, prepared once per layer (same numbers for the processor and the GPU).
-pub(crate) struct Extra {
+pub(crate) struct Extra<'a> {
     pub any: bool,
     /// curve table over encoded values (empty: no curve)
     pub lut: Vec<f32>,
-    /// grading offsets of shadows, midtones, highlights (encoded units), `None`: no grading
+    /// grading offsets of shadows, midtones, highlights (encoded units, global wheel and luminance included),
+    /// `None`: no grading
     pub grades: Option<[[f32; 3]; 3]>,
     pub pivot: f32,
+    /// smoothstep borders of the shadow weight (falls from 1 to 0 between [0] and [1]) and of the highlight weight
+    /// (rises between [2] and [3]); with "Übergang" 0 exactly (0, pivot) and (pivot, 1)
+    pub bounds: [f32; 4],
+    /// grading table given by the caller (process 3): replaces `grades`
+    pub table: Option<&'a crate::GradeTable>,
 }
-impl Extra {
-    pub(crate) fn new(a: &Adjustments) -> Self {
+/// Luminance ±1 of a grading wheel: offset in encoded units.
+const GRADE_LUMINANCE: f32 = 0.2;
+/// Borders of the grading weights for `pivot` and "Übergang" `blending` (−1 soft … +1 hard): the transitions narrow
+/// to a fifth of their width at +1 and widen to twice at −1, around the same middle.
+pub(crate) fn grade_bounds(pivot: f32, blending: f32) -> [f32; 4] {
+    if blending == 0.0 {
+        return [0.0, pivot, pivot, 1.0];
+    }
+    let b = blending.clamp(-1.0, 1.0);
+    let f = if b > 0.0 { 1.0 - 0.8 * b } else { 1.0 - b };
+    let (sc, sh) = (pivot / 2.0, pivot / 2.0 * f);
+    let (hc, hh) = ((pivot + 1.0) / 2.0, (1.0 - pivot) / 2.0 * f);
+    [sc - sh, sc + sh, hc - hh, hc + hh]
+}
+impl<'a> Extra<'a> {
+    pub(crate) fn new(a: &Adjustments, table: Option<&'a crate::GradeTable>) -> Self {
         let lut = crate::curve::table(&a.curve);
-        let grading = [a.grade_shadows, a.grade_midtones, a.grade_highlights].iter().any(|g| g[1] > 0.0);
+        let lum = a.grade_luminance;
+        let grading = [a.grade_shadows, a.grade_midtones, a.grade_highlights, a.grade_global].iter().any(|g| g[1] > 0.0) || lum.iter().any(|v| *v != 0.0);
         // as the global colour grading: offsets of 0.35 × strength in encoded units
-        let grades = grading.then(|| [a.grade_shadows, a.grade_midtones, a.grade_highlights].map(|[h, s]| hue_offset(h).map(|c| c * s.clamp(0.0, 1.0) * 0.35)));
-        let any = a.blacks != 0.0 || a.dehaze != 0.0 || !lut.is_empty() || grades.is_some();
-        Self { any, lut, grades, pivot: (0.5 - 0.3 * a.grade_balance).clamp(0.15, 0.85) }
+        let wheel = |[h, s]: [f32; 2]| hue_offset(h).map(|c| c * s.clamp(0.0, 1.0) * 0.35);
+        let grades = (grading && table.is_none()).then(|| {
+            let mut g = [a.grade_shadows, a.grade_midtones, a.grade_highlights].map(wheel);
+            // the weights of the three ranges add up to 1 or more: the global wheel and its luminance go into each
+            let global = (a.grade_global[1] > 0.0).then(|| wheel(a.grade_global));
+            for (k, o) in g.iter_mut().enumerate() {
+                let l = (lum[k] + lum[3]) * GRADE_LUMINANCE;
+                for (c, v) in o.iter_mut().enumerate() {
+                    if let Some(gl) = global {
+                        *v += gl[c];
+                    }
+                    if l != 0.0 {
+                        *v += l;
+                    }
+                }
+            }
+            g
+        });
+        let any = a.blacks != 0.0 || a.dehaze != 0.0 || !lut.is_empty() || grades.is_some() || table.is_some();
+        let pivot = (0.5 - 0.3 * a.grade_balance).clamp(0.15, 0.85);
+        Self { any, lut, grades, pivot, bounds: grade_bounds(pivot, a.grade_blending), table }
     }
     /// The steps of version 4 after contrast, on the corrected colour `q`.
     pub(crate) fn apply(&self, a: &Adjustments, q: &mut [f32; 3]) {
@@ -172,12 +244,16 @@ impl Extra {
         }
         if let Some(g) = &self.grades {
             let l = encode(luma(q).max(0.0)).clamp(0.0, 1.0);
-            let ws = 1.0 - smoothstep(0.0, self.pivot, l);
-            let wh = smoothstep(self.pivot, 1.0, l);
+            let [s0, s1, h0, h1] = self.bounds;
+            let ws = 1.0 - smoothstep(s0, s1, l);
+            let wh = smoothstep(h0, h1, l);
             let wm = (1.0 - ws - wh).max(0.0);
             for (k, v) in q.iter_mut().enumerate() {
                 *v = decode(encode(*v) + ws * g[0][k] + wm * g[1][k] + wh * g[2][k]);
             }
+        }
+        if let Some(t) = self.table {
+            *q = t.sample(q.map(encode)).map(decode);
         }
     }
 }
@@ -213,6 +289,7 @@ pub fn margin(document: &Document, full: [usize; 2]) -> usize {
             }
             // the refined edge reads the picture around the band
             let edge = if l.refines() { crate::refine::reach(l.refine, short) } else { 0 };
+            let edge = edge + if a.smooths_skin() { crate::skin_smooth::reach(short) } else { 0 };
             if a.clarity == 0.0 && a.texture == 0.0 && a.sharpness == 0.0 && a.noise_reduction == 0.0 {
                 return edge;
             }
@@ -236,14 +313,28 @@ pub fn margin(document: &Document, full: [usize; 2]) -> usize {
 /// Like [`apply`] for a crop of a larger image (see [`View`]): masks and filter sizes follow the
 /// whole image; filters are cut at the edges of the crop (enough margin: [`margin`]).
 pub fn apply_view(image: Image<'_>, document: &Document, view: View) -> Result<Vec<f32>> {
+    apply_view_graded(image, document, view, &[])
+}
+
+/// Like [`apply_view`], with the colour grading of layers given as tables (by layer index, see
+/// [`crate::GradeTables`]).
+pub fn apply_view_graded(image: Image<'_>, document: &Document, view: View, tables: &crate::GradeTables) -> Result<Vec<f32>> {
     document.validate()?;
     let mut current: std::borrow::Cow<'_, [f32]> = std::borrow::Cow::Borrowed(image.data);
-    for layer in &document.layers {
+    for (index, layer) in document.layers.iter().enumerate() {
         let a = &layer.adjustments;
-        let extra = Extra::new(a);
+        let extra = Extra::new(a, crate::grade_table::of(tables, index));
         // switched off, strength 0 or neutral: nothing to do (the document was checked above)
         if !layer.active() {
             continue;
+        }
+        // "Haut glätten" first, on the picture the layer sees (same step as behind the GPU path)
+        let mut known = None;
+        if a.smooths_skin() {
+            known = crate::skin_smooth::layer_in_place(current.to_mut(), image.width, image.height, layer, view)?;
+            if a.only_skin() {
+                continue;
+            }
         }
         let amount = layer.amount;
         let base_exposure = 2.0f32.powf(a.exposure);
@@ -273,7 +364,8 @@ pub fn apply_view(image: Image<'_>, document: &Document, view: View) -> Result<V
         };
         let scale = (view.short() as f32 / 1000.0).max(0.001);
         // a refined edge needs the weights of the whole crop first; otherwise each pixel samples the mask itself
-        let refined = if layer.refines() { Some(layer.weights(Image::new(image.width, image.height, &current)?, view)?) } else { None };
+        // (weights of the skin smoothing that do not depend on the picture: taken over, the same per-pixel samples)
+        let refined = if let Some(w) = known { Some(w) } else if layer.refines() { Some(layer.weights(Image::new(image.width, image.height, &current)?, view)?) } else { None };
         let mask = if refined.is_none() { Some(Prepared::for_view(&layer.mask, view, Image { width: image.width, height: image.height, data: &current })?) } else { None };
         output.par_chunks_mut(3).enumerate().for_each(|(i, out)| {
             let x = i % image.width;

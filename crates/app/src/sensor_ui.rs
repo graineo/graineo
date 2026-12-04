@@ -3,6 +3,7 @@
 //! itself only carries the overlays and a small status label. Computation:
 //! [`crate::sensor_raw`] (in the background).
 
+use crate::sections::Section;
 use crate::menu::i18n::DeComma as _;
 use eframe::egui;
 use egui::Color32;
@@ -185,138 +186,155 @@ impl App {
     /// Fixed rows throughout – switching something never moves the controls.
     pub(crate) fn sensor_raw_sidebar(&mut self, ui: &mut egui::Ui) {
         let ready = self.sensor_raw.ready();
-        // pipeline graineo | Apple | compare (macOS only, apple_raw.rs)
-        self.apple_section(ui);
-        if let Some(t) = self.sensor_raw.apple_only.clone() {
-            ui.label(egui::RichText::new(t).small().color(lr::TEXT_DIM()));
-        } else if let Some(e) = self.sensor_raw.error.clone() {
-            ui.label(egui::RichText::new(crate::trf!("Sensordaten nicht lesbar: {e}", e = e)).small().color(lr::TEXT_DIM()));
-        }
-        lr::section(ui, "Überlagerungen", true, |ui| {
-            ui.add_enabled_ui(ready, |ui| {
-                for o in Overlay::ALL {
-                    if o == Overlay::Mosaic {
-                        continue;
-                    }
-                    let on = self.sensor_raw.an.contains(&o);
-                    let busy = on && self.sensor_raw.computing(o);
-                    if toggle_row(ui, Some(SensorRaw::icon(o)), o.name(), &crate::shortcuts::display(o.key_id()), on, busy) {
-                        self.sensor_raw.toggle_on(o);
-                    }
-                }
-                ui.add_space(6.0);
-                // always visible (locked while "Noise" is off), so nothing jumps
-                ui.horizontal(|ui| {
-                    lr::field_label(ui, "Rauschkanal");
-                    ui.add_enabled_ui(self.sensor_raw.an.contains(&Overlay::Noise), |ui| {
-                        lr::segmented_pad(ui, &mut self.sensor_raw.channel, &[(0, "R"), (1, "G"), (2, "B"), (3, "Verhältnis")], 7.0);
-                    });
-                });
-                ui.add_space(2.0);
-                let mut o = (self.sensor_raw.opacity * 100.0) as f64;
-                if lr::slider(ui, "Deckkraft", &mut o, 10.0..=100.0, 80.0, 1.0) {
-                    self.sensor_raw.opacity = (o / 100.0).clamp(0.1, 1.0) as f32;
-                }
-            });
-        });
-        lr::section(ui, "Darstellung", true, |ui| {
-            ui.add_enabled_ui(ready, |ui| {
-                let on = self.sensor_raw.an.contains(&Overlay::Mosaic);
-                let busy = on && self.sensor_raw.computing(Overlay::Mosaic);
-                if toggle_row(ui, Some(SensorRaw::icon(Overlay::Mosaic)), crate::tr("Mosaik mit Pixelgitter"), &crate::shortcuts::display(Overlay::Mosaic.key_id()), on, busy) {
-                    self.sensor_toggle_mosaic(ui.ctx());
-                }
-                lr::subheading_with(ui, "Demosaik", 24.0, |ui| {
-                    help::info(ui, "sensor-demosaik", "Demosaik-Verfahren", &help::SENSOR_DEMOSAIC);
-                });
-                ui.add(egui::Label::new(egui::RichText::new(crate::tr("Nur zum Vergleichen – ändert die Entwicklung nicht.")).small().color(lr::TEXT_DIM())).wrap());
-                ui.add_space(2.0);
-                let busy = self.sensor_raw.demosaic_running();
-                for (i, (_, name)) in DEMOSAIC.iter().enumerate().skip(1) {
-                    let fits = self.demosaic_fits(i);
-                    let key = if i == 0 { String::new() } else { crate::shortcuts::display_index("sensor_demosaic_n", i - 1) };
-                    let standard = matches!((self.sensor_raw.sensor_type(), i), (Some(2), 1) | (Some(6), 2));
-                    let active = self.sensor_raw.demosaic == i || (self.sensor_raw.demosaic == 0 && standard);
-                    let label = if standard { format!("{} · {}", crate::tr(name), crate::tr("Standard")) } else { crate::tr(name).to_string() };
-                    let tip = if !fits && i == 1 { "RCD ist für Bayer-Sensoren. Diese Kamera hat X-Trans." } else if !fits { "Markesteijn ist für X-Trans-Sensoren. Diese Kamera hat Bayer." } else { match i { 0 => "Standardverfahren für diesen Sensor", 1 => "RCD: Standard bei Bayer", 2 => "3 Durchgänge, genauer, Standard bei X-Trans", 3 => "1 Durchgang, schneller", _ => "Einfach, weicher, Farbsäume an Kanten" } };
-                    let tip = if key.is_empty() { crate::tr(tip).to_string() } else { format!("{} ({})", crate::tr(tip), key) };
-                    if toggle_row_impl(ui, None, &label, &key, active, active && busy, fits, Some(&tip)) && i != self.sensor_raw.demosaic {
-                        self.sensor_raw.demosaic = i;
-                    }
-                }
-                let match_text = if self.sensor_raw.sensor_type() == Some(2) { "Diese Kamera: Bayer – passend: RCD" } else { "Diese Kamera: X-Trans – passend: Markesteijn" };
-                ui.add(egui::Label::new(egui::RichText::new(crate::tr(match_text)).small().color(lr::TEXT_DIM())).wrap());
-            });
-        });
-        lr::section(ui, "Am Zeiger", true, |ui| {
-            let v = self.sensor_raw.values();
-            egui::Grid::new("sensor-zeiger").num_columns(2).spacing([10.0, 3.0]).min_col_width(GRID_LABEL_W).show(ui, |ui| {
-                for (i, label) in VALUE_ROWS.iter().enumerate() {
-                    ui.label(egui::RichText::new(crate::tr(label)).color(lr::TEXT_DIM()));
-                    let t = v.as_ref().map_or("–", |v| v[i].as_str());
-                    ui.add(egui::Label::new(egui::RichText::new(t).monospace()).truncate());
-                    ui.end_row();
-                }
-            });
-        });
-        lr::section(ui, "RAW-Histogramm", true, |ui| {
-            let h = self.sensor_raw.histogram_ev();
-            histogram_ev(ui, h.as_ref().map(|h| (h.0, &h.1)));
-            ui.add_space(4.0);
-            egui::Grid::new("sensor-reserve").num_columns(2).spacing([10.0, 3.0]).min_col_width(GRID_LABEL_W).show(ui, |ui| {
-                for (c, name) in ["R", "G", "B"].iter().enumerate() {
-                    ui.label(egui::RichText::new(crate::trf!("Reserve {a}", a = name)).color(lr::TEXT_DIM()));
-                    let (text, color) = match h.as_ref().and_then(|h| h.2[c]) {
-                        None => ("–".to_string(), lr::TEXT_DIM()),
-                        Some(r) if r <= 0.05 => (crate::tr("ausgebrannt").to_string(), lr::STATE_ERROR()),
-                        Some(r) => (format!("{r:+.1} EV").de_comma(), if r < 0.5 { lr::STATE_WARN() } else { lr::TEXT() }),
-                    };
-                    ui.label(egui::RichText::new(text).color(color).monospace());
-                    ui.end_row();
-                }
-                ui.label(egui::RichText::new(crate::tr("Geclippt")).color(lr::TEXT_DIM()));
-                let t = h.as_ref().and_then(|h| h.3).map_or("–".to_string(), |p| format!("{p:.2} %").de_comma());
-                ui.label(egui::RichText::new(t).monospace());
-                ui.end_row();
-            });
-        });
-        lr::section(ui, "Rauschabstand (SNR)", true, |ui| {
-            snr_chart(ui, self.sensor_raw.snr_curve().as_ref());
-        });
-        lr::section(ui, "Legende", true, |ui| {
-            let l = self.sensor_raw.legends();
-            if l.is_empty() {
-                ui.label(egui::RichText::new("–").color(lr::TEXT_DIM()));
+        // the sections in the order they are shown (sections::dispatch)
+        let mut tray = crate::sections::dispatch::Tray::<crate::App>::new();
+        // pipeline graineo | Apple | compare (macOS only, apple_raw.rs); below it why there is no sensor data
+        tray.add("Pipeline", |ui, this: &mut crate::App| {
+            this.apple_section(ui);
+            if let Some(t) = this.sensor_raw.apple_only.clone() {
+                ui.label(egui::RichText::new(t).small().color(lr::TEXT_DIM()));
+            } else if let Some(e) = this.sensor_raw.error.clone() {
+                ui.label(egui::RichText::new(crate::trf!("Sensordaten nicht lesbar: {e}", e = e)).small().color(lr::TEXT_DIM()));
             }
-            for (o, lines) in l {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(o.name()).strong());
-                    help::info(ui, o.key_id(), o.name(), help::sensor_card(o.key_id()));
-                });
-                for (c, t) in lines {
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                        ui.painter().rect_filled(r, 0.0, c);
-                        // long legend lines wrap inside the tray (a plain label in a horizontal row would widen it)
-                        ui.add(egui::Label::new(egui::RichText::new(t).small()).wrap());
+        });
+        tray.add("Überlagerungen", |ui, this: &mut crate::App| {
+            Section::new("Überlagerungen").show(ui, |ui| {
+                ui.add_enabled_ui(ready, |ui| {
+                    for o in Overlay::ALL {
+                        if o == Overlay::Mosaic {
+                            continue;
+                        }
+                        let on = this.sensor_raw.an.contains(&o);
+                        let busy = on && this.sensor_raw.computing(o);
+                        if toggle_row(ui, Some(SensorRaw::icon(o)), o.name(), &crate::shortcuts::display(o.key_id()), on, busy) {
+                            this.sensor_raw.toggle_on(o);
+                        }
+                    }
+                    ui.add_space(6.0);
+                    // always visible (locked while "Noise" is off), so nothing jumps
+                    ui.add_enabled_ui(this.sensor_raw.an.contains(&Overlay::Noise), |ui| {
+                        let row = lr::SegRow { pad: 7.0, ..lr::SegRow::DEFAULT };
+                        lr::labeled_segmented(ui, "Rauschkanal", &mut this.sensor_raw.channel, &[(0, "R"), (1, "G"), (2, "B"), (3, "Verhältnis")], row);
                     });
-                }
+                    ui.add_space(2.0);
+                    let mut o = (this.sensor_raw.opacity * 100.0) as f64;
+                    if lr::slider(ui, "Deckkraft", &mut o, 10.0..=100.0, 80.0, 1.0) {
+                        this.sensor_raw.opacity = (o / 100.0).clamp(0.1, 1.0) as f32;
+                    }
+                });
+            });
+        });
+        tray.add("Darstellung", |ui, this: &mut crate::App| {
+            Section::new("Darstellung").show(ui, |ui| {
+                ui.add_enabled_ui(ready, |ui| {
+                    let on = this.sensor_raw.an.contains(&Overlay::Mosaic);
+                    let busy = on && this.sensor_raw.computing(Overlay::Mosaic);
+                    if toggle_row(ui, Some(SensorRaw::icon(Overlay::Mosaic)), crate::tr("Mosaik mit Pixelgitter"), &crate::shortcuts::display(Overlay::Mosaic.key_id()), on, busy) {
+                        this.sensor_toggle_mosaic(ui.ctx());
+                    }
+                    lr::subheading_with(ui, "Demosaik", 24.0, |ui| {
+                        help::info(ui, "sensor-demosaik", "Demosaik-Verfahren", &help::SENSOR_DEMOSAIC);
+                    });
+                    ui.add(egui::Label::new(egui::RichText::new(crate::tr("Nur zum Vergleichen – ändert die Entwicklung nicht.")).small().color(lr::TEXT_DIM())).wrap());
+                    ui.add_space(2.0);
+                    let busy = this.sensor_raw.demosaic_running();
+                    for (i, (_, name)) in DEMOSAIC.iter().enumerate().skip(1) {
+                        let fits = this.demosaic_fits(i);
+                        let key = if i == 0 { String::new() } else { crate::shortcuts::display_index("sensor_demosaic_n", i - 1) };
+                        let standard = matches!((this.sensor_raw.sensor_type(), i), (Some(2), 1) | (Some(6), 2));
+                        let active = this.sensor_raw.demosaic == i || (this.sensor_raw.demosaic == 0 && standard);
+                        let label = if standard { format!("{} · {}", crate::tr(name), crate::tr("Standard")) } else { crate::tr(name).to_string() };
+                        let tip = if !fits && i == 1 { "RCD ist für Bayer-Sensoren. Diese Kamera hat X-Trans." } else if !fits { "Markesteijn ist für X-Trans-Sensoren. Diese Kamera hat Bayer." } else { match i { 0 => "Standardverfahren für diesen Sensor", 1 => "RCD: Standard bei Bayer", 2 => "3 Durchgänge, genauer, Standard bei X-Trans", 3 => "1 Durchgang, schneller", _ => "Einfach, weicher, Farbsäume an Kanten" } };
+                        let tip = if key.is_empty() { crate::tr(tip).to_string() } else { format!("{} ({})", crate::tr(tip), key) };
+                        if toggle_row_impl(ui, None, &label, &key, active, active && busy, fits, Some(&tip)) && i != this.sensor_raw.demosaic {
+                            this.sensor_raw.demosaic = i;
+                        }
+                    }
+                    let match_text = if this.sensor_raw.sensor_type() == Some(2) { "Diese Kamera: Bayer – passend: RCD" } else { "Diese Kamera: X-Trans – passend: Markesteijn" };
+                    ui.add(egui::Label::new(egui::RichText::new(crate::tr(match_text)).small().color(lr::TEXT_DIM())).wrap());
+                });
+            });
+        });
+        tray.add("Am Zeiger", |ui, this: &mut crate::App| {
+            Section::new("Am Zeiger").show(ui, |ui| {
+                let v = this.sensor_raw.values();
+                egui::Grid::new("sensor-zeiger").num_columns(2).spacing([10.0, 3.0]).min_col_width(GRID_LABEL_W).show(ui, |ui| {
+                    for (i, label) in VALUE_ROWS.iter().enumerate() {
+                        ui.label(egui::RichText::new(crate::tr(label)).color(lr::TEXT_DIM()));
+                        let t = v.as_ref().map_or("–", |v| v[i].as_str());
+                        ui.add(egui::Label::new(egui::RichText::new(t).monospace()).truncate());
+                        ui.end_row();
+                    }
+                });
+            });
+        });
+        tray.add("RAW-Histogramm", |ui, this: &mut crate::App| {
+            Section::new("RAW-Histogramm").show(ui, |ui| {
+                let h = this.sensor_raw.histogram_ev();
+                histogram_ev(ui, h.as_ref().map(|h| (h.0, &h.1)));
                 ui.add_space(4.0);
-            }
-        });
-        lr::section(ui, "Kennzahlen", true, |ui| {
-            let k = self.sensor_raw.metrics();
-            if k.is_empty() {
-                ui.label(egui::RichText::new("–").color(lr::TEXT_DIM()));
-            }
-            egui::Grid::new("sensor-kennzahlen").num_columns(2).spacing([10.0, 3.0]).min_col_width(GRID_LABEL_W).max_col_width((ui.available_width() - GRID_LABEL_W - 10.0).max(GRID_LABEL_W)).show(ui, |ui| {
-                for (n, v) in k {
-                    ui.label(egui::RichText::new(n).color(lr::TEXT_DIM()));
-                    ui.add(egui::Label::new(v).wrap());
+                egui::Grid::new("sensor-reserve").num_columns(2).spacing([10.0, 3.0]).min_col_width(GRID_LABEL_W).show(ui, |ui| {
+                    for (c, name) in ["R", "G", "B"].iter().enumerate() {
+                        ui.label(egui::RichText::new(crate::trf!("Reserve {a}", a = name)).color(lr::TEXT_DIM()));
+                        let (text, color) = match h.as_ref().and_then(|h| h.2[c]) {
+                            None => ("–".to_string(), lr::TEXT_DIM()),
+                            Some(r) if r <= 0.05 => (crate::tr("ausgebrannt").to_string(), lr::STATE_ERROR()),
+                            Some(r) => (format!("{r:+.1} EV").de_comma(), if r < 0.5 { lr::STATE_WARN() } else { lr::TEXT() }),
+                        };
+                        ui.label(egui::RichText::new(text).color(color).monospace());
+                        ui.end_row();
+                    }
+                    ui.label(egui::RichText::new(crate::tr("Geclippt")).color(lr::TEXT_DIM()));
+                    let t = h.as_ref().and_then(|h| h.3).map_or("–".to_string(), |p| format!("{p:.2} %").de_comma());
+                    ui.label(egui::RichText::new(t).monospace());
                     ui.end_row();
+                });
+            });
+        });
+        tray.add("Rauschabstand (SNR)", |ui, this: &mut crate::App| {
+            Section::new("Rauschabstand (SNR)").show(ui, |ui| {
+                snr_chart(ui, this.sensor_raw.snr_curve().as_ref());
+            });
+        });
+        tray.add("Legende", |ui, this: &mut crate::App| {
+            Section::new("Legende").show(ui, |ui| {
+                let l = this.sensor_raw.legends();
+                if l.is_empty() {
+                    ui.label(egui::RichText::new("–").color(lr::TEXT_DIM()));
+                }
+                for (o, lines) in l {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(o.name()).strong());
+                        help::info(ui, o.key_id(), o.name(), help::sensor_card(o.key_id()));
+                    });
+                    for (c, t) in lines {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                            ui.painter().rect_filled(r, 0.0, c);
+                            // long legend lines wrap inside the tray (a plain label in a horizontal row would widen it)
+                            ui.add(egui::Label::new(egui::RichText::new(t).small()).wrap());
+                        });
+                    }
+                    ui.add_space(4.0);
                 }
             });
         });
+        tray.add("Kennzahlen", |ui, this: &mut crate::App| {
+            Section::new("Kennzahlen").show(ui, |ui| {
+                let k = this.sensor_raw.metrics();
+                if k.is_empty() {
+                    ui.label(egui::RichText::new("–").color(lr::TEXT_DIM()));
+                }
+                egui::Grid::new("sensor-kennzahlen").num_columns(2).spacing([10.0, 3.0]).min_col_width(GRID_LABEL_W).max_col_width((ui.available_width() - GRID_LABEL_W - 10.0).max(GRID_LABEL_W)).show(ui, |ui| {
+                    for (n, v) in k {
+                        ui.label(egui::RichText::new(n).color(lr::TEXT_DIM()));
+                        ui.add(egui::Label::new(v).wrap());
+                        ui.end_row();
+                    }
+                });
+            });
+        });
+        tray.run(ui, self);
     }
 }
 

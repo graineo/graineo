@@ -6,7 +6,8 @@
 //!
 //! Also the widths of the side panels (`panelWidths`, dragged at their grip, `panel_width.rs`).
 //!
-//! Also here: which sections of the panels are open (`sectionOpen`, written when one is opened or closed).
+//! Also the writer of the section model (`sections::runtime` writes `sectionLayout`, `sectionOpen` … through
+//! [`save`] and reads them back through [`value`]).
 //!
 //! Not remembered: the temporary states (full preview F, a narrow window's automatic collapse, zoom and the place in
 //! a photo – a photo opens fitted). Off in unit tests (one shared settings file).
@@ -18,7 +19,6 @@ use std::sync::Mutex;
 use crate::workspace::ToolTab;
 
 pub const KEY: &str = "interfaceState";
-pub const SECTIONS_KEY: &str = "sectionOpen";
 
 /// The window as it was left: inner size, outer top-left, maximised, full screen (points).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -247,40 +247,6 @@ impl crate::App {
         }
         save(KEY, s.to_json());
         self.interface_saved = Some(s);
-    }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Open and closed sections
-// ---------------------------------------------------------------------------------------------------------------
-
-static SECTIONS: Mutex<Option<BTreeMap<String, bool>>> = Mutex::new(None);
-
-fn with_sections<R>(f: impl FnOnce(&mut BTreeMap<String, bool>) -> R) -> R {
-    let mut g = SECTIONS.lock().unwrap_or_else(|e| e.into_inner());
-    let m = g.get_or_insert_with(|| {
-        let v = if cfg!(test) { Value::Null } else { library::settings::value(SECTIONS_KEY) };
-        v.as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_bool()?))).collect()).unwrap_or_default()
-    });
-    f(m)
-}
-
-/// Was section `key` (tray and English section key) left open (`Some(true)`) or closed?
-pub fn section_open(key: &str) -> Option<bool> {
-    with_sections(|m| m.get(key).copied())
-}
-
-/// Section `key` was opened or closed by the user: remembered for the next start.
-pub fn set_section_open(key: &str, open: bool) {
-    let v = with_sections(|m| {
-        if m.get(key) == Some(&open) {
-            return None;
-        }
-        m.insert(key.to_string(), open);
-        Some(Value::Object(m.iter().map(|(k, v)| (k.clone(), Value::Bool(*v))).collect()))
-    });
-    if let Some(v) = v.filter(|_| !cfg!(test)) {
-        save(SECTIONS_KEY, v);
     }
 }
 

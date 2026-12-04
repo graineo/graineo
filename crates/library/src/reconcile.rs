@@ -6,9 +6,10 @@
 //!   files "volume missing" (state 2), nothing is removed.
 //! - known folders: files present (0) or missing (1); size and modification time are
 //!   updated (the preview cache key is derived from them).
-//! - new image files in known folders are added. Folders the library does not know are only
-//!   counted and reported in Lightroom root folders (no unrequested additions); in own root
-//!   folders (created via "add folder") they are added completely.
+//! - new image files in known folders are added, and so are new folders, in own and Lightroom root folders alike
+//!   (folder model, [`crate::folder_model`]): a folder in the library is whole, with every subfolder. Not walked into:
+//!   excluded folders and the subfolders of a selection ([`crate::manage::PARTIAL`]); new files in a selection are
+//!   only counted ([`Report::selection_new`], reported once, [`Report::selection_notice`]).
 //! - X3F: as for any RAW, the sidecar is the XMP (`NAME.xmp`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -55,6 +56,11 @@ pub struct Report {
     pub newly_added: usize,
     /// new files left out because their folder was only partly added ([`crate::manage::PARTIAL`])
     pub partial_skipped: usize,
+    /// the same per selection folder (absolute path → new files there)
+    pub selection_new: BTreeMap<String, usize>,
+    /// of these, the folders whose count grew since the last notice (full sync of every root folder only): one line
+    /// for the user, once per change ([`crate::folder_model::selection_notice`])
+    pub selection_notice: BTreeMap<String, usize>,
     pub new_per_format: BTreeMap<String, usize>,
     /// folders with images the library does not know (only reported): path → images
     pub unknown_folders: BTreeMap<String, usize>,
@@ -95,6 +101,11 @@ pub struct Report {
     pub denied: Vec<String>,
     /// files whose size and time were read (`stat`)
     pub files_stat: usize,
+    /// new folders held back until the user decides ([`crate::held_folders`]): folders and photos in them
+    pub held_folders: usize,
+    pub held_images: usize,
+    /// something held the user has not seen yet: the interface asks
+    pub held_unseen: bool,
 }
 
 impl Report {
@@ -108,6 +119,8 @@ impl Report {
             "offline": self.offline.iter().map(|(p, n)| json!({"path": p, "files": n})).collect::<Vec<_>>(),
             "newly_added": self.newly_added,
             "partial_skipped": self.partial_skipped,
+            "selection_new": self.selection_new,
+            "selection_notice": self.selection_notice,
             "new_per_format": self.new_per_format,
             "unknown_folders": self.unknown_folders,
             "unknown_folders_images": self.unknown_folders.values().sum::<usize>(),
@@ -132,6 +145,9 @@ impl Report {
             "files_stat": self.files_stat,
             "status_changed": self.status_changed,
             "denied": self.denied,
+            "held_folders": self.held_folders,
+            "held_images": self.held_images,
+            "held_unseen": self.held_unseen,
         })
     }
 }
@@ -183,6 +199,23 @@ pub struct Options<'a> {
     pub count: &'a dyn Fn(usize, usize),
     /// called before each folder: a run in the background waits here while the user works
     pub pause: &'a dyn Fn(),
+    /// hold back new folders with more than [`crate::held_folders::THRESHOLD`] photos instead of taking them in
+    /// (automatic sync, "Bibliothek prüfen"); the user is asked ([`crate::held_folders`])
+    pub ask_large: bool,
+    /// set by the owner of the run when it goes away (app quitting, test app dropped): the run stops before the next
+    /// folder and returns [`STOPPED`]. Only the walk over the disk stops; it has written nothing yet, so the next run
+    /// simply starts over. Once the changes are being written the run finishes (short blocks, then relinking moved
+    /// files – stopping in between would lose the link of a moved photo to its edits).
+    pub stop: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+/// Error of a run stopped through [`Options::stop`] before it wrote anything.
+pub const STOPPED: &str = "sync stopped";
+
+impl Options<'_> {
+    fn stopped(&self) -> bool {
+        self.stop.is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed))
+    }
 }
 
 /// Sync all root folders (or only one), checking every file ([`Depth::Full`]).
@@ -193,7 +226,7 @@ pub fn reconcile(db: &Db, stem_only: Option<i64>, progress: &dyn Fn(&str)) -> Re
 /// Like [`reconcile`]; `write` overrides once the setting "create missing
 /// sidecars" (e.g. "Begleitdateien synchronisieren …" after confirmation).
 pub fn reconcile_with(db: &Db, stem_only: Option<i64>, write_now: Option<bool>, progress: &dyn Fn(&str)) -> Result<Report, String> {
-    run(db, stem_only, &Options { depth: Depth::Full, write_now, progress, count: &|_, _| {}, pause: &|| {} })
+    run(db, stem_only, &Options { depth: Depth::Full, write_now, progress, count: &|_, _| {}, pause: &|| {}, ask_large: false, stop: None })
 }
 
 /// `info` key: Unix seconds of the last full sync of all root folders.
@@ -228,7 +261,7 @@ pub fn folder_unchanged(last: Option<&(Option<i64>, i64)>, mtime_ns: Option<i64>
 /// although the sync takes in no new files there otherwise ([`crate::manage::PARTIAL`]): the photos chosen by an
 /// import ("Auswahl zur Bibliothek hinzufügen").
 pub fn reconcile_admitting(db: &Db, stem_only: Option<i64>, admit: &HashSet<String>, progress: &dyn Fn(&str)) -> Result<Report, String> {
-    run_admitting(db, stem_only, &Options { depth: Depth::Full, write_now: None, progress, count: &|_, _| {}, pause: &|| {} }, admit)
+    run_admitting(db, stem_only, &Options { depth: Depth::Full, write_now: None, progress, count: &|_, _| {}, pause: &|| {}, ask_large: false, stop: None }, admit)
 }
 
 /// Sync with the given [`Options`].
@@ -252,6 +285,10 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     // merged photos an older graineo version marked missing: virtual again (`crate::merge`)
     if let Ok(n @ 1..) = crate::merge::repair(db) {
         eprintln!("merged photos repaired: {n}");
+    }
+    // nested root folders whose merge waited for a "Verschieben nach …" job that is over now
+    if stem_only.is_none() && !crate::move_job::active() {
+        crate::folder_model::merge_deferred(db);
     }
     let stems = db.roots().map_err(error)?;
     let all_roots = stems.clone();
@@ -277,8 +314,17 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     let mut done = 0usize;
     let mut last_count = Instant::now();
     (o.count)(0, total);
+    // new folders held back for the user's decision (`crate::held_folders`)
+    let decided = crate::held_folders::decided(db);
+    let held_before = crate::held_folders::known_counts(db);
+    let mut held: Vec<crate::held_folders::Held> = Vec::new();
+    let mut held_scanned: HashSet<i64> = HashSet::new();
+    let mut lr_clean: HashSet<i64> = HashSet::new();
     // the Photos library is synced by `apple_photos::reconcile` (many originals are only in iCloud)
     for s in stems {
+        if o.stopped() {
+            return Err(stop_run(db, run, &b));
+        }
         let s_expected = last_scan.get(&s.id).map_or(0, |m| m.len()).max(folders_known.get(&s.id).copied().unwrap_or(0));
         let done_before = done;
         // a folder move is running there: synced afterwards (otherwise its copies would count as new photos)
@@ -323,13 +369,21 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
             done += s_expected;
             continue;
         }
-        let own = s.origin == "own";
+        // new folders come in for own and Lightroom root folders alike (folder model, user's decision F8); the Photos
+        // library is not synced here
+        let own = true;
         // a partly added folder takes in no new subfolder by itself either (only the ones an import created)
         // other root folders below this one (a partly added folder holding an older root folder): never walked into,
         // each photo belongs to exactly one root folder
         let nested: HashSet<String> = all_roots.iter().filter(|r| r.id != s.id && r.path.len() > s.path.len()).filter_map(|r| r.path.strip_prefix(s.path.as_str()).map(str::to_string)).collect();
         // folders and files removed from the library by the user: not taken in again
         let excluded = crate::manage::exclusions(&db.conn, s.id);
+        // Lightroom root folder before the one-time decision: every new folder waits for the user; and in any root
+        // folder a large new folder when asked for (`crate::held_folders`)
+        let hold_all = s.origin == "lightroom" && !decided.contains(&s.id);
+        // folders on the way to a known folder are not new
+        let known_prefixes: HashSet<&str> = folder.keys().flat_map(|k| k.match_indices('/').map(move |(i, _)| &k[..=i])).collect();
+        let lr_held_before = held.len();
         let last = last_scan.remove(&s.id).unwrap_or_default();
         let mut visited: HashSet<String> = HashSet::new();
         let mut scanned: HashSet<String> = HashSet::new();
@@ -340,6 +394,9 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
         let mut batch: Vec<String> = vec![String::new()];
         while let Some(rel) = batch.pop() {
             (o.pause)();
+            if o.stopped() {
+                return Err(stop_run(db, run, &b));
+            }
             done += 1;
             if last_count.elapsed().as_millis() >= 250 {
                 last_count = Instant::now();
@@ -378,6 +435,21 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
                 if ft.is_dir() {
                     let sub = format!("{rel}{name}/");
                     if !skip(&name) && !crate::manage::is_excluded(&excluded, &sub) && !nested.contains(&sub) && (folder.contains_key(&sub) || crate::manage::takes_new_subfolders(&excluded, &rel)) {
+                        let new = !folder.contains_key(&sub) && !known_prefixes.contains(sub.as_str());
+                        if new && (hold_all || o.ask_large) {
+                            // counted again only when the folder changed (quick sync: never), not on every full sync
+                            let sub_mtime = e.metadata().ok().and_then(|m| folder_mtime(&m, now_ns));
+                            let images = match held_before.get(&(s.id, sub.clone())) {
+                                Some(&(n, _)) if o.depth == Depth::Quick => n,
+                                Some(&(n, Some(t))) if sub_mtime == Some(t) => n,
+                                _ => crate::held_folders::count_images(&root_dir, &sub, &excluded, &nested, crate::held_folders::COUNT_CAP),
+                            };
+                            let reason = if hold_all { Some(crate::held_folders::Reason::Lightroom) } else { (images > crate::held_folders::THRESHOLD).then_some(crate::held_folders::Reason::Large) };
+                            if let (Some(reason), 1..) = (reason, images) {
+                                held.push(crate::held_folders::Held { root: s.id, rel: sub.clone(), path: format!("{}{sub}", s.path), images, reason, mtime: sub_mtime });
+                                continue;
+                            }
+                        }
                         batch.push(sub);
                     }
                 } else if ft.is_file() && !name.starts_with('.') && crate::format_from_extension(&name).is_some() && !crate::manage::is_excluded(&excluded, &format!("{rel}{name}")) {
@@ -484,6 +556,7 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
                     // a partly added folder takes in no new file by itself, only the ones an import chose
                     None if partial_here && !admit.contains(&crate::path_key(&format!("{}{rel}{name}", s.path))) => {
                         b.partial_skipped += 1;
+                        *b.selection_new.entry(format!("{}{rel}", s.path)).or_default() += 1;
                     }
                     None => {
                         let format = crate::format_from_extension(name).unwrap_or("ANDERE");
@@ -529,6 +602,11 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
             }
         }
         b.denied.extend(denied_here);
+        held_scanned.insert(s.id);
+        // decided only when the whole root folder was seen: a folder that could not be listed may hold new ones
+        if hold_all && held.len() == lr_held_before && unreadable.is_empty() {
+            lr_clean.insert(s.id);
+        }
         // folders of the last run that are gone: forget their state
         for rel in last.keys().filter(|r| !scanned.contains(*r)) {
             steps.push(Step::Unscan { root: s.id, rel: rel.clone() });
@@ -536,7 +614,14 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
         // the expected number was an estimate: fewer folders than expected → continue after all of them
         done = done_before + s_expected.max(done - done_before);
     }
+    // last point to stop: from here on the run writes (see [`Options::stop`])
+    if o.stopped() {
+        return Err(stop_run(db, run, &b));
+    }
     (o.count)(total, total);
+    b.held_folders = held.len();
+    b.held_images = held.iter().map(|h| h.images).sum();
+    b.held_unseen = crate::held_folders::store(db, &held_scanned, held, &lr_clean)?;
     progress("Änderungen eintragen …");
     write_steps(db, &steps, run, &mut b, &mut new_files).map_err(error)?;
     drop(steps);
@@ -566,6 +651,11 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     if let Err(e) = crate::export_link::settle(db) {
         b.conflicts.push(e);
     }
+    // new files in selections: reported once per change, and only by a run over every root folder (a run over one root
+    // folder does not know the others and would forget their counts)
+    if stem_only.is_none() && admit.is_empty() {
+        b.selection_notice = crate::folder_model::selection_notice(db, &b.selection_new);
+    }
     // root folder list as a file (rebuild without database)
     let _ = crate::backup::write_roots(db);
     b.duration_ms = t0.elapsed().as_millis();
@@ -574,6 +664,15 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     }
     db.finish_run(run, b.newly_added as i64, &b.json().to_string()).map_err(error)?;
     Ok(b)
+}
+
+/// Closes the run entry of a run stopped before writing (nothing added, report marked `stopped`) and returns
+/// [`STOPPED`].
+fn stop_run(db: &Db, run: i64, b: &Report) -> String {
+    let mut report = b.json();
+    report["stopped"] = json!(true);
+    let _ = db.finish_run(run, 0, &report.to_string());
+    STOPPED.to_string()
 }
 
 /// Write block: so many changes per transaction that the lock lasts only milliseconds.
@@ -787,22 +886,142 @@ fn relink(db: &Db, missing_items: &[(i64, Option<i64>, String)], new: &[(i64, i6
 /// Add a folder as an own root folder and sync it. If it already lies inside a
 /// root folder, nothing is created (returns: that root).
 pub fn add_root(db: &Db, folder: &Path, progress: &dyn Fn(&str)) -> Result<(i64, Report), String> {
+    add_folder(db, folder, progress).map(|(id, b, _)| (id, b))
+}
+
+/// What "Ordner hinzufügen" did for the chosen folder and everything below it (photos present on disk and in the
+/// library; other folders of the same root folder are not counted).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderAdded {
+    /// photos taken in by this run
+    pub new: usize,
+    /// photos that were in the library already
+    pub existing: usize,
+    /// subfolders (below the chosen folder) that hold photos of the library now
+    pub subfolders: usize,
+    /// of these, the ones that held none before
+    pub new_subfolders: usize,
+    /// new photos whose content is in the library at another place already (taken in all the same, F5)
+    pub twins: crate::folder_model::Twins,
+}
+
+impl FolderAdded {
+    pub fn json(&self) -> serde_json::Value {
+        json!({"new": self.new, "existing": self.existing, "subfolders": self.subfolders, "new_subfolders": self.new_subfolders, "twins_new": self.twins.new, "twins_others": self.twins.others})
+    }
+}
+
+/// "Ordner hinzufügen": the folder comes into the library in place, with every subfolder (recursively), as a whole
+/// folder (folder model). A folder in no root folder becomes one, and own root folders below it are merged into it;
+/// a folder inside a root folder (or a root folder itself) is opened completely: markers of a
+/// partly added or closed folder and exclusions below it are lifted, and every folder with photos below it gets its
+/// entry, so the sync walks into it whatever the origin of the root folder (own or Lightroom). Before, adding a folder
+/// the library knew partly (e.g. only its top level, added from "Ansehen") only synced it and took in nothing new.
+pub fn add_folder(db: &Db, folder: &Path, progress: &dyn Fn(&str)) -> Result<(i64, Report, FolderAdded), String> {
     if crate::apple_photos::in_photos_library(folder) {
         return Err("Die Bibliothek von Apple Fotos wird über Einstellungen → Bibliothek eingebunden, nicht als Ordner".into());
     }
-    if let Some(s) = db.root_to_path(folder) {
-        let b = reconcile(db, Some(s.id), progress)?;
-        db.mark_run(b.run, "folder").map_err(|e| e.to_string())?;
-        return Ok((s.id, b));
-    }
-    // a root folder below it stays its own (the sync never walks into it), with its photos and edits
-    let p = format!("{}/", crate::nfc(folder.to_string_lossy().trim_end_matches('/')));
-    let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
-    let id = db.create_root(&p, &name, "own", None).map_err(|e| e.to_string())?;
-    db.create_folder(id, "", None).map_err(|e| e.to_string())?;
-    let b = reconcile(db, Some(id), progress)?;
+    let before = photos_per_folder(db, folder).map_err(|e| e.to_string())?;
+    let existing_root = db.root_to_path(folder);
+    let existed = existing_root.is_some();
+    let id = if let Some(s) = existing_root {
+        let abs = format!("{}/", crate::slash_path(&crate::nfc(folder.to_string_lossy().trim_end_matches(['/', '\\']))).trim_end_matches('/'));
+        let rel = abs.strip_prefix(crate::slash_path(&s.path).as_str()).unwrap_or("").to_string();
+        open_folder(db, &s, &rel)?;
+        s.id
+    } else {
+        let p = format!("{}/", crate::nfc(folder.to_string_lossy().trim_end_matches('/')));
+        let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
+        let id = db.create_root(&p, &name, "own", None).map_err(|e| e.to_string())?;
+        db.create_folder(id, "", None).map_err(|e| e.to_string())?;
+        id
+    };
+    // own root folders below it are merged into the one around them (same IDs; no root folder inside another, folder
+    // model): the chosen folder is one folder of the library, shown once
+    crate::folder_model::merge_nested_roots(db)?;
+    // in a root folder already there, other large new folders keep waiting for the user (`crate::held_folders`)
+    let b = run(db, Some(id), &Options { depth: Depth::Full, write_now: None, progress, count: &|_, _| {}, pause: &|| {}, ask_large: existed, stop: None })?;
     db.mark_run(b.run, "folder").map_err(|e| e.to_string())?;
-    Ok((id, b))
+    let after = photos_per_folder(db, folder).map_err(|e| e.to_string())?;
+    let top = crate::path_key(&format!("{}/", crate::slash_path(&crate::nfc(folder.to_string_lossy().trim_end_matches(['/', '\\']))).trim_end_matches('/')));
+    let total = |m: &HashMap<String, usize>| m.values().sum::<usize>();
+    let new = total(&after).saturating_sub(total(&before));
+    let subs: Vec<&String> = after.iter().filter(|(k, n)| **n > 0 && **k != top).map(|(k, _)| k).collect();
+    let summary = FolderAdded {
+        new,
+        existing: total(&after) - new,
+        subfolders: subs.len(),
+        new_subfolders: subs.iter().filter(|k| before.get(**k).copied().unwrap_or(0) == 0).count(),
+        twins: crate::folder_model::twins_of_run(db, b.run).unwrap_or_default(),
+    };
+    Ok((id, b, summary))
+}
+
+/// Photos present in the library per folder (path key of the absolute folder path, ending in '/') at or below `dir`,
+/// over every root folder (a root folder below `dir` counts too).
+fn photos_per_folder(db: &Db, dir: &Path) -> rusqlite::Result<HashMap<String, usize>> {
+    let top = crate::path_key(&format!("{}/", crate::slash_path(&crate::nfc(dir.to_string_lossy().trim_end_matches(['/', '\\']))).trim_end_matches('/')));
+    let mut st = db.conn.prepare("SELECT r.path, o.path, count(*) FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder r ON r.id = o.root WHERE d.status = 0 GROUP BY o.id")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
+    let mut m = HashMap::new();
+    for row in rows {
+        let (root, rel, n) = row?;
+        let k = crate::path_key(&format!("{}{rel}", crate::slash_path(&root)));
+        if k.starts_with(&top) {
+            *m.entry(k).or_insert(0) += n as usize;
+        }
+    }
+    Ok(m)
+}
+
+/// Open folder `rel` of root folder `root` completely for the next sync: lift the selection markers at and below it and
+/// its own exclusion ([`crate::manage::open_whole`]; exclusions below it stay), and enter the folder, every folder
+/// with photos below it on disk and the folders on the way to them (without lifting anything above `rel`: siblings
+/// left out stay left out).
+fn open_folder(db: &Db, root: &crate::db::Root, rel: &str) -> Result<(), String> {
+    crate::manage::open_whole(&db.conn, root.id, rel)?;
+    let excluded = crate::manage::exclusions(&db.conn, root.id);
+    let root_dir = PathBuf::from(&root.path);
+    let nested: HashSet<String> = db.roots().map_err(|e| e.to_string())?.iter().filter(|r| r.id != root.id && r.path.len() > root.path.len()).filter_map(|r| r.path.strip_prefix(root.path.as_str()).map(str::to_string)).collect();
+    let mut with_photos: Vec<String> = vec![rel.to_string()];
+    let mut stack: Vec<String> = vec![rel.to_string()];
+    while let Some(r) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(root_dir.join(&r)) else { continue };
+        let mut has = false;
+        for e in rd.flatten() {
+            let name = crate::nfc(&e.file_name().to_string_lossy());
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                let sub = format!("{r}{name}/");
+                if !skip(&name) && !nested.contains(&sub) && !crate::manage::is_excluded(&excluded, &sub) {
+                    stack.push(sub);
+                }
+            } else if ft.is_file() && !name.starts_with('.') && crate::format_from_extension(&name).is_some() && !crate::manage::is_excluded(&excluded, &format!("{r}{name}")) {
+                has = true;
+            }
+        }
+        if has && r != rel {
+            with_photos.push(r);
+        }
+    }
+    let tx = db.conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    for p in &with_photos {
+        enter_folder_chain(&tx, root.id, p).map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// Enter folder `rel` ('' or 'a/b/') of root folder `root` and every folder on the way down to it, without lifting
+/// anything: the sync walks only into folders it knows when a folder above is partly added or closed, or when the root
+/// folder comes from Lightroom; a folder with photos below a folder without any would otherwise never be reached.
+pub(crate) fn enter_folder_chain(conn: &rusqlite::Connection, root: i64, rel: &str) -> rusqlite::Result<()> {
+    let mut end = 0;
+    conn.execute("INSERT OR IGNORE INTO folder(root, path) VALUES(?1, '')", [root])?;
+    while let Some(i) = rel[end..].find('/') {
+        end += i + 1;
+        conn.execute("INSERT OR IGNORE INTO folder(root, path) VALUES(?1, ?2)", params![root, &rel[..end]])?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -834,6 +1053,162 @@ mod tests {
         write_steps(&db, &[Step::Offline { root: rb, path: path_b }], 0, &mut report, &mut Vec::new()).unwrap();
         let offline: i64 = db.conn.query_row("SELECT count(*) FROM file d JOIN folder o ON o.id = d.folder WHERE o.root = ?1 AND d.status = 2", [rb], |r| r.get(0)).unwrap();
         assert!(offline > 0, "its own offline step still applies");
+        drop(db);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Folder with 2 photos on top and subfolders `Sub1` (2 photos), `Sub1/Deep` (1) and `Sub2/Empty/Inner` (1).
+    fn tree(name: &str) -> (PathBuf, Db, PathBuf) {
+        let base = std::env::temp_dir().join(format!("graineo-addfolder-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let top = base.join("Testbilder");
+        std::fs::create_dir_all(&top).unwrap();
+        for f in ["A.JPG", "B.JPG"] {
+            std::fs::write(top.join(f), b"x").unwrap();
+        }
+        let db = Db::open(&base.join("library.sqlite")).unwrap();
+        (base, db, top)
+    }
+
+    fn add_subfolders(top: &Path) {
+        for (d, f) in [("Sub1", "C.JPG"), ("Sub1", "D.JPG"), ("Sub1/Deep", "E.JPG"), ("Sub2/Empty/Inner", "F.JPG")] {
+            std::fs::create_dir_all(top.join(d)).unwrap();
+            std::fs::write(top.join(d).join(f), b"x").unwrap();
+        }
+    }
+
+    fn folders(db: &Db) -> Vec<String> {
+        let mut st = db.conn.prepare("SELECT path FROM folder ORDER BY path").unwrap();
+        st.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+    }
+
+    fn present(db: &Db) -> i64 {
+        db.conn.query_row("SELECT count(*) FROM file WHERE status = 0", [], |r| r.get(0)).unwrap()
+    }
+
+    /// A: folder not in the library: everything below comes in, the tree holds every subfolder.
+    #[test]
+    fn add_folder_new_takes_all_subfolders() {
+        let (base, db, top) = tree("a");
+        add_subfolders(&top);
+        let (_, _, s) = add_folder(&db, &top, &|_| {}).unwrap();
+        assert_eq!(present(&db), 6);
+        assert_eq!(FolderAdded { twins: Default::default(), ..s.clone() }, FolderAdded { new: 6, existing: 0, subfolders: 3, new_subfolders: 3, ..Default::default() });
+        let f = folders(&db);
+        for want in ["", "Sub1/", "Sub1/Deep/", "Sub2/Empty/Inner/"] {
+            assert!(f.contains(&want.to_string()), "{want} in {f:?}");
+        }
+        drop(db);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// B: the top level is in the library already, fenced (as after adding only it, e.g. its photos from "Ansehen"):
+    /// adding the folder takes in the subfolders, counts the old photos as existing.
+    #[test]
+    fn add_folder_known_partly_opens_subfolders() {
+        let (base, db, top) = tree("b");
+        add_folder(&db, &top, &|_| {}).unwrap();
+        crate::manage::set_takes_new(&db, &top, false).unwrap();
+        add_subfolders(&top);
+        // the plain sync does not take them in (fenced): the state the user saw
+        reconcile(&db, None, &|_| {}).unwrap();
+        assert_eq!(present(&db), 2);
+        let (_, _, s) = add_folder(&db, &top, &|_| {}).unwrap();
+        assert_eq!(present(&db), 6);
+        assert_eq!(FolderAdded { twins: Default::default(), ..s.clone() }, FolderAdded { new: 4, existing: 2, subfolders: 3, new_subfolders: 3, ..Default::default() });
+        // later photos in a subfolder come in by the normal sync (the folder is no longer fenced)
+        std::fs::write(top.join("Sub1/G.JPG"), b"x").unwrap();
+        reconcile(&db, None, &|_| {}).unwrap();
+        assert_eq!(present(&db), 7);
+        drop(db);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// B': the same for a folder of a Lightroom root folder (its sync takes in new folders like an own one, folder model
+    /// F8) and for a subfolder removed from the library before.
+    #[test]
+    fn add_folder_known_lightroom_root_and_excluded_subfolder() {
+        let (base, db, top) = tree("b2");
+        let p = format!("{}/", crate::nfc(&top.to_string_lossy()));
+        let id = db.create_root(&p, "Testbilder", "lightroom", None).unwrap();
+        db.create_folder(id, "", None).unwrap();
+        reconcile(&db, None, &|_| {}).unwrap();
+        add_subfolders(&top);
+        db.conn.execute("INSERT INTO excluded_path(root, rel, time) VALUES(?1, 'Sub1/', 0)", [id]).unwrap();
+        reconcile(&db, None, &|_| {}).unwrap();
+        assert_eq!(present(&db), 3, "the new folder Sub2 came in by itself, the removed Sub1 not");
+        let (rid, _, s) = add_folder(&db, &top, &|_| {}).unwrap();
+        assert_eq!(rid, id, "no second root folder");
+        // "+" on the root folder keeps a subfolder the user removed (audit 03.12.2026, `manage::open_whole`)
+        assert_eq!(present(&db), 3);
+        assert_eq!(FolderAdded { twins: Default::default(), ..s.clone() }, FolderAdded { new: 0, existing: 3, subfolders: 1, new_subfolders: 0, ..Default::default() });
+        assert!(crate::manage::exclusions(&db.conn, id).contains("Sub1/"));
+        // "+" on the removed folder itself brings it back
+        add_folder(&db, &top.join("Sub1"), &|_| {}).unwrap();
+        assert_eq!(present(&db), 6);
+        drop(db);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// C: the parent folder is a root folder of the library, fenced; adding a subfolder opens exactly that one (with
+    /// its subfolders), siblings stay out.
+    #[test]
+    fn add_folder_inside_root_folder() {
+        let (base, db, top) = tree("c");
+        add_folder(&db, &top, &|_| {}).unwrap();
+        crate::manage::set_takes_new(&db, &top, false).unwrap();
+        add_subfolders(&top);
+        let (_, _, s) = add_folder(&db, &top.join("Sub1"), &|_| {}).unwrap();
+        assert_eq!(FolderAdded { twins: Default::default(), ..s.clone() }, FolderAdded { new: 3, existing: 0, subfolders: 1, new_subfolders: 1, ..Default::default() });
+        assert_eq!(present(&db), 5);
+        let f = folders(&db);
+        assert!(f.contains(&"Sub1/Deep/".to_string()) && !f.iter().any(|x| x.starts_with("Sub2")), "{f:?}");
+        // the root folder itself stays fenced
+        reconcile(&db, None, &|_| {}).unwrap();
+        assert_eq!(present(&db), 5);
+        drop(db);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// D (report 1.8.0-test.4): the parent folder is a root folder partly added from "Ordner ansehen" (marker '*' and
+    /// '+' on the root, the photos left out excluded one by one, only '' known), a root folder of its own lies below
+    /// the chosen folder. Adding the chosen folder takes in its photos and all its subfolders; the nested root folder
+    /// keeps its photos and is not counted twice.
+    #[test]
+    fn add_folder_below_partly_added_root_with_nested_root() {
+        let base = std::env::temp_dir().join(format!("graineo-reconcile-d-{}-{}", std::process::id(), crate::now()));
+        let downloads = base.join("Downloads");
+        let chosen = downloads.join("test images");
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::write(downloads.join("keep.jpg"), b"x").unwrap();
+        let db = Db::open(&base.join("library.sqlite")).unwrap();
+        let p = format!("{}/", crate::nfc(&downloads.to_string_lossy()));
+        let id = db.create_root(&p, "Downloads", "own", None).unwrap();
+        db.create_folder(id, "", None).unwrap();
+        // the photo chosen in "Ansehen" is in the library, the rest of the folder fenced off
+        reconcile(&db, Some(id), &|_| {}).unwrap();
+        for rel in ["*", "+", "left.jpg"] {
+            db.conn.execute("INSERT INTO excluded_path(root, rel, time) VALUES(?1, ?2, 0)", params![id, rel]).unwrap();
+        }
+        for (d, f) in [("", "left.jpg"), ("test images", "t1.jpg"), ("test images/a", "a1.jpg"), ("test images/a/b", "b1.jpg"), ("test images/hdr", "h1.jpg"), ("test images/hdr/x", "x1.jpg")] {
+            std::fs::create_dir_all(downloads.join(d)).unwrap();
+            std::fs::write(downloads.join(d).join(f), b"x").unwrap();
+        }
+        reconcile(&db, Some(id), &|_| {}).unwrap();
+        assert_eq!(present(&db), 1, "only keep.jpg, the rest fenced off");
+        // a root folder of its own below it (added at a time the parent was no root folder yet)
+        let hdr = db.create_root(&format!("{}/", crate::nfc(&chosen.join("hdr").to_string_lossy())), "hdr", "own", None).unwrap();
+        db.create_folder(hdr, "", None).unwrap();
+        reconcile(&db, Some(hdr), &|_| {}).unwrap();
+        assert_eq!(present(&db), 3, "keep.jpg, h1, x1");
+        let (rid, _, s) = add_folder(&db, &chosen, &|_| {}).unwrap();
+        assert_eq!(rid, id);
+        assert_eq!(present(&db), 6, "t1, a1, b1 added");
+        assert_eq!(FolderAdded { twins: Default::default(), ..s.clone() }, FolderAdded { new: 3, existing: 2, subfolders: 4, new_subfolders: 2, ..Default::default() });
+        // nothing else of Downloads came in; the nested root folder is merged into Downloads with its photos (same IDs)
+        assert!(db.roots().unwrap().iter().all(|r| r.id != hdr), "merged");
+        assert_eq!(db.conn.query_row("SELECT count(*) FROM file d JOIN folder o ON o.id = d.folder WHERE o.root = ?1 AND o.path LIKE 'test images/hdr/%' AND d.status = 0", [id], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        reconcile(&db, None, &|_| {}).unwrap();
+        assert_eq!(present(&db), 6);
         drop(db);
         std::fs::remove_dir_all(&base).unwrap();
     }

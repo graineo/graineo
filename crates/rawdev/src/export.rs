@@ -1,4 +1,4 @@
-//! Export of a non-Sigma RAW: full resolution, crop/straighten, JPEG, JPEG XL, 16-bit TIFF or PNG
+//! Export of a non-Sigma RAW: full resolution, crop/straighten, JPEG, JPEG XL, WebP, 16-bit TIFF or PNG
 //! via the writers of [`develop::export`]. There is no DNG here (yet): the original is
 //! already a RAW.
 
@@ -20,7 +20,7 @@ pub fn export(doc: &RawDoc, s: &Settings, format: Format, path: &Path) -> Result
     match format {
         Format::Jpeg { quality } => develop::export::write_jpeg(&img, path, quality).map_err(|e| e.to_string()),
         Format::Tiff16 => develop::export::write_tiff16(&img, path).map_err(|e| e.to_string()),
-        Format::Png16 | Format::Jxl { .. } => develop::export::write_finished(&img, path, format, graineo_color::Space::Srgb, &Default::default()).map_err(|e| e.to_string()),
+        Format::Png16 | Format::Jxl { .. } | Format::Webp { .. } => develop::export::write_finished(&img, path, format, graineo_color::Space::Srgb, &Default::default()).map_err(|e| e.to_string()),
         _ => Err("Dieses Exportformat gibt es nur für Sigma-X3F (hier JPEG, TIFF oder PNG)".into()),
     }
 }

@@ -488,6 +488,7 @@ fn main() {
             let (before, _) = cache.occupied();
             let e = preview::Generator::new(cache.clone(), threads, Box::new(|_| {}));
             let t = Instant::now();
+            e.set_bulk(std::env::var("GRAINEO_PREVIEW_BULK").is_ok_and(|v| v == "1"));
             e.background(jobs);
             e.background_on(true);
             let mut per_format: std::collections::BTreeMap<String, (usize, f64)> = Default::default();

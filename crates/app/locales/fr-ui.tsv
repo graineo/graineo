@@ -1973,7 +1973,6 @@ Verschieben	Déplacer
 Siehe „Objektive“	Voir « Objectifs »
 Wirkt in den Objektivkorrekturen; Aktualisieren folgt	Agit dans les corrections d'objectif ; mise à jour à venir
 Farbmodus der Kamera bzw. Kamera-Look, Intensität	Mode couleur de l'appareil ou look d'appareil, intensité
-Farbmodus der Kamera bzw. Kamera-Look, Intensität, Kalibrierung	Mode couleur de l'appareil ou look d'appareil, intensité, étalonnage
 Vorgabe, Pipette, Temperatur, Tönung	Préréglage, pipette, température, teinte
 Belichtung, Kontrast, Lichter, Tiefen, Weiß, Schwarz, Lichter neutral	Exposition, contraste, hautes lumières, ombres, blancs, noirs, hautes lumières neutres
 Struktur, Klarheit, Dynamik, Sättigung	Texture, clarté, vibrance, saturation
@@ -3127,7 +3126,6 @@ Wie stark Rauschen beim Aufhellen mitwächst.	Dans quelle mesure le bruit augmen
 Farbstiche	Dominantes
 Fill Light, Rauschbremse	Fill Light, limiteur de bruit
 Belichtung, Kontrast, Lichter, Tiefen, Weiß, Schwarz	Exposition, contraste, hautes lumières, ombres, blancs, noirs
-Struktur, Klarheit, Dunst entfernen, Himmel schützen, Dynamik, Sättigung	Texture, clarté, correction du voile, protéger le ciel, vibrance, saturation
 Klicken: Stufe wählen · Doppelklick: zurücksetzen · ↑/↓ über dem Regler	Clic : choisir l'étape · double-clic : réinitialiser · ↑/↓ sur le curseur
 Nimmt Farbstiche aus ausgebrannten Lichtern.	Retire les dominantes de couleur des hautes lumières brûlées.
 Aktuell	Actuel
@@ -3281,7 +3279,7 @@ Geladen wird nur eine kleine Datei mit der neuesten Versionsnummer; über dich, 
 Zeige graineo, wo der Ordner jetzt liegt. Verglichen werden Name, Größe und Änderungszeit der Fotos, auch in Unterordnern.\n• **Passt nicht alles** – der Dialog nennt die Zahl und fragt nach\n• **Passt nichts** – es wird nichts verknüpft\n\nDie Dateien bleiben unberührt; Bewertungen, Stichwörter, Entwicklung und Vorschauen bleiben erhalten.\n\n### Tipp\nIst nur das Laufwerk getrennt, genügt es, es zu verbinden.	Indiquez à graineo où se trouve désormais le dossier. Nom, taille et date de modification des photos sont comparés, sous-dossiers compris.\n• **Tout ne correspond pas** – la boîte de dialogue indique le nombre et demande confirmation\n• **Rien ne correspond** – rien n'est relié\n\nLes fichiers restent intacts ; notes, mots-clés, développement et aperçus sont conservés.\n\n### Astuce\nSi seul le disque est déconnecté, il suffit de le reconnecter.
 • **Kleine Vorschau** – für Raster, Filmstreifen und Suche; entsteht im Hintergrund für alle Fotos. 1024 px bleibt auch groß scharf, 512 px braucht ein Viertel des Platzes.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); zeigt das Foto auch getrennt und wird nie gelöscht.\n\nUnter 20 GB freiem Platz wird nichts mehr geschrieben. Vorschauen lassen sich jederzeit neu erzeugen.	• **Petit aperçu** – pour la grille, la bande de film et la recherche ; créé en arrière-plan pour toutes les photos. 1024 px reste net même en grand, 512 px prend un quart de la place.\n• **Copie hors ligne** – seulement pour les photos sur d'autres disques (NAS, disques externes) ; montre la photo même déconnectée et n'est jamais supprimée.\n\nEn dessous de 20 Go d'espace libre, plus rien n'est écrit. Les aperçus peuvent être régénérés à tout moment.
 Gelesen werden alle Grundregler, Weißabgleich, Kurve, Farbmischer, Schärfen, Rauschminderung, Objektivprofil, Freistellen und das Profil (z. B. „Camera Classic Chrome“ → Kamera-Look). Der Katalog wird nur gelesen.\n\nSehr ähnlich, aber nicht pixelgleich – die Rechenkette ist eine andere. „Zurücksetzen“ beginnt mit der eigenen Standardentwicklung.	Sont lus : tous les curseurs de base, balance des blancs, courbe, mélangeur de couleurs, netteté, réduction du bruit, profil d'objectif, recadrage et le profil (par ex. « Camera Classic Chrome » → look de l'appareil). Le catalogue est seulement lu.\n\nTrès proche, mais pas identique au pixel – la chaîne de calcul est différente. « Réinitialiser » repart du développement par défaut de graineo.
-Verstärkt oder glättet Details von wenigen Pixeln auf der Helligkeit – zwischen Schärfen und Klarheit.\n\n### Tipp\nBei 100 % beurteilen.	Renforce ou lisse les détails de quelques pixels sur la luminosité – entre Netteté et Clarté.\n\n### Astuce\nÀ juger à 100 %.
+Verstärkt oder glättet mittlere Details auf der Helligkeit – Fell, Stoff, Laub, Rinde –, gröber als Schärfen und feiner als Klarheit. Pixelrauschen hebt Struktur kaum an.\n\nFotos mit Bildberechnung 1.7 behalten die bisherige Wirkung auf Details von wenigen Pixeln.\n\n### Tipp\nBei 100 % beurteilen.	Renforce ou lisse les détails moyens sur la luminosité – pelage, tissu, feuillage, écorce –, plus grossiers que la Netteté et plus fins que la Clarté. Le bruit des pixels n'est presque pas accentué.\n\nLes photos en traitement 1.7 gardent l'effet précédent sur les détails de quelques pixels.\n\n### Astuce\nÀ juger à 100 %.
 Korrigiert Verzeichnung, Farbquerfehler und Vignettierung. Quelle der Reihe nach:\n• eigenes Profil\n• Adobe-Profil aus dem DNG Converter (lokal gelesen)\n• Daten der Kamera in der Datei\n• lensfun\n\nDas Etikett nennt die verwendete Quelle.	Corrige distorsion, aberration chromatique latérale et vignettage. Source, dans l'ordre :\n• profil personnalisé\n• profil Adobe issu du DNG Converter (lu localement)\n• données de l'appareil dans le fichier\n• lensfun\n\nL'étiquette indique la source utilisée.
 Die Vorschaubilder zeigen jede Vorgabe an diesem Foto; ein Klick wendet sie an. Eigene Vorgaben speichern alle Regler, aber nicht den Film (dafür gibt es Filmlooks).\n\n### Tasten\n↑ / ↓ – vorige / nächste Vorgabe	Les vignettes montrent chaque préréglage sur cette photo ; un clic l'applique. Vos préréglages enregistrent tous les curseurs, mais pas le film (les looks de film s'en chargent).\n\n### Touches\n↑ / ↓ – préréglage précédent / suivant
 Zeigt, was der Sensor in jeder Schicht aufgenommen hat.	Montre ce que le capteur a enregistré dans chaque couche.
@@ -3368,7 +3366,7 @@ Unbekannt	Inconnu
 • **Untere Zeile** – Flaggen, Sterne, Farbetiketten, Art, RAW+JPEG als ein Foto; zweiter Klick nimmt den Filter weg\n• **Trichter** – Metadaten-Spalten (Kamera, Objektiv, Blende …) mit Trefferzahlen\n• **Chips** unter der Leiste – aktive Filter entfernen oder als Smart-Sammlung sichern\n\nDie Suche findet Wörter in Dateiname, Ordner, Stichwörtern, KI-Beschreibung, Sammlungen, Kamera und Objektiv – auch Teile („5436“ findet DP2M5436).\n\n### Suchsyntax\na | b – eines · -wort – ohne · "…" – genau so\nobjektiv: kamera: blende:<=2.8 brennweite:20-35 iso:>=1600 zeit:<=1/60 jahr: datum:>2020-05 stichwort: ordner: sterne:>=3 format: etikett:rot ki:gut	• **Ligne du bas** – drapeaux, étoiles, étiquettes de couleur, type, RAW+JPEG comme une seule photo ; un second clic retire le filtre\n• **Entonnoir** – colonnes de métadonnées (appareil, objectif, ouverture…) avec nombre de résultats\n• **Pastilles** sous la barre – retirer les filtres actifs ou les enregistrer comme collection intelligente\n\nLa recherche trouve des mots dans le nom de fichier, le dossier, les mots-clés, la description IA, les collections, l'appareil et l'objectif – aussi des fragments (« 5436 » trouve DP2M5436).\n\n### Syntaxe de recherche\na | b – l'un ou l'autre · -mot – sans · "…" – exactement\nlens: camera: aperture:<=2.8 focal:20-35 iso:>=1600 time:<=1/60 year: date:>2020-05 keyword: folder: stars:>=3 format: label:red ai:good
 • **Ansicht** – Aktuell, Standardentwicklung | Aktuell (Y), Standardentwicklung allein (\\), Kamera-JPEG (⇧R); das linke Schild wählt, womit verglichen wird (Standardentwicklung, anderes Verfahren, Momentaufnahme, Kamera-JPEG, Version); „+“ daneben hält den jetzigen Stand als linke Seite fest, „↔“ tauscht links und rechts\n• **Sterne, Markieren, Ablehnen** – 1–5, P, X\n• **Freistellen** (R) · **Clipping** (J) · **Info** (I)\n• **HDR** – Fotos mit Gain-Map heller als Weiß (HDR-Bildschirm)\n• **Gesichter** – Rahmen mit Namen; Klick aufs Schild benennt\n• **Drehen** (⌘R / ⇧⌘R) · **Zoom** (− / Stufe / +)\n• **!** – Zustand des Fotos; ein Klick erklärt ihn\n\n### Tasten\nZ oder Leertaste: Einpassen ↔ 100 %	• **Affichage** – Actuel, Rendu par défaut | Actuel (Y), Rendu par défaut seul (\\), JPEG de l'appareil (⇧R) ; l'étiquette de gauche choisit avec quoi comparer (développement par défaut, autre méthode, instantané, JPEG de l'appareil, version) ; « + » à côté fige l'état actuel comme côté gauche, « ↔ » échange gauche et droite\n• **Étoiles, Marquer, Rejeter** – 1–5, P, X\n• **Recadrage** (R) · **Écrêtage** (J) · **Infos** (I)\n• **HDR** – photos avec gain map plus claires que le blanc (écran HDR)\n• **Visages** – cadres avec noms ; un clic sur l'étiquette nomme\n• **Rotation** (⌘R / ⇧⌘R) · **Zoom** (− / palier / +)\n• **!** – état de la photo ; un clic l'explique\n\n### Touches\nZ ou barre d'espace : Ajuster ↔ 100 %
 Ordner für Ordner: Kopie mit Prüfsumme, Bibliothek umstellen, erst dann gehen die alten Dateien in den Papierkorb. Auf demselben Laufwerk wird nur umbenannt.\n• **Gleiche Datei am Ziel** – gilt als vorhanden\n• **Anderer Inhalt, gleicher Name** – nie überschrieben; bleibt liegen und steht im Bericht\n• **Inhalt direkt einsortieren** – Inhalt statt Ordner ins Ziel\n\n### Tipp\nAnhalten geht jederzeit, auch nach Absturz geht es weiter. Unter 20 GB frei hält es an: Papierkorb leeren, fortsetzen.	Dossier par dossier : copie avec somme de contrôle, bascule de la bibliothèque, et ce n'est qu'ensuite que les anciens fichiers sont placés dans la corbeille. Sur le même disque, simple renommage.\n• **Même fichier à destination** – compte comme déjà présent\n• **Contenu différent, même nom** – jamais écrasé ; reste en place et figure dans le rapport\n• **Classer directement le contenu** – le contenu au lieu du dossier à destination\n\n### Astuce\nVous pouvez faire une pause à tout moment ; la reprise fonctionne même après un plantage. Sous 20 Go libres, le déplacement s'interrompt : videz la corbeille, puis reprenez.
-• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht\n• **Perspektive** – stürzende Linien entzerren\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⌘ Linie im Freistellen · A Ausrichten · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **Recadrage** – choisir un format (le cadenas garde les proportions), tirer le cadre ; tirer à l'extérieur fait pivoter\n• **Redresser** – cliquer deux points sur l'horizon, ou Auto, Horizontal, Vertical\n• **Perspective** – corriger les lignes convergentes\n\nAnnuler rétablit tout comme avant l'ouverture.\n\n### Touches\n⇧ en faisant glisser un coin : garder les proportions · ⌘ ligne pendant le recadrage · A redresser · double-clic dans le cadre ou Entrée : appliquer · Échap abandonner une ligne
+• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht\n• **Perspektive** – stürzende Linien entzerren\n\n**Histogramm** – zählt nur den freigestellten Ausschnitt, auch während der Rahmen gezogen wird (angeheftet sichtbar); gedrehte Ecken außerhalb des Fotos zählen nicht.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⌘ Linie im Freistellen · A Ausrichten · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **Recadrage** – choisir un format (le cadenas garde les proportions), tirer le cadre ; tirer à l'extérieur fait pivoter\n• **Redresser** – cliquer deux points sur l'horizon, ou Auto, Horizontal, Vertical\n• **Perspective** – corriger les lignes convergentes\n\n**Histogramme** – ne compte que la partie recadrée, même pendant que le cadre est déplacé (visible s’il est épinglé) ; les coins pivotés hors de la photo ne comptent pas.\n\nAnnuler rétablit tout comme avant l'ouverture.\n\n### Touches\n⇧ en faisant glisser un coin : garder les proportions · ⌘ ligne pendant le recadrage · A redresser · double-clic dans le cadre ou Entrée : appliquer · Échap abandonner une ligne
 Dateien prüfen …	Vérification des fichiers…
 {a} · 1 Foto	{a} · 1 photo
 Foveon: Quattro	Foveon : Quattro
@@ -3819,16 +3817,16 @@ Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurüc
 Schalter im Kopf: Abschnitt vorübergehend abschalten (Werte bleiben), wieder einschalten · ↺: Abschnitt auf Standard zurücksetzen · Gruppenüberschrift: Doppelklick oder ⌥-Klick setzt die Gruppe zurück · Rechtsklick auf den Kopf: kopieren, einfügen, zurücksetzen	Interrupteur dans l'en-tête : désactiver temporairement la section (les valeurs sont conservées), la réactiver · ↺ : rétablir les valeurs par défaut de la section · titre de groupe : double-clic ou ⌥-clic réinitialise le groupe · clic droit sur l'en-tête : copier, coller, réinitialiser
 RGB-Parade	Parade RVB
 Verteilung der Helligkeit im Bild, Rot, Grün und Blau getrennt.	Répartition de la luminosité de l'image, séparément pour le rouge, le vert et le bleu.
-Links sind die Tiefen, rechts die Lichter. Die Dreiecke oben links und rechts leuchten hell, sobald Schatten oder Lichter abgeschnitten sind.\n• **Klick auf ein Dreieck** – zeigt das Clipping im Bild (J)\n• **Waagerecht ziehen** – verstellt Tiefen, Belichtung oder Lichter direkt; der Bereich unter dem Zeiger ist hell unterlegt	Les ombres sont à gauche, les hautes lumières à droite. Les triangles en haut à gauche et à droite s'allument dès que des ombres ou des hautes lumières sont écrêtées.\n• **Clic sur un triangle** – affiche l'écrêtage dans l'image (J)\n• **Glisser horizontalement** – règle directement ombres, exposition ou hautes lumières ; la zone sous le pointeur est surlignée
+Links sind die Tiefen, rechts die Lichter. Die Dreiecke oben links und rechts leuchten hell, sobald Schatten oder Lichter abgeschnitten sind.\n• **Klick auf ein Dreieck** – zeigt das Clipping im Bild (J)\n• **Waagerecht ziehen** – verstellt Tiefen, Belichtung oder Lichter direkt; der Bereich unter dem Zeiger ist hell unterlegt\n• **Zeiger auf dem Foto** – farbige Punkte zeigen, wo der Bildpunkt unter dem Zeiger liegt (⋮ oben: Punkte, Linien oder aus)	Les ombres sont à gauche, les hautes lumières à droite. Les triangles en haut à gauche et à droite s'allument dès que des ombres ou des hautes lumières sont écrêtées.\n• **Clic sur un triangle** – affiche l'écrêtage dans l'image (J)\n• **Glisser horizontalement** – règle directement ombres, exposition ou hautes lumières ; la zone sous le pointeur est surlignée\n• **Pointeur sur la photo** – des points colorés indiquent où se situe le pixel sous le pointeur (⋮ en haut : points, lignes ou désactivé)
 Helligkeit über die Bildbreite.	Luminosité sur la largeur de l'image.
 Links im Bild ist links in der Anzeige. Oben ist hell, unten dunkel.\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt	La gauche de l'image correspond à la gauche de l'affichage. Le haut est clair, le bas sombre.\n• **Glisser verticalement** – règle directement ombres (en bas), exposition (au milieu) ou hautes lumières (en haut) ; la zone sous le pointeur est surlignée
 Rot, Grün und Blau nebeneinander, jeweils über die Bildbreite.	Rouge, vert et bleu côte à côte, chacun sur la largeur de l'image.
-Oben ist hell, unten dunkel. Gleich hohe Spuren an einer Stelle bedeuten neutrales Grau; ein Farbstich zeigt sich als Spur, die höher oder tiefer liegt als die anderen.\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt	Le haut est clair, le bas sombre. Des traces de même hauteur au même endroit signifient un gris neutre ; une dominante apparaît comme une trace plus haute ou plus basse que les autres.\n• **Glisser verticalement** – règle directement ombres (en bas), exposition (au milieu) ou hautes lumières (en haut) ; la zone sous le pointeur est surlignée
+Oben ist hell, unten dunkel. Gleich hohe Spuren an einer Stelle bedeuten neutrales Grau; ein Farbstich zeigt sich als Spur, die höher oder tiefer liegt als die anderen.\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt\n• **Zeiger auf dem Foto** – farbige Punkte zeigen, wo der Bildpunkt unter dem Zeiger liegt (⋮ oben: Punkte, Linien oder aus)	Le haut est clair, le bas sombre. Des traces de même hauteur au même endroit signifient un gris neutre ; une dominante apparaît comme une trace plus haute ou plus basse que les autres.\n• **Glisser verticalement** – règle directement ombres (en bas), exposition (au milieu) ou hautes lumières (en haut) ; la zone sous le pointeur est surlignée\n• **Pointeur sur la photo** – des points colorés indiquent où se situe le pixel sous le pointeur (⋮ en haut : points, lignes ou désactivé)
 Rot, Grün und Blau übereinander, über die Bildbreite.	Rouge, vert et bleu superposés, sur la largeur de l'image.
-Links im Bild ist links in der Anzeige. Oben ist hell, unten dunkel; wo sich alle drei Farben decken, wird die Spur weiß (neutral).\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt	La gauche de l'image correspond à la gauche de l'affichage. Le haut est clair, le bas sombre ; là où les trois couleurs se superposent, la trace devient blanche (neutre).\n• **Glisser verticalement** – règle directement ombres (en bas), exposition (au milieu) ou hautes lumières (en haut) ; la zone sous le pointeur est surlignée
+Links im Bild ist links in der Anzeige. Oben ist hell, unten dunkel; wo sich alle drei Farben decken, wird die Spur weiß (neutral).\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt\n• **Zeiger auf dem Foto** – farbige Punkte zeigen, wo der Bildpunkt unter dem Zeiger liegt (⋮ oben: Punkte, Linien oder aus)	La gauche de l'image correspond à la gauche de l'affichage. Le haut est clair, le bas sombre ; là où les trois couleurs se superposent, la trace devient blanche (neutre).\n• **Glisser verticalement** – règle directement ombres (en bas), exposition (au milieu) ou hautes lumières (en haut) ; la zone sous le pointeur est surlignée\n• **Pointeur sur la photo** – des points colorés indiquent où se situe le pixel sous le pointeur (⋮ en haut : points, lignes ou désactivé)
 Gruppe von Reglern zu einem Thema.	Groupe de curseurs sur un même thème.
 Der Kopf lässt sich auf- und zuklappen. Sobald im Abschnitt etwas verstellt ist, erscheinen rechts im Kopf der Schalter und der Rücksetzknopf.	L'en-tête déplie et replie la section. Dès qu'un réglage y est modifié, l'interrupteur et le bouton de réinitialisation apparaissent à droite de l'en-tête.
-Jedes Rad legt einen Farbton (Richtung) und dessen Stärke (Abstand zur Mitte) fest; die Helligkeit bleibt gleich. Klassisch: kühle Schatten, warme Lichter – oder Sepia und Selen für Schwarzweiß.\n\n### Bedienung\nRad ziehen: Farbton und Stärke · ⇧ beim Ziehen: nur die Stärke · Doppelklick: neutral	Chaque roue fixe une nuance (direction) et son intensité (distance au centre) ; la luminosité reste la même. Classique : ombres froides, hautes lumières chaudes – ou sépia et sélénium pour le noir et blanc.\n\n### Utilisation\nGlisser une roue : teinte et intensité · ⇧ en glissant : intensité seule · double-clic : neutre
+Ein Kreis trägt die Punkte Tiefen (dunkel), Mitten (grau), Lichter (hell) und Global (Ring, ab Bildberechnung 1.8): die Richtung ist der Farbton, der Abstand zur Mitte die Stärke. Die Helligkeit bleibt gleich. Eine Form (Einfarbig, Analog, Komplementär, Split, Dreiklang) hält die Punkte zusammen: Zieht man einen, drehen die anderen mit. Die Wahl einer Form rückt die Punkte auf die nächste passende Anordnung. Startpunkte setzen eine bewährte Tönung, danach frei nachziehen. Die drei einzelnen Räder gibt es im Menü ⋮.\n\n### Reihenfolge\nZuerst den Tonbereich tönen, der im Foto überwiegt, dann den Gegenpunkt, die Mitten zuletzt und schwach. Wirkt die Tönung ausgewaschen, mit der Luminanz des Bereichs gegensteuern (ab Bildberechnung 1.7).\n\n### Bedienung\nPunkt ziehen: Farbton und Stärke · ⇧ beim Ziehen: nur die Stärke · ⌘ beim Ziehen: nur der Farbton · ⌥-Klick oder Doppelklick: neutral · ⌘Z nimmt Formwahl und Startpunkt zurück	Un cercle porte les points Ombres (sombre), Tons moyens (gris), Hautes lumières (clair) et Global (anneau, à partir du traitement 1.8) : la direction est la teinte, la distance au centre l’intensité. La luminosité ne change pas. Une forme (Mono, Analogue, Complémentaire, Split, Triade) garde les points ensemble : en déplaçant l’un, les autres tournent avec lui. Choisir une forme place les points sur la disposition la plus proche. Les points de départ posent une teinte éprouvée, à affiner ensuite librement. Les trois roues séparées sont dans le menu ⋮.\n\n### Ordre\nD’abord la plage tonale dominante de la photo, puis le point opposé, les tons moyens en dernier et faiblement. Si la teinte paraît délavée, compenser avec la luminance de cette plage (à partir du traitement 1.7).\n\n### Utilisation\nFaire glisser un point : teinte et intensité · ⇧ en glissant : intensité seule · ⌘ en glissant : teinte seule · ⌥-clic ou double-clic : neutre · ⌘Z annule le choix de forme ou le point de départ
 Entwickeln zeigt die Farben ohne Beschneiden auf sRGB, wenn der Bildschirm mehr kann (MacBook Pro, EIZO): eingepasst, vergrößert, Lupe und Vergleich. Gilt für Foveon und alle anderen Formate, nicht für Film, Schwarzweiß und ältere Foveon-Kameras (DP1, DP2, SD15 …)	Développement affiche les couleurs sans les limiter à sRGB quand l'écran le permet (MacBook Pro, EIZO) : en mode ajusté, agrandi, loupe et comparaison. S'applique à Foveon et à tous les autres formats, mais pas au film, au noir et blanc ni aux anciens appareils Foveon (DP1, DP2, SD15…)
 • **Farbproof** – Ansicht → Farbproof: Voller Umfang, sRGB, Display P3, Adobe RGB oder ProPhoto. Farben außerhalb des gewählten Raums werden auf seinen Rand gesetzt. ⌘Y wechselt zwischen vollem Umfang und dem zuletzt gewählten Raum.\n• **Farbumfang-Warnung** – ⇧⌘Y färbt Bildpunkte magenta, die außerhalb des Proof-Raums liegen.\n\nGilt überall, wo Entwickeln das Foto zeigt: eingepasst, vergrößert, in der Lupe, im Navigator und beim Vergleichen, auch in der Dunkelkammer. Miniaturen (Bibliothek, Filmstreifen) sowie Film und Schwarzweiß sind sRGB-Bilder; sie liegen in jedem Proof-Raum, dort ändert der Proof nichts. Die Wahl gilt bis zum Beenden; hier stellst du ein, womit graineo startet.	• **Épreuvage écran** – Affichage → Épreuvage écran : gamut complet, sRGB, Display P3, Adobe RGB ou ProPhoto. Les couleurs hors de l'espace choisi sont ramenées à sa limite. ⌘Y bascule entre le gamut complet et le dernier espace choisi.\n• **Avertissement de gamut** – ⇧⌘Y colore en magenta les pixels situés hors de l'espace d'épreuvage.\n\nS'applique partout où Développement montre la photo : ajustée, agrandie, dans la loupe, le navigateur et en comparaison, y compris en chambre noire. Les miniatures (Bibliothèque, bande de film) ainsi que le film et le noir et blanc sont des images sRGB ; elles tiennent dans tout espace d'épreuvage, l'épreuvage n'y change donc rien. Le choix vaut jusqu'à la fermeture de l'app ; ce réglage définit l'espace utilisé au démarrage de graineo.
 Voller Umfang	Gamut complet
@@ -4905,7 +4903,6 @@ Ausgleich	Équilibre
 Feineinstellung	Réglage fin
 + hellt Schatten auf, Lichter bleiben · − dunkelt Lichter ab, Schatten bleiben	+ éclaircit les ombres, les hautes lumières restent · − assombrit les hautes lumières, les ombres restent
 Der Ordner ist nicht lesbar (keine Berechtigung oder Laufwerk nicht verbunden).	Le dossier est illisible (pas d'autorisation ou disque non connecté).
-Keine Fotos oder Videos. Gefunden: {a} andere Dateien in diesem Ordner und {b} Unterordnern, keine in einem Format, das graineo zeigt.	Aucune photo ni vidéo. {a} autres fichiers trouvés dans ce dossier et ses {b} sous-dossiers, aucun dans un format pris en charge par graineo.
 Der Ordner ist leer.	Le dossier est vide.
 Keine Fotos in diesem Ordner	Aucune photo dans ce dossier
 Bibliothek wiederherstellen?	Restaurer la bibliothèque ?
@@ -5527,7 +5524,7 @@ fokussiertes Foto als bestes wählen	choisir la photo active comme meilleure
 Rest ablehnen: alle Fotos der Serie außer den markierten (ein ⌘Z)	Rejeter le reste : toutes les photos de la série sauf les retenues (un ⌘Z)
 gekoppelter Zoom 1:1 an der schärfsten Stelle ↔ Einpassen	zoom couplé 1:1 sur l’endroit le plus net ↔ ajuster
 Gesichterleiste ein/aus	barre des visages oui/non
-Serie als gesichtet abschließen, weiter zur nächsten ungesichteten	terminer la série comme triée, passer à la suivante non triée
+Serie als gesichtet abschließen (der Vorschlag wird Titelfoto, wenn du keins gewählt hast), weiter zur nächsten ungesichteten	terminer la série comme triée (la suggestion devient la couverture si vous n’en avez pas choisi), passer à la suivante non triée
 nächste Serie (ohne Abschluss)	série suivante (sans terminer)
 vorige Serie	série précédente
 zurück ins Raster	retour à la grille
@@ -5784,12 +5781,10 @@ OBJEKTE ENTFERNEN	SUPPRIMER DES OBJETS
 Alle entfernen	Tout retirer
 {n} entfernte Stellen	{n} endroits supprimés
 Wirkung der gewählten Maske rot zeigen (im Werkzeug „Masken“)	Afficher en rouge l'effet du masque choisi (dans l'outil « Masques »)
-Berechnung fehlgeschlagen: {e}	Échec du calcul : {e}
 Auswahl nicht gespeichert: {e}	Sélection non enregistrée : {e}
 Kein Motiv erkannt	Aucun sujet détecté
 Keine Person erkannt	Aucune personne détectée
 {n} gefunden · {t} s	{n} trouvé(s) · {t} s
-Auswahl fehlt – Modul „Klick-Auswahl“ nicht installiert	Sélection manquante – module « Sélection par clic » non installé
 Auswahl steht aus	Sélection en attente
 Auswahl fehlt – auf diesem System nicht berechenbar	Sélection manquante – impossible à calculer sur ce système
 Auswahl fehlt in der Bibliothek	Sélection absente de la bibliothèque
@@ -5816,7 +5811,6 @@ Auswahl mit der Bildanalyse neu berechnen (z. B. nach einer geänderten Objektiv
 Mit dem Pinsel zur Auswahl hinzufügen	Ajouter à la sélection au pinceau
 Mit dem Pinsel aus der Auswahl entfernen	Retirer de la sélection au pinceau
 Objekt im Bild anklicken; ⌥-Klick nimmt Bereiche heraus (rechnet auf dem Rechner)	Cliquez sur un objet dans l'image ; ⌥-clic exclut des zones (calcul sur l'ordinateur)
-Braucht das Modul „Klick-Auswahl“ (Einstellungen → Module)	Nécessite le module « Sélection par clic » (Réglages → Modules)
 Wirkung der gewählten Maske rot im Bild zeigen	Afficher en rouge l'effet du masque choisi
 Stelle anklicken: der Bereich wird mit erfundenem Inhalt aus der Umgebung gefüllt (rechnet auf dem Rechner)	Cliquez sur un endroit : la zone est remplie d'un contenu inventé à partir des environs (calcul sur l'ordinateur)
 Braucht das Modul „Objekte entfernen“ (Einstellungen → Module)	Nécessite le module « Supprimer des objets » (Réglages → Modules)
@@ -6195,12 +6189,11 @@ Kein Gesicht erkannt	Aucun visage trouvé
 Nicht gefunden	Introuvable
 Auswahl fehlt – nur auf dem Mac berechenbar	Sélection manquante – calculable uniquement sur Mac
 Zeigt, welche Farben im Bild stecken: Winkel = Farbton, Abstand von der Mitte = Sättigung.	Montre les couleurs présentes dans l’image : angle = teinte, distance au centre = saturation.
-Jeder Bildpunkt landet an einer Stelle im Kreis. Die Richtung sagt, welche Farbe er hat (oben Rot, rechts Blau, unten Cyan, links Gelb), der Abstand von der Mitte, wie kräftig sie ist. Je heller ein Fleck, desto mehr Pixel haben diese Farbe.\n• **Mitte** – neutrales Grau, Weiß und Schwarz; ein Farbstich schiebt die ganze Wolke zur Seite\n• **Ringe** – Sättigung in Prozent (die Zahlen unten links)\n• **Kästchen** – Rot, Magenta, Blau, Cyan, Grün und Gelb bei 75 % Sättigung\n• **Haut** – die Hauttonlinie: Haut aller Menschen liegt nahe daran; weicht sie ab, hat die Haut einen Stich\n• **×1 · ×2 · ×4** – vergrößert die Mitte, denn die meisten Fotos sind nur wenig gesättigt\n• **S · M · L** – Größe der Anzeige im Kopf; ein Doppelklick auf die Anzeige wählt die nächste\n\nÜber der Anzeige steht oben links Farbton und Sättigung an der Zeigerposition.	Chaque pixel se place quelque part dans le cercle. La direction indique sa couleur (rouge en haut, bleu à droite, cyan en bas, jaune à gauche), la distance au centre son intensité. Plus une tache est claire, plus il y a de pixels de cette couleur.\n• **Centre** – gris neutre, blanc et noir ; une dominante pousse tout le nuage sur le côté\n• **Anneaux** – saturation en pourcentage (les chiffres en bas à gauche)\n• **Cases** – rouge, magenta, bleu, cyan, vert et jaune à 75 % de saturation\n• **Peau** – la ligne des tons chair : la peau de tout le monde s’en approche ; si elle s’en écarte, la peau a une dominante\n• **×1 · ×2 · ×4** – agrandit le centre, car la plupart des photos sont peu saturées\n• **S · M · L** – taille de l’affichage dans l’en-tête ; un double-clic sur l’affichage passe à la suivante\n\nEn haut à gauche de l’affichage figurent la teinte et la saturation sous le pointeur.
+Jeder Bildpunkt landet an einer Stelle im Kreis. Die Richtung sagt, welche Farbe er hat (oben Rot, rechts Blau, unten Cyan, links Gelb), der Abstand von der Mitte, wie kräftig sie ist. Je heller ein Fleck, desto mehr Pixel haben diese Farbe.\n• **Mitte** – neutrales Grau, Weiß und Schwarz; ein Farbstich schiebt die ganze Wolke zur Seite\n• **Ringe** – Sättigung in Prozent (die Zahlen unten links)\n• **Kästchen** – Rot, Magenta, Blau, Cyan, Grün und Gelb bei 75 % Sättigung\n• **Haut** – die Hauttonlinie: Haut aller Menschen liegt nahe daran; weicht sie ab, hat die Haut einen Stich\n• **×1 · ×2 · ×4** – vergrößert die Mitte, denn die meisten Fotos sind nur wenig gesättigt\n• **S · M · L** – Größe der Anzeige im Kopf; ein Doppelklick auf die Anzeige wählt die nächste\n\nÜber der Anzeige steht oben links Farbton und Sättigung an der Zeigerposition.\n• **Zeiger auf dem Foto** – farbige Punkte zeigen, wo der Bildpunkt unter dem Zeiger liegt (⋮ oben: Punkte, Linien oder aus)	Chaque pixel se place quelque part dans le cercle. La direction indique sa couleur (rouge en haut, bleu à droite, cyan en bas, jaune à gauche), la distance au centre son intensité. Plus une tache est claire, plus il y a de pixels de cette couleur.\n• **Centre** – gris neutre, blanc et noir ; une dominante pousse tout le nuage sur le côté\n• **Anneaux** – saturation en pourcentage (les chiffres en bas à gauche)\n• **Cases** – rouge, magenta, bleu, cyan, vert et jaune à 75 % de saturation\n• **Peau** – la ligne des tons chair : la peau de tout le monde s’en approche ; si elle s’en écarte, la peau a une dominante\n• **×1 · ×2 · ×4** – agrandit le centre, car la plupart des photos sont peu saturées\n• **S · M · L** – taille de l’affichage dans l’en-tête ; un double-clic sur l’affichage passe à la suivante\n\nEn haut à gauche de l’affichage figurent la teinte et la saturation sous le pointeur.\n• **Pointeur sur la photo** – des points colorés indiquent où se situe le pixel sous le pointeur (⋮ en haut : points, lignes ou désactivé)
 Winkel = Farbton	Angle = teinte
 Abstand = Sättigung	Distance = saturation
 Mitte = neutral	Centre = neutre
 Helligkeit = Anzahl Pixel	Luminosité = nombre de pixels
-Größe der Anzeige: {s} (Doppelklick auf die Anzeige: nächste Größe)	Taille de l’affichage : {s} (double-clic sur l’affichage : taille suivante)
 Gelbgrün	Vert-jaune
 Türkisgrün	Vert printemps
 Cyan	Cyan
@@ -6220,17 +6213,13 @@ Tiefe	Profondeur
 Genauer	Plus précis
 Tiefe wird geschätzt …	Estimation de la profondeur …
 Himmel wird gesucht …	Recherche du ciel …
-Braucht das Modul „Tiefe“ (Einstellungen → Module)	Nécessite le module « Profondeur » (Réglages → Modules)
-Braucht die Module „Klick-Auswahl“ und „Tiefe“ (Einstellungen → Module)	Nécessite les modules « Sélection par clic » et « Profondeur » (Réglages → Modules)
 Himmel automatisch auswählen (Tiefe und Klick-Auswahl, ändert keine Pixel)	Sélectionner le ciel automatiquement (profondeur et sélection par clic, ne modifie aucun pixel)
 Tiefe (Modul): Depth Anything V2 Small, L. Yang et al. (Apache-2.0)	Profondeur (module) : Depth Anything V2 Small, L. Yang et al. (Apache-2.0)
 Optional, nicht mitgeliefert, nur nicht-kommerziell: {a}	Facultatif, non fourni, usage non commercial uniquement : {a}
-Kein Tiefenbild im Foto – Modul „Tiefe“ laden (Einstellungen → Module)	Pas de carte de profondeur dans la photo – charger le module « Profondeur » (Réglages → Modules)
 Himmel gefunden	Ciel trouvé
 Kein Himmel erkannt	Aucun ciel détecté
 Tiefe aus dem Foto gelesen	Profondeur lue dans la photo
 Tiefe geschätzt	Profondeur estimée
-Auswahl fehlt – {why}	Sélection manquante – {why}
 Tiefe aus dem Foto (gemessen)	Profondeur de la photo (mesurée)
 Tiefe berechnet	Profondeur calculée
 Himmel berechnet	Ciel calculé
@@ -6439,7 +6428,6 @@ Pinsel malt · ⌥ radiert · ⇧-Klick Linie	Le pinceau peint · ⌥ efface · 
 Angesehen	Consulté
 Ordner neu einlesen	Relire le dossier
 angesehenen Ordner neu einlesen	relire le dossier consulté
-Keine Fotos direkt in diesem Ordner. „Unterordner einbeziehen“ zeigt auch die {a} Unterordner.	Aucune photo directement dans ce dossier. « Inclure les sous-dossiers » affiche aussi les {a} sous-dossiers.
 Keine Fotos oder Videos – auch nicht in den {a} Unterordnern.	Aucune photo ni vidéo – ni dans les {a} sous-dossiers.
 Nur die ersten {a} Fotos gezeigt	Seules les {a} premières photos sont affichées
 Nur die ersten {a} Unterordner durchsucht	Seuls les {a} premiers sous-dossiers ont été parcourus
@@ -6642,7 +6630,6 @@ Mindestens zwei Aufnahmen.	Au moins deux images.
 Geister entfernen	Supprimer les fantômes
 Bereich malen	Peindre une zone
 Über einen Geist malen, dann die Aufnahme für den Bereich wählen	Peindre sur un fantôme, puis choisir l’image pour la zone
-Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich (größer: ])	Taille du pinceau, constante à l’écran au zoom (plus grand : ])
 Neuer Bereich	Nouvelle zone
 Bereich löschen	Supprimer la zone
 Bereich {k} · aus {f}	Zone {k} · de {f}
@@ -6662,7 +6649,7 @@ Aus Aufnahme	Depuis l’image
 Die Aufnahmen der Belichtungsreihe, nach Belichtung geordnet.	Les images de la série, dans l’ordre d’exposition.
 • **Haken** – Aufnahme benutzen; ohne Haken bleibt sie gedimmt an ihrem Platz\n• **Stern** – Referenz: ihre Lage, Farbe und Belichtung gelten für das Ergebnis\n• **Maustaste halten** – diese Aufnahme groß zeigen (loslassen = zurück zum HDR)\n• **Foto aus dem Filmstreifen hierher ziehen** – als Aufnahme hinzufügen	• **Coche** – utiliser l’image ; sans coche elle reste estompée à sa place\n• **Étoile** – référence : sa position, sa couleur et son exposition valent pour le résultat\n• **Maintenir le bouton** – afficher cette image en grand (relâcher = retour au HDR)\n• **Glisser une photo du film ici** – l’ajouter comme image
 Zurück zur vorigen Ansicht	Revenir à la vue précédente
-Gesichtet, nächste Serie	Vue, série suivante
+Gesichtet, nächste Serie; ohne eigene Wahl wird der Vorschlag Titelfoto	Vue, série suivante ; sans choix de votre part, la suggestion devient la couverture
 Nächste Serie	Série suivante
 Vorige Serie	Série précédente
 Vergleich: bis zu 4 Fotos groß	Comparer : jusqu’à 4 photos en grand
@@ -6831,7 +6818,7 @@ Ausrichten: kein Feld ist einzeln verschoben (⇧-Ziehen)	Aligner : aucun champ 
 Fokuspunkt: in diesen Dateien nicht gespeichert	Point AF : non enregistré dans ces fichiers
 Messen vergleicht die Schärfe mehrerer Felder – erst zwei Fotos auswählen	Mesurer compare la netteté de plusieurs champs – sélectionner d’abord deux photos
 Gesichterleiste: in diesen Fotos keine Gesichter gefunden	Barre des visages : aucun visage trouvé dans ces photos
-Die Fotos kommen aus der Auswahl im Filmstreifen: ⌘-Klick nimmt eins hinzu oder heraus, Klick tauscht es gegen das fokussierte Feld.\n• **Vergleich** – bis zu 4 große Felder, mit der Anordnung „Alle“ bis zu 8 kleinere; Zoom und Verschieben wirken in allen Feldern gleich, ⇧-Ziehen verschiebt ein Feld einzeln; mehr Fotos blättern ‹ › oben rechts\n• **Turnier** – zwei Fotos je Duell bis Platz 1–3; danach steht die Rangliste in der Anordnung „Alle“ (Platz-Marken 1., 2., 3.), gesetzt wird erst mit „Übernehmen“: Platz 1 wird Auswahl und Titelfoto, alle anderen werden abgelehnt (ein ⌘Z)\n\nDie Hinweise sind relativ zur Auswahl: Schärfe als Anteil des schärfsten Fotos, Augen und Gesichter (Apple Vision, nur macOS), abgeschnittene Lichter, Bewegungsunschärfe. Der Vorschlag nennt seinen Grund und setzt nichts.\n\n### Tasten\n↩ bestes wählen · ⇧X Rest ablehnen · P/X/U/0–5 wirken auf das fokussierte Feld · Z Zoom · Leertaste halten 100 % an der Maus · L gekoppelt · H Gesichter · ⌘↩ gesichtet, weiter · Esc zurück	Les photos viennent de la sélection du film fixe : ⌘-clic en ajoute ou en retire une, un clic la place dans le champ actif.\n• **Comparer** – jusqu’à 4 grands champs, jusqu’à 8 plus petits avec la disposition « Toutes » ; zoom et déplacement identiques partout, ⇧-glisser déplace un seul champ ; ‹ › en haut à droite fait défiler les autres photos\n• **Tournoi** – deux photos par duel jusqu’aux places 1 à 3 ; ensuite le classement s’affiche dans la disposition « Toutes » (marques de place 1., 2., 3.), rien n’est appliqué avant « Appliquer » : la place 1 devient la sélection et la couverture, toutes les autres sont rejetées (un ⌘Z)\n\nLes indications sont relatives à la sélection : netteté en part de la photo la plus nette, yeux et visages (Apple Vision, macOS uniquement), hautes lumières écrêtées, flou de bougé. La suggestion donne sa raison et n’applique rien.\n\n### Touches\n↩ choisir la meilleure · ⇧X rejeter le reste · P/X/U/0–5 agissent sur le champ actif · Z zoom · maintenir espace 100 % sous le pointeur · L lié · H visages · ⌘↩ vue, suivante · Échap retour
+Die Fotos kommen aus der Auswahl im Filmstreifen: ⌘-Klick nimmt eins hinzu oder heraus, Klick tauscht es gegen das fokussierte Feld.\n• **Vergleich** – bis zu 4 große Felder, mit der Anordnung „Alle“ bis zu 8 kleinere; Zoom und Verschieben wirken in allen Feldern gleich, ⇧-Ziehen verschiebt ein Feld einzeln; mehr Fotos blättern ‹ › oben rechts\n• **Turnier** – zwei Fotos je Duell bis Platz 1–3; danach steht die Rangliste in der Anordnung „Alle“ (Platz-Marken 1., 2., 3.), gesetzt wird erst mit „Übernehmen“: Platz 1 wird Auswahl und Titelfoto, alle anderen werden abgelehnt (ein ⌘Z)\n\nDie Hinweise sind relativ zur Auswahl: Schärfe als Anteil des schärfsten Fotos, Augen und Gesichter (Apple Vision, nur macOS), abgeschnittene Lichter, Bewegungsunschärfe. Der Vorschlag nennt seinen Grund; ⌘↩ macht ihn zum Titelfoto, wenn du keins gewählt hast.\n\n### Tasten\n↩ bestes wählen · ⇧X Rest ablehnen · P/X/U/0–5 wirken auf das fokussierte Feld · Z Zoom · Leertaste halten 100 % an der Maus · L gekoppelt · H Gesichter · ⌘↩ gesichtet, weiter · Esc zurück	Les photos viennent de la sélection du film fixe : ⌘-clic en ajoute ou en retire une, un clic la place dans le champ actif.\n• **Comparer** – jusqu’à 4 grands champs, jusqu’à 8 plus petits avec la disposition « Toutes » ; zoom et déplacement identiques partout, ⇧-glisser déplace un seul champ ; ‹ › en haut à droite fait défiler les autres photos\n• **Tournoi** – deux photos par duel jusqu’aux places 1 à 3 ; ensuite le classement s’affiche dans la disposition « Toutes » (marques de place 1., 2., 3.), rien n’est appliqué avant « Appliquer » : la place 1 devient la sélection et la couverture, toutes les autres sont rejetées (un ⌘Z)\n\nLes indications sont relatives à la sélection : netteté en part de la photo la plus nette, yeux et visages (Apple Vision, macOS uniquement), hautes lumières écrêtées, flou de bougé. La suggestion donne sa raison ; ⌘↩ en fait la couverture si vous n’en avez pas choisi.\n\n### Touches\n↩ choisir la meilleure · ⇧X rejeter le reste · P/X/U/0–5 agissent sur le champ actif · Z zoom · maintenir espace 100 % sous le pointeur · L lié · H visages · ⌘↩ vue, suivante · Échap retour
 Mehr Fotos als Felder: die Pfeile blättern, ein Klick im Filmstreifen holt ein Foto ins gewählte Feld, die Anordnung „Alle“ zeigt bis zu 8	Plus de photos que de champs : les flèches font défiler, un clic dans le film place une photo dans le champ choisi, la disposition « Toutes » en montre jusqu’à 8
 Reihe aufklappen	Déplier la série d’expositions
 Reihe zuklappen	Replier la série d’expositions
@@ -7063,8 +7050,10 @@ Diese Gruppen gelten beim ersten Öffnen neuer, noch unbearbeiteter Fotos dieser
 Übernommen werden die aktuellen Werte des geöffneten Fotos.	Les valeurs actuelles de la photo ouverte sont reprises.
 Festlegen	Définir
 Eigene Standardwerte · {n} Kameras	Réglages par défaut propres · {n} appareils
-Noch keine Kamera eingetragen. In Bearbeiten über „Zurücksetzen ▾“ → „Als Standard für … festlegen …“ die Werte des geöffneten Fotos als Standard seiner Kamera übernehmen.	Aucun appareil pour l'instant. Dans Retouche, « Réinitialiser ▾ » → « Définir comme réglage par défaut pour … … » reprend les valeurs de la photo ouverte pour son appareil.
-Gilt für neu geöffnete Fotos dieser Kamera und übersteuert für die enthaltenen Werte die Voreinstellungen unter „Entwickeln“. Bereits bearbeitete Fotos, Lightroom-Übernahmen und zusammengefügte Fotos bleiben, wie sie sind; JPEG, HEIC und TIFF hat die Kamera schon entwickelt.	S'applique aux photos de cet appareil ouvertes pour la première fois et, pour les valeurs qu'il contient, prime sur les préférences de « Développer ». Les photos déjà retouchées, les reprises de Lightroom et les photos fusionnées restent inchangées ; les JPEG, HEIC et TIFF ont déjà été développés par l'appareil.
+Noch keine Kamera eingetragen. In Bearbeiten über „⋮“ → „Als Kamera-Standard festlegen …“ die Werte des geöffneten Fotos als Standard seiner Kamera übernehmen.	Aucun appareil pour l'instant. Dans Développer, « ⋮ » → « Définir comme réglage par défaut de l'appareil … » reprend les valeurs de la photo ouverte comme réglage par défaut de son appareil.
+Gilt für neu geöffnete Fotos dieser Kamera und übersteuert für die enthaltenen Werte die Voreinstellungen unter „Entwickeln“. Bereits bearbeitete Fotos, Lightroom-Übernahmen und zusammengefügte Fotos bleiben, wie sie sind. JPEG, HEIC und TIFF (auch vom Handy) bekommen einen eigenen Standard je Kamera, getrennt von ihren RAWs.	S'applique aux photos nouvellement ouvertes de cet appareil et, pour les valeurs qu'il contient, remplace les préférences sous « Développer ». Les photos déjà retouchées, les reprises de Lightroom et les photos fusionnées restent telles quelles. Les JPEG, HEIC et TIFF (y compris ceux d'un smartphone) ont leur propre réglage par défaut par appareil, séparé de ses RAW.
+Kamera unbekannt	Appareil inconnu
+{c} (JPEG/HEIC)	{c} (JPEG/HEIC)
 Kamera-Standard für {c}:	Réglage par défaut de l'appareil pour {c} :
 Weitere Möglichkeiten zum Zurücksetzen	Autres façons de réinitialiser
 Auf Kamera-Standard zurücksetzen	Réinitialiser au réglage de l'appareil
@@ -7117,7 +7106,7 @@ Grafikkarte nicht mehr verfügbar – graineo rechnet bis zum Neustart auf dem P
 Farbe oder Schwarzweiß.	Couleur ou noir et blanc.
 **Schwarzweiß** entwickelt das Foto in Graustufen. Bei Sigma-Fotos mischt graineo dafür die Sensorschichten direkt (Abschnitt „S/W-Mischung“). Zurück auf **Farbe** stellt das farbige Bild wieder her.	**Noir et blanc** développe la photo en niveaux de gris. Pour les photos Sigma, graineo mélange directement les couches du capteur (section « Mixage N&B »). Revenir à **Couleur** rétablit l'image en couleur.
 Welches Licht im Foto als neutral gilt.	Quelle lumière est considérée comme neutre dans la photo.
-**Wie Aufnahme** übernimmt die Einstellung der Kamera, **Automatisch** schätzt sie aus dem Bild, die Vorgaben (Tageslicht, Schatten, Bewölkt …) passen zu typischem Licht. Mit der Pipette eine Stelle anklicken, die weiß oder grau sein soll. Temperatur und Tönung darunter stimmen fein nach.	**Comme à la prise de vue** reprend le réglage de l'appareil, **Automatique** l'estime d'après l'image, les préréglages (Lumière du jour, Ombre, Nuageux …) conviennent aux lumières typiques. Avec la pipette, cliquez sur un endroit qui doit être blanc ou gris. Température et Teinte, en dessous, affinent le réglage.
+**Wie Aufnahme** übernimmt die Einstellung der Kamera, **Automatisch** schätzt sie aus dem Bild, die Vorgaben (Tageslicht, Schatten, Bewölkt …) passen zu typischem Licht. Mit der Pipette eine Stelle anklicken, die weiß oder grau sein soll. Temperatur und Tönung darunter stimmen fein nach. Mit **W** ändern Mausrad oder senkrechtes Ziehen am Bild die Temperatur, nach einem zweiten W die Tönung (⇧ fein); das dritte W oder Esc beendet. Ein Klick setzt weiter neutral, der Modus bleibt danach an.	**Comme à la prise de vue** reprend le réglage de l'appareil, **Automatique** l'estime d'après l'image, les préréglages (Lumière du jour, Ombre, Nuageux …) conviennent aux lumières typiques. Avec la pipette, cliquez sur un endroit qui doit être blanc ou gris. Température et Teinte, en dessous, affinent le réglage. Avec **W**, la molette ou un glissement vertical sur la photo modifie la température, après un deuxième W la teinte (⇧ fin) ; le troisième W ou Échap termine. Un clic définit toujours le neutre, et le mode reste actif ensuite.
 Profile werden gelesen …	Lecture des profils …
 Keine Adobe-Profile installiert	Aucun profil Adobe installé
 Profil (eigenes, lensfun oder Adobe) für dieses Foto, die Auswahl oder alle Fotos dieses Objektivs wählen	Choisir un profil (personnalisé, lensfun ou Adobe) pour cette photo, la sélection ou toutes les photos de cet objectif
@@ -7272,7 +7261,7 @@ Linien löschen	Effacer les lignes
 Linien widersprechen sich	Les lignes se contredisent
 Korrektur begrenzt	Correction limitée
  · Linien	 · Lignes
-• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht; in Entwickeln auch mit der rechten Maustaste eine Linie ziehen\n• **Perspektive** – stürzende Linien mit Reglern entzerren\n• **Linien** – bis zu vier Kanten nachziehen, die senkrecht oder waagerecht sein sollen. Die Rolle (V/H) folgt dem Winkel, ein Klick auf die Linie wechselt sie. Eine Linie dreht, zwei gleiche richten eine Achse, zwei und zwei entzerren ganz. **Viereck**: vier Ecken auf ein Rechteck im Motiv legen. **Stärke** unter 100 % lässt Türme leicht zusammenlaufen. **Ränder zeigen** zeigt das ganze entzerrte Bild; Ausschnitt **Ganz** füllt die Ränder grau. Solange Linien gesetzt sind, sind die Perspektive-Regler gesperrt.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⇧ beim Ziehen eines Linienendes: an erkannte Kante einrasten · ⌘ Linie im Freistellen · A Ausrichten · ⌥ beim Ziehen eines Reglers: Feinarbeit · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **Recadrer** – choisir un format (le cadenas garde les proportions), tirer le cadre ; tirer à l’extérieur fait pivoter\n• **Redresser** – cliquer deux points sur l’horizon, ou Auto, Horizontal, Vertical ; dans Développer aussi tracer une ligne avec le bouton droit\n• **Perspective** – corriger les lignes fuyantes avec des curseurs\n• **Lignes** – tracer jusqu’à quatre bords qui doivent être verticaux ou horizontaux. Le rôle (V/H) suit l’angle ; un clic sur la ligne le change. Une ligne fait pivoter, deux de même rôle redressent un axe, deux et deux corrigent entièrement. **Rectangle** : placer quatre coins sur un rectangle du motif. **Intensité** sous 100 % laisse les tours converger légèrement. **Afficher les bords** montre toute l’image corrigée ; le recadrage **Entier** remplit les bords de gris. Tant que des lignes sont posées, les curseurs de perspective sont verrouillés.\n\nAnnuler rétablit tout comme avant l’ouverture.\n\n### Touches\n⇧ en tirant un coin : garder les proportions · ⇧ en tirant une extrémité de ligne : aimanter à un bord détecté · ⌘ ligne dans Recadrer · A Redresser · ⌥ en tirant un curseur : réglage fin · double-clic dans le cadre ou Entrée : appliquer · Échap annuler la ligne
+• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht; in Entwickeln auch mit der rechten Maustaste eine Linie ziehen\n• **Perspektive** – stürzende Linien mit Reglern entzerren\n• **Linien** – bis zu vier Kanten nachziehen, die senkrecht oder waagerecht sein sollen. Die Rolle (V/H) folgt dem Winkel, ein Klick auf die Linie wechselt sie. Eine Linie dreht, zwei gleiche richten eine Achse, zwei und zwei entzerren ganz. **Viereck**: vier Ecken auf ein Rechteck im Motiv legen. **Stärke** unter 100 % lässt Türme leicht zusammenlaufen. **Ränder zeigen** zeigt das ganze entzerrte Bild; Ausschnitt **Ganz** füllt die Ränder grau. Solange Linien gesetzt sind, sind die Perspektive-Regler gesperrt.\n\n**Histogramm** – zählt nur den freigestellten Ausschnitt, auch während der Rahmen gezogen wird (angeheftet sichtbar); gedrehte Ecken außerhalb des Fotos zählen nicht.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⇧ beim Ziehen eines Linienendes: an erkannte Kante einrasten · ⌘ Linie im Freistellen · A Ausrichten · ⌥ beim Ziehen eines Reglers: Feinarbeit · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **Recadrer** – choisir un format (le cadenas garde les proportions), tirer le cadre ; tirer à l’extérieur fait pivoter\n• **Redresser** – cliquer deux points sur l’horizon, ou Auto, Horizontal, Vertical ; dans Développer aussi tracer une ligne avec le bouton droit\n• **Perspective** – corriger les lignes fuyantes avec des curseurs\n• **Lignes** – tracer jusqu’à quatre bords qui doivent être verticaux ou horizontaux. Le rôle (V/H) suit l’angle ; un clic sur la ligne le change. Une ligne fait pivoter, deux de même rôle redressent un axe, deux et deux corrigent entièrement. **Rectangle** : placer quatre coins sur un rectangle du motif. **Intensité** sous 100 % laisse les tours converger légèrement. **Afficher les bords** montre toute l’image corrigée ; le recadrage **Entier** remplit les bords de gris. Tant que des lignes sont posées, les curseurs de perspective sont verrouillés.\n\n**Histogramme** – ne compte que la partie recadrée, même pendant que le cadre est déplacé (visible s’il est épinglé) ; les coins pivotés hors de la photo ne comptent pas.\n\nAnnuler rétablit tout comme avant l’ouverture.\n\n### Touches\n⇧ en tirant un coin : garder les proportions · ⇧ en tirant une extrémité de ligne : aimanter à un bord détecté · ⌘ ligne dans Recadrer · A Redresser · ⌥ en tirant un curseur : réglage fin · double-clic dans le cadre ou Entrée : appliquer · Échap annuler la ligne
 Diashow	Diaporama
 Keine Fotos für die Diashow	Aucune photo pour le diaporama
 Weiter abspielen	Reprendre
@@ -7319,7 +7308,6 @@ Tonwerte am Bild einstellen	Régler les tons sur la photo
 Tonwerte am Bild einstellen ein/aus (Tonwert-Equalizer: Mausrad oder Ziehen ändert die Zone unter dem Zeiger)	Activer/désactiver le réglage des tons sur la photo (égaliseur de tons : la molette ou un glissement modifie la zone sous le pointeur)
 Leiste einklappen	Replier le panneau
 Filmstreifen einklappen	Replier le film fixe
-Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich ({a} kleiner, {b} größer)	Taille du pinceau, reste identique à l’écran lors du zoom ({a} plus petit, {b} plus grand)
 Offener Ordner · {a}	Dossier ouvert · {a}
 Offener Ordner	Dossier ouvert
 Zoomstufen	Niveaux de zoom
@@ -7368,12 +7356,8 @@ Vorschauen im Raster größer (US-Tastatur)	Vignettes plus grandes dans la grill
 Filter ein-/ausklappen	Afficher/masquer les filtres
 Alle Filter zeigen	Afficher tous les filtres
 Stichwort entfernen	Supprimer le mot-clé
-Klicken: auf/zu · Ziehen: verschieben	Cliquer : ouvrir/fermer · Glisser : déplacer
 Loslassen: als schwebendes Feld lösen	Relâcher : détacher en panneau flottant
 Ziehen: Höhe ändern · Doppelklick: volle Höhe	Glisser : changer la hauteur · double-clic : hauteur complète
-Bildberechnung aktualisiert	Calcul d’image mis à jour
-Bildberechnung aktualisiert; {a} übersprungen: Original nicht erreichbar	Calcul d’image mis à jour ; {a} ignorées : original inaccessible
-Bildberechnung aktualisieren	Mettre à jour le calcul d’image
 Ausgebrannte Stellen aus den Nachbarfarben ergänzen	Compléter les zones brûlées à partir des couleurs voisines
 Brillanz Lichter	Brillance hautes lumières
 Brillanz Mitte	Brillance tons moyens
@@ -7382,14 +7366,13 @@ Für große ausgebrannte Flächen wie Himmel, Sonne oder Lampen	Pour les grandes
 Große Flächen	Grandes zones
 Helligkeit bunter Farben in diesem Tonbereich, Grautöne bleiben	Luminosité des couleurs vives dans cette plage tonale ; les gris restent
 Lichter-Rekonstruktion	Reconstruction des hautes lumières
-Bildberechnung	Calcul d’image
+Bildberechnung	Traitement
 Rekonstruktion	Reconstruction
 Sättigung Lichter	Saturation hautes lumières
 Sättigung Mitte	Saturation tons moyens
 Sättigung Schatten	Saturation ombres
 Sättigung in diesem Tonbereich, wahrnehmungsgleich und im Farbraum gehalten	Saturation dans cette plage tonale, perceptuellement uniforme et maintenue dans le gamut
 Zuklappen	Replier
-Bildberechnung von {n} Fotos aktualisiert (⌘Z nimmt es zurück)	Calcul d’image de {n} photos mis à jour (⌘Z pour annuler)
 − weicher, + härterer Übergang zwischen Schatten, Mitte und Lichtern	− plus douce, + plus dure : transition entre ombres, tons moyens et hautes lumières
 Ziehen: Breite · Doppelklick: Standard	Glisser : largeur · double-clic : par défaut
 Ziehen: Höhe · Doppelklick: Standard	Glisser : hauteur · double-clic : par défaut
@@ -7512,9 +7495,6 @@ Ausgebrannte Lichter	Hautes lumières brûlées
 S/W-Mischung	Mélange N&B
 Farbtonung	Étalonnage des couleurs
 Zusätzlich zum Filmkorn – am besten in 100 % beurteilen	En plus du grain du film – à juger de préférence à 100 %
-Ältere Bildberechnung	Calcul d’image ancien
-Bildberechnung aktualisiert (⌘Z nimmt es zurück)	Calcul d’image mis à jour (⌘Z pour annuler)
-Dieses Foto nutzt die Berechnung früherer Versionen. Aktualisieren rechnet Farben, Klarheit und Kontrast mit den neuen Verfahren; das Bild kann sich leicht ändern. Mit ⌘Z rückgängig.	Cette photo utilise le calcul des versions précédentes. Mettre à jour calcule les couleurs, la clarté et le contraste avec les nouvelles méthodes ; l’image peut légèrement changer. ⌘Z pour annuler.
 Weitere Aktionen	Autres actions
 Lösen	Détacher
 Anheften	Épingler
@@ -7658,3 +7638,354 @@ Körnungs-Lupe: Erklärung	Loupe de grain : explication
 keine Masken	aucun masque
 1 Maske	1 masque
 {n} Masken	{n} masques
+Helligkeitsrauschen, Verstärken und Glätten	Bruit de luminance, renforcer et lisser
+Farbrauschen und Farb-Glättung	Bruit de couleur et lissage de couleur
+Rauschschwelle automatisch	Seuil de bruit automatique
+Schärft nur Details, die über dem Rauschen des Fotos liegen	N'accentue que les détails au-dessus du bruit de la photo
+Verfahren	Méthode
+Klassisch	Classique
+Ohne Halos	Sans halos
+Unscharfe Maske: kräftig, kann an harten Kanten helle und dunkle Säume bilden	Masque flou : puissant, peut former des liserés clairs et sombres sur les bords nets
+Schärft in kleinen Schritten und bleibt im Tonwertbereich der Nachbarn: keine Säume	Accentue par petites étapes et reste dans la plage tonale des voisins : pas de liserés
+Rauschschwelle	Seuil de bruit
+0 = aus, 100 = Rauschen des Fotos: nur Details darüber werden geschärft	0 = désactivé, 100 = bruit de la photo : seuls les détails au-dessus sont accentués
+Form	Forme
+Textur	Texture fine
+Farbrauschen	Bruit de couleur
+Verstärken	Renforcer
+Glätten	Lisser
+grob → fein	grossier → fin
+Rauschschwelle dämpft das Schärfen im Rauschen	Le seuil de bruit retient l'accentuation dans le bruit
+Verstärkt auch das Rauschen (markiert)	Renforce aussi le bruit (marqué)
+Farbe am Foto wählen	Choisir une couleur dans la photo
+Doppelklick: Wert eintippen	Double-clic : saisir une valeur
+Farbmischer-Pipette: Farbe im Foto anklicken · Esc beendet	Pipette du mélangeur : cliquez une couleur dans la photo · Échap termine
+Das Band zeigt die Farbtöne von links nach rechts, die Höhe ist der Wert. Die acht Punkte sind die Farbbereiche; die Kurve zeigt, wie weit jeder Wert weich in die Nachbartöne reicht. Grautöne bleiben unberührt. Der Streifen darunter zeigt, welche Farben im Foto vor dem Farbmischer vorkommen.\n\n### Bedienung\n• **Ziehen** im Band bewegt den nächsten Punkt, ⌥ fein\n• **Doppelklick** im Band setzt den Punkt zurück, auf den Wert darunter: Wert eintippen\n• **Wirkungsbreite** – beim gewählten Punkt zeigt eine Glocke, wie weit er wirkt; ihre zwei Griffe auseinander ziehen macht ihn breiter, zusammen schmaler (⌥ fein, Doppelklick: Standard)\n• **↑/↓** ändert den Wert, **←/→** wählt den Nachbarpunkt\n• **Pipette** – zeigt die Farbe unter dem Zeiger im Band, ein Klick ins Foto wählt den Punkt\n• **Am Bild** (Zielscheibe neben der Pipette, C) – Mausrad mit Rasten oder senkrechtes Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Sättigung, Luminanz, aus · zwei Finger auf dem Trackpad verschieben nur\n\nBeispiel: Blau-Luminanz senkt den Himmel ab, Wolken und Laub bleiben.	La bande montre les teintes de gauche à droite ; la hauteur est la valeur. Les huit points sont les plages de couleur ; la courbe montre jusqu’où chaque valeur s’étend en douceur dans les teintes voisines. Les gris ne sont pas modifiés. La bande du dessous montre les couleurs présentes dans la photo avant le mélangeur.\n\n### Commandes\n• **Glisser** dans la bande déplace le point le plus proche, ⌥ pour plus de précision\n• **Double-clic** dans la bande réinitialise le point ; sur la valeur en dessous : saisir une valeur\n• **Largeur d’action** – le point sélectionné montre une cloche de sa portée ; écarter ses deux poignées l’élargit, les rapprocher la rétrécit (⌥ fin, double-clic : par défaut)\n• **↑/↓** modifie la valeur, **←/→** sélectionne le point voisin\n• **Pipette** – marque la couleur sous le pointeur dans la bande ; un clic dans la photo sélectionne le point\n• **Sur la photo** (cible à côté de la pipette, C) – la molette à crans ou un glissement vertical modifie la plage de couleur sous le pointeur, ⇧ fin ; C à nouveau : saturation, luminance, désactivé · deux doigts sur le trackpad ne font que déplacer\n\nExemple : baisser la luminance du bleu assombrit le ciel, les nuages et le feuillage restent.
+Wirkungsbreite ziehen (Doppelklick: Standard)	Faire glisser la largeur d’action (double-clic : par défaut)
+Das Band zeigt die Farbtöne von links nach rechts, die Höhe ist der Wert. Die acht Punkte sind die Farbbereiche; die Kurve zeigt, wie weit jeder Wert weich in die Nachbartöne reicht. Grautöne bleiben unberührt. Der Streifen darunter zeigt, welche Farben im Foto vorkommen.\n\n### Bedienung\n• **Ziehen** im Band bewegt den nächsten Punkt, ⌥ fein\n• **Doppelklick** im Band setzt den Punkt zurück, auf den Wert darunter: Wert eintippen\n• **↑/↓** ändert den Wert, **←/→** wählt den Nachbarpunkt\n• **Pipette** – zeigt die Farbe unter dem Zeiger im Band, ein Klick ins Foto wählt den Punkt\n\nBeispiel: Blau-Luminanz senkt den Himmel ab, Wolken und Laub bleiben.	La bande montre les teintes de gauche à droite ; la hauteur est la valeur. Les huit points sont les plages de couleur ; la courbe montre jusqu’où chaque valeur s’étend en douceur dans les teintes voisines. Les gris ne sont pas modifiés. La bande du dessous montre les couleurs présentes dans la photo.\n\n### Commandes\n• **Glisser** dans la bande déplace le point le plus proche, ⌥ pour plus de précision\n• **Double-clic** dans la bande réinitialise le point ; sur la valeur en dessous : saisir une valeur\n• **↑/↓** modifie la valeur, **←/→** sélectionne le point voisin\n• **Pipette** – marque la couleur sous le pointeur dans la bande ; un clic dans la photo sélectionne le point\n\nExemple : baisser la luminance du bleu assombrit le ciel, les nuages et le feuillage restent.
+Farbharmonie	Harmonie des couleurs
+Drehung {a}°	Rotation {a}°
+Drehung, die das Foto am wenigsten verbiegt	Rotation qui déforme le moins la photo
+Wie stark die Farbtöne zur Sektormitte gezogen werden	Force avec laquelle les teintes sont attirées vers le centre du secteur
+Wie breit jeder Sektor bei voller Stärke bleibt, in Grad	Largeur que garde chaque secteur à pleine intensité, en degrés
+Hauttöne behalten ihren Farbton	Les tons chair gardent leur teinte
+Ziehen dreht die Sektoren, Doppelklick setzt die Drehung zurück	Faire glisser fait tourner les secteurs, double-clic réinitialise la rotation
+Zieht alle Farbtöne des Fotos sanft zur nächsten Sektormitte einer Farbharmonie.	Attire en douceur toutes les teintes de la photo vers le centre de secteur le plus proche d'une harmonie de couleurs.
+Kompl.	Compl.
+Analog	Analogue
+Dreikl.	Triade
+Split	Divisé
+Komplementär: zwei gegenüberliegende Farbtöne	Complémentaire : deux teintes opposées
+Analog: drei benachbarte Farbtöne	Analogue : trois teintes voisines
+Dreiklang: drei Farbtöne im gleichen Abstand	Triade : trois teintes équidistantes
+Split-Komplementär: ein Farbton und die beiden Nachbarn seines Gegenübers	Complémentaire divisé : une teinte et les deux voisines de son opposée
+Viereck: vier Farbtöne im gleichen Abstand	Carré : quatre teintes équidistantes
+Harmonie, Drehung, Stärke, Breite, Haut schützen	Harmonie, rotation, intensité, largeur, protéger la peau
+Haut schützen	Protéger la peau
+• **Harmonie** – Komplementär, Analog, Dreiklang, Split-Komplementär oder Viereck\n• **Kreis ziehen** – dreht die Sektoren; Doppelklick setzt die Drehung zurück\n• **Automatisch** – die Drehung, die das Foto am wenigsten verbiegt\n• **Stärke** – wie weit die Farbtöne gezogen werden\n• **Breite** – wie weit um jede Sektormitte die Wirkung reicht\n• **Haut schützen** – Hauttöne behalten ihren Farbton\n\nDie Punkte zeigen die Farben des Fotos: Winkel = Farbton, Abstand zur Mitte = Sättigung, Größe = Anteil. Die Linie zeigt, wohin ein Farbton gezogen wird. Helligkeit und Sättigung bleiben, Grau bleibt Grau.	• **Harmonie** – complémentaire, analogue, triade, complémentaire divisé ou carré\n• **Faire glisser la roue** – fait tourner les secteurs ; double-clic réinitialise la rotation\n• **Automatique** – la rotation qui déforme le moins la photo\n• **Intensité** – jusqu'où les teintes sont attirées\n• **Largeur** – jusqu'où l'effet s'étend autour de chaque centre de secteur\n• **Protéger la peau** – les tons chair gardent leur teinte\n\nLes points montrent les couleurs de la photo : angle = teinte, distance au centre = saturation, taille = part. La ligne montre où une teinte est attirée. Luminosité et saturation restent, le gris reste gris.
+Ausgebrannte Stellen bleiben wie aufgenommen	Les zones brûlées restent telles que prises
+Farbe ausgebrannter Stellen aus den Nachbarfarben und der Umgebung ergänzen	Compléter la couleur des zones brûlées à partir des couleurs voisines et de l’entourage
+Schärft nur Details über dem Rauschen des Fotos. Auto (100) = gemessenes Rauschen, 0 = aus, höher = strenger	N'accentue que les détails au-dessus du bruit de la photo. Auto (100) = bruit mesuré, 0 = désactivé, plus haut = plus strict
+• **Harmonie** – Komplementär, Analog, Dreiklang, Split-Komplementär oder Viereck\n• **Kreis ziehen** – dreht die Sektoren; Doppelklick setzt die Drehung zurück\n• **Automatisch** – die Drehung, die das Foto am wenigsten verbiegt\n• **Stärke** – wie weit die Farbtöne gezogen werden\n• **Breite** – wie breit die Farben um jede Sektormitte bei voller Stärke bleiben\n• **Haut schützen** – Hauttöne behalten ihren Farbton\n\nDie Punkte zeigen die Farben des Fotos: Winkel = Farbton, Abstand zur Mitte = Sättigung, Größe = Anteil. Die Linie zeigt, wohin ein Farbton gezogen wird. Die Helligkeit bleibt, Farben zwischen den Sektoren werden etwas zurückgenommen, Grau bleibt Grau.	• **Harmonie** – complémentaire, analogue, triade, complémentaire divisé ou carré\n• **Faire glisser la roue** – fait tourner les secteurs ; double-clic réinitialise la rotation\n• **Automatique** – la rotation qui déforme le moins la photo\n• **Intensité** – jusqu'où les teintes sont attirées\n• **Largeur** – largeur que gardent les couleurs autour de chaque centre de secteur à pleine intensité\n• **Protéger la peau** – les tons chair gardent leur teinte\n\nLes points montrent les couleurs de la photo : angle = teinte, distance au centre = saturation, taille = part. La ligne montre où une teinte est attirée. La luminosité reste, les couleurs entre les secteurs sont légèrement atténuées, le gris reste gris.
+Haut glätten	Lisser la peau
+Poren erhalten	Conserver les pores
+Gesichtshaut mit „Haut glätten“ (Details): glättet Unebenheiten, Poren bleiben	Peau du visage avec « Lisser la peau » (Détails) : lisse les irrégularités, les pores restent
+Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich ({a} kleiner, {b} größer)	Taille du pinceau, reste identique à l’écran lors du zoom ({a} plus petit, {b} plus grand)
+Messbild konnte nicht berechnet werden	Impossible de calculer l'image de mesure
+Farbtafel einmessen	Mesurer la charte de couleurs
+Farbtafel übernommen: ΔE00 Ø {a} → {b}	Charte de couleurs appliquée : ΔE00 moy. {a} → {b}
+Die Ecken überkreuzen sich: im Uhrzeigersinn ziehen, „Dark Skin“ oben links.	Les coins se croisent : placez-les dans le sens horaire, « Dark Skin » en haut à gauche.
+Das Raster ragt über das Bild hinaus.	La grille dépasse de l'image.
+Die Graufelder sind zu dunkel: Raster auf die Tafel legen.	Les plages grises sont trop sombres : placez la grille sur la charte.
+Die Messung passt nicht zu einer ColorChecker-Tafel: Raster genau auf die 24 Felder legen.	La mesure ne correspond pas à une charte ColorChecker : placez la grille exactement sur les 24 plages.
+Ziehe die vier Ecken des Rasters auf die äußeren Ecken der 24 Felder, „Dark Skin“ oben links. Gemessen wird die Mitte jedes Feldes.	Placez les quatre coins de la grille sur les coins extérieurs des 24 plages, « Dark Skin » en haut à gauche. Le centre de chaque plage est mesuré.
+Messbild wird berechnet …	Calcul de l'image de mesure…
+ΔE00 je Feld erscheint, sobald das Messbild da ist.	Le ΔE00 par plage s'affiche dès que l'image de mesure est prête.
+max {m}	max {m}
+Feld	Plage
+Die Graufelder haben einen Farbstich (Δab {c}). Weißabgleich mit der Pipette auf ein Graufeld setzen, dann erneut einmessen.	Les plages grises ont une dominante (Δab {c}). Réglez la balance des blancs à la pipette sur une plage grise, puis mesurez à nouveau.
+Einige Felder sind ungleichmäßig: liegt das Raster genau auf der Tafel?	Certaines plages sont irrégulières : la grille est-elle exactement sur la charte ?
+Die Tafel liegt anders herum als das Raster; die Felder wurden passend zugeordnet.	La charte est orientée autrement que la grille ; les plages ont été associées en conséquence.
+WebP (.webp): kleiner als JPEG, für Webseiten; 8 Bit, auch verlustfrei	WebP (.webp) : plus léger que JPEG, pour le web ; 8 bits, aussi sans perte
+Verlustfrei	Sans perte
+ · WebP ohne HDR-Gain-Map	 · WebP sans carte de gain HDR
+ΔE00 Ø {a} → {b}	ΔE00 moy. {a} → {b}
+Korrektur aus dem Foto einer ColorChecker-Tafel (24 Felder) messen	Mesurer une correction à partir d'une photo d'une charte ColorChecker (24 plages)
+Farbtafel	Charte de couleurs
+Einmessen …	Mesurer…
+Als Kamera-Standard …	Comme réglage par défaut de l'appareil…
+Farbtafel-Korrektur entfernen	Supprimer la correction de charte
+Farbmodus der Kamera bzw. Kamera-Look, Intensität, Kalibrierung, Farbtafel	Mode couleur de l'appareil ou look d'appareil, intensité, étalonnage, charte de couleurs
+ΔE00 Ø	ΔE00 moy.
+Objektiv-Unschärfe	Flou de l’objectif
+Weiches Leuchten um helle Bereiche, wie ein Diffusionsfilter	Lueur douce autour des zones claires, comme un filtre de diffusion
+Entfaltet die Unschärfe des Objektivs, ohne Säume; die Rauschschwelle gilt mit	Déconvolue le flou de l’objectif, sans halos ; le seuil de bruit s’applique aussi
+Wie weit das Leuchten reicht	Portée de la lueur
+Schwelle	Seuil
+Nur was heller ist, leuchtet	Seul ce qui est plus clair rayonne
+Mit Film wirken Diffusionsfilter und Lichthof des Films (Film & Look)	Avec un film, son filtre de diffusion et son halo s’appliquent (Film & look)
+Weiches Leuchten um helle Bereiche, wie ein Diffusionsfilter vor dem Objektiv.	Lueur douce autour des zones claires, comme un filtre de diffusion devant l’objectif.
+Licht über der Schwelle wird weich gestreut und um die hellen Stellen verteilt. Lampen bekommen einen Hof; große helle Flächen werden nur wenig angehoben, das Foto wird nicht flau. Gerechnet in linearem Licht.\n\n• **Größe** – wie weit das Leuchten reicht, von einem engen Hof bis zu weitem Schimmer\n• **Schwelle** – nur was heller ist, leuchtet; niedriger lässt auch helle Flächen glühen\n\n### Gut zu wissen\nMit einer Filmsimulation wirken stattdessen Diffusionsfilter und Lichthof des Films (Film & Look). ⌥ beim Ziehen von **Größe** oder **Schwelle** zeigt die Ausbreitung bzw. die betroffenen Bereiche in Graustufen, nur solange gezogen wird.	La lumière au-dessus du seuil est diffusée doucement autour des zones claires. Les lampes reçoivent un halo ; les grandes surfaces claires ne sont que peu relevées, la photo ne devient pas terne. Calculé en lumière linéaire.\n\n• **Taille** – portée de la lueur, d’un halo serré à un large miroitement\n• **Seuil** – seul ce qui est plus clair rayonne ; plus bas, les surfaces claires rayonnent aussi\n\n### Bon à savoir\nAvec une simulation de film, ce sont le filtre de diffusion et le halo du film qui s’appliquent (Film & look). ⌥ en faisant glisser **Taille** ou **Seuil** montre la diffusion ou les zones concernées en niveaux de gris, uniquement pendant le glissement.
+Holt die leichte Unschärfe zurück, die jedes Objektiv und der Tiefpassfilter hinterlassen.	Récupère le léger flou que laissent chaque objectif et le filtre passe-bas.
+Statt nur den Kantenkontrast zu heben (wie Schärfen), rechnet graineo die Unschärfe in mehreren kleinen Schritten zurück (Entfaltung). Feine Strukturen werden dabei wirklich schärfer.\n\n• **Keine Säume** – kein Pixel verlässt den Tonwertbereich seiner Nachbarn\n• **Rauschen** – die Rauschschwelle des Abschnitts gilt mit (bei 0: automatisch); Rauschen wird nicht hochgezogen\n\n### Gut zu wissen\nWirkt ab etwa halber Auflösung; in der verkleinerten Vorschau kaum sichtbar, am besten in 100 % beurteilen. Für Bayer-Fotos und weiche Bildränder; bei Sigma-Fotos meist nur in kleinen Dosen.	Au lieu de seulement relever le contraste des bords (comme la netteté), graineo inverse le flou en plusieurs petites étapes (déconvolution). Les structures fines deviennent réellement plus nettes.\n\n• **Sans halos** – aucun pixel ne quitte la plage tonale de ses voisins\n• **Bruit** – le seuil de bruit de la section s’applique (à 0 : automatique) ; le bruit n’est pas accentué\n\n### Bon à savoir\nAgit à partir d’environ la moitié de la résolution ; à peine visible dans l’aperçu réduit, à juger à 100 %. Pour les photos Bayer et les bords doux ; pour les photos Sigma, plutôt à petites doses.
+WebP unterstützt Bildmaße bis 16.383 Pixel; für größere Bilder TIFF wählen	WebP accepte des images jusqu’à 16 383 pixels ; pour des images plus grandes, choisissez TIFF
+Klarheit & Struktur	Clarté et texture
+Klarheit, Struktur	Clarté, texture
+Dunst entfernen, Himmel schützen, Dynamik, Sättigung	Correction du voile, protéger le ciel, vibrance, saturation
+Ordner wird gelesen …	Lecture du dossier…
+Ordner wird gelesen … {s} s	Lecture du dossier… {s} s
+HDR: prüfe, ob die {n} Aufnahmen erreichbar sind …	HDR : vérification de l’accès aux {n} vues…
+HDR: prüfe, ob die {n} Aufnahmen erreichbar sind … {s} s	HDR : vérification de l’accès aux {n} vues… {s} s
+{a} antwortet nicht (Netzlaufwerk?). Später noch einmal versuchen.	{a} ne répond pas (lecteur réseau ?). Réessayez plus tard.
+· Einlesen gestoppt	· lecture arrêtée
+Fehler beim Einlesen neuer Fotos: {e}	Erreur lors de la lecture des nouvelles photos : {e}
+Bildberechnung {v}	Traitement {v}
+Auf {name} umstellen	Passer au {name}
+Dieses Foto nutzt die {old}. Umstellen auf {new} rechnet Farben, Klarheit, Kontrast, Schatten und Lichter mit den neuen Verfahren; das Bild kann sich leicht ändern. Mit ⌘Z rückgängig.	Cette photo utilise le {old}. Passer au {new} calcule couleurs, clarté, contraste, ombres et hautes lumières avec les nouvelles méthodes ; l’image peut légèrement changer. ⌘Z pour annuler.
+Auf {v} umstellen	Passer au {v}
+Auf {name} umgestellt (⌘Z nimmt es zurück)	Passé au {name} (⌘Z pour annuler)
+Auf {name} umgestellt; {a} übersprungen: Original nicht erreichbar	Passé au {name} ; {a} ignorées : original inaccessible
+{n} Fotos auf {name} umgestellt (⌘Z nimmt es zurück)	{n} photos passées au {name} (⌘Z pour annuler)
+Auf {name} umgestellt	Passé au {name}
+Größe ({a} kleiner, {b} größer, {c})	Taille ({a} plus petit, {b} plus grand, {c})
+Härte ({a} weicher, {b} härter, {c})	Dureté ({a} plus doux, {b} plus dur, {c})
+⇧ + Mausrad über dem Foto	⇧ + molette sur la photo
+Pinselgröße (alle Pinsel; Trackpad stufenlos)	Taille du pinceau (tous les pinceaux ; trackpad en continu)
+⌃⇧ / ⌘⇧ + Mausrad über dem Foto	⌃⇧ / ⌘⇧ + molette sur la photo
+Strg+⇧ + Mausrad über dem Foto	Ctrl+⇧ + molette sur la photo
+Pinselhärte (Masken, Abwedeln/Nachbelichten)	Dureté du pinceau (masques, éclaircir/assombrir)
+Größe {a} %	Taille {a} %
+Härte {a} %	Dureté {a} %
+Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich ({a} kleiner, {b} größer, {c})	Taille du pinceau, constante à l’écran lors du zoom ({a} plus petit, {b} plus grand, {c})
+Größe {a} pt	Taille {a} pt
+Pinselgröße ({a})	Taille du pinceau ({a})
+Radius ({a})	Rayon ({a})
+Weitere Optionen der Anzeige	Autres options de l’affichage
+Zeiger im Diagramm	Pointeur dans l’affichage
+Punkte (Standard)	Points (par défaut)
+Auto anwenden	Appliquer Auto
+Alle vier	Les quatre
+{a} · auch im Abschnitt Rauschen	{a} · aussi dans la section Bruit
+{a} · Abschnitt Rauschen ist ausgeschaltet	{a} · la section Bruit est désactivée
+{a} · im Abschnitt Rauschen gesperrt	{a} · verrouillé dans la section Bruit
+Rauschminderung (Luminanz)	Réduction du bruit (luminance)
+Rauschminderung (Farbe)	Réduction du bruit (couleur)
+Nichts Neues – {e} Fotos schon in der Bibliothek	Rien de nouveau – {e} photos déjà dans la bibliothèque
+{n} neu, {e} schon vorhanden	{n} nouvelles, {e} déjà présentes
+{n} neu aus 1 Unterordner, {e} schon vorhanden	{n} nouvelles dans 1 sous-dossier, {e} déjà présentes
+{n} neu aus {k} Unterordnern, {e} schon vorhanden	{n} nouvelles dans {k} sous-dossiers, {e} déjà présentes
+Unterordner mit Fotos: {n}	Sous-dossiers avec photos : {n}
+{t} · 1 Foto geändert	{t} · 1 photo modifiée
+Farben am Bild einstellen	Régler les couleurs sur la photo
+Neutral – keine Farbe	Neutre – pas de couleur
+Weißabgleich · Temperatur: Klick neutral · Rad/Ziehen ändert, ⇧ fein · W: Tönung · ⇧-Klick weitere Probe · −/+ Größe · Esc beendet	Balance des blancs · température : clic neutre · molette/glisser modifie, ⇧ fin · W : teinte · ⇧-clic autre échantillon · −/+ taille · Échap termine
+Weißabgleich · Tönung: Klick neutral · Rad/Ziehen ändert, ⇧ fein · W: aus · ⇧-Klick weitere Probe · −/+ Größe · Esc beendet	Balance des blancs · teinte : clic neutre · molette/glisser modifie, ⇧ fin · W : désactivé · ⇧-clic autre échantillon · −/+ taille · Échap termine
+Farben am Bild einstellen (Farbmischer: Mausrad oder Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Farbton → Sättigung → Luminanz → aus)	Régler les couleurs sur la photo (mélangeur de couleurs : la molette ou un glissement modifie la plage sous le pointeur, ⇧ fin ; C à nouveau : teinte → saturation → luminance → désactivé)
+Weißabgleich am Bild (Klick: neutral setzen; Mausrad oder Ziehen ändert, ⇧ fein; nochmal W: Temperatur → Tönung → aus)	Balance des blancs sur la photo (clic : neutre ; la molette ou un glissement modifie, ⇧ fin ; W à nouveau : température → teinte → désactivé)
+{n} ungesichtet	{n} à trier
+{n} Serien sind fertig erkannt und warten nur auf deine Sichtung (Foto → Serie sichten). Die Zahl sinkt mit jeder gesichteten Serie.	{n} séries sont détectées et n’attendent plus que ton tri (Photo → Trier la série). Le nombre baisse à chaque série triée.
+Offline-Kopien: noch {a}	Copies hors ligne : encore {a}
+Vorschauen: noch {a} · Offline-Kopien: noch {b}	Aperçus : encore {a} · copies hors ligne : encore {b}
+Der Graph zeigt, wie das Bild von grob bis fein verändert wird.	Le graphique montre comment l'image est modifiée du grossier au fin.
+Ganz nach oben	Tout en haut
+An den Standardplatz	À sa place par défaut
+Alle zuklappen	Tout replier
+Alle aufklappen	Tout déplier
+Geändert: {names}	Modifié : {names}
+Klick auf den Kopf: auf- oder zuklappen, ⌘-Klick: alle Abschnitte der Leiste · Kopf ziehen: Abschnitt an eine andere Stelle, in einen Bereich oder aufs Foto als Feld · Schalter im Kopf: Abschnitt vorübergehend abschalten (Werte bleiben), wieder einschalten · ⋯ im Kopf oder Rechtsklick: ganz nach oben, an den Standardplatz, alle zu- oder aufklappen, herauslösen, kopieren, einfügen, zurücksetzen · Doppelklick auf den Kopf setzt den Abschnitt zurück · Gruppenüberschrift: Doppelklick oder ⌥-Klick setzt die Gruppe zurück	Clic sur l'en-tête : déplier ou replier, ⌘-clic : toutes les sections du panneau · Faire glisser l'en-tête : déplacer la section ailleurs, dans une zone ou sur la photo comme panneau flottant · Interrupteur de l'en-tête : désactiver temporairement la section (les valeurs sont conservées), la réactiver · ⋯ dans l'en-tête ou clic droit : tout en haut, à sa place par défaut, tout replier ou déplier, détacher, copier, coller, réinitialiser · Double-clic sur l'en-tête : réinitialise la section · Sous-titre de groupe : double-clic ou ⌥-clic réinitialise le groupe
+Abschnitte mit Pfeil	Flèches de section
+Die Bibliothek war gerade belegt. Bitte den Ordner noch einmal hinzufügen.	La bibliothèque était occupée. Veuillez ajouter le dossier à nouveau.
+Ordner nicht hinzugefügt: {e}	Dossier non ajouté : {e}
+Ordner nicht hinzugefügt	Dossier non ajouté
+Keine Änderung	Aucune modification
+1 Foto geändert	1 photo modifiée
+{n} Fotos geändert	{n} photos modifiées
+{a} · abgebrochen	{a} · annulé
+Nichts in die Bibliothek eingetragen	Rien n’a été ajouté à la bibliothèque
+Vorgabe oder Anzeige nach dem Import fehlgeschlagen	Échec du préréglage ou de l’affichage après l’importation
+läuft seit {a}	en cours depuis {a}
+Nicht in die Bibliothek eingetragen: {x}	Non ajouté à la bibliothèque : {x}
+{a} kopiert, nicht in die Bibliothek eingetragen	{a} copié(s), non ajouté(s) à la bibliothèque
+Doppelklick aufs Diagramm: Größe umschalten	Double-clic sur le graphique : changer la taille
+Waagrecht	Horizontal
+Übersichtlich	Vue d’ensemble
+Genau (Pixel)	Exact (pixels)
+Gestaucht	Compressé
+Regler zusätzlich zeigen	Afficher aussi les curseurs
+Schärfe-Optionen	Options de netteté
+Links große Formen – dort wirkt Klarheit. Dann mittlere Struktur – dort wirkt Struktur. Dann feine Details – dort wirkt das Schärfen. Ganz rechts feinstes Rauschen. Über der Nulllinie wird verstärkt, darunter geglättet. Der Graph ist die Bedienung: Punkte senkrecht ziehen, der Punkt bleibt unter dem Zeiger (⇧: feiner); Ziehen an der Kurve nimmt den nächsten Punkt mit. Ein Klick wählt einen Punkt: ↑/↓ (oder →/←) ändern ihn, ⇧ in großen, ⌥ in kleinen Schritten, Tab geht zum nächsten Punkt, Enter öffnet ein Feld für den genauen Wert, Esc beendet die Wahl. Doppelklick auf einen Punkt setzt ihn zurück, daneben schaltet er die Größe um. Die hohlen Ringe sind die Rauschminderung: dieselben Werte wie im Abschnitt Rauschen, still, solange er ausgeschaltet ist.\n• **Ansicht Helligkeit/Farbe** – Wirkung auf die Helligkeit oder auf die Farbe\n• **Menü ⋮** – Größe S/M/L; waagrecht „Genau (Pixel)“ (Detailgröße in Pixeln des ganzen Bildes, die Punkte stehen, wo die Bearbeitung wirklich wirkt) oder „Übersichtlich“ (fünf gleiche Zonen); senkrecht „Gestaucht“ (Werte nahe 0 gedehnt, große gestaucht; die Skala steht an echten, ungleichen Abständen) oder „Linear“; „Regler zusätzlich zeigen“ für Klarheit, Struktur und Schärfen\n• **Schärfe-Optionen** – Radius, Maskieren, Verfahren (Klassisch/Ohne Halos) und Rauschschwelle (nur Details über dem Rauschen des Fotos schärfen; 0 = aus)	À gauche les grandes formes : la clarté y agit. Puis la structure moyenne : la texture y agit. Puis les détails fins : la netteté y agit. Tout à droite, le bruit le plus fin. Au-dessus de la ligne zéro on renforce, en dessous on lisse. Le graphique est la commande : glissez les points vers le haut ou le bas, le point reste sous le pointeur (⇧ : plus fin) ; glisser la courbe prend le point le plus proche. Un clic sélectionne un point : ↑/↓ (ou →/←) le modifient, ⇧ par grands pas, ⌥ par petits, Tab passe au point suivant, Entrée ouvre un champ pour la valeur exacte, Échap termine la sélection. Un double-clic sur un point le réinitialise ; à côté, il change la taille. Les anneaux creux sont la réduction du bruit : les mêmes valeurs que dans la section Bruit, figés tant qu’elle est désactivée.\n• **Vue Luminance/Couleur** – effet sur la luminosité ou sur la couleur\n• **Menu ⋮** – taille S/M/L ; horizontal « Exact (pixels) » (taille du détail en pixels de l’image entière ; les points sont là où le traitement agit vraiment) ou « Vue d’ensemble » (cinq zones égales) ; vertical « Compressé » (valeurs proches de 0 étirées, grandes compressées ; l’échelle est à ses vraies distances, inégales) ou « Linéaire » ; « Afficher aussi les curseurs » pour la clarté, la texture et la netteté\n• **Options de netteté** – rayon, masquage, méthode (Classique/Sans halos) et seuil de bruit (ne renforcer que les détails au-dessus du bruit de la photo ; 0 = désactivé)
+Weißer Ring: Kanal in der Anzeige ausgebrannt (im RAW evtl. noch Zeichnung)	Anneau blanc : canal brûlé à l’affichage (le RAW peut encore contenir du détail)
+Roter Ring, RAW: Kanal im RAW übergelaufen, keine Zeichnung mehr	Anneau rouge, RAW : canal saturé dans le RAW, plus aucun détail
+{a} schon an anderer Stelle in der Bibliothek	{a} déjà ailleurs dans la bibliothèque
+Foto ist	photo est
+Fotos sind	photos sont
+„{name}“ ganz aufnehmen?	Ajouter tout « {name} » ?
+weiteres Foto	photo de plus
+weitere Fotos	photos de plus
+Ordnern	dossiers
+{photos} in {folders} kommen dazu.	{photos} dans {folders} seront ajoutées.
+Bisher sind nur ausgewählte Fotos dieses Ordners in der Bibliothek. Danach gehört der ganze Ordner dazu, auch neue Unterordner.	Jusqu’ici, seules des photos choisies de ce dossier sont dans la bibliothèque. Ensuite, tout le dossier en fait partie, y compris les nouveaux sous-dossiers.
+neues Foto	nouvelle photo
+neue Fotos	nouvelles photos
+{photos} in „{name}“ nicht aufgenommen – nur ausgewählte Fotos (Kontextmenü: Ganzen Ordner aufnehmen)	{photos} dans « {name} » non ajoutées – photos choisies seulement (menu contextuel : Ajouter tout le dossier)
+{photos} in {n} Ordnern mit Auswahl nicht aufgenommen	{photos} dans {n} dossiers avec sélection non ajoutées
+Startvolume	Disque de démarrage
+{name} · nicht verbunden	{name} · non connecté
+Ganzen Ordner aufnehmen …	Ajouter tout le dossier…
+Zeigen	Afficher
+Nicht selbst in der Bibliothek – enthält Ordner der Bibliothek	Pas dans la bibliothèque lui-même – contient des dossiers de la bibliothèque
+Nur ausgewählte Fotos – neue Dateien in diesem Ordner kommen nicht von selbst dazu	Photos choisies seulement – les nouveaux fichiers de ce dossier ne sont pas ajoutés automatiquement
+Auswahl aufnehmen	Ajouter la sélection
+Neue Ordner aufnehmen?	Ajouter les nouveaux dossiers ?
+neuen Ordner	nouveau dossier
+neuen Ordnern	nouveaux dossiers
+In deinen Lightroom-Ordnern liegen {photos} in {folders}, die noch nicht in der Bibliothek sind. Welche aufnehmen?	Vos dossiers Lightroom contiennent {photos} dans {folders} qui ne sont pas encore dans la bibliothèque. Lesquels ajouter ?
+In deinen Ordnern sind {photos} in {folders} neu dazugekommen. Welche aufnehmen?	{photos} dans {folders} sont apparues dans vos dossiers. Lesquels ajouter ?
+Nicht gewählte Ordner bleiben dauerhaft draußen. Gewählt: {n}	Les dossiers non sélectionnés restent exclus définitivement. Sélectionnés : {n}
+Noch nicht aufgenommen: {a} in {b}	Pas encore ajoutées : {a} dans {b}
+{a} aufgenommen, {b} ausgelassen	{a} ajoutées, {b} ignorés
+Neue Ordner	Nouveaux dossiers
+Solo-Modus	Mode solo
+Doppelklick	Double-clic
+Doppelklick oder ⌥-Klick: zurücksetzen	Double-clic ou ⌥-clic : réinitialiser
+Gruppe einschalten	Activer le groupe
+Gruppe vorübergehend ausschalten	Désactiver temporairement le groupe
+{tip} · verändert	{tip} · modifié
+Aufklappen eines Abschnitts klappt die anderen derselben Leiste zu	Déplier une section replie les autres du même panneau
+F {h}° · S {s}	T {h}° · I {s}
+Automatisch: der Tonbereich, der im Foto überwiegt, wird der aktive Punkt; die Form dreht sich zu den Farben des Fotos	Automatique : la plage tonale dominante de la photo devient le point actif ; la forme tourne vers les couleurs de la photo
+⇧-Ziehen am Farbrad	⇧-glisser sur une roue chromatique
+Farbtonung: nur die Stärke ändern (Farbton bleibt)	Étalonnage : modifier seulement l’intensité (la teinte reste)
+⌘-Ziehen am Farbrad	⌘-glisser sur une roue chromatique
+Strg-Ziehen am Farbrad	Ctrl-glisser sur une roue chromatique
+Farbtonung: nur den Farbton ändern (Stärke bleibt)	Étalonnage : modifier seulement la teinte (l’intensité reste)
+Mono	Mono
+Frei: jeder Punkt für sich	Libre : chaque point indépendamment
+Einfarbig: alle drei auf einem Farbton, Stärken frei	Mono : les trois sur une teinte, intensités libres
+Analog: drei benachbarte Farbtöne (±30°), Mitten in der Mitte	Analogue : trois teintes voisines (±30°), tons moyens au milieu
+Komplementär: Schatten und Lichter gegenüber, Mitten auf einer Seite	Complémentaire : ombres et hautes lumières opposées, tons moyens d’un côté
+Split-Komplementär: Schatten gegenüber, Mitten und Lichter als die beiden Arme des Y	Complémentaire divisé : ombres en face, tons moyens et hautes lumières comme les deux bras du Y
+Dreiklang: drei Farbtöne im Abstand von 120°, Mitten oben	Triade : trois teintes à 120°, tons moyens en haut
+Global	Global
+Luminanz Schatten	Luminance ombres
+Luminanz Mitte	Luminance tons moyens
+Luminanz Lichter	Luminance hautes lumières
+Luminanz Global	Luminance globale
+Wie weit das Leuchten reicht; ⌥ beim Ziehen zeigt die Ausbreitung	Portée de la lueur ; ⌥ pendant le glissement montre la diffusion
+Nur was heller ist, leuchtet; ⌥ beim Ziehen zeigt die betroffenen Bereiche	Seul ce qui est plus clair rayonne ; ⌥ pendant le glissement montre les zones concernées
+Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⌥ fein) · Doppelklick: Standard · ein Klick ins Foto nimmt die Tiefe dort	Plage de profondeur : glisser le milieu la déplace, les poignées changent le cœur et la transition douce (⌥ fin) · double-clic : standard · un clic dans la photo prend la profondeur à cet endroit
+Nah	Près
+Fern	Loin
+{a} – {b} %	{a} – {b} %
+Segmente	Segments
+Bereich	Plage
+Umkehren	Inverser
+Tiefenkarte wird berechnet …	Calcul de la carte de profondeur…
+Tiefenkarte zeigen	Afficher la carte de profondeur
+Tiefe im Foto als Graustufen (hell = nah), der gewählte Bereich farbig	Profondeur dans la photo en niveaux de gris (clair = près), la plage choisie en couleur
+Tiefe: Klick wählt die Tiefe dort · Esc beendet	Profondeur : un clic choisit la profondeur à cet endroit · Échap termine
+Zu Favoriten	Ajouter aux favoris
+Aus Favoriten entfernen	Retirer des favoris
+Alle Favoriten entfernen	Retirer tous les favoris
+LUT gespeichert	LUT enregistrée
+Looks hinzufügen …	Ajouter des looks …
+Looks hinzufügen	Ajouter des looks
+Auch als Look in graineo verfügbar machen	Rendre aussi disponible comme look dans graineo
+Wird als Look hinzugefügt …	Ajout comme look …
+Konnte nicht als Look hinzugefügt werden.	Impossible de l’ajouter comme look.
+3D-LUTs (.cube) oder Look-Profile (.xmp) wählen; ziehen aufs Fenster geht auch	Choisir des LUT 3D (.cube) ou des profils de look (.xmp) ; les déposer sur la fenêtre fonctionne aussi
+Punkt ziehen: Farbton und Stärke ({keys})	Faire glisser un point : teinte et intensité ({keys})
+{name} {h}° · {s} %	{name} {h}° · {s} %
+Ein Kreis	Un cercle
+Drei Räder	Trois roues
+Alle Bereiche	Toutes les plages
+Mitten	Tons moyens
+Tiefen wählen	Choisir les ombres
+Mitten wählen	Choisir les tons moyens
+Lichter wählen	Choisir les hautes lumières
+Global wählen: tönt alle Bereiche (ab Bildberechnung 1.8)	Choisir global : teinte toutes les plages (à partir du traitement 1.8)
+Startpunkt Blaugrün/Orange: kühle Tiefen, warme Lichter (danach frei nachziehen, ⌘Z nimmt es zurück)	Point de départ bleu-vert/orange : ombres froides, hautes lumières chaudes (ajuster ensuite librement, ⌘Z l’annule)
+Startpunkt Warm/Kalt: blaue Tiefen, goldene Lichter	Point de départ chaud/froid : ombres bleues, hautes lumières dorées
+Startpunkt Sepia: alle Bereiche warm braun	Point de départ sépia : toutes les plages brun chaud
+Startpunkt Kühl entsättigt: leicht blaue Tönung, Farben zurückgenommen	Point de départ froid désaturé : légère teinte bleue, couleurs atténuées
+Startpunkt Cross: Tiefen blaugrün, Mitten grün, Lichter gelb wie Crossentwicklung	Point de départ cross : ombres bleu-vert, tons moyens verts, hautes lumières jaunes comme le traitement croisé
+Farbton dieses Bereichs; mit einer Form drehen die anderen mit	Teinte de cette plage ; avec une forme, les autres tournent avec elle
+Stärke der Tönung (Abstand zur Mitte des Kreises)	Intensité de la teinte (distance au centre du cercle)
+− weicher, + härterer Übergang zwischen Schatten, Mitte und Lichtern (ab Bildberechnung 1.7)	− plus douce, + plus dure la transition entre ombres, tons moyens et hautes lumières (à partir du traitement 1.7)
+Als Look verfügbar: bei RAW-Fotos in „Film & Look“ unter „Lookup-Tabellen“.	Disponible comme look : pour les photos RAW, dans « Film & Look », sous « Tables de correspondance (LUT) ».
+Dieselbe Tabelle ist schon als Look vorhanden: „{a}“ in „Film & Look“ unter „Lookup-Tabellen“.	La même table existe déjà comme look : « {a} » dans « Film & Look », sous « Tables de correspondance (LUT) ».
+„{a}“ ist schon vorhanden als „{b}“.	« {a} » existe déjà sous le nom « {b} ».
+… und {a} weitere schon vorhandene.	… et {a} autres déjà présents.
+Hebt oder senkt die Helligkeit dieses Tonbereichs, gegen eine ausgewaschene Tönung (ab Bildberechnung 1.7)	Augmente ou baisse la luminosité de cette plage tonale, contre une teinte délavée (à partir du traitement 1.7)
+Hebt oder senkt die Helligkeit dieses Tonbereichs	Augmente ou baisse la luminosité de cette plage tonale
+Skala	Échelle
+Gestaucht (Standard)	Compressée (par défaut)
+Nach Markieren weiter	Avancer après le marquage
+Nach Markieren weiter ein/aus	Activer/désactiver l’avance après le marquage
+Alle Fotos markiert	Toutes les photos sont marquées
+Bis zum Ende alle markiert	Toutes marquées jusqu’à la fin
+„{n}“	« {n} »
+{a} und {b}	{a} et {b}
+Schätzt, was im Foto nah und was fern ist.	Estime ce qui est proche et ce qui est loin dans la photo.
+Schätzt die Tiefe feiner, etwa viermal langsamer.	Estime la profondeur plus finement, environ quatre fois plus lentement.
+Findet das Objekt unter einem Klick im Bild.	Trouve l'objet sous un clic dans l'image.
+Füllt markierte Bereiche mit passendem Inhalt.	Remplit les zones marquées avec un contenu adapté.
+Braucht das Modul {m} ({s}, einmal laden) – ein Klick bietet das Laden an	Nécessite le module {m} ({s}, à télécharger une fois) – un clic propose de le télécharger
+Braucht die Module {m} ({s}, einmal laden) – ein Klick bietet das Laden an	Nécessite les modules {m} ({s}, à télécharger une fois) – un clic propose de les télécharger
+Modul {m} laden?	Télécharger le module {m} ?
+Module für „{t}“ laden?	Télécharger les modules pour « {t} » ?
+Lädt {m} · {p} %	Téléchargement de {m} · {p} %
+Laden fehlgeschlagen. „Erneut versuchen“ setzt den Download fort.	Échec du téléchargement. « Réessayer » reprend le téléchargement.
+Modul nach dem Laden nicht verwendbar	Module inutilisable après le téléchargement
+Auswahl fehlt – Modul {m} nicht geladen	Sélection manquante – module {m} non téléchargé
+Die Testversion liest das Modul der installierten graineo-App nur; entfernen lässt es sich dort	La version de test lit seulement le module de l'app graineo installée ; il se supprime là-bas
+aus graineo · {a}	depuis graineo · {a}
+graineo lädt einmalig {s} für „{t}“. Danach arbeitet es ohne Internet.	graineo télécharge une seule fois {s} pour « {t} ». Ensuite, tout fonctionne sans Internet.
+graineo lädt einmalig die Module {m} ({s}) für „{t}“. Danach arbeiten sie ohne Internet.	graineo télécharge une seule fois les modules {m} ({s}) pour « {t} ». Ensuite, ils fonctionnent sans Internet.
+„{t}“ konnte nicht berechnet werden	« {t} » n'a pas pu être calculé
+„Erneut versuchen“ startet die Berechnung noch einmal; die Maske bleibt dabei erhalten.	« Réessayer » relance le calcul ; le masque est conservé.
+Serien gesucht · {n} ungesichtet	Séries recherchées · {n} à passer en revue
+Serien gesucht · keine ungesichtet	Séries recherchées · aucune à passer en revue
+Alle ungesichteten übernehmen …	Tout accepter …
+{n} ungesichtete Serien dieser Ansicht übernehmen: das vorgeschlagene beste Foto wird Titelfoto, die Serie gilt als gesichtet (ein ⌘Z)	Accepter {n} séries non passées en revue de cette vue : la meilleure photo suggérée devient la couverture, la série compte comme passée en revue (un ⌘Z)
+Keine ungesichteten Serien in dieser Ansicht	Aucune série à passer en revue dans cette vue
+1 ungesichtete Serie übernehmen?	Accepter 1 série non passée en revue ?
+{n} ungesichtete Serien übernehmen?	Accepter {n} séries non passées en revue ?
+Je Serie wird das vorgeschlagene beste Foto Titelfoto (ohne Vorschlag bleibt das bisherige), dann gilt sie als gesichtet und klappt zu.	Dans chaque série, la meilleure photo suggérée devient la couverture (sans suggestion, l’actuelle reste) ; la série compte alors comme passée en revue et se replie.
+Nichts wird abgelehnt, gelöscht oder aus einer Serie genommen; Sterne und Markierungen bleiben. ⌘Z nimmt alles zurück.	Rien n’est rejeté, supprimé ni retiré d’une série ; étoiles et marquages restent. ⌘Z annule tout.
+1 Serie übernommen	1 série acceptée
+{n} Serien übernommen	{n} séries acceptées
+Serien werden geprüft … {d} von {n} Fotos	Vérification des séries … {d} sur {n} photos
+Serien werden gesucht … {d} von {n} Fotos	Recherche de séries … {d} sur {n} photos
+Serien: warten auf Vorschauen · noch {n} Fotos	Séries : en attente des aperçus · encore {n} photos
+wartet auf Vorschauen	attend les aperçus
+Fotos ohne Vorschau werden verglichen, sobald ihre Vorschau da ist.	Les photos sans aperçu sont comparées dès que leur aperçu est prêt.
+{a} Unterordner – „Unterordner einbeziehen“ zeigt sie	{a} sous-dossiers – « Inclure les sous-dossiers » les affiche
+{a} andere Dateien in diesem Ordner und {b} Unterordnern, in keinem Format, das graineo zeigt	{a} autres fichiers dans ce dossier et {b} sous-dossiers, aucun dans un format pris en charge par graineo
+Serien werden gesucht	Recherche de séries
+Serien werden vorbereitet	Préparation des séries
+Suchindex wird gebaut	Création de l’index de recherche
+{d} von {n} Fotos{s}	{d} sur {n} photos{s}
+{d} von {n} Tagen{s}	{d} sur {n} jours{s}
+Serien warten auf Vorschauen	Les séries attendent les aperçus
+noch {n} Fotos	encore {n} photos
+beginnt gleich	commence bientôt
+Einstellungen → Bibliothek	Réglages → Bibliothèque
+Eigener Stapel: Foto → Als Stapel bündeln ({g}) · Sichten: Foto → Serie sichten ({r})	Pile personnelle : Photo → Grouper en pile ({g}) · Trier : Photo → Trier la série ({r})
+Die Erkennung läuft leise im Hintergrund und nutzt nur die Vorschauen. Zuerst wird der Suchindex gebaut (höchstens 5 Minuten); Fotos ohne Vorschau kommen dran, sobald ihre Vorschau da ist.\n\nAusschalten: Einstellungen → Bibliothek → Serien automatisch erkennen.	La détection tourne discrètement en arrière-plan et n’utilise que les aperçus. L’index de recherche est créé d’abord (5 minutes au plus) ; les photos sans aperçu suivent dès que leur aperçu est là.\n\nDésactiver : Réglages → Bibliothèque → Détecter les séries automatiquement.
+Serien sind Fotos kurz nacheinander mit gleichem Motiv.	Les séries sont des photos prises peu après les unes les autres avec le même sujet.
+Masken oben festhalten: Überlagerung und Liste bleiben stehen, darunter scrollt das Fach	Garder les masques en haut : la superposition et la liste restent en place, le reste du panneau défile dessous
+Beim Öffnen	À l'ouverture
+Vorher · {a}	Avant · {a}
+Vorher: {a}	Avant : {a}
+Gedrückt halten: Vorher zeigen	Maintenir : afficher avant
+Gedrückt halten: Vorher zeigen (gewählte linke Seite, Entwickeln)	Maintenir : afficher avant (côté gauche choisi, Développement)
+^	`
+Höchste Qualität, bei der die Datei samt Metadaten unter die Grenze passt; reicht das nicht, wird das Foto verkleinert	Qualité la plus élevée pour laquelle le fichier, métadonnées comprises, reste sous la limite ; si cela ne suffit pas, la photo est réduite
+Nur für JPEG sowie JPEG XL und WebP mit Verlust	Uniquement pour JPEG et pour JPEG XL et WebP avec perte
+Mit begrenzter Dateigröße ohne HDR-Gain-Map	Avec une taille de fichier limitée, sans carte de gain HDR
+ · ohne HDR-Gain-Map (Dateigröße begrenzt)	 · sans carte de gain HDR (taille de fichier limitée)
+ · {a} über der Größengrenze	 · {a} au-dessus de la limite de taille
+Grenze {a} nicht erreicht: {b} bei {c} px, Qualität {d}	Limite {a} non atteinte : {b} à {c} px, qualité {d}
+{a} · Qualität {b}	{a} · qualité {b}
+ · auf {a} px verkleinert	 · réduite à {a} px

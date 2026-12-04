@@ -1,4 +1,5 @@
 //! Local masks: visible controls and image-space drawing, stored with development settings.
+use crate::sections::Section;
 use egui::{Color32, Context, Ui};
 use crate::lr;
 use crate::mask_overlay::{held_step, overlay_visible, Activity, Held, Visibility};
@@ -56,6 +57,88 @@ struct State {
     test_done: bool,
     /// a menu entry chosen in the last frame
     pending: Option<crate::mask_list_ui::RowAction>,
+    /// what starts once the modules asked for are loaded (`crate::module_ask`)
+    waiting: Option<Waiting>,
+}
+
+/// What a click chose that needs a module first: started when it is loaded, forgotten when the question is cancelled.
+#[derive(Clone, Debug, PartialEq)]
+enum Waiting {
+    /// a new mask of this kind
+    New(crate::mask_list_ui::NewKind),
+    /// a new part of this kind with this operation in the selected mask
+    Part(Operation, crate::mask_list_ui::NewKind),
+    /// a computation of a part that is there ("Neu berechnen", quality, a depth map the photo turned out not to have)
+    Compute(crate::subject_ui::Request),
+}
+
+/// Owner of the module question of the masks panel.
+const MODULE_OWNER: &str = "masks";
+
+/// The German name of the tool a waiting choice belongs to (title of the module question).
+fn waiting_tool(w: &Waiting) -> &'static str {
+    use crate::depth_ui::What;
+    use crate::subject_ui::Request;
+    match w {
+        Waiting::New(k) | Waiting::Part(_, k) => k.label(),
+        Waiting::Compute(Request::Scene(What::Sky, _)) => "Himmel",
+        Waiting::Compute(Request::Scene(What::Depth, _)) => "Tiefe",
+        Waiting::Compute(_) => "Klick-Auswahl",
+    }
+}
+
+/// A choice that needs modules not loaded yet: ask to load them (nothing starts, nothing is created) and keep the
+/// choice until the answer. `true`: asked.
+fn ask_first(s: &mut State, what: Waiting, path: &std::path::Path) -> bool {
+    let lacking = match &what {
+        Waiting::New(k) | Waiting::Part(_, k) => k.missing(path),
+        Waiting::Compute(r) => crate::module_ask::missing(&r.modules(path)),
+    };
+    if lacking.is_empty() {
+        return false;
+    }
+    crate::module_ask::ask(MODULE_OWNER, waiting_tool(&what), lacking);
+    s.waiting = Some(what);
+    // no tool of a mask that is not there yet takes the pointer
+    s.armed = false;
+    true
+}
+
+/// A computation asked for by a part's controls: started now, or after loading its modules.
+fn gate(s: &mut State, r: Option<crate::subject_ui::Request>, path: &std::path::Path) -> Option<crate::subject_ui::Request> {
+    let r = r?;
+    if ask_first(s, Waiting::Compute(r.clone()), path) { None } else { Some(r) }
+}
+
+/// The answer to the module question: start what was chosen (loaded) or let it go (cancelled).
+fn answer_modules(ui: &Ui, s: &mut State, local: &mut Option<Document>, path: &std::path::Path) -> Option<crate::subject_ui::Request> {
+    let event = crate::module_ask::show(ui.ctx(), MODULE_OWNER);
+    on_modules(event, s, local, path)
+}
+
+fn on_modules(event: crate::module_ask::Event, s: &mut State, local: &mut Option<Document>, path: &std::path::Path) -> Option<crate::subject_ui::Request> {
+    match event {
+        crate::module_ask::Event::Ready => match s.waiting.take()? {
+            Waiting::New(k) => create(s, local, k),
+            Waiting::Part(op, k) => {
+                let layer = local.as_mut().and_then(|d| d.layers.get_mut(s.selected))?;
+                let r = add_part(s, layer, op, k);
+                if let Some(d) = local.as_mut() {
+                    d.settle_version();
+                }
+                r
+            }
+            Waiting::Compute(r) => Some(r),
+        },
+        crate::module_ask::Event::Cancelled => {
+            // a pending leaf of a computation that is not asked for any more goes away (as after a cancel)
+            if let Some(Waiting::Compute(crate::subject_ui::Request::Scene(what, _))) = s.waiting.take() {
+                crate::depth_ui::abandon(local, path, what);
+            }
+            None
+        }
+        crate::module_ask::Event::None => None,
+    }
 }
 
 /// Kind of the selected part, for the tool in the image.
@@ -168,6 +251,18 @@ fn shape(kind: usize) -> Mask {
 fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, default: f32, step: f64) {
     lr::slider_plain_f32(ui, label, v, range, default, step);
 }
+/// Slider of a value stored as 0 … 1 and shown as 0 … 100 in whole steps, like the other percentage sliders of the
+/// mask tray (neutral 0).
+fn slider_hundred(ui: &mut Ui, label: &str, v: &mut f32) {
+    let mut shown = *v * 100.0;
+    if lr::slider_plain_f32(ui, label, &mut shown, 0.0..=100.0, 0.0, 1.0) {
+        *v = hundred_to_stored(shown);
+    }
+}
+/// A shown 0 … 100 value as stored (0 … 1, whole percent).
+fn hundred_to_stored(shown: f32) -> f32 {
+    (shown.round() / 100.0).clamp(0.0, 1.0)
+}
 fn point(ui: &mut Ui, label: &str, p: &mut [f32; 2]) {
     ui.horizontal(|ui| {
         ui.add_space(lr::TEXT_INSET);
@@ -199,12 +294,12 @@ fn part_settings(ui: &mut Ui, s: &mut State, part: &mut Mask, path: &std::path::
         let r = ui.scope(|ui| slider_pct(ui, "Größe (%)", &mut size, 0.1..=50.0, BRUSH[0] * 100.0, 0.1));
         let probe = ui.interact(r.response.rect, ui.scope_id().with("size_tip"), egui::Sense::hover());
         let (a, z) = keys("brush_smaller", "brush_larger");
-        lr::hover_tip(ui, &probe, &crate::trf!("Größe ({a} kleiner, {b} größer)", a = a, b = z));
+        lr::hover_tip(ui, &probe, &crate::trf!("Größe ({a} kleiner, {b} größer, {c})", a = a, b = z, c = crate::shortcuts::display("brush_wheel_size")));
         let mut changed = r.inner;
         let r = ui.scope(|ui| slider_pct(ui, "Härte (%)", &mut hard, 0.0..=100.0, BRUSH[1] * 100.0, 1.0));
         let probe = ui.interact(r.response.rect, ui.scope_id().with("hardness_tip"), egui::Sense::hover());
         let (a, z) = keys("brush_softer", "brush_harder");
-        lr::hover_tip(ui, &probe, &crate::trf!("Härte ({a} weicher, {b} härter)", a = a, b = z));
+        lr::hover_tip(ui, &probe, &crate::trf!("Härte ({a} weicher, {b} härter, {c})", a = a, b = z, c = crate::shortcuts::display("brush_wheel_hardness")));
         changed |= r.inner;
         changed |= slider_pct(ui, "Fluss (%)", &mut flow, 1.0..=100.0, BRUSH[2] * 100.0, 1.0);
         let r = ui.scope(|ui| slider_pct(ui, "Dichte (%)", &mut density, 1.0..=100.0, BRUSH[3] * 100.0, 1.0));
@@ -379,7 +474,7 @@ fn boxed(local: &mut Option<Document>, s: &mut State, r: [f32; 4]) -> Option<usi
 
 /// Collapsed group "Genau" with the numbers of a shape (they are drawn in the image anyway).
 fn exact(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    lr::section_local(ui, "mask-exact", "Genau", false, false, add);
+    Section::local("mask-exact", "Genau").show(ui, add).reset;
 }
 
 fn slider_pct(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, default: f32, step: f64) -> bool {
@@ -407,7 +502,7 @@ pub(crate) fn corrections(ui: &mut Ui, a: &mut Adjustments, v4: bool) {
     // test hook option "open": all sections open (screenshots)
     let all = masks_test_opt("open").is_some();
     let light = a.exposure != 0.0 || a.contrast != 0.0 || a.highlights != 0.0 || a.shadows != 0.0 || a.whites != 0.0 || a.blacks != 0.0;
-    if lr::section_local(ui, "mask-light", "Licht", true, light, |ui| {
+    if Section::local("mask-light", "Licht").changed(light).show(ui, |ui| {
         slider(ui, "Belichtung", &mut a.exposure, -3.0..=3.0, 0.0, 0.01);
         slider(ui, "Kontrast", &mut a.contrast, -1.0..=1.0, 0.0, 0.01);
         slider(ui, "Lichter", &mut a.highlights, -1.0..=1.0, 0.0, 0.01);
@@ -416,53 +511,47 @@ pub(crate) fn corrections(ui: &mut Ui, a: &mut Adjustments, v4: bool) {
             slider(ui, "Weiß", &mut a.whites, -1.0..=1.0, 0.0, 0.01);
             slider(ui, "Schwarz", &mut a.blacks, -1.0..=1.0, 0.0, 0.01);
         });
-    }) {
+    }).reset {
         (a.exposure, a.contrast, a.highlights, a.shadows, a.whites, a.blacks) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     }
-    if lr::section_local(ui, "mask-curve", "Kurve", all, !a.curve.is_empty(), |ui| {
+    if Section::local("mask-curve", "Kurve").default_open(all).changed(!a.curve.is_empty()).show(ui, |ui| {
         locked(ui, &mut |ui| {
             let mut c = develop::ToneCurve { rgb: a.curve.clone(), ..Default::default() };
             if lr::tone_curve(ui, &mut c, 0, None) {
                 a.curve = if masks::curve::is_identity(&c.rgb) { Vec::new() } else { c.rgb.into_iter().take(masks::CURVE_POINTS_MAX).collect() };
             }
         });
-    }) {
+    }).reset {
         a.curve.clear();
     }
-    let grading = [a.grade_shadows, a.grade_midtones, a.grade_highlights].iter().any(|g| g[1] > 0.0) || a.grade_balance != 0.0;
+    let grading = crate::mask_grading_ui::active(a);
     let color = a.temperature != 0.0 || a.tint != 0.0 || a.saturation != 0.0 || grading;
-    if lr::section_local(ui, "mask-color", "Farbe", all, color, |ui| {
+    if Section::local("mask-color", "Farbe").default_open(all).changed(color).show(ui, |ui| {
         slider(ui, "Temperatur", &mut a.temperature, -1.0..=1.0, 0.0, 0.01);
         slider(ui, "Tönung", &mut a.tint, -1.0..=1.0, 0.0, 0.01);
         slider(ui, "Sättigung", &mut a.saturation, -1.0..=1.0, 0.0, 0.01);
-        locked(ui, &mut |ui| {
-            // the wheels of the global colour grading (drag: hue and strength, ⇧: strength only, double-click: neutral)
-            lr::note(ui, crate::tr("Farbtonung"));
-            let w = ((lr::visible_width(ui) - 16.0) / 3.0).min(100.0);
-            ui.horizontal(|ui| {
-                ui.add_space(lr::TEXT_INSET);
-                for (label, g) in [("Schatten", &mut a.grade_shadows), ("Mitte", &mut a.grade_midtones), ("Lichter", &mut a.grade_highlights)] {
-                    if lr::color_wheel(ui, crate::tr(label), g, w) && g[1] == 0.0 {
-                        // no strength: written as neutral (nothing of version 4 left)
-                        *g = [0.0, 0.0];
-                    }
-                }
-            });
-            slider(ui, "Balance", &mut a.grade_balance, -1.0..=1.0, 0.0, 0.01);
-        });
-    }) {
+        // the colour grading of the global one, with a global wheel, luminance and transition
+        locked(ui, &mut |ui| crate::mask_grading_ui::controls(ui, a));
+    }).reset {
         (a.temperature, a.tint, a.saturation) = (0.0, 0.0, 0.0);
-        (a.grade_shadows, a.grade_midtones, a.grade_highlights, a.grade_balance) = ([0.0; 2], [0.0; 2], [0.0; 2], 0.0);
+        crate::mask_grading_ui::reset(a);
     }
-    let details = a.clarity != 0.0 || a.texture != 0.0 || a.dehaze != 0.0 || a.sharpness != 0.0 || a.noise_reduction != 0.0;
-    if lr::section_local(ui, "mask-details", "Details", all, details, |ui| {
+    let skin = a.skin_smooth != 0.0 || a.skin_pores != 0.0;
+    let details = a.clarity != 0.0 || a.texture != 0.0 || a.dehaze != 0.0 || a.sharpness != 0.0 || a.noise_reduction != 0.0 || skin;
+    if Section::local("mask-details", "Details").default_open(all).changed(details).show(ui, |ui| {
         slider(ui, "Klarheit", &mut a.clarity, -1.0..=1.0, 0.0, 0.01);
         slider(ui, "Struktur", &mut a.texture, -1.0..=1.0, 0.0, 0.01);
         locked(ui, &mut |ui| slider(ui, "Dunst entfernen", &mut a.dehaze, -1.0..=1.0, 0.0, 0.01));
         slider(ui, "Schärfe", &mut a.sharpness, 0.0..=1.0, 0.0, 0.01);
         slider(ui, "Rauschminderung", &mut a.noise_reduction, 0.0..=1.0, 0.0, 0.01);
-    }) {
+        // "Haut glätten": fine detail sizes damped, the finest (pores) kept as far as "Poren erhalten" says
+        locked(ui, &mut |ui| {
+            slider_hundred(ui, "Haut glätten", &mut a.skin_smooth);
+            ui.add_enabled_ui(a.skin_smooth > 0.0, |ui| slider_hundred(ui, "Poren erhalten", &mut a.skin_pores));
+        });
+    }).reset {
         (a.clarity, a.texture, a.dehaze, a.sharpness, a.noise_reduction) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        (a.skin_smooth, a.skin_pores) = (0.0, 0.0);
     }
 }
 
@@ -632,8 +721,10 @@ fn parts_section(ui: &mut Ui, s: &mut State, layer: &mut Layer, name: &str, path
         }
     }
     if let Some((op, kind)) = add {
-        request = add_part(s, layer, op, kind);
-        changed = true;
+        if !ask_first(s, Waiting::Part(op, kind), path) {
+            request = add_part(s, layer, op, kind);
+            changed = true;
+        }
     }
     (request, changed)
 }
@@ -670,7 +761,10 @@ fn add_part(s: &mut State, layer: &mut Layer, op: Operation, kind: crate::mask_l
             let leaf = if kind == K::Background { Mask::Invert { mask: Box::new(leaf) } } else { leaf };
             (leaf, Some(crate::subject_ui::Request::Analyse(k)))
         }
-        K::Part(p) => (Mask::Raster { raster: String::new(), source: masks::RasterSource::PersonPart { part: p }, feather: 0.0, range: None, edge: 0.0 }, Some(crate::subject_ui::Request::Parts)),
+        K::Part(_) | K::SkinSmooth => {
+            let p = if let K::Part(p) = kind { p } else { masks::PersonPart::Skin };
+            (Mask::Raster { raster: String::new(), source: masks::RasterSource::PersonPart { part: p }, feather: 0.0, range: None, edge: 0.0 }, Some(crate::subject_ui::Request::Parts))
+        }
         K::Depth => {
             (crate::depth_ui::depth_leaf(), Some(crate::subject_ui::Request::Scene(crate::depth_ui::What::Depth, crate::depth_ui::STANDARD.into())))
         }
@@ -735,6 +829,9 @@ fn strength(ui: &mut Ui, layer: &mut Layer, fields: bool) -> bool {
 
 /// A new mask of `kind` from the tiles: selected at once; a click selection starts with the first click.
 /// Returns an analysis to start (subject, people).
+/// Values of the preset "Haut glätten" (Glätten, Poren erhalten).
+const SKIN_SMOOTH_PRESET: [f32; 2] = [0.5, 0.6];
+
 fn create(s: &mut State, local: &mut Option<Document>, kind: crate::mask_list_ui::NewKind) -> Option<crate::subject_ui::Request> {
     use crate::mask_list_ui::NewKind as K;
     s.rename = None;
@@ -757,10 +854,15 @@ fn create(s: &mut State, local: &mut Option<Document>, kind: crate::mask_list_ui
                 return Some(crate::subject_ui::Request::Analyse(k));
             }
         }
-        K::Part(p) => {
+        K::Part(_) | K::SkinSmooth => {
             let d = local.get_or_insert(Document { version: 2, layers: vec![] });
             if d.layers.len() < 64 {
-                d.layers.push(Layer::new(Mask::Raster { raster: String::new(), source: masks::RasterSource::PersonPart { part: p }, feather: 0.0, range: None, edge: 0.0 }, Adjustments::default()));
+                // the preset "Haut glätten": the skin of the faces, named after the preset, with its values
+                let (p, adjustments, name) = match kind {
+                    K::Part(p) => (p, Adjustments::default(), None),
+                    _ => (masks::PersonPart::Skin, Adjustments { skin_smooth: SKIN_SMOOTH_PRESET[0], skin_pores: SKIN_SMOOTH_PRESET[1], ..Default::default() }, Some(crate::tr("Haut glätten").to_string())),
+                };
+                d.layers.push(Layer { name, ..Layer::new(Mask::Raster { raster: String::new(), source: masks::RasterSource::PersonPart { part: p }, feather: 0.0, range: None, edge: 0.0 }, adjustments) });
                 d.settle_version();
                 s.selected = d.layers.len() - 1;
                 s.draw = false;
@@ -898,9 +1000,16 @@ fn apply_row(s: &mut State, d: &mut Document, a: crate::mask_list_ui::RowAction)
     d.settle_version();
 }
 
+/// Is the selected part a depth part with a range ("Bereich")?
+fn banded(layer: Option<&Layer>, part: usize) -> bool {
+    let Some(p) = layer.and_then(|l| crate::mask_parts::part(&l.mask, part)) else { return false };
+    let mut found = false;
+    p.visit(&mut |m| found |= matches!(m, Mask::Raster { source: masks::RasterSource::Depth { band: Some(_), .. }, .. }));
+    found
+}
+
 /// What the image does with the pointer right now (one fixed line, empty when nothing is armed).
 fn tool_line(ui: &mut Ui, s: &State, layer: Option<&Layer>) {
-    let _ = layer;
     let text = if s.click && s.click_new {
         crate::tr("Klick-Auswahl: Objekt anklicken oder Rahmen ziehen – neue Maske · Esc beendet")
     } else if s.click && s.click_part.is_some() {
@@ -915,6 +1024,8 @@ fn tool_line(ui: &mut Ui, s: &State, layer: Option<&Layer>) {
         crate::tr("Pipette: Farbe anklicken · ⇧ dazu · ⌥ weg")
     } else if s.armed && s.tool == PartTool::Brush {
         crate::tr("Pinsel malt · ⌥ radiert · ⇧-Klick Linie")
+    } else if s.armed && s.tool == PartTool::Segments && banded(layer, s.part) {
+        crate::tr("Tiefe: Klick wählt die Tiefe dort · Esc beendet")
     } else if s.armed && s.tool == PartTool::Segments {
         crate::tr("Tiefe: Klick nimmt ein Segment dazu oder weg · Esc beendet")
     } else if s.armed && s.tool == PartTool::Shape && s.fresh {
@@ -926,20 +1037,69 @@ fn tool_line(ui: &mut Ui, s: &State, layer: Option<&Layer>) {
     } else {
         ""
     };
-    let h = 18.0;
-    let (r, _) = ui.allocate_exact_size(egui::vec2(lr::visible_width(ui), h), egui::Sense::hover());
+    // one line (18 pt); a text longer than the tray wraps instead of being cut off (it says what the pointer does)
+    let w = lr::visible_width(ui);
+    let font = egui::FontId::proportional(10.5);
+    let galley = ui.painter().layout(text.to_string(), font, lr::BLUE_TEXT(), w - lr::TEXT_INSET - 2.0);
+    let h = (galley.size().y + 4.0).max(18.0);
+    let (r, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
     if !text.is_empty() {
-        let font = egui::FontId::proportional(10.5);
-        let shown = lr::middle_ellipsis_font(ui.painter(), text, &font, r.width() - lr::TEXT_INSET - 2.0);
-        ui.painter().text(r.left_center() + egui::vec2(lr::TEXT_INSET, 0.0), egui::Align2::LEFT_CENTER, shown, font, lr::BLUE_TEXT());
+        ui.painter().galley(egui::pos2(r.left() + lr::TEXT_INSET, r.center().y - galley.size().y / 2.0), galley, lr::BLUE_TEXT());
     }
 }
 
-/// What the image analysis is doing (step, seconds, "Abbrechen") or its last result – always one line.
-fn status_line(ui: &mut Ui, path: &std::path::Path) {
+/// A failed computation as the app's dialog: what failed, why (one line, no paths), "Erneut versuchen" (main button;
+/// brings back the mask that went with it) and "Schließen" (Esc). Returns the computation to start again.
+fn failure_dialog(ui: &Ui, s: &mut State, local: &mut Option<Document>, path: &std::path::Path) -> Option<crate::subject_ui::Request> {
+    use crate::dialog;
+    if crate::analysis_progress::running_any(path, &ANALYSES) {
+        return None;
+    }
+    let f = crate::subject_ui::failure(path)?;
+    let answer = dialog::show(
+        ui.ctx(),
+        "maske-fehlgeschlagen",
+        &crate::trf!("„{t}“ konnte nicht berechnet werden", t = crate::tr(f.tool.name())),
+        dialog::WIDTH,
+        |ui| {
+            if !f.cause.is_empty() {
+                dialog::text(ui, &f.cause);
+            }
+            dialog::hint(ui, crate::tr("„Erneut versuchen“ startet die Berechnung noch einmal; die Maske bleibt dabei erhalten."));
+        },
+        dialog::Buttons { cancel: crate::tr("Schließen"), primary: Some((crate::tr("Erneut versuchen"), dialog::Style::Normal, true)) },
+    );
+    match answer {
+        dialog::Answer::Primary => {
+            crate::subject_ui::forget_failure(None);
+            if let Some(i) = crate::subject_ui::put_back(local, f.removed) {
+                s.selected = i;
+                if let Some(m) = local.as_ref().and_then(|d| d.layers.get(i)).map(|l| l.mask.clone()) {
+                    select_part(s, &m, 0);
+                }
+                s.weights = true;
+            }
+            gate(s, Some(f.retry), path)
+        }
+        dialog::Answer::Cancel => {
+            crate::subject_ui::forget_failure(None);
+            None
+        }
+        dialog::Answer::Open => None,
+    }
+}
+
+/// The tools of the image analysis whose progress and results the tray shows.
+const ANALYSES: [crate::analysis_progress::Tool; 7] = {
     use crate::analysis_progress::Tool;
+    [Tool::Subject, Tool::Person, Tool::Click, Tool::Depth, Tool::Sky, Tool::Sample, Tool::Parts]
+};
+
+/// What the image analysis is doing (step, seconds, "Abbrechen") or its last result in one line (a failure has its
+/// dialog, [`failure_dialog`]).
+fn status_line(ui: &mut Ui, path: &std::path::Path) {
     let last = crate::subject_ui::message(path).or_else(|| crate::face_parts::message(path));
-    crate::analysis_progress::status_line(ui, path, &[Tool::Subject, Tool::Person, Tool::Click, Tool::Depth, Tool::Sky, Tool::Sample, Tool::Parts], last.as_deref());
+    crate::analysis_progress::status_line(ui, path, &ANALYSES, last.as_deref());
 }
 
 /// ⌫ / Del pressed while the "Masks" tool is open and no text field has the focus (then they delete the selected
@@ -1001,12 +1161,29 @@ pub fn stamp(m: &Mask) -> u64 {
 }
 
 
-/// The mask section of the "Masken" tool. Returns an analysis to start for the photo at `path` (subject, people), which
-/// the caller starts with the photo's settings ([`crate::subject_ui::start`]).
-pub fn panel(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std::path::Path) -> Option<crate::subject_ui::Request> {
+/// The pin of the masks card (tray_pin.rs; key in `settings.json`, default off: the card scrolls with the tray).
+pub static PIN: crate::tray_pin::Pin = crate::tray_pin::Pin::new("pinMasks");
+
+/// The masks card at the top of the "Masken" tool: the overlay row (with the pin) and the list of masks with "+ Neue
+/// Maske" and the menu of the selected mask. Pinned it is drawn above the tray's scroll area (tray_pin.rs), otherwise
+/// as the first card inside it; [`body`] draws the rest of the tool below it in the same frame. `room`: the height the
+/// tray offers from the card's top down (pinned: down to the panel's bottom; otherwise the scroll view), from which the
+/// list takes its highest height ([`crate::mask_list_ui::max_rows`]).
+///
+/// Returns an analysis to start for the photo at `path` (subject, people), which the caller starts with the photo's
+/// settings ([`crate::subject_ui::start`]).
+pub fn head(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std::path::Path, room: f32) -> Option<crate::subject_ui::Request> {
     let mut request = crate::subject_ui::update(local, path);
     if crate::face_parts::update(local, path) && request.is_none() {
         request = Some(crate::subject_ui::Request::Parts);
+    }
+    let mut s = state(ui.ctx(), index);
+    // a depth computation found no depth map in the photo and has no module: ask to load it (the leaf waits)
+    if let Some(r) = crate::depth_ui::take_module_needed(path) {
+        ask_first(&mut s, Waiting::Compute(r), path);
+    }
+    if let Some(r) = answer_modules(ui, &mut s, local, path).or_else(|| failure_dialog(ui, &mut s, local, path)) {
+        request = Some(r);
     }
     let test = masks_test().as_deref() == Ok("1");
     if test && local.is_none() {
@@ -1015,7 +1192,6 @@ pub fn panel(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std
         doc.version = 2;
         *local = Some(doc);
     }
-    let mut s = state(ui.ctx(), index);
     if masks_test().as_deref() == Ok("subject") && !s.test_asked && local.is_none() {
         s.test_asked = true;
         s.weights = true;
@@ -1029,11 +1205,15 @@ pub fn panel(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std
         "sky" => Some(crate::depth_ui::What::Sky),
         _ => None,
     }) {
-        if !s.test_asked && local.is_none() && crate::depth_ui::new_layer(local, what) {
+        // the way of a click on the tile (asks for a missing module first)
+        if !s.test_asked && local.is_none() {
             s.test_asked = true;
-            s.weights = true;
-            s.armed = what == crate::depth_ui::What::Depth;
-            request = Some(crate::subject_ui::Request::Scene(what, crate::depth_ui::STANDARD.into()));
+            let kind = if what == crate::depth_ui::What::Depth { crate::mask_list_ui::NewKind::Depth } else { crate::mask_list_ui::NewKind::Sky };
+            if !ask_first(&mut s, Waiting::New(kind), path) {
+                if let Some(r) = create(&mut s, local, kind) {
+                    request = Some(r);
+                }
+            }
         }
     }
     // test hook GRAINEO_MASKS_TEST=click:x,y – one click of the click selection at x, y (0..1 of the photo)
@@ -1050,10 +1230,11 @@ pub fn panel(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std
             }
         }
     }
-    // test hook GRAINEO_MASKS_TEST=background | part:<face|skin|eyes|brows|lips|mouth>: that new mask
+    // test hook GRAINEO_MASKS_TEST=background | skin-smooth | part:<face|skin|eyes|brows|lips|mouth>: that new mask
     if !s.test_asked && local.is_none() {
         let kind = match masks_test().as_deref() {
             Ok("background") => Some(crate::mask_list_ui::NewKind::Background),
+            Ok("skin-smooth") => Some(crate::mask_list_ui::NewKind::SkinSmooth),
             Ok(v) => v.strip_prefix("part:").and_then(|p| masks::PersonPart::ALL.into_iter().find(|q| format!("{q:?}").eq_ignore_ascii_case(p))).map(crate::mask_list_ui::NewKind::Part),
             Err(_) => None,
         };
@@ -1116,9 +1297,18 @@ pub fn panel(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std
         select_part(&mut s, &mask, 0);
         s.brush = Some([0.05, 0.6, 0.35, 1.0]);
     }
-    // test hook GRAINEO_MASKS_TEST=demo|menu-demo: three masks (named, strength 80 %, one switched off) for screenshots
+    // test hook GRAINEO_MASKS_TEST=demo|menu-demo[;count=<n>]: three masks (named, strength 80 %, one switched off) for
+    // screenshots; `count` adds copies up to n masks (a list that scrolls in itself)
     if masks_test().is_ok_and(|v| v.ends_with("demo")) && local.is_none() && !s.test_asked {
-        *local = Some(demo());
+        let mut d = demo();
+        let want = masks_test_opt("count").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(64);
+        while d.layers.len() < want {
+            let n = d.layers.len();
+            let mut l = d.layers[n % 3].clone();
+            l.name = Some(format!("{} {}", crate::tr("Maske"), n + 1));
+            d.layers.push(l);
+        }
+        *local = Some(d);
         s.weights = true;
         s.test_asked = !masks_test().is_ok_and(|v| v.starts_with("menu"));
     }
@@ -1155,6 +1345,9 @@ pub fn panel(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std
             set_visibility(ui.ctx(), v);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // the pin at the right edge, as in the histogram's head row
+            let (cell, _) = ui.allocate_exact_size(egui::vec2(crate::tray_pin::CELL, crate::tray_pin::CELL), egui::Sense::hover());
+            crate::tray_pin::button(ui, cell, egui::Id::unique("mask_card_pin"), &PIN, crate::tr("Masken oben festhalten: Überlagerung und Liste bleiben stehen, darunter scrollt das Fach"), masks_test_opt("pintip").is_some());
             let mut pick = mode;
             let c = lr::combo("mask_overlay_kind").selected_text(crate::tr(mode.label())).width(ui.available_width().min(110.0)).show_ui(ui, |ui| {
                 for m in Overlay::ALL {
@@ -1172,24 +1365,17 @@ pub fn panel(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std
     });
     ui.add_space(4.0);
     let count = local.as_ref().map_or(0, |d| d.layers.len());
-    // no mask yet: the tiles of a new mask stay open in the tray
+    // no mask yet: the card is the overlay row only; the tiles of a new mask stay open in the tray ([`body`])
     if count == 0 {
         s.hover = None;
-        if let Some(kind) = crate::mask_list_ui::tiles(ui, "new_mask_open", path) {
-            if let Some(r) = create(&mut s, local, kind) {
-                request = Some(r);
-            }
-        }
-        tool_line(ui, &s, None);
-        status_line(ui, path);
-        remember_layers(ui.ctx(), false);
         ui.ctx().data_mut(|d| d.insert_temp(key(), s));
         return request;
     }
     let Some(d) = local.as_mut() else { return request };
     s.selected = s.selected.min(d.layers.len() - 1);
     // the list of all masks
-    let (action, hovered) = crate::mask_list_ui::list(ui, d, s.selected, &mut s.rename, s.aspect.max(0.1), index);
+    let rows = crate::mask_list_ui::max_rows(room);
+    let (action, hovered) = crate::mask_list_ui::list(ui, d, s.selected, &mut s.rename, s.aspect.max(0.1), index, rows);
     s.hover = hovered;
     ui.add_space(4.0);
     // "+ Neue Maske ▾" and "⋯" of the selected mask in one row
@@ -1221,8 +1407,10 @@ pub fn panel(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std
     });
     let action = action.or(s.pending.take());
     if let Some(kind) = menu_action {
-        if let Some(r) = create(&mut s, local, kind) {
-            request = Some(r);
+        if !ask_first(&mut s, Waiting::New(kind), path) {
+            if let Some(r) = create(&mut s, local, kind) {
+                request = Some(r);
+            }
         }
     }
     let Some(d) = local.as_mut() else { return request };
@@ -1234,14 +1422,113 @@ pub fn panel(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std
         let i = s.selected;
         apply_row(&mut s, d, crate::mask_list_ui::RowAction::Menu(i, crate::mask_list_ui::LayerAction::Delete));
     }
-    tool_line(ui, &s, d.layers.get(s.selected));
-    status_line(ui, path);
+    // the last mask deleted: no masks any more ([`body`] shows the tiles of a new one from the next frame on)
     if d.layers.is_empty() {
         *local = None;
         remember_layers(ui.ctx(), false);
-        ui.ctx().data_mut(|dd| dd.insert_temp(key(), s));
+    }
+    ui.ctx().data_mut(|dd| dd.insert_temp(key(), s));
+    request
+}
+
+/// Name of the masks card among the pinned blocks (tray_pin.rs).
+const BLOCK: &str = "masks";
+
+impl crate::App {
+    /// Before the tray's scroll area (after the pinned display): the masks card, pinned above the scroll area when the
+    /// setting is on and it fits. `shown`: the Masks tool shows this photo's masks; `enabled`: the photo is the active
+    /// one (while another of the same kind loads it stays in place, locked like the rest of the tray).
+    pub(crate) fn pinned_masks(&mut self, ui: &mut Ui, shown: bool, enabled: bool) {
+        crate::tray_pin::clear_drawn::<bool>(ui.ctx(), BLOCK);
+        if !shown || !PIN.on() {
+            return;
+        }
+        let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
+        let room = ui.available_height();
+        if !pinned_fits(room) || index >= self.entries.len() {
+            return;
+        }
+        let path = self.entries[index].path.clone();
+        let local = &mut self.entries[index].settings.local;
+        let request = crate::tray_pin::above_scroll(ui, |ui| ui.add_enabled_ui(enabled, |ui| head(ui, local, index, &path, room)).inner);
+        self.start_mask_request(ui.ctx(), index, &path, request);
+        crate::tray_pin::note_drawn(ui.ctx(), BLOCK, true);
+    }
+
+    /// The Masks tool in the tray: the masks card (unless it was drawn pinned this frame) as a card of its own, then the
+    /// rest ([`body`]).
+    pub(crate) fn masks_tray(&mut self, ui: &mut Ui, index: usize) {
+        let path = self.entries[index].path.clone();
+        if crate::tray_pin::take_drawn::<bool>(ui.ctx(), BLOCK).is_none() {
+            // not pinned: the scroll view is the room
+            let room = ui.clip_rect().height();
+            let request = head(ui, &mut self.entries[index].settings.local, index, &path, room);
+            self.start_mask_request(ui.ctx(), index, &path, request);
+            crate::sections::card::split(ui);
+        }
+        import_hint(ui, self.entries[index].settings.raw.lightroom_masks.as_ref());
+        let request = body(ui, &mut self.entries[index].settings.local, index, &path);
+        self.start_mask_request(ui.ctx(), index, &path, request);
+    }
+
+    /// Start what the Masks tool asked for, with the photo's settings.
+    fn start_mask_request(&mut self, ctx: &Context, index: usize, path: &std::path::Path, request: Option<crate::subject_ui::Request>) {
+        use crate::subject_ui::Request;
+        let Some(request) = request else { return };
+        let s = &mut self.entries[index].settings;
+        match request {
+            Request::Analyse(kind) => crate::subject_ui::start(ctx, kind, path, s),
+            Request::Click(points, rect) => crate::subject_ui::start_click(ctx, path, s, points, rect),
+            Request::Scene(what, model) => crate::depth_ui::start(ctx, what, &model, path, s),
+            Request::Sample => crate::mask_sample::ensure(ctx, index, path, s),
+            Request::Parts => crate::face_parts::start(ctx, path, s),
+        }
+    }
+}
+
+/// Room the masks card needs besides its list, in points: the overlay row, the row of "+ Neue Maske" and the card's
+/// margins and gaps. With it, [`crate::mask_list_ui::max_rows`] keeps [`REST_MIN`] for the rest of the tray.
+pub const CARD_OVERHEAD: f32 = 24.0 + 4.0 + 4.0 + 24.0 + 2.0 * 8.0 + crate::sections::card::PAD + crate::sections::card::BOTTOM + 4.0;
+
+/// Room the masks card leaves at least for the rest of the tray below it (the parts and sliders of the selected mask).
+/// Less than the [`crate::tray_pin::MIN_SCROLL`] of the pinned display: in a laptop window (1000×700) with the display
+/// pinned as well, the card still stays at the top with a compact list, and the first sliders remain in view.
+pub const REST_MIN: f32 = 160.0;
+
+/// Can the masks card be pinned in a tray of `room` height (from the card's top down)? Too low: it scrolls with the tray
+/// for as long as the window stays this low (the setting is kept), as the pinned display does.
+pub fn pinned_fits(room: f32) -> bool {
+    room - CARD_OVERHEAD - REST_MIN >= crate::mask_list_ui::MIN_ROWS * crate::mask_list_ui::ROW_H
+}
+
+/// The "Masken" tool below the masks card ([`head`], drawn before it in the same frame): the tiles of a new mask while
+/// there is none, the parts and settings of the selected mask, its strength and corrections.
+pub fn body(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std::path::Path) -> Option<crate::subject_ui::Request> {
+    let mut request = None;
+    let mut s = state(ui.ctx(), index);
+    let count = local.as_ref().map_or(0, |d| d.layers.len());
+    if count == 0 {
+        if let Some(kind) = crate::mask_list_ui::tiles(ui, "new_mask_open", path) {
+            if !ask_first(&mut s, Waiting::New(kind), path) {
+                if let Some(r) = create(&mut s, local, kind) {
+                    request = Some(r);
+                }
+            }
+        }
+        // no mask: no tool of a part takes the pointer (the click selection of a new mask waits for its click)
+        if !s.click {
+            s.armed = false;
+            s.tool = PartTool::None;
+        }
+        tool_line(ui, &s, None);
+        status_line(ui, path);
+        remember_layers(ui.ctx(), false);
+        ui.ctx().data_mut(|d| d.insert_temp(key(), s));
         return request;
     }
+    let Some(d) = local.as_mut() else { return request };
+    tool_line(ui, &s, d.layers.get(s.selected));
+    status_line(ui, path);
     s.selected = s.selected.min(d.layers.len() - 1);
     let fields_ok = d.allows_layer_fields();
     let mut settle = false;
@@ -1250,15 +1537,16 @@ pub fn panel(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std
         let layer = &mut d.layers[s.selected];
         // the parts of the selected mask and how they are combined
         let (again, changed) = parts_section(ui, &mut s, layer, &name, path);
-        if again.is_some() {
-            request = again;
+        if let Some(r) = gate(&mut s, again, path) {
+            request = Some(r);
         }
         settle |= changed;
         let count = crate::mask_parts::count(&layer.mask);
         s.part = s.part.min(count - 1);
         if let Some(part) = crate::mask_parts::part_mut(&mut layer.mask, s.part) {
             // the settings of the part form the selection: the overlay stays while they are dragged
-            if let Some(r) = shape_controls(ui, |ui| part_settings(ui, &mut s, part, path)) {
+            let r = shape_controls(ui, |ui| part_settings(ui, &mut s, part, path));
+            if let Some(r) = gate(&mut s, r, path) {
                 request = Some(r);
             }
         }
@@ -1513,7 +1801,7 @@ pub fn overlay(
             }
         }
     }
-    // depth mask: a click takes the segment under the pointer in or out
+    // depth mask: a click takes the segment under the pointer in or out (with a range: the range around its depth)
     if open && s.armed && s.tool == PartTool::Segments {
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -1522,8 +1810,8 @@ pub fn overlay(
             if let Some(pos) = resp.interact_pointer_pos().filter(|p| rect.contains(*p)) {
                 let q = to_image(pos);
                 let part = local.as_mut().and_then(|d| d.layers.get_mut(s.selected)).and_then(|l| mask_parts::part_mut(&mut l.mask, s.part));
-                if let Some(Mask::Raster { raster, source: masks::RasterSource::Depth { toggled, .. }, .. }) = part.and_then(crate::subject_ui::first_raster) {
-                    crate::depth_ui::toggle_segment(raster, toggled, q);
+                if let Some(Mask::Raster { raster, source, .. }) = part.and_then(crate::subject_ui::first_raster) {
+                    crate::depth_ui::click(raster, source, q);
                     ui.ctx().request_repaint();
                 }
             }
@@ -1553,7 +1841,16 @@ pub fn overlay(
     if acting && tool == PartTool::Brush {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
         // , . size, ⇧, ⇧. hardness of the next strokes
-        if let Some(b) = brush_keys(ui.ctx(), s.brush.unwrap_or(BRUSH)) {
+        let mut keyed = brush_keys(ui.ctx(), s.brush.unwrap_or(BRUSH));
+        // ⇧ + wheel size, ⌃⇧ / ⌘⇧ + wheel hardness, while the pointer is over the photo (brush_wheel.rs)
+        if ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p)) {
+            let c = crate::brush_wheel::arm(ui.ctx());
+            if !c.is_none() {
+                let mut rest = HARDNESS_REST.lock().unwrap_or_else(|e| e.into_inner());
+                keyed = Some(wheel_brush(keyed.unwrap_or(s.brush.unwrap_or(BRUSH)), c, &mut rest));
+            }
+        }
+        if let Some(b) = keyed {
             s.brush = Some(b);
             if let Some(leaf) = mask_parts::part_mut(&mut layer.mask, s.part).map(mask_parts::last_leaf) {
                 if matches!(leaf, Mask::Brush { points, .. } if mask_parts::fresh(points)) {
@@ -1713,10 +2010,16 @@ pub fn overlay(
             ui.ctx().request_repaint();
         }
     }
-    // the segment borders of the selected depth part
-    if open && tool == PartTool::Segments && crate::depth_ui::segments_shown(ui.ctx()) {
-        if let Some(Mask::Raster { raster, .. }) = mask_parts::part_mut(&mut layer.mask, s.part).and_then(crate::subject_ui::first_raster) {
-            segments_overlay(ui, painter, rect, frame, full, raster);
+    // the segment borders of the selected depth part, or its depth map with the chosen range
+    if open && tool == PartTool::Segments {
+        if let Some(Mask::Raster { raster, source, .. }) = mask_parts::part_mut(&mut layer.mask, s.part).and_then(crate::subject_ui::first_raster) {
+            if let Some((ranks, band)) = crate::depth_ui::shown_map(ui.ctx(), source) {
+                if let Some(t) = crate::depth_band_ui::map_texture(ui.ctx(), &ranks, &band) {
+                    texture_overlay(painter, rect, frame, full, &t, 0.92);
+                }
+            } else if matches!(source, masks::RasterSource::Depth { band: None, .. }) && crate::depth_ui::segments_shown(ui.ctx()) {
+                segments_overlay(ui, painter, rect, frame, full, raster);
+            }
         }
     }
     // outlines of the selected part: while drawing, in the open "Masks" tool (H hides them) or in the darkroom; brush
@@ -1771,6 +2074,7 @@ pub fn overlay(
             let ry = (to_screen([q[0], q[1] + b[0] * short / full[1]]) - to_screen(q)).length();
             let erase = s.stroke_part.map_or(ui.input(|i| i.modifiers.alt), |t| t != s.part);
             brush_ring(&painter.with_clip_rect(rect), pos, 0.5 * (rx + ry), b[1], erase);
+            crate::brush_wheel::hint(&painter.with_clip_rect(rect), pos, 0.5 * (rx + ry), &crate::brush_wheel::size_pct(b[0]), Some(&crate::brush_wheel::hardness_pct(b[1])));
         }
     }
     ui.ctx().data_mut(|d| d.insert_temp(key(), s));
@@ -1795,6 +2099,25 @@ fn brush_ring(painter: &egui::Painter, pos: egui::Pos2, radius: f32, hardness: f
             painter.line_segment([pos - egui::vec2(5.0, 0.0), pos + egui::vec2(5.0, 0.0)], egui::Stroke::new(w, c));
         }
     }
+}
+
+/// The part of the hardness below a whole percent left over from the last wheel change ([`wheel_brush`]).
+static HARDNESS_REST: std::sync::Mutex<f32> = std::sync::Mutex::new(0.0);
+
+/// The brush after a wheel change, within the ranges of the sliders and keys. The hardness keeps whole percents; the
+/// rest below a percent is kept in `rest` for the next change (a trackpad sends small deltas every frame, which
+/// rounded alone would be lost).
+fn wheel_brush(b: [f32; 4], c: crate::brush_wheel::Change, rest: &mut f32) -> [f32; 4] {
+    let mut n = b;
+    n[0] = (n[0] * c.size).clamp(0.001, 0.5);
+    if c.hardness != 0.0 {
+        let want = n[1] * 100.0 + c.hardness * 100.0 + *rest;
+        let whole = want.round().clamp(0.0, 100.0);
+        // at a limit nothing is kept: turning back acts at once
+        *rest = if whole == want.round() { want - whole } else { 0.0 };
+        n[1] = whole / 100.0;
+    }
+    n
 }
 
 /// `[` / `]`: brush smaller / larger (by a quarter), ⇧[ / ⇧]: softer / harder (by 10 %). Returns the new settings when a
@@ -1981,6 +2304,27 @@ fn since_shaping(ctx: &Context, shaping: bool, now: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use crate::mask_overlay::Held;
+
+    /// Trackpad deltas below a percent per frame add up instead of being rounded away; at a limit nothing is kept.
+    #[test]
+    fn wheel_hardness_keeps_the_rest() {
+        use super::wheel_brush;
+        let ch = |hardness| crate::brush_wheel::Change { size: 1.0, hardness };
+        let mut rest = 0.0;
+        let mut b = [0.1, 0.5, 1.0, 1.0];
+        for _ in 0..10 {
+            b = wheel_brush(b, ch(0.003), &mut rest);
+        }
+        assert!((b[1] - 0.53).abs() < 1e-4, "{}", b[1]);
+        let mut rest = 0.0;
+        let mut b = [0.1, 0.99, 1.0, 1.0];
+        for _ in 0..5 {
+            b = wheel_brush(b, ch(0.05), &mut rest);
+        }
+        assert_eq!((b[1], rest), (1.0, 0.0));
+        b = wheel_brush(b, ch(-0.01), &mut rest);
+        assert!((b[1] - 0.99).abs() < 1e-4);
+    }
 
     /// A press on a floating field (or popup) lying over the photo is a control, not the photo; only the photo's own
     /// layer inside its visible area counts as the photo.
@@ -2892,6 +3236,27 @@ fn test_options(d: &mut Document, selected: usize, done: &mut bool) {
             curve: vec![[0.0, 0.0], [0.25, 0.18], [0.75, 0.84], [1.0, 1.0]],
             ..Default::default()
         };
+        // "grade=global": also the global wheel, luminance per wheel and the transition
+        if masks_test_opt("grade").is_some_and(|v| v.contains("global")) {
+            (l.adjustments.grade_global, l.adjustments.grade_luminance, l.adjustments.grade_blending) = ([300.0, 0.4], [0.3, 0.0, -0.2, 0.1], 0.5);
+        }
+    }
+    // depth range: "band=<near>,<far>[,<soft near>,<soft far>][,invert][,map]" (0…1) once the nearness map is there
+    // ("map": the depth map over the photo, see `depth_ui::map_shown`)
+    if let Some(spec) = masks_test_opt("band") {
+        if let Some(Mask::Raster { raster, source: masks::RasterSource::Depth { ranks, band, .. }, .. }) = crate::subject_ui::first_raster(&mut l.mask) {
+            let v: Vec<f32> = spec.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            let mut b = band.unwrap_or_default();
+            if let [near, far, ref rest @ ..] = v[..] {
+                (b.near, b.far) = (near.clamp(0.0, 1.0), far.clamp(near.clamp(0.0, 1.0), 1.0));
+                if let [sn, sf, ..] = rest[..] {
+                    (b.soft_near, b.soft_far) = (sn.clamp(0.0, 1.0), sf.clamp(0.0, 1.0));
+                }
+            }
+            b.invert = spec.contains("invert");
+            *band = Some(b);
+            *done = !raster.is_empty() && masks::raster::resolve_depth(ranks).is_some();
+        }
     }
     // depth mask: "classes=near,far" chooses the classes, "toggle=x,y|x,y" clicks segments (once the map is there)
     if masks_test_opt("classes").is_some() || masks_test_opt("toggle").is_some() {
@@ -2985,7 +3350,7 @@ mod list_tests {
     fn stamp_sees_a_depth_map() {
         let data = std::sync::Arc::new(masks::DepthData { width: 3, height: 1, data: vec![1, 2, 3] });
         let id = data.id();
-        let leaf = |raster: &str| Mask::Raster { raster: raster.into(), source: masks::RasterSource::Depth { model: "depth".into(), classes: vec![masks::DepthClass::Near], toggled: vec![] }, feather: 0.0, range: None, edge: 0.0 };
+        let leaf = |raster: &str| Mask::Raster { raster: raster.into(), source: masks::RasterSource::Depth { model: "depth".into(), classes: vec![masks::DepthClass::Near], toggled: vec![], ranks: String::new(), band: None }, feather: 0.0, range: None, edge: 0.0 };
         let missing = stamp(&leaf(&id));
         masks::raster::remember_depth(data);
         assert_ne!(stamp(&leaf(&id)), missing);
@@ -3269,5 +3634,49 @@ mod layout_tests {
         for (s, _, r) in &t {
             assert!(*r <= right + 0.5, "{s} runs past the tray ({r} > {right})");
         }
+    }
+}
+
+#[cfg(test)]
+mod hundred_tests {
+    use super::*;
+
+    #[test]
+    fn shown_hundred_is_stored_as_fraction() {
+        assert_eq!(hundred_to_stored(50.0), 0.5);
+        assert_eq!(hundred_to_stored(60.4), 0.6);
+        assert_eq!(hundred_to_stored(140.0), 1.0);
+        assert_eq!(hundred_to_stored(0.0), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod module_tests {
+    use super::*;
+    /// A tool whose module is missing asks first: nothing is created and nothing computes; once the module is loaded
+    /// the chosen mask is made and computed without another click; cancelled, nothing stays.
+    #[test]
+    fn a_mask_tool_without_its_module_asks_first_and_starts_after_loading() {
+        use crate::mask_list_ui::NewKind;
+        use crate::module_ask::Event;
+        let path = std::path::Path::new("/private/tmp/graineo-masks-module-test/a.X3F");
+        assert!(!NewKind::Depth.missing(path).is_empty(), "test data folder without modules");
+        assert!(NewKind::Brush.missing(path).is_empty() && NewKind::Subject.missing(path).is_empty());
+        let mut s = State { armed: true, tool: PartTool::Segments, ..Default::default() };
+        let mut local: Option<Document> = None;
+        assert!(ask_first(&mut s, Waiting::New(NewKind::Depth), path));
+        assert_eq!(s.waiting, Some(Waiting::New(NewKind::Depth)));
+        assert!(local.is_none() && !s.armed, "nothing made, no tool armed while asking");
+        // loaded: the depth mask is made and its computation returned
+        let r = on_modules(Event::Ready, &mut s, &mut local, path);
+        assert_eq!(r, Some(crate::subject_ui::Request::Scene(crate::depth_ui::What::Depth, crate::depth_ui::STANDARD.into())));
+        assert_eq!(local.as_ref().map(|d| d.layers.len()), Some(1));
+        assert!(s.waiting.is_none());
+        // "Neu berechnen" without the module, then cancelled: the new pending layer goes, nothing computes
+        assert!(ask_first(&mut s, Waiting::Compute(r.unwrap()), path));
+        assert_eq!(on_modules(Event::Cancelled, &mut s, &mut local, path), None);
+        assert!(local.is_none());
+        // a tool without modules never asks
+        assert!(!ask_first(&mut s, Waiting::New(NewKind::Linear), path));
     }
 }

@@ -136,6 +136,15 @@ fn px(p: &[u16]) -> [f32; 3] {
 }
 
 /// Largest amount `amount` (0 … 1) over both ranges.
+/// Reach (full image pixels) of fringe removal: the larger window (3 r) around the edge window (r), see [`apply`].
+pub fn reach(s: &Settings) -> usize {
+    if !active(s) {
+        return 0;
+    }
+    let r = (1.5 + 4.5 * max_amount(s)).round().max(1.0) as usize;
+    4 * r + 1
+}
+
 fn max_amount(s: &Settings) -> f32 {
     s.defringe_purple_amount.max(s.defringe_green_amount).clamp(0.0, 1.0)
 }

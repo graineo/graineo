@@ -5,88 +5,8 @@ use spektrafilm_math::spectral;
 
 use crate::{ComputeBackend, Lut3D};
 
-// Pull in BLAS-src so `cblas_dgemm` is available at link time. The
-// provider crate (Accelerate on macOS, OpenBLAS elsewhere) is selected
-// in this crate's Cargo.toml.
-#[cfg(not(target_os = "windows"))]
-#[allow(unused_imports)]
-use blas_src as _;
-
+use spektrafilm_math::gemm::{self, BLayout};
 use spektrafilm_math::vforce::exp10_inplace;
-
-#[derive(Clone, Copy)]
-enum Transpose {
-    None,
-    Ordinary,
-}
-
-/// Single-call dgemm `C[M×N] = A[M×K] · op(B)` in row-major layout.
-///
-/// We deliberately issue ONE `cblas_dgemm` over the full M rather than
-/// splitting M across rayon and dispatching one dgemm per chunk: macOS
-/// Accelerate's BLAS is not safe to enter concurrently from multiple
-/// threads — concurrent calls corrupt memory and segfault
-/// intermittently (reproduced on the scan_film path; latent for every
-/// concurrent caller). A single call lets Accelerate parallelise
-/// internally and keeps numpy bit-parity, since each output row's
-/// K-element dot product was always computed inside one dgemm anyway.
-///
-/// `trans_b` controls whether B is transposed on the fly; `b` is
-/// passed verbatim to BLAS in row-major layout with leading dimension
-/// `ldb`.
-#[allow(clippy::too_many_arguments)]
-fn dgemm_blas(
-    a: &[f64],
-    b: &[f64],
-    c: &mut [f64],
-    m: usize,
-    n: usize,
-    k: usize,
-    trans_b: Transpose,
-    ldb: i32,
-) {
-    assert_eq!(a.len(), m * k, "dgemm_blas: a.len() != m*k");
-    assert_eq!(c.len(), m * n, "dgemm_blas: c.len() != m*n");
-    #[cfg(not(target_os = "windows"))]
-    unsafe {
-        cblas::dgemm(
-            cblas::Layout::RowMajor,
-            cblas::Transpose::None,
-            match trans_b {
-                Transpose::None => cblas::Transpose::None,
-                Transpose::Ordinary => cblas::Transpose::Ordinary,
-            },
-            m as i32,
-            n as i32,
-            k as i32,
-            1.0,
-            a,
-            k as i32,
-            b,
-            ldb,
-            0.0,
-            c,
-            n as i32,
-        );
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = ldb;
-        c.par_chunks_exact_mut(n).enumerate().for_each(|(row, crow)| {
-            for col in 0..n {
-                let mut sum = 0.0f64;
-                for kk in 0..k {
-                    let bv = match trans_b {
-                        Transpose::None => b[kk * n + col],
-                        Transpose::Ordinary => b[col * k + kk],
-                    };
-                    sum += a[row * k + kk] * bv;
-                }
-                crow[col] = sum;
-            }
-        });
-    }
-}
 
 pub struct CpuBackend;
 
@@ -190,8 +110,8 @@ impl ComputeBackend for CpuBackend {
 /// or raw via the print sensitivity).
 ///
 /// Tiles over pixels so the `tile × n_wl` spectral intermediate stays bounded —
-/// the full `n_pix × n_wl` buffer is ~15 GB at 24 MP and thrashes swap. BLAS is
-/// internally threaded so tiles run sequentially with no throughput loss, and
+/// the full `n_pix × n_wl` buffer is ~15 GB at 24 MP and thrashes swap. The matrix
+/// product (`gemm::dgemm`) is internally parallel so tiles run sequentially with no throughput loss, and
 /// the vForce passes still parallelise within each tile. Bit-identical to the
 /// untiled version (each output pixel is computed independently).
 #[allow(clippy::too_many_arguments)]
@@ -215,15 +135,14 @@ fn spectral_to_proj_tiled(
         let tpx = (n_pix - start).min(TILE);
         let spec = &mut spectral[..tpx * n_wl];
         // GEMM 1: spec [tpx × n_wl] = density [tpx × 3] · channel_densityᵀ [3 × n_wl]
-        dgemm_blas(
+        gemm::dgemm(
             &density_f64[start * 3..(start + tpx) * 3],
             cd_flat,
             spec,
             tpx,
             n_wl,
             3,
-            Transpose::Ordinary,
-            3,
+            BLayout::NByK,
         );
         // Three-pass vForce: -(d + base) → 10^x → ×illuminant (NaN→0).
         spec.par_chunks_mut(ROWS_PER_TASK * n_wl).for_each(|chunk| {
@@ -247,15 +166,14 @@ fn spectral_to_proj_tiled(
             }
         });
         // GEMM 2: out [tpx × 3] = spec [tpx × n_wl] · proj [n_wl × 3]
-        dgemm_blas(
+        gemm::dgemm(
             spec,
             proj_flat,
             &mut out[start * 3..(start + tpx) * 3],
             tpx,
             3,
             n_wl,
-            Transpose::None,
-            3,
+            BLayout::KByN,
         );
         start += tpx;
     }
@@ -321,8 +239,8 @@ pub fn scan_log_xyz_cpu(
 /// CPU spectral scanning: density CMY → RGB via 81-wavelength spectral integration.
 /// All inputs are f64 for Python parity. Python: `density_to_light` → einsum CMFs / norm.
 /// CPU spectral scanning: print/film density → final RGB via spectral
-/// integration. BLAS-backed GEMMs for numpy parity (same Accelerate
-/// BLAS that numpy uses on macOS).
+/// integration. GEMMs via `gemm::dgemm` (same summation as the Accelerate
+/// BLAS that numpy uses on macOS, for numpy parity).
 ///
 /// Algorithm:
 ///   1. density_spectral = density_cmy @ channel_density.T + base_density
@@ -408,15 +326,14 @@ pub fn scan_spectral_cpu(
     // ── rgb = xyz_adapted @ xyz_to_rgb.T
     let xyz_to_rgb_flat: Vec<f64> = xyz_to_rgb.iter().flat_map(|r| [r[0], r[1], r[2]]).collect();
     let mut rgb_flat = vec![0.0f64; n_pix * 3];
-    dgemm_blas(
+    gemm::dgemm(
         &xyz_flat,
         &xyz_to_rgb_flat,
         &mut rgb_flat,
         n_pix,
         3,
         3,
-        Transpose::Ordinary,
-        3,
+        BLayout::NByK,
     );
 
     let mut rgb = ImageBuf::new(density_cmy.width, density_cmy.height);
@@ -428,8 +345,8 @@ pub fn scan_spectral_cpu(
 }
 
 /// CPU spectral printing: film density → print log-exposure via spectral integration.
-/// All inputs are f64 for Python parity. Uses BLAS GEMM for the two
-/// reductions, matching numpy's einsum bit-for-bit on macOS Accelerate.
+/// All inputs are f64 for Python parity. Uses `gemm::dgemm` for the two
+/// reductions, matching numpy's einsum bit-for-bit on macOS (see `gemm.rs`).
 ///
 /// Algorithm (mirrors `spektrafilm/model/emulsion.py:compute_density_spectral`
 /// + `spektrafilm/utils/conversions.py:density_to_light` + the
@@ -460,8 +377,8 @@ pub fn print_spectral_cpu(
     let density_f64: Vec<f64> = density_cmy.data.par_iter().map(|&v| v as f64).collect();
 
     // channel_density: Vec<[f64; 3]> is already row-major [n_wl × 3].
-    // For the GEMM density_cmy @ channel_density.T we pass TransB so BLAS
-    // transposes channel_density on the fly.
+    // For the GEMM density_cmy @ channel_density.T we pass `BLayout::NByK`
+    // so the product reads channel_density transposed.
     let cd_flat: Vec<f64> = channel_density[..n_wl]
         .iter()
         .flat_map(|r| [r[0], r[1], r[2]])

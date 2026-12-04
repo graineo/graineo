@@ -7,7 +7,9 @@ fn apply_local(data:&mut[f32],w:usize,h:usize,s:&Settings)->Result<(),String>{
  crate::spots::apply_encoded(data,w,h,s);
  let Some(doc)=s.local.as_ref()else{return Ok(())};
  let linear:Vec<f32>=data.par_iter().map(|&v|graineo_color::srgb_decode(v)).collect();
- let result=masks::gpu::apply_auto(masks::Image::new(w,h,&linear)?,doc)?;
+ let tables=crate::mask_grading::tables(s,doc);
+ let image=masks::Image::new(w,h,&linear)?;
+ let result=masks::gpu::apply_auto_view_graded(image,doc,masks::View::whole(&image),&tables)?;
  data.par_iter_mut().zip(result).for_each(|(o,v)|*o=graineo_color::srgb_encode(v));Ok(())
 }
 fn local_contrast(data: &mut [f32], w:usize, h:usize, clarity: f32, s: &Settings, geo: Geo) {
@@ -30,29 +32,14 @@ fn local_contrast(data: &mut [f32], w:usize, h:usize, clarity: f32, s: &Settings
             *t = l + k * m * (l - b);
         });
     }
-    // Sharpening only visible from a radius ≥ 0.5 output pixels (hardly in the downscaled preview)
-    let sr = s.sharpen_radius.clamp(0.5, 3.0) / geo.scale.max(1.0);
-    if s.sharpen > 0.0 && sr >= 0.45 {
-        let base = blur(&target, w, h, sr.round().max(1.0) as usize);
-        let amount = s.sharpen.clamp(0.0, 2.0) * 1.2;
-        let mask = s.sharpen_mask.clamp(0.0, 1.0);
-        // Edge mask: gradient magnitude of the luminance
-        let edge: Vec<f32> = (0..w * h)
-            .into_par_iter()
-            .map(|i| {
-                let (x, y) = (i % w, i / w);
-                let at = |xx: usize, yy: usize| target[yy * w + xx];
-                let gx = at((x + 1).min(w - 1), y) - at(x.saturating_sub(1), y);
-                let gy = at(x, (y + 1).min(h - 1)) - at(x, y.saturating_sub(1));
-                (gx * gx + gy * gy).sqrt()
-            })
-            .collect();
-        let thr = mask * 0.08;
-        target.par_iter_mut().enumerate().for_each(|(i, t)| {
-            let m = if mask > 0.0 { ((edge[i] - thr * 0.5) / thr.max(1e-4)).clamp(0.0, 1.0) } else { 1.0 };
-            *t += amount * m * (*t - base[i]);
-        });
-    }
+    // Sharpening only visible from a radius ≥ 0.5 output pixels (hardly in the downscaled preview); classic, halo-free
+    // and the noise threshold in [`crate::detail_sharpen`]
+    // remove lens blur (1.8, deconvolution, [`crate::lens_deblur`]) before the sharpening
+    crate::lens_deblur::apply(&mut target, w, h, crate::lens_deblur::Params::from_settings(s, geo.scale), blur);
+    // statistics of the whole photo, shared by preview, crops and export ([`crate::detail_stats`])
+    let sharpen = crate::detail_sharpen::Params::from_settings(s, geo.scale);
+    let stats = sharpen.uses_stats().then(|| crate::detail_stats::resolve(&target, w, h, s, sharpen.scale, geo.detail));
+    crate::detail_sharpen::apply(&mut target, w, h, sharpen, blur, stats);
     data.par_chunks_mut(3).zip(luma.par_iter().zip(target.par_iter())).for_each(|(p, (&l, &t))| {
         if l <= 1e-5 {
             return;
@@ -79,11 +66,17 @@ pub fn apply(data: &mut [f32], width:usize, height:usize, s: &Settings, geo: Geo
     let modern = crate::process::modern(s);
     let texture = if modern { s.raw.texture } else { 0.0 };
     if modern && crate::local_contrast::active(s.clarity, texture) {
-        crate::local_contrast::apply(data, width, height, s.clarity, texture, geo.full_w.max(geo.full_h) as f32, geo.scale);
+        crate::local_contrast::apply(data, width, height, s.clarity, texture, geo.full_w.max(geo.full_h) as f32, geo.scale, crate::process::mid_texture(s), geo.origin());
     }
     let clarity = if modern { 0.0 } else { s.clarity };
-    if clarity != 0.0 || s.sharpen > 0.0 {
+    if clarity != 0.0 || s.sharpen > 0.0 || s.lens_deblur > 0.0 {
         local_contrast(data,width,height,clarity,s,geo);
+    }
+    // glow of bright areas (1.8, linear light, [`crate::glow`]) before the tone curve
+    crate::glow::apply_encoded(data, width, height, s, &geo);
+    // ⌥ on a glow slider: its grey preview is shown as it is
+    if crate::glow::previewing(s) {
+        return Ok(());
     }
     let grades = [s.grade_shadows, s.grade_midtones, s.grade_highlights].map(|[h, sat]| {
         let o = hue_offset(h);
@@ -97,12 +90,20 @@ pub fn apply(data: &mut [f32], width:usize, height:usize, s: &Settings, geo: Geo
     let curve = crate::curve::CurveLut::new(&s.tone_curve);
     let hsl_on = !s.monochrome && s.hsl.iter().flatten().any(|&v| v != 0.0);
     // Process 2: the colour mixer is a spatial pass (guided filter, [`crate::color_eq`]) after the tone curve
-    let pre: Option<Vec<f32>> = (hsl_on && crate::process::modern(s)).then(|| {
+    // The colour harmony ([`crate::harmony`]) is a pass of its own on the same buffer, after the colour mixer.
+    let harmony_on = crate::harmony::active(s);
+    let pre: Option<Vec<f32>> = ((hsl_on && crate::process::modern(s)) || harmony_on).then(|| {
+        let legacy_hsl = hsl_on && !crate::process::modern(s);
         let mut d: Vec<f32> = data.par_chunks(3).flat_map_iter(|p| {
             let c = [p[0], p[1], p[2]];
-            curve.as_ref().map_or(c, |lut| lut.apply(c))
+            let c = curve.as_ref().map_or(c, |lut| lut.apply(c));
+            if legacy_hsl { apply_hsl(c, &s.hsl, &s.hsl_width) } else { c }
         }).collect();
-        crate::color_eq::apply(&mut d, width, data.len() / 3 / width.max(1), &s.hsl, geo.scale);
+        let h = data.len() / 3 / width.max(1);
+        if hsl_on && !legacy_hsl {
+            crate::color_eq::apply(&mut d, width, h, &s.hsl, &s.hsl_width, crate::process::smooth_mixer(s), geo.scale);
+        }
+        crate::harmony::apply(&mut d, width, h, &s.harmony, crate::skin::smooth_radius(geo.full_w, geo.full_h, geo.scale));
         d
     });
     let hsl_on = hsl_on && pre.is_none();
@@ -131,7 +132,7 @@ pub fn apply(data: &mut [f32], width:usize, height:usize, s: &Settings, geo: Geo
                 c = lut.apply(c);
             }
             if hsl_on {
-                c = apply_hsl(c, &s.hsl);
+                c = apply_hsl(c, &s.hsl, &s.hsl_width);
             }
             c
         };
@@ -153,7 +154,7 @@ pub fn apply(data: &mut [f32], width:usize, height:usize, s: &Settings, geo: Geo
                 c = lut.apply(c);
             }
             if hsl_on {
-                c = apply_hsl(c, &s.hsl);
+                c = apply_hsl(c, &s.hsl, &s.hsl_width);
             }
             if skin_on {
                 c = crate::skin::apply_weighted(c, s.skin_hue, s.skin_sat, skin_w[y * width + x]);
@@ -163,12 +164,7 @@ pub fn apply(data: &mut [f32], width:usize, height:usize, s: &Settings, geo: Geo
                 c = g.apply(c);
             }
             if grading {
-                let ws = 1.0 - smoothstep(0.0, pivot, l);
-                let wh = smoothstep(pivot, 1.0, l);
-                let wm = (1.0 - ws - wh).max(0.0);
-                for k in 0..3 {
-                    c[k] += ws * grades[0][k] + wm * grades[1][k] + wh * grades[2][k];
-                }
+                c = crate::look::legacy_grade(c, l, &grades, pivot);
             }
             if vig != 0.0 {
                 // "After crop": relative to the (rotated) crop

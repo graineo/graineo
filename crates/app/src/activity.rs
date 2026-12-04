@@ -229,8 +229,8 @@ impl App {
         if let Some((done, total)) = self.multi.progress() {
             v.push(Task::new(Rank::Started, crate::trf!("Einstellungen übertragen: {k} von {n}", k = crate::library_ui::thousands(done), n = crate::library_ui::thousands(total))));
         }
-        if let Some((a, done, total)) = self.auto_multi.progress() {
-            v.push(Task::new(Rank::Started, crate::trf!("{t}: {k} von {n}", t = crate::tr(a.title()), k = crate::library_ui::thousands(done), n = crate::library_ui::thousands(total))));
+        if let Some(t) = self.auto_text() {
+            v.push(Task::new(Rank::Started, t));
         }
         let previews = self.thumbnails_waiting();
         if previews > 0 {
@@ -302,6 +302,16 @@ impl App {
         let all = self.activities();
         let tasks = top_tasks(&all, &mut self.notes.seen, std::time::Instant::now());
         let now = ui.input(|i| i.time);
+        // the series search: its display changes by itself (shown after a second of work, gone after the hold); a long
+        // search says once that it is over and how many series wait for review
+        if crate::series_job::display_active() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        if crate::series_job::take_finished() {
+            let n = self.lib.unreviewed_series();
+            let text = if n > 0 { crate::trf!("Serien gesucht · {n} ungesichtet", n = crate::library_ui::thousands(n)) } else { crate::tr("Serien gesucht · keine ungesichtet").to_string() };
+            self.notes.done(text, now);
+        }
         let done = self.notes.done.clone().filter(|(_, t)| now - t < DONE_SECS);
         if done.is_none() {
             self.notes.done = None;
@@ -374,8 +384,11 @@ impl App {
         if resp.clicked() {
             self.notes.open = !self.notes.open;
         }
-        // Test hook: GRAINEO_ACTIVITY_OPEN=1 opens the window as soon as there is an error (screenshots)
-        if faults > 0 && crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var_os("GRAINEO_ACTIVITY_OPEN").is_some() && !self.notes.test_opened {
+        let auto_text = self.auto_text();
+        // Test hook: GRAINEO_ACTIVITY_OPEN=1 opens the window as soon as there is an error, `=auto` as soon as an automatic
+        // setting for a selection runs (screenshots)
+        let test_open = crate::env::var("GRAINEO_ACTIVITY_OPEN").ok().map(|v| if v == "auto" { auto_text.is_some() } else { faults > 0 });
+        if test_open == Some(true) && crate::env::var_os("GRAINEO_DATA_DIR").is_some() && !self.notes.test_opened {
             self.notes.test_opened = true;
             self.notes.open = true;
         }
@@ -407,13 +420,13 @@ impl App {
                     }
                     ui.add_space(2.0);
                     ui.horizontal(|ui| {
-                        if f.retry.is_some() && ui.button(crate::tr("Erneut versuchen")).clicked() {
+                        if f.retry.is_some() && crate::lr::secondary_button(ui, None, "Erneut versuchen").clicked() {
                             action = Some(Click::Retry(n));
                         }
-                        if f.reveal.is_some() && ui.button(crate::system::show_label()).clicked() {
+                        if f.reveal.is_some() && crate::lr::secondary_button(ui, None, crate::system::show_label()).clicked() {
                             action = Some(Click::Reveal(n));
                         }
-                        if ui.button(crate::tr("Schließen")).clicked() {
+                        if crate::lr::secondary_button(ui, None, "Schließen").clicked() {
                             action = Some(Click::Close(n));
                         }
                     });
@@ -428,7 +441,7 @@ impl App {
                         if t.rank == Rank::Import {
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(&t.text).small().color(lr::TEXT()));
-                                if ui.small_button(crate::tr("Fenster zeigen")).clicked() {
+                                if crate::lr::secondary_button_sized(ui, None, "Fenster zeigen", 0.0, 20.0).clicked() {
                                     action = Some(Click::ShowImport);
                                 }
                             });
@@ -438,8 +451,18 @@ impl App {
                         if t.rank == Rank::Started && Some(&t.text) == reread_text().as_ref() {
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(&t.text).small().color(lr::TEXT()));
-                                if ui.small_button(crate::tr("Abbrechen")).clicked() {
+                                if crate::lr::secondary_button_sized(ui, None, "Abbrechen", 0.0, 20.0).clicked() {
                                     action = Some(Click::CancelReread);
+                                }
+                            });
+                            continue;
+                        }
+                        // automatic settings for a selection: cancellable here (what was measured is applied, ⌘Z covers it)
+                        if t.rank == Rank::Started && Some(&t.text) == auto_text.as_ref() {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(&t.text).small().color(lr::TEXT()));
+                                if crate::lr::secondary_button_sized(ui, None, "Abbrechen", 0.0, 20.0).clicked() {
+                                    action = Some(Click::CancelAuto);
                                 }
                             });
                             continue;
@@ -447,7 +470,7 @@ impl App {
                         if t.rank == Rank::Merge {
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(&t.text).small().color(lr::TEXT()));
-                                if ui.small_button(crate::tr("Abbrechen")).clicked() {
+                                if crate::lr::secondary_button_sized(ui, None, "Abbrechen", 0.0, 20.0).clicked() {
                                     action = Some(Click::CancelMerge);
                                 }
                             });
@@ -463,6 +486,7 @@ impl App {
                 self.notes.faults.remove(n);
             }
             Some(Click::CancelReread) => crate::library_ui::metadata_reread_ui::cancel(),
+            Some(Click::CancelAuto) => self.auto_multi.cancel(),
             Some(Click::CancelMerge) => {
                 crate::hdr_ui::cancel_all();
                 develop::sfd::cancel_all();
@@ -504,9 +528,19 @@ enum Click {
     CancelMerge,
     /// cancel "Metadaten neu einlesen"
     CancelReread,
+    /// cancel an automatic setting for a selection (auto_multi.rs)
+    CancelAuto,
     Retry(usize),
     Reveal(usize),
     Close(usize),
+}
+
+impl App {
+    /// Status text of a running automatic setting for a selection (`None`: none runs).
+    fn auto_text(&self) -> Option<String> {
+        let (title, done, total) = self.auto_multi.progress()?;
+        Some(crate::trf!("{t}: {k} von {n}", t = title, k = crate::library_ui::thousands(done), n = crate::library_ui::thousands(total)))
+    }
 }
 
 /// Status text of a running "Metadaten neu einlesen" (`None`: none runs).

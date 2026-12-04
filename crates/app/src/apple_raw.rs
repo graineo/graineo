@@ -17,6 +17,7 @@
 //! camera family (3–5 s); the app warms them up quietly in the background after the start (once per app version, the
 //! cameras done are kept in `settings.json`, key `appleRawWarmup`).
 
+use crate::sections::Section;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
@@ -746,7 +747,7 @@ impl crate::App {
         // versions the engine offers for this photo: from the development, otherwise from the probe of the view
         let probe = dev.as_ref().map(|a| a.probe.clone()).or_else(|| self.apple.probe().cloned());
         let raw_view = self.sensor_raw_active();
-        crate::lr::section(ui, "Pipeline", true, |ui| {
+        Section::new("Pipeline").show(ui, |ui| {
             let before = (self.apple.pipeline, self.apple.steps, self.apple.pin.clone());
             let mut new_engine: Option<Option<String>> = None;
             ui.horizontal(|ui| {
@@ -830,21 +831,18 @@ impl crate::App {
             ui.add_space(2.0);
             let compare_possible = raw_view && blocked.is_none();
             ui.add_enabled_ui(compare_possible, |ui| {
-                ui.horizontal(|ui| {
-                    crate::lr::field_label_w(ui, "Ansicht", LABEL_COL);
-                    let mut view = if self.apple.pipeline == Pipeline::Graineo { Pipeline::Graineo } else { Pipeline::Compare };
-                    if crate::lr::segmented_tips(ui, &mut view, &[(Pipeline::Graineo, "Foto"), (Pipeline::Compare, "Vergleich")], &["Die Entwicklung dieses Fotos", "Links graineo, rechts Apple; Zoomen und Verschieben wirken auf beide"], 8.0) {
-                        self.apple.pipeline = view;
-                    }
-                });
+                let mut view = if self.apple.pipeline == Pipeline::Graineo { Pipeline::Graineo } else { Pipeline::Compare };
+                let tips = ["Die Entwicklung dieses Fotos", "Links graineo, rechts Apple; Zoomen und Verschieben wirken auf beide"];
+                let row = crate::lr::SegRow { tips: &tips, pad: 8.0, label_w: LABEL_COL, ..crate::lr::SegRow::DEFAULT };
+                if crate::lr::labeled_segmented(ui, "Ansicht", &mut view, &[(Pipeline::Graineo, "Foto"), (Pipeline::Compare, "Vergleich")], row) {
+                    self.apple.pipeline = view;
+                }
                 ui.add_space(2.0);
                 ui.add_enabled_ui(self.apple.pipeline != Pipeline::Graineo, |ui| {
-                    ui.horizontal(|ui| {
-                        crate::lr::field_label_w(ui, "Schritte", LABEL_COL);
-                        let tip_n = "Rauschminderung, Schärfen und Objektivkorrektur auf beiden Seiten aus; Weißabgleich und Belichtung aus dem Foto";
-                        let tip_s = "Jede Pipeline mit ihren eigenen Vorgaben – Apple und graineo machen dann nicht dieselben Schritte";
-                        crate::lr::segmented_tips(ui, &mut self.apple.steps, &[(Steps::Neutral, "neutral"), (Steps::Standard, "Standard")], &[tip_n, tip_s], 8.0);
-                    });
+                    let tip_n = "Rauschminderung, Schärfen und Objektivkorrektur auf beiden Seiten aus; Weißabgleich und Belichtung aus dem Foto";
+                    let tip_s = "Jede Pipeline mit ihren eigenen Vorgaben – Apple und graineo machen dann nicht dieselben Schritte";
+                    let row = crate::lr::SegRow { tips: &[tip_n, tip_s], pad: 8.0, label_w: LABEL_COL, ..crate::lr::SegRow::DEFAULT };
+                    crate::lr::labeled_segmented(ui, "Schritte", &mut self.apple.steps, &[(Steps::Neutral, "neutral"), (Steps::Standard, "Standard")], row);
                 });
             });
             ui.add_space(4.0);

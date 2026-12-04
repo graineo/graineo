@@ -175,16 +175,22 @@ impl LibraryView {
     /// Remember folders that should no longer appear as "not in catalog".
     fn ignore_not_in_catalog(&mut self, ctx: &egui::Context, entries: &[Entry]) {
         let key: Vec<String> = entries.iter().map(|e| e.cache_key()).collect();
-        if let Some(db) = &self.db {
-            if let Err(e) = not_in_catalog::ignore(db, &key) {
-                self.dialog = Some(Dialog::Error(crate::trf!("Ordner konnten nicht gemerkt werden: {e}", e = e)));
-                return;
-            }
-        }
+        // hidden at once; stored by the background writer (the UI never waits for the library lock), the list is
+        // searched again once it is stored
         self.not_in_catalog.copy.retain(|e| !key.contains(&e.cache_key()));
         self.not_in_catalog.selection.clear();
         self.build_tree();
-        self.not_in_catalog.rescan = true;
+        let stored = key.clone();
+        let queued = self.in_background(
+            move |db| not_in_catalog::ignore(db, &stored).map_err(|e| e.to_string()),
+            |b, _, r| match r {
+                Err(e) => b.dialog = Some(Dialog::Error(crate::trf!("Ordner konnten nicht gemerkt werden: {e}", e = e))),
+                Ok(_) => b.not_in_catalog.rescan = true,
+            },
+        );
+        if !queued {
+            self.not_in_catalog.rescan = true;
+        }
         ctx.request_repaint();
     }
 
@@ -307,10 +313,10 @@ impl LibraryView {
                 ui.label(egui::RichText::new(crate::trf!("Dieser Ordner ist noch nicht in der Bibliothek · {a}", a = crate::dialog::count(e.count, crate::tr("Foto"), crate::tr("Fotos")))).color(lr::TEXT()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // not gold: the one main button of the library is "Import"
-                    if ui.add_enabled(!self.not_in_catalog.capture_running, egui::Button::new(crate::tr("Aufnehmen"))).clicked() {
+                    if ui.add_enabled_ui(!self.not_in_catalog.capture_running, |ui| crate::lr::secondary_button(ui, None, "Aufnehmen")).inner.clicked() {
                         self.add_not_in_catalog(&ctx, vec![e.clone()]);
                     }
-                    if ui.add_enabled(!self.not_in_catalog.capture_running, egui::Button::new(crate::tr("Nicht mehr anzeigen"))).clicked() {
+                    if ui.add_enabled_ui(!self.not_in_catalog.capture_running, |ui| crate::lr::secondary_button(ui, None, "Nicht mehr anzeigen")).inner.clicked() {
                         self.ignore_not_in_catalog(&ctx, std::slice::from_ref(&e));
                     }
                 });
@@ -407,27 +413,31 @@ impl LibraryView {
                 }
             }
             // not gold: the one main button of the library is "Import" on the left
-            let r = ui.add_enabled(!selected.is_empty() && !busy, egui::Button::new(crate::tr("Zur Bibliothek hinzufügen")));
+            let r = ui.add_enabled_ui(!selected.is_empty() && !busy, |ui| crate::lr::secondary_button(ui, None, "Zur Bibliothek hinzufügen")).inner;
             lr::hover_tip(ui, &r, crate::tr("Ausgewählte Ordner in die Bibliothek aufnehmen; die Fotos bleiben, wo sie sind"));
             if r.clicked() {
                 self.add_not_in_catalog(&ctx, selected.clone());
             }
-            let r = ui.add_enabled(!selected.is_empty() && !busy, egui::Button::new(crate::tr("Nicht mehr anzeigen")));
+            let r = ui.add_enabled_ui(!selected.is_empty() && !busy, |ui| crate::lr::secondary_button(ui, None, "Nicht mehr anzeigen")).inner;
             lr::hover_tip(ui, &r, crate::tr("Ausgewählte Ordner aus dieser Liste ausblenden"));
             if r.clicked() {
                 self.ignore_not_in_catalog(&ctx, &selected);
             }
             ui.add_space(14.0);
-            if ui.add_enabled(!running, egui::Button::new(crate::tr("Neu suchen"))).clicked() {
+            if ui.add_enabled_ui(!running, |ui| crate::lr::secondary_button(ui, None, "Neu suchen")).inner.clicked() {
                 self.not_in_catalog.rescan = true;
             }
-            let r = ui.add_enabled(ignored > 0, egui::Button::new(crate::tr("Ausgeblendete wieder zeigen")));
+            let r = ui.add_enabled_ui(ignored > 0, |ui| crate::lr::secondary_button(ui, None, "Ausgeblendete wieder zeigen")).inner;
             lr::hover_tip(ui, &r, crate::tr("Mit „Nicht mehr anzeigen“ ausgeblendete Ordner wieder in der Liste zeigen"));
             if r.clicked() {
-                if let Some(db) = &self.db {
-                    let _ = not_in_catalog::clear_ignored(db);
+                // in the background writer; the list is searched again once the change is stored
+                let queued = self.in_background(
+                    |db| not_in_catalog::clear_ignored(db).map_err(|e| e.to_string()),
+                    |b, _, _| b.not_in_catalog.rescan = true,
+                );
+                if !queued {
+                    self.not_in_catalog.rescan = true;
                 }
-                self.not_in_catalog.rescan = true;
             }
         });
         // selection and adding state on a line of its own (always there: no jump)

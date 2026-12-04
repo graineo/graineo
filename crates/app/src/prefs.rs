@@ -705,6 +705,16 @@ fn row_body(ui: &mut egui::Ui, name: &str, description: Option<&str>, right: imp
     }
 }
 
+/// A setting with a value range: one settings row (title left, explanation below), the slider right-aligned in the
+/// right half ([`lr::settings_slider`]: track and knob of the panels, value in the value column). Returns: changed.
+fn slider_row(ui: &mut egui::Ui, name: &str, description: Option<&str>, value: &mut f64, range: std::ops::RangeInclusive<f64>, default: f64, step: f64, unit: &str) -> bool {
+    let mut changed = false;
+    row(ui, crate::tr(name), description, |ui| {
+        changed = lr::settings_slider(ui, name, value, range, default, step, 0, unit);
+    });
+    changed
+}
+
 /// Row whose name is longer than the name column: name on the left, controls on the right.
 fn row_wide(ui: &mut egui::Ui, name: &str, right: impl FnOnce(&mut egui::Ui)) {
     searchable(ui, name, None, |ui| {
@@ -968,7 +978,7 @@ fn show_work(ui: &mut egui::Ui, what: &str) {
         ui.horizontal(|ui| {
             ui.add(egui::ProgressBar::new(a.progress).desired_width(240.0).show_percentage());
             ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(&a.text)).small().color(lr::TEXT_DIM())).truncate());
-            if !a.done && ui.small_button(crate::tr("Abbrechen")).clicked() {
+            if !a.done && crate::lr::secondary_button_sized(ui, None, "Abbrechen", 0.0, 20.0).clicked() {
                 a.cancel.store(true, Ordering::Relaxed);
             }
         });
@@ -1067,6 +1077,22 @@ fn interface_section(ui: &mut egui::Ui, ctx: &egui::Context) {
             lr::hover_tip(ui, &b, "Alle Leisten auf ihre Standardbreite");
             if b.clicked() {
                 crate::panel_width::request_reset();
+            }
+        });
+        separator(ui);
+        // 1.8: a caret ▸/▾ left in the section headers, title and content one column in (sections/card.rs), default off
+        row(ui, &crate::tr("Abschnitte mit Pfeil"), None, |ui| {
+            let mut on = crate::sections::card::arrows();
+            if toggle(ui, &mut on) {
+                crate::sections::card::set_arrows(on);
+            }
+        });
+        separator(ui);
+        // 1.8 solo mode (section_solo.rs): opening a section closes the others of the same panel, default off
+        row(ui, &crate::tr("Solo-Modus"), Some(&crate::tr("Aufklappen eines Abschnitts klappt die anderen derselben Leiste zu")), |ui| {
+            let mut on = crate::section_solo::on();
+            if toggle(ui, &mut on) {
+                crate::section_solo::set(on);
             }
         });
         separator(ui);
@@ -1169,7 +1195,7 @@ fn library(ui: &mut egui::Ui) {
             }
         });
         row(ui, crate::tr("Alle Verläufe löschen"), None, |ui| {
-            if ui.add_enabled(!running(), egui::Button::new(crate::tr("Löschen …"))).clicked() {
+            if ui.add_enabled_ui(!running(), |ui| crate::lr::secondary_button(ui, None, "Löschen …")).inner.clicked() {
                 *HISTORY_QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = true;
             }
             let m = HISTORY_MESSAGE.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1180,7 +1206,7 @@ fn library(ui: &mut egui::Ui) {
         history_question(ui.ctx());
         separator(ui);
         row(ui, crate::tr("Begleitdateien einlesen"), None, |ui| {
-            if ui.add_enabled(!running(), egui::Button::new(crate::tr("Einlesen …"))).clicked() {
+            if ui.add_enabled_ui(!running(), |ui| crate::lr::secondary_button(ui, None, "Einlesen …")).inner.clicked() {
                 start_work("einlesen", |cancel, report| {
                     let db = library::db::Db::standard().map_err(|e| e.to_string())?;
                     let r = library::sidecar_import::run(&db, &|d, t| report(if t > 0 { d as f32 / t as f32 } else { 1.0 }, &crate::trf!("{d} von {t}", d = d, t = t)), &cancel)?;
@@ -1300,7 +1326,7 @@ fn library(ui: &mut egui::Ui) {
             None => determining(ui),
         });
         actions(ui, |ui| {
-            if ui.add_enabled(!running(), egui::Button::new(crate::tr("Jetzt sichern"))).clicked() {
+            if ui.add_enabled_ui(!running(), |ui| crate::lr::secondary_button(ui, None, "Jetzt sichern")).inner.clicked() {
                 start_work("sicherung", |_, _| {
                     let db = library::db::Db::standard().map_err(|e| e.to_string())?;
                     library::backup::create_backup(&db).map(|(p, n)| format!("{} ({:.0} MB)", p.display(), n as f64 / 1e6))
@@ -1327,10 +1353,10 @@ fn library(ui: &mut egui::Ui) {
                     choice = choice.min(z.backup_list.len() - 1);
                     // not while a backup is viewed: first back to the library
                     let free = !running() && library::backup_view::active().is_none();
-                    if ui.add_enabled(free, egui::Button::new(crate::tr("Wiederherstellen …"))).clicked() {
+                    if ui.add_enabled_ui(free, |ui| crate::lr::secondary_button(ui, None, "Wiederherstellen …")).inner.clicked() {
                         *RESTORE_QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(z.backup_list[choice].clone());
                     }
-                    let r = ui.add_enabled(free, egui::Button::new(crate::tr("Ansehen …")));
+                    let r = ui.add_enabled_ui(free, |ui| crate::lr::secondary_button(ui, None, "Ansehen …")).inner;
                     lr::hover_tip(ui, &r, "Sicherung nur zum Ansehen öffnen – graineo startet neu mit ihrem Stand, die Bibliothek bleibt unberührt");
                     if r.clicked() {
                         let p = z.backup_list[choice].0.clone();
@@ -1365,14 +1391,14 @@ fn library(ui: &mut egui::Ui) {
     group(ui, crate::tr("Wartung"), |ui| {
         row(ui, crate::tr("Bibliothek prüfen"), None, |ui| {
             crate::help::info(ui, "prefs-pruefen", crate::tr("Bibliothek prüfen"), &crate::help::LIBRARY_CHECK);
-            if ui.add_enabled(!running() && crate::library_ui::running_job().is_none(), egui::Button::new(crate::tr("Prüfen"))).clicked() {
+            if ui.add_enabled_ui(!running() && crate::library_ui::running_job().is_none(), |ui| crate::lr::secondary_button(ui, None, "Prüfen")).inner.clicked() {
                 OPEN.store(false, Ordering::Relaxed);
                 crate::library_ui::request_maintenance("check");
             }
         });
         separator(ui);
         row(ui, crate::tr("Neu aufbauen"), None, |ui| {
-            if ui.add_enabled(!running() && crate::library_ui::running_job().is_none(), egui::Button::new(crate::tr("Neu aufbauen …"))).clicked() {
+            if ui.add_enabled_ui(!running() && crate::library_ui::running_job().is_none(), |ui| crate::lr::secondary_button(ui, None, "Neu aufbauen …")).inner.clicked() {
                 OPEN.store(false, Ordering::Relaxed);
                 crate::library_ui::request_maintenance("rebuild");
             }
@@ -1529,7 +1555,7 @@ fn previews_group(ui: &mut egui::Ui, z: &Option<State>) {
             dialog_hint_small(ui, &text);
         } else {
             row(ui, crate::tr("Vorschauen neu erzeugen"), None, |ui| {
-                if ui.add_enabled(cache.is_some(), egui::Button::new(crate::tr("Neu erzeugen …"))).clicked() {
+                if ui.add_enabled_ui(cache.is_some(), |ui| crate::lr::secondary_button(ui, None, "Neu erzeugen …")).inner.clicked() {
                     REGENERATE_QUESTION.store(true, Ordering::SeqCst);
                 }
             });
@@ -1548,14 +1574,11 @@ fn develop_section(ui: &mut egui::Ui) {
             }
         });
         separator(ui);
-        row(ui, crate::tr("Lichter neutral"), Some(crate::tr("Startwert des Reglers für neue Fotos (0 = wie bisher). „Zurücksetzen“ stellt weiter neutral.")), |ui| {
-            ui.spacing_mut().slider_width = 200.0;
-            let mut v = (crate::camera_defaults::highlight_neutral_default() * 100.0).round();
-            let r = crate::lr::slider_add(ui, egui::Slider::new(&mut v, 0.0..=100.0).step_by(1.0).fixed_decimals(0));
-            if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                crate::camera_defaults::set_highlight_neutral_default(v / 100.0);
-            }
-        });
+        // a slider of the panels (name, value in the value column, track and knob; double-click: 0)
+        let mut v = (crate::camera_defaults::highlight_neutral_default() * 100.0).round() as f64;
+        if slider_row(ui, "Lichter neutral", Some(crate::tr("Startwert des Reglers für neue Fotos (0 = wie bisher). „Zurücksetzen“ stellt weiter neutral.")), &mut v, 0.0..=100.0, 0.0, 1.0, "") {
+            crate::camera_defaults::set_highlight_neutral_default((v / 100.0) as f32);
+        }
     });
     // photos whose HDR switch was never set start with HDR on when they carry light above SDR white
     // (develop::HdrOutput::default_on, rawdev::export::hdr_source)
@@ -1708,7 +1731,7 @@ fn develop_section(ui: &mut egui::Ui) {
         row(ui, crate::tr("Belegt"), Some(crate::tr("Höchstens 20 GB; pausiert unter 15 GB freiem Platz")), |ui| match &z {
             Some(z) => {
                 let (b, n, paused) = z.spp;
-                if ui.add_enabled(b > 0, egui::Button::new(crate::tr("Leeren"))).clicked() {
+                if ui.add_enabled_ui(b > 0, |ui| crate::lr::secondary_button(ui, None, "Leeren")).inner.clicked() {
                     develop::diskcache::clear();
                     *STATE.lock().unwrap() = None;
                 }
@@ -1789,17 +1812,15 @@ fn export(ui: &mut egui::Ui) {
     group(ui, crate::tr("Vorgaben für den Export-Dialog"), |ui| {
         row(ui, crate::tr("Format"), None, |ui| {
             let mut f = e["format"].as_str().unwrap_or("jpeg").to_string();
-            if lr::segmented(ui, &mut f, &[("jpeg".to_string(), "JPEG"), ("jxl".to_string(), "JPEG XL"), ("tiff".to_string(), "TIFF 16 Bit"), ("dng".to_string(), "DNG (X3F)")]) {
+            if lr::segmented(ui, &mut f, &[("jpeg".to_string(), "JPEG"), ("jxl".to_string(), "JPEG XL"), ("webp".to_string(), "WebP"), ("tiff".to_string(), "TIFF 16 Bit"), ("dng".to_string(), "DNG (X3F)")]) {
                 e["format"] = json!(f);
             }
         });
         separator(ui);
-        row(ui, crate::tr("JPEG-Qualität"), None, |ui| {
-            let mut q = e["quality"].as_u64().unwrap_or(92) as u8;
-            if crate::lr::slider_add(ui, egui::Slider::new(&mut q, 60..=100).clamping(egui::SliderClamping::Edits)).changed() {
-                e["quality"] = json!(q);
-            }
-        });
+        let mut q = e["quality"].as_u64().unwrap_or(92) as f64;
+        if slider_row(ui, "JPEG-Qualität", None, &mut q, 60.0..=100.0, 92.0, 1.0, "") {
+            e["quality"] = json!(q.round() as u8);
+        }
         separator(ui);
         row(ui, crate::tr("Foveon-Berechnung"), None, |ui| {
             let mut g = e["engine"].as_str().unwrap_or("spp").to_string();
@@ -2069,8 +2090,24 @@ fn non_commercial_dialog(ctx: &egui::Context) {
     }
 }
 
-/// Download and install a module in the background (progress in its row).
-fn install_module(ctx: &egui::Context, id: &'static str) {
+/// State of a module download started here or from a tool ([`install_module`]): progress 0..1, done, failed, text.
+#[derive(Clone, Debug)]
+pub(crate) struct ModuleWork {
+    pub progress: f32,
+    pub done: bool,
+    pub failed: bool,
+    pub text: String,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// The download of module `id` (running or ended), if one was started in this session.
+pub(crate) fn module_work(id: &str) -> Option<ModuleWork> {
+    work_of(id).map(|a| ModuleWork { progress: a.progress, done: a.done, failed: a.failed, text: a.text, cancel: a.cancel })
+}
+
+/// Download and install a module in the background (progress in its row of Settings → Modules, and where a tool
+/// asked for it, `crate::module_ask`).
+pub(crate) fn install_module(ctx: &egui::Context, id: &'static str) {
     let c = ctx.clone();
     start_work(id, move |cancel, report_to| {
         let d = library::module::ALL.iter().find(|x| x.id == id).ok_or("unbekanntes Modell")?;
@@ -2215,16 +2252,22 @@ fn model_row_body(ui: &mut egui::Ui, ctx: &egui::Context, d: &'static library::m
             determining(ui);
             return;
         };
+        let shared = library::module::shared(d);
         let (label, enabled) = if busy && !removing {
             (crate::tr("Abbrechen"), true)
         } else {
             match st {
+                // used read-only from the installed app (test build): nothing to remove here
+                Status::Installed if shared => (crate::tr("Entfernen …"), false),
                 Status::Installed => (crate::tr("Entfernen …"), !busy && other.is_none()),
                 Status::Partial => (crate::tr("Fortsetzen"), !busy && other.is_none()),
                 Status::Missing => (crate::tr("Installieren"), !busy && other.is_none()),
             }
         };
         let b = ui.add_enabled_ui(enabled, |ui| lr::secondary_button_min(ui, None, label, MODEL_BUTTON_W)).inner;
+        if shared && !busy {
+            lr::hover_tip(ui, &b, crate::tr("Die Testversion liest das Modul der installierten graineo-App nur; entfernen lässt es sich dort"));
+        }
         if b.clicked() {
             if busy {
                 if let Some(a) = &own {
@@ -2245,6 +2288,7 @@ fn model_row_body(ui: &mut egui::Ui, ctx: &egui::Context, d: &'static library::m
             crate::trf!("lädt {p} %", p = (a.progress * 100.0).floor() as u32)
         } else {
             match st {
+                Status::Installed if shared => crate::trf!("aus graineo · {a}", a = gb(size)),
                 Status::Installed => crate::trf!("installiert · {a}", a = gb(size)),
                 Status::Partial => crate::trf!("unvollständig · {a} von {b}", a = gb(size), b = gb(total)),
                 Status::Missing => crate::trf!("nicht installiert · {a}", a = gb(total)),
@@ -2295,7 +2339,7 @@ fn storage_section(ui: &mut egui::Ui) {
         group(ui, crate::tr("Apple Fotos (Zwischenspeicher)"), |ui| {
             row(ui, crate::tr("Belegt"), Some(crate::tr("Originale aus iCloud zum Bearbeiten, höchstens 2 GB; ältere fallen von selbst heraus. In Apple Fotos ändert „Leeren“ nichts.")), |ui| {
                 let (b, n) = crate::apple_photos_ui::cache_status();
-                if ui.add_enabled(n > 0, egui::Button::new(crate::tr("Leeren"))).clicked() {
+                if ui.add_enabled_ui(n > 0, |ui| crate::lr::secondary_button(ui, None, "Leeren")).inner.clicked() {
                     crate::apple_photos_ui::clear_cache();
                 }
                 value(ui, &crate::trf!("{a} · {b} Originale", a = gb(b), b = n), Signal::Gray);

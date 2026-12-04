@@ -23,6 +23,37 @@ fn pct(v: f32) -> String {
     num((v as f64 * 100.0).clamp(-100.0, 100.0))
 }
 
+/// Lightroom keys of the colour grading panel for settings `s` (name with `crs:` prefix, value).
+///
+/// Lightroom keeps the shadow and highlight wheels under the split toning keys of its older versions
+/// (`SplitToningShadowHue/Saturation`, `SplitToningHighlightHue/Saturation`, `SplitToningBalance`); only midtones,
+/// global, the luminance sliders and blending have `ColorGrade…` keys. Conventions (as read by
+/// `rawdev::lightroom::to_settings`): hue in degrees 0 … 360 with 0° = red, as ours; saturation 0 … 100 = ours × 100;
+/// balance −100 … +100 = ours × 100; luminance −100 … +100 = brilliance × 100; blending 0 (hard) … 100 (soft),
+/// default 50 = 50 − 50 × transition. The global wheel (`gradeGlobal`) goes to `ColorGradeGlobalHue/Sat`; graineo has no
+/// global luminance, it is written neutral.
+pub fn lightroom_color_grade(s: &Settings) -> Vec<(String, String)> {
+    let hue = |h: f32| num((h as f64).rem_euclid(360.0));
+    let sat = |v: f32| num((v as f64 * 100.0).clamp(0.0, 100.0));
+    let f = &s.grade_fine;
+    vec![
+        ("crs:SplitToningShadowHue".into(), hue(s.grade_shadows[0])),
+        ("crs:SplitToningShadowSaturation".into(), sat(s.grade_shadows[1])),
+        ("crs:SplitToningHighlightHue".into(), hue(s.grade_highlights[0])),
+        ("crs:SplitToningHighlightSaturation".into(), sat(s.grade_highlights[1])),
+        ("crs:SplitToningBalance".into(), pct(s.grade_balance)),
+        ("crs:ColorGradeMidtoneHue".into(), hue(s.grade_midtones[0])),
+        ("crs:ColorGradeMidtoneSat".into(), sat(s.grade_midtones[1])),
+        ("crs:ColorGradeGlobalHue".into(), if s.grade_global[1] > 0.0 { hue(s.grade_global[0]) } else { "0".into() }),
+        ("crs:ColorGradeGlobalSat".into(), sat(s.grade_global[1])),
+        ("crs:ColorGradeShadowLum".into(), pct(f.brilliance[0])),
+        ("crs:ColorGradeMidtoneLum".into(), pct(f.brilliance[1])),
+        ("crs:ColorGradeHighlightLum".into(), pct(f.brilliance[2])),
+        ("crs:ColorGradeGlobalLum".into(), "0".into()),
+        ("crs:ColorGradeBlending".into(), num((50.0 - 50.0 * f.transition.clamp(-1.0, 1.0) as f64).clamp(0.0, 100.0))),
+    ]
+}
+
 /// XMP packet for settings `s`. `profile`: name of the embedded DNG profile (e.g. "Portrait"),
 /// `None` = reference standard.
 pub fn lightroom_xmp(s: &Settings, cal: &Calibration, profile: Option<&str>, monochrome_data: bool) -> String {
@@ -104,13 +135,7 @@ pub fn lightroom_xmp(s: &Settings, cal: &Calibration, profile: Option<&str>, mon
             a.push((key.to_string(), pct(s.hsl[i][k])));
         }
     }
-    // Color Grading
-    for (prefix, [h, sat]) in [("Shadow", s.grade_shadows), ("Midtone", s.grade_midtones), ("Highlight", s.grade_highlights)] {
-        a.push((format!("crs:ColorGrade{prefix}Hue"), num(h as f64)));
-        a.push((format!("crs:ColorGrade{prefix}Sat"), num(sat as f64 * 100.0)));
-    }
-    a.push(("crs:ColorGradeBalance".to_string(), pct(s.grade_balance)));
-    a.push(("crs:ColorGradeBlending".to_string(), "50".into()));
+    a.extend(lightroom_color_grade(s));
     if let Some(p) = profile.filter(|_| !monochrome_data) {
         a.push(("crs:CameraProfile".to_string(), p.to_string()));
     }

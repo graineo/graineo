@@ -113,9 +113,25 @@ impl GuidesUi {
         painter.add(egui::Shape::closed_line(q.to_vec(), egui::Stroke::new(1.0, crate::lr::overlay(120))));
     }
 
+    /// The end point or corner of the guides under the screen point `p`, if any.
+    fn grip_hit(&self, view: &View, frame: &Frame, guides: &Guides, p: egui::Pos2) -> Option<Drag> {
+        grip_hit(self.quad_mode, view, frame, guides, p)
+    }
+
+    /// Edits the quadrilateral instead of lines?
+    pub fn quad_mode(&self) -> bool {
+        self.quad_mode
+    }
+
+    /// Is a guide being dragged right now?
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     /// Draws the guides and handles the pointer. Returns new guides to commit (on release or a click on a line).
+    /// `passive`: the pointer belongs to the crop frame this frame (a grip of it is hovered or dragged): only drawn.
     #[allow(clippy::too_many_arguments)]
-    pub fn overlay(&mut self, ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter, rect: egui::Rect, view: &View, frame: &Frame, guides: &Guides, tex: egui::TextureId, full: [usize; 2], index: usize, segments: impl FnOnce() -> Vec<Segment>) -> Option<Guides> {
+    pub fn overlay(&mut self, ui: &egui::Ui, resp: &egui::Response, passive: bool, painter: &egui::Painter, rect: egui::Rect, view: &View, frame: &Frame, guides: &Guides, tex: egui::TextureId, full: [usize; 2], index: usize, segments: impl FnOnce() -> Vec<Segment>) -> Option<Guides> {
         let (ow, oh) = frame.oriented();
         let to_px = |p: [f32; 2]| [p[0] * ow, p[1] * oh];
         let to_n = |p: [f32; 2]| [p[0] / ow, p[1] / oh];
@@ -141,24 +157,10 @@ impl GuidesUi {
             }
             best.map_or(p, |(_, q)| q)
         };
-        let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
+        let pointer = resp.interact_pointer_pos().or(resp.hover_pos()).filter(|_| !passive);
 
         // grips under the pointer
-        let quad = guides.quad.filter(|_| self.quad_mode);
-        let hit_grip = |p: egui::Pos2| -> Option<Drag> {
-            if self.quad_mode {
-                let q = quad?;
-                return (0..4).find(|&i| scr_u(to_px(q[i])).distance(p) < GRIP).map(|i| Drag::Corner { i });
-            }
-            for (k, l) in guides.lines.iter().enumerate() {
-                for (e, pt) in [l.p0, l.p1].iter().enumerate() {
-                    if scr_u(to_px(*pt)).distance(p) < GRIP {
-                        return Some(Drag::End { line: k, end: e });
-                    }
-                }
-            }
-            None
-        };
+        let hit_grip = |p: egui::Pos2| self.grip_hit(view, frame, guides, p);
         let hit_line = |p: egui::Pos2| -> Option<usize> {
             if self.quad_mode {
                 return None;
@@ -169,7 +171,9 @@ impl GuidesUi {
 
         let mut out = None;
         let now = ui.input(|i| i.time);
-        if resp.drag_started() {
+        if passive {
+            // the crop frame has the pointer: no new line, no role toggle
+        } else if resp.drag_started() {
             let origin = ui.input(|i| i.pointer.press_origin()).or(pointer);
             if let Some(o) = origin {
                 match hit_grip(o) {
@@ -257,7 +261,9 @@ impl GuidesUi {
                 draw_line(l, true);
             }
         }
-        if hovered_grip.is_some() || self.drag.is_some() {
+        if passive {
+            // the crop frame sets its own pointer (resize arrows)
+        } else if hovered_grip.is_some() || self.drag.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         } else if resp.hovered() {
             ui.ctx().set_cursor_icon(if pointer.and_then(hit_line).is_some() { egui::CursorIcon::Default } else { egui::CursorIcon::Crosshair });
@@ -323,6 +329,29 @@ impl GuidesUi {
         painter.line_segment([m - egui::vec2(0.0, 10.0), m + egui::vec2(0.0, 10.0)], st);
         painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, crate::lr::overlay(160)), egui::StrokeKind::Outside);
     }
+}
+
+/// The end point or corner of the guides (lines, or the quadrilateral with `quad_mode`) under the screen point `p`.
+fn grip_hit(quad_mode: bool, view: &View, frame: &Frame, guides: &Guides, p: egui::Pos2) -> Option<Drag> {
+    let (ow, oh) = frame.oriented();
+    let scr = |n: [f32; 2]| (view.scr)(frame.ori_to_view([n[0] * ow, n[1] * oh]));
+    if quad_mode {
+        let q = guides.quad?;
+        return (0..4).find(|&i| scr(q[i]).distance(p) < GRIP).map(|i| Drag::Corner { i });
+    }
+    for (k, l) in guides.lines.iter().enumerate() {
+        for (e, pt) in [l.p0, l.p1].iter().enumerate() {
+            if scr(*pt).distance(p) < GRIP {
+                return Some(Drag::End { line: k, end: e });
+            }
+        }
+    }
+    None
+}
+
+/// Does a press at `p` take a guide (an end point or corner lies there)? Guides lie on top of the crop frame.
+pub fn grip_at(quad_mode: bool, view: &View, frame: &Frame, guides: &Guides, p: egui::Pos2) -> bool {
+    grip_hit(quad_mode, view, frame, guides, p).is_some()
 }
 
 /// Test hook: `GRAINEO_GUIDES="v:x0,y0,x1,y1;h:…"` (normalised upright coordinates) or `"quad:x0,y0,…,x3,y3"`.

@@ -35,7 +35,7 @@ pub fn de_stats(a: &[u16], b: &[u16]) -> (f32, f32, f32) {
 }
 
 /// Mean, the `q` quantile, `q` again and the maximum of ΔE00 between two images of the same size.
-fn de_stats_q(a: &[u16], b: &[u16], q: f32) -> (f32, f32, f32, f32) {
+pub fn de_stats_q(a: &[u16], b: &[u16], q: f32) -> (f32, f32, f32, f32) {
     let mut d: Vec<f32> = a.par_chunks(3).zip(b.par_chunks(3)).map(|(p, q)| raw::learn_look::de2000(lab16(p), lab16(q))).collect();
     let mean = d.iter().sum::<f32>() / d.len().max(1) as f32;
     d.par_sort_unstable_by(f32::total_cmp);

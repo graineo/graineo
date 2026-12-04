@@ -460,7 +460,7 @@ fn unpack_embedded(base: &Path) -> Result<PathBuf, String> {
             let mut bytes = vec![0u8; u64::from_le_bytes(n8) as usize];
             r.read_exact(&mut bytes)?;
             let name = String::from_utf8(name).map_err(|_| std::io::Error::other("bad name"))?;
-            if name.split('/').any(|c| c.is_empty() || c == "..") {
+            if name.split('/').any(|c| c.is_empty() || c == ".." || c == "." || c.contains(['\\', ':'])) {
                 return Err(std::io::Error::other("bad path"));
             }
             let p = tmp.join(&name);
@@ -1041,7 +1041,7 @@ fn flat_sigma(fs: &FilmSettings, grain: f32, noise: f32, edge: usize, corr: Corr
     }).collect();
     let scene = Linear { mono: false, haze: None, toneq: None, width: n, height: n, data, detail: None };
     let edge = edge.max(4 * n);
-    let geo = Geo { full_w: edge, full_h: edge * 2 / 3, off_x: edge / 2 - n / 2, off_y: edge / 3 - n / 2, scale: 1.0, camera: 0 };
+    let geo = Geo { full_w: edge, full_h: edge * 2 / 3, off_x: edge / 2 - n / 2, off_y: edge / 3 - n / 2, scale: 1.0, camera: 0, detail: None };
     let img = develop_with(&scene, &FilmSettings { active: true, grain, sensor_noise: None, ..fs.clone() }, geo, corr)?;
     // luminance (mean of the channels): the sensor noise left after the colour smoothing is luminance noise, and the
     // film's colour grain stays as it is (it replaces the colour noise)
@@ -1373,7 +1373,7 @@ mod tests {
         }
         let (w, h) = (1200, 800);
         let scene = light_points(w, h);
-        let geo = Geo { full_w: 6000, full_h: 4000, off_x: 2400, off_y: 1600, scale: 1.0, camera: 0 };
+        let geo = Geo { full_w: 6000, full_h: 4000, off_x: 2400, off_y: 1600, scale: 1.0, camera: 0, detail: None };
         for stock in ["kodak_portra_400", "kodak_vision3_500t", "kodak_trix_400"] {
             let fs = FilmSettings { active: true, stock: stock.into(), ..Default::default() };
             let img = develop(&scene, &fs, geo).unwrap();
@@ -1424,7 +1424,7 @@ mod tests {
         let m = margin(&fs, w, h).min(60);
         let (ex, ey) = (x - m.min(x), y - m.min(y));
         let (ew, eh) = ((x + cw + m).min(w) - ex, (y + ch + m).min(h) - ey);
-        let part = develop(&full.crop(ex, ey, ew, eh), &fs, Geo { full_w: w, full_h: h, off_x: ex, off_y: ey, scale: 1.0, camera: 0 }).unwrap();
+        let part = develop(&full.crop(ex, ey, ew, eh), &fs, Geo { full_w: w, full_h: h, off_x: ex, off_y: ey, scale: 1.0, camera: 0, detail: None }).unwrap();
         let part = crop_rgb16(&part, x - ex, y - ey, cw, ch);
         let mut diff = 0f64;
         for yy in 0..ch {

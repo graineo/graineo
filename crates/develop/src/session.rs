@@ -342,13 +342,26 @@ impl Session {
     /// Develop at full resolution, with Sigma's exact base if the settings allow it.
     pub fn render_full(&mut self, s: &Settings) -> Rgb16 {
         let s = &*s.effective();
-        let mut img = match self.render_spp(s, None) {
-            Some(img) => img,
-            None => self.render_full_own_base(s, false),
+        // as `render_spp` for the whole image: export computes a missing base
+        let base = (Self::uses_spp(s) && s.view == View::Developed).then(|| self.ensure_spp(s).ok()).flatten();
+        let (mut img, detail) = match &base {
+            Some(b) => (render_from_spp(&self.cal, b, s, None), detail_spp(&self.cal, b, s)),
+            None => (self.render_full_own_base(s, false), self.detail_own(s)),
         };
         let [w, h] = self.size();
-        crate::look::apply(&mut img, s, crate::look::Geo { camera: self.cal.orientation, ..crate::look::Geo::full(w, h) });
+        crate::look::apply(&mut img, s, crate::look::Geo { camera: self.cal.orientation, detail, ..crate::look::Geo::full(w, h) });
         img
+    }
+
+    /// Sharpening statistics of this photo for a rendering with the own pipeline ([`crate::detail_stats`]): measured
+    /// once on the canonical preview (as the app builds it, [`Preview::developed_at`]) if not stored yet.
+    fn detail_own(&self, s: &Settings) -> Option<crate::detail_stats::DetailRef> {
+        let src = crate::detail_stats::source_id(&self.path, DETAIL_OWN);
+        if !crate::detail_stats::wait_ready(src, s, std::time::Duration::from_secs(10)) {
+            let (lin, factor) = self.preview_linear(crate::detail_stats::MEASURE_EDGE);
+            drop(Preview::developed_at(lin, factor, &self.cal, s, &self.path).render(&self.cal, s));
+        }
+        crate::detail_stats::DetailRef::read(src)
     }
 
     /// Full resolution with our own (fast) pipeline.
@@ -356,7 +369,8 @@ impl Session {
         let s = &*s.effective();
         let mut img = self.render_full_own_base(s, false);
         let [w, h] = self.size();
-        crate::look::apply(&mut img, s, crate::look::Geo { camera: self.cal.orientation, ..crate::look::Geo::full(w, h) });
+        let detail = self.detail_own(s);
+        crate::look::apply(&mut img, s, crate::look::Geo { camera: self.cal.orientation, detail, ..crate::look::Geo::full(w, h) });
         img
     }
 
@@ -366,7 +380,8 @@ impl Session {
         let s = &*s.effective();
         let mut img = self.render_full_own_base(s, true);
         let [w, h] = self.size();
-        crate::look::apply(&mut img, s, crate::look::Geo { camera: self.cal.orientation, ..crate::look::Geo::full(w, h) });
+        let detail = self.detail_own(s);
+        crate::look::apply(&mut img, s, crate::look::Geo { camera: self.cal.orientation, detail, ..crate::look::Geo::full(w, h) });
         img
     }
 
@@ -380,20 +395,23 @@ impl Session {
             return Ok(None);
         }
         let n = crate::profile::neutral(&self.cal, s);
+        let mut detail = None;
         let mut img = if spp && Self::uses_spp(s) {
             let base = self.ensure_spp(s)?;
             let cal = self.cal.clone();
+            detail = detail_spp(&cal, &base, s);
             let m = base.matrix(&cal);
             let fill = (s.fill_light != 0.0).then(|| base.fill_map());
             let haze = (s.dehaze != 0.0).then(|| base.haze());
             let toneq = base.toneq(&cal, s);
             crate::profile::mix_f32(s, n.as_ref(), |t| crate::render_counts_wide_with_haze(&base.counts, &cal, t, &m, fill, haze.map(|h| &**h), toneq.as_ref()))
         } else {
+            detail = self.detail_own(s);
             crate::profile::mix_f32(s, n.as_ref(), |t| self.render_own_wide(t))
         };
         // whole image: its own size (a binned base is smaller than the image area)
         let (w, h) = (img.width, img.height);
-        crate::look::wide::apply(&mut img.data, img.width, img.height, s, crate::look::Geo { camera: self.cal.orientation, ..crate::look::Geo::full(w, h) })?;
+        crate::look::wide::apply(&mut img.data, img.width, img.height, s, crate::look::Geo { camera: self.cal.orientation, detail, ..crate::look::Geo::full(w, h) })?;
         Ok(Some(img))
     }
 
@@ -405,6 +423,13 @@ impl Session {
         if crate::local::active(s) {
             return Ok(None);
         }
+        // the crop plus the reach of every stage with a neighbourhood ([`crate::region::margin`]), cut off afterwards
+        let size = self.size();
+        let r = crate::local::expand(region, crate::region::margin(s, size), size);
+        Ok(self.render_region_wide_plain(s, r)?.map(|img| crop_margin(img, r, region)))
+    }
+
+    fn render_region_wide_plain(&mut self, s: &Settings, region: [usize; 4]) -> Result<Option<Linear>, String> {
         let s = &*s.effective();
         if !wide_display_possible(&self.cal, s) {
             return Ok(None);
@@ -417,7 +442,7 @@ impl Session {
         let n = crate::profile::neutral(&self.cal, s);
         let mut img = crate::profile::mix_f32(s, n.as_ref(), |t| self.render_region_own_wide(t, region));
         let [w, h] = self.size();
-        let geo = crate::look::Geo { full_w: w, full_h: h, off_x: region[0], off_y: region[1], scale: 1.0, camera: self.cal.orientation };
+        let geo = crate::look::Geo { full_w: w, full_h: h, off_x: region[0], off_y: region[1], scale: 1.0, camera: self.cal.orientation, detail: self.detail_own(s) };
         crate::look::wide::apply(&mut img.data, img.width, img.height, s, geo)?;
         Ok(Some(img))
     }
@@ -524,7 +549,7 @@ impl Session {
             crate::render_scene(&crop,&self.cal,s,map.as_deref())
         };
         let scene=crate::grain_detail::upscale(&scene,factor)?;
-        let geo=crate::grain_detail::geometry([fw,fh],[ex,ey],self.cal.orientation,factor);
+        let geo=crate::look::Geo{detail:self.detail_own(s),..crate::grain_detail::geometry([fw,fh],[ex,ey],self.cal.orientation,factor)};
         let mut img=crate::film::develop(&scene,&crate::analog::film_settings(&self.cal,s),geo)?;
         if s.profile_amount<1.0 {
             let mut n=s.clone();n.film.active=false;n.profile_amount=1.0;
@@ -541,25 +566,34 @@ impl Session {
     /// Develop a crop at full resolution (x, y, width, height in image pixels).
     /// Fill Light uses the map of the whole image so that the crop matches the full view.
     pub fn render_region(&mut self, s: &Settings, region: [usize; 4]) -> Rgb16 {
-        if crate::local::active(s) {
-            // Local adjustments: only the crop plus the reach of their filters (retouching: whole image)
-            if !crate::local::region_possible(s) {
-                let full = self.render_full(s);
-                return crate::local::crop(&full, region);
-            }
-            let size = self.size();
-            let r = crate::local::expand(region, crate::local::margin(s, size), size);
-            let img = self.render_region_plain(s, r);
-            return crate::local::crop(&img, [region[0] - r[0], region[1] - r[1], region[2], region[3]]);
+        // retouching: its sources can lie anywhere, the whole image
+        if crate::local::active(s) && !crate::local::region_possible(s) {
+            let full = self.render_full(s);
+            return crate::local::crop(&full, region);
         }
-        self.render_region_plain(s, region)
+        // the crop plus the reach of every stage with a neighbourhood ([`crate::region::margin`]), cut off afterwards
+        let size = self.size();
+        let m = crate::region::margin(s, size);
+        if m == 0 {
+            return self.render_region_plain(s, region);
+        }
+        let r = crate::local::expand(region, m, size);
+        let img = self.render_region_plain(s, r);
+        crate::local::crop(&img, [region[0] - r[0], region[1] - r[1], region[2], region[3]])
     }
 
     fn render_region_plain(&mut self, s: &Settings, region: [usize; 4]) -> Rgb16 {
         let s = &*s.effective();
         let [w, h] = self.size();
-        let geo = crate::look::Geo { full_w: w, full_h: h, off_x: region[0], off_y: region[1], scale: 1.0, camera: self.cal.orientation };
-        let mut img = self.render_region_base(s, region);
+        // as `render_region_base`, with the statistics of the path taken
+        let (mut img, detail) = match self.fitting_base(s) {
+            Some(b) => (render_from_spp(&self.cal, &b, s, Some(region)), detail_spp(&self.cal, &b, s)),
+            None => {
+                let n = crate::profile::neutral(&self.cal, s);
+                (crate::profile::mix(s, n.as_ref(), |t| self.render_region_own(t, region)), self.detail_own(s))
+            }
+        };
+        let geo = crate::look::Geo { full_w: w, full_h: h, off_x: region[0], off_y: region[1], scale: 1.0, camera: self.cal.orientation, detail };
         crate::look::apply(&mut img, s, geo);
         img
     }
@@ -611,6 +645,21 @@ impl Session {
 /// Crop or whole image (`region = None`) from a shared Sigma base, without any session lock: Fill Light map and
 /// dehaze analysis come from the base (computed once), the output stage is [`spp_output`]. Settings must be
 /// effective (see [`Settings::effective`]) and use the base.
+/// Statistics variants of [`crate::detail_stats::source_id`]: the own pipeline and Sigma's exact base give slightly
+/// different images of the same photo.
+const DETAIL_OWN: u8 = 0;
+const DETAIL_SPP: u8 = 1;
+
+/// Sharpening statistics of the photo for a rendering from Sigma's exact base ([`crate::detail_stats`]): measured once
+/// on the canonical preview of the base ([`Preview::from_spp`]) if not stored yet. `s`: effective settings.
+pub fn detail_spp(cal: &Calibration, base: &SppBase, s: &Settings) -> Option<crate::detail_stats::DetailRef> {
+    let src = crate::detail_stats::source_id(&base.path, DETAIL_SPP);
+    if !crate::detail_stats::wait_ready(src, s, std::time::Duration::from_secs(10)) {
+        drop(Preview::from_spp(base, base.matrix(cal), crate::detail_stats::MEASURE_EDGE).render(cal, s));
+    }
+    crate::detail_stats::DetailRef::read(src)
+}
+
 pub fn render_from_spp(cal: &Calibration, base: &SppBase, s: &Settings, region: Option<[usize; 4]>) -> Rgb16 {
     let m = base.matrix(cal);
     let fill = (s.fill_light != 0.0).then(|| base.fill_map());
@@ -637,24 +686,26 @@ pub fn full_from_base(cal: &Calibration, base: &SppBase, s: &Settings) -> Option
     }
     let mut img = render_from_spp(cal, base, s, None);
     let [w, h] = size_of(cal);
-    crate::look::apply(&mut img, s, crate::look::Geo { camera: cal.orientation, ..crate::look::Geo::full(w, h) });
+    let detail = detail_spp(cal, base, s);
+    crate::look::apply(&mut img, s, crate::look::Geo { camera: cal.orientation, detail, ..crate::look::Geo::full(w, h) });
     Some(img)
 }
 
 /// Crop at full resolution from a shared base (like [`Session::render_region`]); `None` as in [`full_from_base`].
 pub fn region_from_base(cal: &Calibration, base: &SppBase, s: &Settings, region: [usize; 4]) -> Option<Rgb16> {
-    if crate::local::active(s) {
-        if !crate::local::region_possible(s) {
-            let full = full_from_base(cal, base, s)?;
-            return Some(crate::local::crop(&full, region));
-        }
-        // only the crop plus the reach of the local adjustments' filters
-        let size = size_of(cal);
-        let r = crate::local::expand(region, crate::local::margin(s, size), size);
-        let img = region_plain_from_base(cal, base, s, r)?;
-        return Some(crate::local::crop(&img, [region[0] - r[0], region[1] - r[1], region[2], region[3]]));
+    if crate::local::active(s) && !crate::local::region_possible(s) {
+        let full = full_from_base(cal, base, s)?;
+        return Some(crate::local::crop(&full, region));
     }
-    region_plain_from_base(cal, base, s, region)
+    // the crop plus the reach of every stage with a neighbourhood ([`crate::region::margin`])
+    let size = size_of(cal);
+    let m = crate::region::margin(s, size);
+    if m == 0 {
+        return region_plain_from_base(cal, base, s, region);
+    }
+    let r = crate::local::expand(region, m, size);
+    let img = region_plain_from_base(cal, base, s, r)?;
+    Some(crate::local::crop(&img, [region[0] - r[0], region[1] - r[1], region[2], region[3]]))
 }
 
 fn region_plain_from_base(cal: &Calibration, base: &SppBase, s: &Settings, region: [usize; 4]) -> Option<Rgb16> {
@@ -663,7 +714,7 @@ fn region_plain_from_base(cal: &Calibration, base: &SppBase, s: &Settings, regio
         return None;
     }
     let [w, h] = size_of(cal);
-    let geo = crate::look::Geo { full_w: w, full_h: h, off_x: region[0], off_y: region[1], scale: 1.0, camera: cal.orientation };
+    let geo = crate::look::Geo { full_w: w, full_h: h, off_x: region[0], off_y: region[1], scale: 1.0, camera: cal.orientation, detail: detail_spp(cal, base, s) };
     let mut img = render_from_spp(cal, base, s, Some(region));
     crate::look::apply(&mut img, s, geo);
     Some(img)
@@ -693,17 +744,33 @@ pub fn wide_from_base(cal: &Calibration, base: &SppBase, s: &Settings, region: O
     let toneq = base.toneq(cal, s);
     let n = crate::profile::neutral(cal, s);
     let [w, h] = size_of(cal);
-    let mut img = crate::profile::mix_f32(s, n.as_ref(), |t| match region {
+    // a crop: plus the reach of every stage with a neighbourhood ([`crate::region::margin`]), cut off afterwards
+    let outer = region.map(|r| crate::local::expand(r, crate::region::margin(s, [w, h]), [w, h]));
+    let mut img = crate::profile::mix_f32(s, n.as_ref(), |t| match outer {
         None => crate::render_counts_wide_with_haze(&base.counts, cal, t, &m, fill, haze.map(|h| &**h), toneq.as_ref()),
         Some(r) => {
             let (counts, map, haze, toneq) = crop_with_map_haze(&base.counts, fill, haze, toneq.as_ref(), r);
             crate::render_counts_wide_with_haze(&counts, cal, t, &m, map.as_deref(), haze.as_deref(), toneq.as_ref())
         }
     });
-    let (ox, oy) = region.map_or((0, 0), |r| (r[0], r[1]));
-    let geo = crate::look::Geo { full_w: w, full_h: h, off_x: ox, off_y: oy, scale: 1.0, camera: cal.orientation };
+    let (ox, oy) = outer.map_or((0, 0), |r| (r[0], r[1]));
+    let geo = crate::look::Geo { full_w: w, full_h: h, off_x: ox, off_y: oy, scale: 1.0, camera: cal.orientation, detail: detail_spp(cal, base, s) };
     crate::look::wide::apply(&mut img.data, img.width, img.height, s, geo).ok()?;
-    Some(img)
+    Some(match (outer, region) {
+        (Some(o), Some(r)) => crop_margin(img, o, r),
+        _ => img,
+    })
+}
+
+/// The crop `region` of an image computed for the larger crop `outer` (`region` plus its margin, see
+/// [`crate::region::margin`]).
+fn crop_margin(img: Linear, outer: [usize; 4], region: [usize; 4]) -> Linear {
+    let (x, y) = (region[0] - outer[0], region[1] - outer[1]);
+    let (w, h) = (region[2].min(img.width - x), region[3].min(img.height - y));
+    if (x, y, w, h) == (0, 0, img.width, img.height) {
+        return img;
+    }
+    img.crop(x, y, w, h)
 }
 
 /// Grain loupe from a shared base (like [`Session::render_grain_region`]; 100 % keeps [`region_from_base`]).
@@ -735,7 +802,7 @@ pub fn grain_region_from_base(cal: &Calibration, base: &SppBase, s: &Settings, r
     let (counts, map, haze, toneq) = crop_with_map_haze(&base.counts, fill, haze, toneq.as_ref(), r);
     let scene = crate::render_counts_scene_with_haze(&counts, cal, s, &matrix, map.as_deref(), haze.as_deref(), toneq.as_ref());
     let scene = crate::grain_detail::upscale(&scene, factor)?;
-    let geo = crate::grain_detail::geometry([fw, fh], [ex, ey], cal.orientation, factor);
+    let geo = crate::look::Geo { detail: detail_spp(cal, base, s), ..crate::grain_detail::geometry([fw, fh], [ex, ey], cal.orientation, factor) };
     let mut img = crate::film::develop(&scene, &crate::analog::film_settings(cal, s), geo)?;
     if s.profile_amount < 1.0 {
         let mut n = s.clone();
@@ -841,7 +908,7 @@ fn film_region(
     let (ex, ey) = (x.saturating_sub(m), y.saturating_sub(m));
     let (ew, eh) = ((x + w + m).min(full_w) - ex, (y + h + m).min(full_h) - ey);
     let lin = scene([ex, ey, ew, eh]);
-    let geo = crate::look::Geo { full_w, full_h, off_x: ex, off_y: ey, scale: 1.0, camera };
+    let geo = crate::look::Geo { full_w, full_h, off_x: ex, off_y: ey, scale: 1.0, camera, detail: None };
     let img = crate::film::develop(&lin, &crate::analog::film_settings(cal, s), geo).map_err(film_error).ok()?;
     Some(if (ex, ey, ew, eh) == (x, y, w, h) { img } else { crate::film::crop_rgb16(&img, x - ex, y - ey, w, h) })
 }
@@ -861,6 +928,9 @@ pub struct Preview {
     /// Damaged Sigma file: state of each plane per row of `lin` (see [`crate::damaged::Damage::row_states`]),
     /// for the "rescued areas" marking of the sensor views
     pub rescue_rows: Option<std::sync::Arc<Vec<[u8; 3]>>>,
+    /// The photo whose sharpening statistics this preview measures (canonical preview) or reads (smaller steps), see
+    /// [`crate::detail_stats`]; `None` without a known photo (measured on the preview itself).
+    pub detail: Option<crate::detail_stats::DetailRef>,
 }
 
 /// Detail for the sharpness slider in a downscaled preview: SPP's way gets its own detail image; the Classic
@@ -882,7 +952,7 @@ impl Preview {
             denoise::denoise_scaled(&mut lin, cal, DenoiseSliders::new(s.nr_luma, s.nr_chroma), factor);
         }
         let fill_map = filllight::log_gain_map(&lin, cal);
-        Self { lin, fill_map, factor, spp: None, rescue_rows: None }
+        Self { lin, fill_map, factor, spp: None, rescue_rows: None, detail: None }
     }
 
     /// [`Self::developed`] for the photo at `path` with the settings in effect, including the lens profile correction
@@ -897,12 +967,13 @@ impl Preview {
             lin = crate::lens::correct_base(path, &g, lin);
         }
         let fill_map = filllight::log_gain_map(&lin, cal);
-        Self { lin, fill_map, factor, spp: None, rescue_rows: None }
+        let detail = crate::detail_stats::DetailRef::measure(crate::detail_stats::source_id(path, DETAIL_OWN));
+        Self { lin, fill_map, factor, spp: None, rescue_rows: None, detail }
     }
 
     /// Sensor preview without processing.
     pub fn plain(lin: Linear, factor: usize) -> Self {
-        Self { lin, fill_map: Vec::new(), factor, spp: None, rescue_rows: None }
+        Self { lin, fill_map: Vec::new(), factor, spp: None, rescue_rows: None, detail: None }
     }
 
     /// Preview from the SPP base (counts), downscaled.
@@ -917,7 +988,8 @@ impl Preview {
             }
         }
         let fill_map = filllight::log_gain_map_counts(&lin);
-        Self { lin, fill_map, factor, spp: Some((base.key.clone(), matrix)), rescue_rows: None }
+        let detail = crate::detail_stats::DetailRef::measure(crate::detail_stats::source_id(&base.path, DETAIL_SPP));
+        Self { lin, fill_map, factor, spp: Some((base.key.clone(), matrix)), rescue_rows: None, detail }
     }
 
     /// Smaller scale step of this preview (longer edge about `max_edge`, whole divisor of the size).
@@ -938,17 +1010,23 @@ impl Preview {
         } else {
             filllight::log_gain_map(&lin, cal)
         };
-        Some(Self { lin, fill_map, factor: self.factor * k, spp: self.spp.clone(), rescue_rows: None })
+        // a smaller step reads the statistics of the canonical preview
+        let detail = self.detail.map(|r| crate::detail_stats::DetailRef { canonical: false, ..r });
+        Some(Self { lin, fill_map, factor: self.factor * k, spp: self.spp.clone(), rescue_rows: None, detail })
     }
 
     pub fn render(&self, cal: &Calibration, s: &Settings) -> Rgb16 {
         let s = &*s.effective();
+        // canonical preview: crops of the same state wait for its sharpening statistics (`detail_stats::wait_ready`)
+        if let Some(r) = self.detail.filter(|r| r.canonical) {
+            crate::detail_stats::begin(r.source, s);
+        }
         let mut img = self.render_base_effective(cal, s);
         if let (true, Some(rows)) = (s.view_rescue && s.view != View::Developed && !s.view.is_stage(), &self.rescue_rows) {
             crate::damaged::mark_rows(&mut img, rows, s.view);
         }
         let f = self.factor;
-        let geo = crate::look::Geo { full_w: self.lin.width * f, full_h: self.lin.height * f, off_x: 0, off_y: 0, scale: f as f32, camera: cal.orientation };
+        let geo = crate::look::Geo { full_w: self.lin.width * f, full_h: self.lin.height * f, off_x: 0, off_y: 0, scale: f as f32, camera: cal.orientation, detail: self.detail };
         crate::look::apply(&mut img, s, geo);
         img
     }
@@ -988,7 +1066,7 @@ impl Preview {
     /// Position of the preview in the full image (for grain, vignette).
     fn geo(&self, cal: &Calibration) -> crate::look::Geo {
         let f = self.factor;
-        crate::look::Geo { full_w: self.lin.width * f, full_h: self.lin.height * f, off_x: 0, off_y: 0, scale: f as f32, camera: cal.orientation }
+        crate::look::Geo { full_w: self.lin.width * f, full_h: self.lin.height * f, off_x: 0, off_y: 0, scale: f as f32, camera: cal.orientation, detail: self.detail }
     }
 
     /// Scene-linear image (input of the film simulation) of this preview.
@@ -1017,7 +1095,7 @@ impl Preview {
             None => crate::render_scene(&small, cal, s, map.as_deref()),
         };
         let f = self.factor * k;
-        let geo = crate::look::Geo { full_w: small.width * f, full_h: small.height * f, off_x: 0, off_y: 0, scale: f as f32, camera: cal.orientation };
+        let geo = crate::look::Geo { full_w: small.width * f, full_h: small.height * f, off_x: 0, off_y: 0, scale: f as f32, camera: cal.orientation, detail: None };
         (scene, geo)
     }
 

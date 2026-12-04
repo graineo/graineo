@@ -47,7 +47,7 @@ impl Gpu {
             }
         });
 
-        let entries: Vec<_> = (0..7)
+        let entries: Vec<_> = (0..8)
             .map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::COMPUTE,
@@ -104,7 +104,7 @@ impl Gpu {
             mapped_at_creation: false,
         })
     }
-    fn layer(&self, image: Image<'_>, weights: &[f32], a: &Adjustments, view: View) -> Result<Vec<f32>> {
+    fn layer(&self, image: Image<'_>, weights: &[f32], a: &Adjustments, view: View, table: Option<&crate::GradeTable>) -> Result<Vec<f32>> {
         let _guard = self.lock.lock().map_err(|_| "GPU-Sperre".to_owned())?;
         let errors_before = pools::gpu_errors();
         let bytes = image.data.len() as u64 * 4;
@@ -126,6 +126,10 @@ impl Gpu {
             .map(|i| self.empty(if needed[i] { bytes } else { 12 }))
             .collect();
         let dummy = self.buffer(&[0.0; 3]);
+        let grade_table = match table {
+            Some(t) => self.buffer(t.data()),
+            None => self.buffer(&[0.0; 3]),
+        };
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -148,7 +152,7 @@ impl Gpu {
             0.0,
         ];
         // sliders of version 4 (flag p[15]): whites, blacks, dehaze, grading offsets 3 × 3, pivot, curve table
-        let extra = crate::correction::Extra::new(a);
+        let extra = crate::correction::Extra::new(a, table);
         base.push(a.whites);
         if extra.any {
             base[15] = 1.0;
@@ -158,7 +162,15 @@ impl Gpu {
             base.push(if extra.grades.is_some() { 1.0 } else { 0.0 });
             base.push(extra.pivot);
             base.push(if extra.lut.is_empty() { 0.0 } else { 1.0 });
-            base.extend(&extra.lut);
+            if extra.lut.is_empty() {
+                base.extend([0.0f32; crate::correction::LUT]);
+            } else {
+                base.extend(&extra.lut);
+            }
+            // p[1055..1059]: borders of the grading weights (after the curve table, fixed place)
+            base.extend(extra.bounds);
+            // p[1059]: grading table on (binding 7), p[1060]: its points per axis
+            base.extend(extra.table.map_or([0.0, 0.0], |t| [1.0, t.n() as f32]));
         } else {
             base.extend([0.0f32; 15]);
         }
@@ -169,7 +181,7 @@ impl Gpu {
                         output: &wgpu::Buffer,
                         ps: [&wgpu::Buffer; 3]| {
             let p = self.buffer(params);
-            let buffers = [&p, input, &mask, ps[0], ps[1], ps[2], output];
+            let buffers = [&p, input, &mask, ps[0], ps[1], ps[2], output, &grade_table];
             let entries: Vec<_> = buffers
                 .iter()
                 .enumerate()
@@ -263,6 +275,10 @@ pub fn apply(image: Image<'_>, document: &Document) -> Result<Option<Vec<f32>>> 
 }
 /// Like [`apply`] for a crop of a larger image (see [`View`]).
 pub fn apply_view(image: Image<'_>, document: &Document, view: View) -> Result<Option<Vec<f32>>> {
+    apply_view_graded(image, document, view, &[])
+}
+/// Like [`apply_view`], with the colour grading of layers given as tables ([`crate::GradeTables`]).
+pub fn apply_view_graded(image: Image<'_>, document: &Document, view: View, tables: &crate::GradeTables) -> Result<Option<Vec<f32>>> {
     document.validate()?;
     if document.version < 2 || !pools::gpu_allowed() {
         return Ok(None);
@@ -271,17 +287,29 @@ pub fn apply_view(image: Image<'_>, document: &Document, view: View) -> Result<O
         return Ok(None);
     };
     let mut data = image.data.to_vec();
-    for layer in &document.layers {
+    for (index, layer) in document.layers.iter().enumerate() {
         if !layer.active() {
             continue;
         }
+        let a = &layer.adjustments;
+        let mut known = None;
+        if a.smooths_skin() {
+            known = crate::skin_smooth::layer_in_place(&mut data, image.width, image.height, layer, view)?;
+            if a.only_skin() {
+                continue;
+            }
+        }
         let im = Image::new(image.width, image.height, &data)?;
-        let mut weights = layer.weights(im, view)?;
+        // weights that do not depend on the picture: the ones of the skin smoothing, not computed twice
+        let mut weights = match known {
+            Some(w) => w,
+            None => layer.weights(im, view)?,
+        };
         // strength of the mask: the weights scaled on the processor (the shader stays the same)
         if layer.amount != 1.0 {
             weights.par_iter_mut().for_each(|w| *w *= layer.amount);
         }
-        data = gpu.layer(im, &weights, &layer.adjustments, view)?;
+        data = gpu.layer(im, &weights, &layer.adjustments, view, crate::grade_table::of(tables, index))?;
     }
     Ok(Some(data))
 }
@@ -290,12 +318,16 @@ pub fn apply_auto(image: Image<'_>, document: &Document) -> Result<Vec<f32>> {
 }
 /// Like [`apply_auto`] for a crop of a larger image (see [`View`]).
 pub fn apply_auto_view(image: Image<'_>, document: &Document, view: View) -> Result<Vec<f32>> {
-    match apply_view(image, document, view) {
+    apply_auto_view_graded(image, document, view, &[])
+}
+/// Like [`apply_auto_view`], with the colour grading of layers given as tables ([`crate::GradeTables`]).
+pub fn apply_auto_view_graded(image: Image<'_>, document: &Document, view: View, tables: &crate::GradeTables) -> Result<Vec<f32>> {
+    match apply_view_graded(image, document, view, tables) {
         Ok(Some(v)) => Ok(v),
-        Ok(None) => super::apply_view(image, document, view),
+        Ok(None) => super::apply_view_graded(image, document, view, tables),
         Err(e) => {
             eprintln!("local adjustments: GPU fallback ({e})");
-            super::apply_view(image, document, view)
+            super::apply_view_graded(image, document, view, tables)
         }
     }
 }

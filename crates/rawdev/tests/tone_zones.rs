@@ -1,0 +1,81 @@
+//! Shadows/Highlights zones per process version (`rawdev::render::tone_zones`).
+//! GPU against CPU for processes 1–3: `GRAINEO_BENCH_RAW=<file> cargo test -p rawdev --release --test tone_zones -- --ignored --nocapture`
+//! Before/after images (process 2 | process 3, PPM): `GRAINEO_TONE_ZONES_OUT=<dir> GRAINEO_BENCH_RAW=<file> … tone_zones_images`
+
+#[path = "gpu.rs"]
+#[allow(dead_code)]
+mod gpu_common;
+
+fn lab(p: [u16; 3]) -> [f32; 3] {
+    let lin = |v: u16| {
+        let c = v as f32 / 65535.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let (r, g, b) = (lin(p[0]), lin(p[1]), lin(p[2]));
+    let x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047;
+    let y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b;
+    let z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883;
+    let f = |t: f32| if t > 0.008856 { t.cbrt() } else { 7.787 * t + 16.0 / 116.0 };
+    [116.0 * f(y) - 16.0, 500.0 * (f(x) - f(y)), 200.0 * (f(y) - f(z))]
+}
+
+fn settings(process: u8, shadow: f64, highlight: f64) -> develop::Settings {
+    let mut s = develop::Settings { process, ..Default::default() };
+    s.shadow = shadow;
+    s.highlight = highlight;
+    s
+}
+
+#[test]
+#[ignore]
+fn tone_zones_gpu_matches_cpu() {
+    let Ok(p) = std::env::var("GRAINEO_BENCH_RAW") else { return };
+    if rawdev::gpu::gpu().is_none() {
+        println!("no GPU");
+        return;
+    }
+    let doc = rawdev::RawDoc::open(std::path::Path::new(&p), &|| true).unwrap().unwrap();
+    for process in [develop::process::LEGACY, develop::process::MODERN, develop::process::CURRENT] {
+        for (sh, hl) in [(1.0, 0.0), (-1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (1.0, -1.0)] {
+            let s = settings(process, sh, hl);
+            let st = doc.preview_stage(&s);
+            let cpu = doc.render_stage(&st, &s);
+            let Some(gpu) = doc.render_stage_gpu(&st, &s) else { panic!("GPU path refused") };
+            let n = cpu.width * cpu.height;
+            let (mut de_max, mut de_sum) = (0f32, 0f64);
+            for i in 0..n {
+                let a = [cpu.data[3 * i], cpu.data[3 * i + 1], cpu.data[3 * i + 2]];
+                let b = [gpu.data[3 * i], gpu.data[3 * i + 1], gpu.data[3 * i + 2]];
+                let d = gpu_common::de2000(lab(a), lab(b));
+                de_max = de_max.max(d);
+                de_sum += d as f64;
+            }
+            println!("process {process} shadows {sh:+} highlights {hl:+}: ΔE00 GPU/CPU mean {:.4}, largest {:.3}", de_sum / n as f64, de_max);
+            assert!(de_sum / (n as f64) < 0.05);
+        }
+    }
+}
+
+fn write_ppm(path: &std::path::Path, img: &develop::Rgb16) {
+    let mut out = format!("P6 {} {} 255\n", img.width, img.height).into_bytes();
+    out.extend(img.data.iter().map(|v| (v >> 8) as u8));
+    std::fs::write(path, out).unwrap();
+}
+
+#[test]
+#[ignore]
+fn tone_zones_images() {
+    let (Ok(p), Ok(dir)) = (std::env::var("GRAINEO_BENCH_RAW"), std::env::var("GRAINEO_TONE_ZONES_OUT")) else { return };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let stem = std::path::Path::new(&p).file_stem().unwrap().to_string_lossy().to_string();
+    let doc = rawdev::RawDoc::open(std::path::Path::new(&p), &|| true).unwrap().unwrap();
+    for (name, sh, hl) in [("neutral", 0.0, 0.0), ("shadows+1", 1.0, 0.0), ("highlights-1", 0.0, -1.0)] {
+        for process in [develop::process::MODERN, develop::process::CURRENT] {
+            let s = settings(process, sh, hl);
+            let st = doc.preview_stage(&s);
+            let img = doc.render_stage(&st, &s);
+            write_ppm(&dir.join(format!("{stem}_{name}_p{process}.ppm")), &img);
+        }
+    }
+}

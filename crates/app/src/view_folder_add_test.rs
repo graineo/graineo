@@ -313,7 +313,7 @@ fn adding_a_selection_above_a_root_folder_and_a_drop_from_two_folders() {
     assert!(db.image_to_path(&x.join("x2.png")).is_none(), "only the dropped photos");
     library::reconcile::reconcile(&db, None, &|_| {}).unwrap();
     assert!(db.image_to_path(&x.join("x2.png")).is_none() && db.image_to_path(&dir.join("d2.png")).is_none(), "the sync takes nothing else in");
-    // a whole folder dropped (also the Dock / "Öffnen mit": the same way in): only the folder itself by default
+    // a whole folder dropped (also the Dock / "Öffnen mit": the same way in)
     let whole = base.join("Ganz");
     std::fs::create_dir_all(whole.join("Unter")).unwrap();
     for (d, n, c) in [(&whole, "g1.png", 40u8), (&whole.join("Unter"), "u1.png", 41)] {
@@ -324,12 +324,13 @@ fn adding_a_selection_above_a_root_folder_and_a_drop_from_two_folders() {
     a.lib.import_test_collection("Ganz");
     a.lib.import_test_start(&ctx);
     until(&mut a, &mut frame, "import of the folder", &|a| a.lib.import_test_done());
-    assert_eq!(a.lib.import_test_summary().unwrap(), "1 Foto hinzugefügt · in Sammlung „Ganz“");
+    // a folder added is whole, with its subfolders (folder model F1)
+    assert_eq!(a.lib.import_test_summary().unwrap(), "2 Fotos hinzugefügt · in Sammlung „Ganz“");
     a.lib.import_test_close();
     let db = library::db::Db::standard().unwrap();
-    assert!(db.image_to_path(&whole.join("g1.png")).is_some() && db.image_to_path(&whole.join("Unter/u1.png")).is_none());
+    assert!(db.image_to_path(&whole.join("g1.png")).is_some() && db.image_to_path(&whole.join("Unter/u1.png")).is_some());
     library::reconcile::reconcile(&db, None, &|_| {}).unwrap();
-    assert!(db.image_to_path(&whole.join("Unter/u1.png")).is_none(), "the subfolder stays out after a sync");
+    assert!(db.image_to_path(&whole.join("Unter/u1.png")).is_some(), "still in after a sync");
     // the test's root folders out of the (test) library again
     let p = format!("{}/", library::nfc(&base.to_string_lossy()));
     db.conn.execute("DELETE FROM root_folder WHERE substr(path, 1, length(?1)) = ?1", [p]).unwrap();

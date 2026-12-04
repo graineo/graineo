@@ -3,9 +3,13 @@
 //!
 //! Order on the first opening of an unedited photo: graineo's start values → global preferences → camera default
 //! (only the groups it contains, chosen as for "Copy settings", see [`crate::paste`]). Photos with own settings,
-//! Lightroom handovers, SIGMA Photo Pro start values, merged (HDR) photos, virtual copies and finished images
-//! (JPEG/HEIC/TIFF: the camera already rendered them, lens correction and noise reduction would act twice) stay as
-//! they are. "Reset" stays neutral; "Reset to camera default" applies the chain on top of the neutral values.
+//! Lightroom handovers, SIGMA Photo Pro start values, merged (HDR) photos and virtual copies stay as they are.
+//! "Reset" stays neutral; "Reset to camera default" applies the chain on top of the neutral values.
+//!
+//! Finished images (JPEG/HEIC/TIFF, e.g. from a phone) have their own default per camera, separate from the RAWs of
+//! the same camera ([`Camera::finished`]): the camera already rendered them, so a RAW default (lens correction,
+//! noise reduction, sharpening) would act twice. The global preferences (lens switch, "Lichter neutral") do not apply
+//! to them; only their own default does.
 //!
 //! Stored in `camera-defaults.json` in the data folder. Reading happens once (small file), writing in a helper
 //! thread, so the UI thread never waits for the disk.
@@ -26,11 +30,42 @@ const LENS_KEY: &str = "lensCorrectionDefault";
 /// Key of the global default of "Lichter neutral" (0 … 1).
 const HN_KEY: &str = "highlightNeutralDefault";
 
+/// A camera as a key of the defaults: its name and whether the default is for its finished images.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Camera {
+    /// Normalized like the library's camera column ("Canon EOS RP", "SIGMA DP2 Merrill", "Apple iPhone 15 Pro")
+    pub name: String,
+    /// Default for the camera's finished images (JPEG/HEIC/TIFF), not for its RAWs
+    pub finished: bool,
+}
+
+impl Camera {
+    pub fn raw(name: &str) -> Self {
+        Self { name: name.to_string(), finished: false }
+    }
+
+    /// Name shown in dialogs and the preferences: finished images carry the format class.
+    pub fn label(&self) -> String {
+        label(&self.name, self.finished)
+    }
+}
+
+fn label(name: &str, finished: bool) -> String {
+    if finished { crate::trf!("{c} (JPEG/HEIC)", c = name).to_string() } else { name.to_string() }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// One camera default.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Entry {
     /// Display name, normalized like the library's camera column ("Canon EOS RP", "SIGMA DP2 Merrill")
     pub camera: String,
+    /// Default for the camera's finished images (JPEG/HEIC/TIFF); missing (older files) = RAWs
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub finished: bool,
     /// Names of the chosen groups ([`paste::GROUPS`])
     pub groups: Vec<String>,
     /// Settings the groups are taken from
@@ -41,13 +76,30 @@ impl Entry {
     pub fn groups(&self) -> paste::Groups {
         paste::Groups::from_names(self.groups.iter().map(String::as_str))
     }
+
+    pub fn key(&self) -> Camera {
+        Camera { name: self.camera.clone(), finished: self.finished }
+    }
+
+    fn is(&self, c: &Camera) -> bool {
+        same(&self.camera, &c.name) && self.finished == c.finished
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
+    /// 2 from 1.8 on: a missing `sharpenNoise` means "off" (0 is not stored); before (no field), it means the
+    /// field did not exist yet, and the camera default gets the start value "Auto" ([`read_text`]).
+    /// 3 since clarity and texture have their own group "Klarheit & Struktur" (section "Details"); before, the group
+    /// "Präsenz" carried them, so an older "Präsenz" is read as both groups ([`read_text`])
+    #[serde(default)]
+    format: u32,
     #[serde(default)]
     cameras: Vec<Entry>,
 }
+
+/// Current [`Store::format`].
+const FORMAT: u32 = 3;
 
 static STORE: Mutex<Option<Vec<Entry>>> = Mutex::new(None);
 static GLOBALS: Mutex<Option<(bool, f32)>> = Mutex::new(None);
@@ -58,7 +110,31 @@ fn path() -> Option<std::path::PathBuf> {
 }
 
 fn read_file(p: &std::path::Path) -> Vec<Entry> {
-    std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Store>(&t).ok()).map(|s| s.cameras).unwrap_or_default()
+    std::fs::read_to_string(p).ok().map(|t| read_text(&t)).unwrap_or_default()
+}
+
+/// The entries of a stored file. Files of 1.7 and before knew no noise threshold: their sharpening reads as the
+/// start value of new edits ("Auto"), not as "off", so a camera default does not switch it off for new photos.
+fn read_text(t: &str) -> Vec<Entry> {
+    let Ok(raw) = serde_json::from_str::<serde_json::Value>(t) else { return Vec::new() };
+    let Ok(mut store) = serde_json::from_value::<Store>(raw.clone()) else { return Vec::new() };
+    if store.format < 3 {
+        for e in &mut store.cameras {
+            if e.groups.iter().any(|g| g == "Präsenz") && !e.groups.iter().any(|g| g == "Klarheit & Struktur") {
+                e.groups.push("Klarheit & Struktur".into());
+            }
+        }
+    }
+    if store.format < 2 {
+        let listed = raw.get("cameras").and_then(|c| c.as_array());
+        for (i, e) in store.cameras.iter_mut().enumerate() {
+            let has = listed.and_then(|l| l.get(i)).and_then(|c| c.get("settings")).is_some_and(|s| s.get("sharpenNoise").is_some());
+            if !has {
+                e.settings.sharpen_noise = develop::detail_sharpen::NOISE_AUTO;
+            }
+        }
+    }
+    store.cameras
 }
 
 fn with_store<R>(f: impl FnOnce(&mut Vec<Entry>) -> R) -> R {
@@ -77,7 +153,7 @@ fn save(list: Vec<Entry>) {
         if GENERATION.load(Ordering::SeqCst) != generation {
             return;
         }
-        let text = serde_json::to_string_pretty(&Store { cameras: list }).unwrap_or_default();
+        let text = serde_json::to_string_pretty(&Store { format: FORMAT, cameras: list }).unwrap_or_default();
         if let Err(e) = library::files::write_atomic(&p, text.as_bytes()) {
             crate::log(&format!("camera defaults not saved: {e}"));
         }
@@ -98,32 +174,33 @@ fn same(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
-/// Camera of a loaded photo for the defaults; `None` for finished images (JPEG, HEIC, TIFF …) and unknown cameras.
-pub fn camera_of(loaded: &crate::jobs::Loaded) -> Option<String> {
-    let name = match &loaded.previews.foreign {
-        Some(doc) if doc.finished => return None,
-        Some(doc) => camera_key(&doc.info.maker, &doc.info.model),
-        None if loaded.kind == crate::image_kind::ImageKind::Foveon => camera_key("SIGMA", &loaded.cal.camera),
+/// Camera of a loaded photo for the defaults; `None` when the photo names no camera (EXIF without maker and model).
+/// Finished images (JPEG, HEIC, TIFF …) get the class of their own default.
+pub fn camera_of(loaded: &crate::jobs::Loaded) -> Option<Camera> {
+    let (name, finished) = match &loaded.previews.foreign {
+        Some(doc) => (camera_key(&doc.info.maker, &doc.info.model), doc.finished),
+        None if loaded.kind == crate::image_kind::ImageKind::Foveon => (camera_key("SIGMA", &loaded.cal.camera), false),
         None => return None,
     };
-    (!name.is_empty()).then_some(name)
+    (!name.is_empty()).then_some(Camera { name, finished })
 }
 
 pub fn all() -> Vec<Entry> {
     with_store(|v| v.clone())
 }
 
-pub fn find(camera: &str) -> Option<Entry> {
-    with_store(|v| v.iter().find(|e| same(&e.camera, camera)).cloned())
+pub fn find(camera: &Camera) -> Option<Entry> {
+    with_store(|v| v.iter().find(|e| e.is(camera)).cloned())
 }
 
 pub fn set(entry: Entry) {
     let list = with_store(|v| {
-        match v.iter_mut().find(|e| same(&e.camera, &entry.camera)) {
+        let key = entry.key();
+        match v.iter_mut().find(|e| e.is(&key)) {
             Some(e) => *e = entry,
             None => {
                 v.push(entry);
-                v.sort_by_key(|e| e.camera.to_lowercase());
+                v.sort_by_key(|e| (e.camera.to_lowercase(), e.finished));
             }
         }
         v.clone()
@@ -131,9 +208,9 @@ pub fn set(entry: Entry) {
     save(list);
 }
 
-pub fn remove(camera: &str) {
+pub fn remove(camera: &Camera) {
     let list = with_store(|v| {
-        v.retain(|e| !same(&e.camera, camera));
+        v.retain(|e| !e.is(camera));
         v.clone()
     });
     save(list);
@@ -177,8 +254,13 @@ pub fn set_highlight_neutral_default(v: f32) {
 
 /// Start values of a photo: `base` (graineo's start values or the neutral reset) → global preferences → camera
 /// default of `camera`. `foreign_raw`: Bayer/X-Trans RAW (the lens switch only applies there).
-pub fn start_values(base: &Settings, camera: Option<&str>, foreign_raw: bool) -> Settings {
-    chain(base, camera.and_then(find).as_ref(), foreign_raw, lens_default(), highlight_neutral_default())
+pub fn start_values(base: &Settings, camera: Option<&Camera>, foreign_raw: bool) -> Settings {
+    let entry = camera.and_then(find);
+    // finished images: only their own default, no global preferences (see the module comment)
+    if camera.is_some_and(|c| c.finished) {
+        return chain(base, entry.as_ref(), false, false, 0.0);
+    }
+    chain(base, entry.as_ref(), foreign_raw, lens_default(), highlight_neutral_default())
 }
 
 fn chain(base: &Settings, entry: Option<&Entry>, foreign_raw: bool, lens: bool, hn: f32) -> Settings {
@@ -200,15 +282,21 @@ fn chain(base: &Settings, entry: Option<&Entry>, foreign_raw: bool, lens: bool, 
 pub fn photo_base(loaded: &crate::jobs::Loaded) -> Settings {
     let mut s = Settings::default();
     crate::binning_ui::apply_standard(&loaded.path, &mut s);
-    let foreign_raw = loaded.previews.foreign.as_ref().is_some_and(|d| !d.finished);
+    if loaded.previews.foreign.as_ref().is_some_and(|d| d.finished) {
+        return s;
+    }
+    let foreign_raw = loaded.previews.foreign.is_some();
     chain(&s, None, foreign_raw, lens_default(), highlight_neutral_default())
 }
 
 /// Start values without a camera default for the format class of `camera` (no photo at hand, "Change" in the
 /// preferences): Sigma's Foveon cameras develop as Sigma photos, all others as Bayer/X-Trans RAWs (what a camera
 /// default is mostly used for).
-fn class_base(camera: &str) -> Settings {
-    chain(&Settings::default(), None, !foveon_camera(camera), lens_default(), highlight_neutral_default())
+fn class_base(camera: &Camera) -> Settings {
+    if camera.finished {
+        return Settings::default();
+    }
+    chain(&Settings::default(), None, !foveon_camera(&camera.name), lens_default(), highlight_neutral_default())
 }
 
 /// Sigma camera with a Foveon sensor (every Sigma camera with its own raw format except the fp series).
@@ -228,28 +316,37 @@ enum Apply {
     Prefs,
     /// global preferences and the camera default
     PrefsAndCamera,
+    /// finished image (JPEG/HEIC/TIFF): only its own camera default
+    CameraOnly,
 }
 
 /// Start values for the first showing of a photo: `Some(new settings)` when something changes. Only a photo opened
-/// for the first time without own settings and SIGMA Photo Pro start values, not merged photos, virtual copies and
-/// finished images (JPEG/HEIC/TIFF).
+/// for the first time without own settings and SIGMA Photo Pro start values, not merged photos and virtual copies.
+/// Finished images (JPEG/HEIC/TIFF) get only their own camera default.
 pub fn first_show(loaded: &crate::jobs::Loaded, stored: bool, entry_loaded: bool, copy: bool, path: &std::path::Path, current: &Settings) -> Option<Settings> {
     let foreign_raw = loaded.previews.foreign.as_ref().is_some_and(|d| !d.finished);
+    let finished = loaded.previews.foreign.as_ref().is_some_and(|d| d.finished);
     let developable = foreign_raw || (loaded.previews.foreign.is_none() && loaded.kind == crate::image_kind::ImageKind::Foveon);
     let camera = camera_of(loaded);
-    let new = match plan(stored, entry_loaded, copy, loaded.start_values_from_spp, loaded.lr_start.is_some(), library::merge::has_merge_name(path), developable, camera.is_some()) {
+    let has_default = camera.as_ref().and_then(find).is_some();
+    let new = match plan(stored, entry_loaded, copy, loaded.start_values_from_spp, loaded.lr_start.is_some(), library::merge::has_merge_name(path), developable, finished, camera.is_some(), has_default) {
         Apply::Nothing => return None,
         Apply::HighlightOnly => with_highlight(current, highlight_neutral_default()),
         Apply::Prefs => chain(current, None, foreign_raw, lens_default(), highlight_neutral_default()),
-        Apply::PrefsAndCamera => start_values(current, camera.as_deref(), foreign_raw),
+        Apply::PrefsAndCamera | Apply::CameraOnly => start_values(current, camera.as_ref(), foreign_raw),
     };
     (new != *current).then_some(new)
 }
 
 /// The rule of [`first_show`] on its own (tested).
 #[allow(clippy::too_many_arguments)]
-fn plan(stored: bool, entry_loaded: bool, copy: bool, from_spp: bool, from_lightroom: bool, merged: bool, developable: bool, camera_known: bool) -> Apply {
-    if !entry_loaded || stored || copy || from_spp || merged || !developable {
+fn plan(stored: bool, entry_loaded: bool, copy: bool, from_spp: bool, from_lightroom: bool, merged: bool, developable: bool, finished: bool, camera_known: bool, has_default: bool) -> Apply {
+    if !entry_loaded || stored || copy || from_spp || merged {
+        Apply::Nothing
+    } else if finished {
+        // a finished image with Lightroom values keeps them; otherwise only its own default, if there is one
+        if !from_lightroom && camera_known && has_default { Apply::CameraOnly } else { Apply::Nothing }
+    } else if !developable {
         Apply::Nothing
     } else if from_lightroom {
         Apply::HighlightOnly
@@ -297,7 +394,7 @@ enum Mode {
 }
 
 struct Edit {
-    camera: String,
+    camera: Camera,
     mode: Mode,
     /// values of the open photo (New/Replace) or the stored values (Change)
     settings: Settings,
@@ -372,11 +469,11 @@ pub fn new_groups() -> paste::Groups {
 }
 
 /// Open the dialog for the current photo's settings (new or replacing an existing default); `loaded` is the photo.
-pub fn open_set(camera: &str, settings: &Settings, loaded: &crate::jobs::Loaded) {
+pub fn open_set(camera: &Camera, settings: &Settings, loaded: &crate::jobs::Loaded) {
     open_set_with(camera, settings, photo_base(loaded));
 }
 
-fn open_set_with(camera: &str, settings: &Settings, base: Settings) {
+fn open_set_with(camera: &Camera, settings: &Settings, base: Settings) {
     let old = find(camera);
     let (mode, groups, kept) = match &old {
         // replacing: preselect the existing groups whose values differ from the photo
@@ -390,13 +487,13 @@ fn open_set_with(camera: &str, settings: &Settings, base: Settings) {
         }
         None => (Mode::New, preselect(&base, settings), paste::Groups::default()),
     };
-    *EDIT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Edit { camera: camera.to_string(), mode, settings: settings.clone(), old, groups, kept, base });
+    *EDIT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Edit { camera: camera.clone(), mode, settings: settings.clone(), old, groups, kept, base });
 }
 
 /// Open the dialog for an existing default ("Change" in the preferences): only the choice of groups.
-pub fn open_change(camera: &str) {
+pub fn open_change(camera: &Camera) {
     if let Some(e) = find(camera) {
-        *EDIT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Edit { base: class_base(&e.camera), camera: e.camera.clone(), mode: Mode::Change, groups: e.groups(), kept: paste::Groups::default(), settings: e.settings, old: None });
+        *EDIT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Edit { base: class_base(camera), camera: e.key(), mode: Mode::Change, groups: e.groups(), kept: paste::Groups::default(), settings: e.settings, old: None });
     }
 }
 
@@ -480,13 +577,14 @@ pub fn dialog_ui(ctx: &egui::Context) {
     let mut g = EDIT.lock().unwrap_or_else(|e| e.into_inner());
     let Some(edit) = g.as_mut() else { return };
     use crate::dialog;
-    let title = crate::trf!("Standard für {c}", c = edit.camera);
+    let cam = edit.camera.label();
+    let title = crate::trf!("Standard für {c}", c = cam);
     let n = edit.groups.count() + edit.kept.count();
     let (top, rest): (Vec<usize>, Vec<usize>) = (0..paste::GROUPS.len()).partition(|&i| relevant(edit, i));
     let head = match edit.mode {
-        Mode::New => crate::trf!("Übernimmt die angehakten Einstellungen dieses Fotos als Startwerte für neue, unbearbeitete Fotos der {c}.", c = edit.camera),
-        Mode::Replace => crate::trf!("Für die {c} gibt es schon einen Standard. Angehakte Gruppen werden ersetzt, nicht angehakte bleiben wie bisher.", c = edit.camera),
-        Mode::Change => crate::trf!("Die angehakten Gruppen gelten als Startwerte für neue Fotos der {c}.", c = edit.camera),
+        Mode::New => crate::trf!("Übernimmt die angehakten Einstellungen dieses Fotos als Startwerte für neue, unbearbeitete Fotos der {c}.", c = cam),
+        Mode::Replace => crate::trf!("Für die {c} gibt es schon einen Standard. Angehakte Gruppen werden ersetzt, nicht angehakte bleiben wie bisher.", c = cam),
+        Mode::Change => crate::trf!("Die angehakten Gruppen gelten als Startwerte für neue Fotos der {c}.", c = cam),
     };
     let primary = match edit.mode {
         Mode::New => "Festlegen",
@@ -542,7 +640,7 @@ pub fn dialog_ui(ctx: &egui::Context) {
         dialog::Answer::Primary => {
             let e = g.take().unwrap();
             let (groups, settings) = result(&e);
-            set(Entry { camera: e.camera, groups: groups.names().into_iter().map(str::to_string).collect(), settings: Settings { view: develop::View::Developed, ..settings } });
+            set(Entry { camera: e.camera.name, finished: e.camera.finished, groups: groups.names().into_iter().map(str::to_string).collect(), settings: Settings { view: develop::View::Developed, ..settings } });
         }
         dialog::Answer::Cancel => *g = None,
     }
@@ -556,7 +654,7 @@ pub fn settings_page(ui: &mut egui::Ui) {
     crate::prefs::group(ui, &crate::trf!("Eigene Standardwerte · {n} Kameras", n = list.len()), |ui| {
         if list.is_empty() {
             ui.add_space(4.0);
-            ui.add(egui::Label::new(egui::RichText::new(crate::tr("Noch keine Kamera eingetragen. In Bearbeiten über „Zurücksetzen ▾“ → „Als Standard für … festlegen …“ die Werte des geöffneten Fotos als Standard seiner Kamera übernehmen.")).color(lr::TEXT_DIM())).wrap());
+            ui.add(egui::Label::new(egui::RichText::new(crate::tr("Noch keine Kamera eingetragen. In Bearbeiten über „⋮“ → „Als Kamera-Standard festlegen …“ die Werte des geöffneten Fotos als Standard seiner Kamera übernehmen.")).color(lr::TEXT_DIM())).wrap());
             ui.add_space(4.0);
         }
         let mut remove_cam = None;
@@ -565,14 +663,14 @@ pub fn settings_page(ui: &mut egui::Ui) {
                 crate::prefs::separator(ui);
             }
             ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(&e.camera).font(lr::semibold(lr::UI_SIZE)).color(lr::TEXT()));
+                ui.label(egui::RichText::new(e.key().label()).font(lr::semibold(lr::UI_SIZE)).color(lr::TEXT()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if lr::secondary_button(ui, None, "Entfernen").clicked() {
-                        remove_cam = Some(e.camera.clone());
+                        remove_cam = Some(e.key());
                     }
                     ui.add_space(6.0);
                     if lr::secondary_button(ui, None, "Ändern").clicked() {
-                        open_change(&e.camera);
+                        open_change(&e.key());
                     }
                 });
             });
@@ -591,12 +689,12 @@ pub fn settings_page(ui: &mut egui::Ui) {
         }
     });
     ui.add_space(4.0);
-    ui.add(egui::Label::new(egui::RichText::new(crate::tr("Gilt für neu geöffnete Fotos dieser Kamera und übersteuert für die enthaltenen Werte die Voreinstellungen unter „Entwickeln“. Bereits bearbeitete Fotos, Lightroom-Übernahmen und zusammengefügte Fotos bleiben, wie sie sind; JPEG, HEIC und TIFF hat die Kamera schon entwickelt.")).small().color(lr::TEXT_DIM())).wrap());
+    ui.add(egui::Label::new(egui::RichText::new(crate::tr("Gilt für neu geöffnete Fotos dieser Kamera und übersteuert für die enthaltenen Werte die Voreinstellungen unter „Entwickeln“. Bereits bearbeitete Fotos, Lightroom-Übernahmen und zusammengefügte Fotos bleiben, wie sie sind. JPEG, HEIC und TIFF (auch vom Handy) bekommen einen eigenen Standard je Kamera, getrennt von ihren RAWs.")).small().color(lr::TEXT_DIM())).wrap());
 }
 
 /// Tooltip text of the mark "Camera default" in the Edit panel.
 pub fn tooltip(e: &Entry) -> String {
-    let mut t = crate::trf!("Kamera-Standard für {c}:", c = e.camera);
+    let mut t = crate::trf!("Kamera-Standard für {c}:", c = e.key().label());
     for c in chips(e) {
         t.push_str("\n• ");
         t.push_str(&c);
@@ -609,7 +707,7 @@ mod tests {
     use super::*;
 
     fn entry(groups: &[&str], s: Settings) -> Entry {
-        Entry { camera: "Canon EOS RP".into(), groups: groups.iter().map(|g| g.to_string()).collect(), settings: s }
+        Entry { camera: "Canon EOS RP".into(), finished: false, groups: groups.iter().map(|g| g.to_string()).collect(), settings: s }
     }
 
     #[test]
@@ -658,17 +756,40 @@ mod tests {
     #[test]
     fn only_new_unedited_photos() {
         use Apply::*;
-        // stored, entry_loaded, copy, from_spp, from_lightroom, merged, developable, camera_known
-        assert_eq!(plan(false, true, false, false, false, false, true, true), PrefsAndCamera);
-        assert_eq!(plan(true, true, false, false, false, false, true, true), Nothing, "already edited");
-        assert_eq!(plan(false, false, false, false, false, false, true, true), Nothing, "settings not read yet");
-        assert_eq!(plan(false, true, true, false, false, false, true, true), Nothing, "virtual copy");
-        assert_eq!(plan(false, true, false, true, false, false, true, true), Nothing, "SIGMA Photo Pro start values");
-        assert_eq!(plan(false, true, false, false, false, true, true, true), Nothing, "merged (HDR) photo");
-        assert_eq!(plan(false, true, false, false, false, false, false, false), Nothing, "finished image");
+        // stored, entry_loaded, copy, from_spp, from_lightroom, merged, developable, finished, camera_known, has_default
+        assert_eq!(plan(false, true, false, false, false, false, true, false, true, true), PrefsAndCamera);
+        assert_eq!(plan(true, true, false, false, false, false, true, false, true, true), Nothing, "already edited");
+        assert_eq!(plan(false, false, false, false, false, false, true, false, true, true), Nothing, "settings not read yet");
+        assert_eq!(plan(false, true, true, false, false, false, true, false, true, true), Nothing, "virtual copy");
+        assert_eq!(plan(false, true, false, true, false, false, true, false, true, true), Nothing, "SIGMA Photo Pro start values");
+        assert_eq!(plan(false, true, false, false, false, true, true, false, true, true), Nothing, "merged (HDR) photo");
         // EricDN: "Lichter neutral" was missing on photos with Lightroom data and on RAWs without a camera name
-        assert_eq!(plan(false, true, false, false, true, false, true, true), HighlightOnly, "Lightroom handover");
-        assert_eq!(plan(false, true, false, false, false, false, true, false), Prefs, "RAW without camera name");
+        assert_eq!(plan(false, true, false, false, true, false, true, false, true, true), HighlightOnly, "Lightroom handover");
+        assert_eq!(plan(false, true, false, false, false, false, true, false, false, false), Prefs, "RAW without camera name");
+        // Philipp (forum): phone JPEG/HEIC get their own camera default, nothing else
+        assert_eq!(plan(false, true, false, false, false, false, false, true, true, true), CameraOnly, "finished image with a default");
+        assert_eq!(plan(false, true, false, false, false, false, false, true, true, false), Nothing, "finished image without a default");
+        assert_eq!(plan(false, true, false, false, false, false, false, true, false, false), Nothing, "finished image without camera");
+        assert_eq!(plan(false, true, false, false, true, false, false, true, true, true), Nothing, "finished image with Lightroom values");
+        assert_eq!(plan(true, true, false, false, false, false, false, true, true, true), Nothing, "edited finished image");
+    }
+
+    /// A phone's JPEG default and its RAW (ProRAW DNG) default are separate entries; files without the field are RAW.
+    #[test]
+    fn finished_images_have_their_own_default() {
+        let jpeg = Entry { camera: "Apple iPhone 15 Pro".into(), finished: true, groups: vec!["Tonwert".into()], settings: Settings { exposure: 0.4, ..Settings::default() } };
+        let raw = Entry { finished: false, settings: Settings { exposure: -0.2, ..Settings::default() }, ..jpeg.clone() };
+        assert!(jpeg.is(&Camera { name: "apple iphone 15 pro".into(), finished: true }));
+        assert!(!jpeg.is(&Camera::raw("Apple iPhone 15 Pro")));
+        assert!(raw.is(&Camera::raw("Apple iPhone 15 Pro")));
+        let text = serde_json::to_string(&Store { format: FORMAT, cameras: vec![jpeg.clone(), raw.clone()] }).unwrap();
+        assert_eq!(text.matches("finished").count(), 1, "false is not written: {text}");
+        assert_eq!(read_text(&text), vec![jpeg.clone(), raw]);
+        // the chain for a finished image: the default's groups, no global preferences
+        let s = chain(&Settings::default(), Some(&jpeg), false, false, 0.0);
+        assert_eq!(s.exposure, 0.4);
+        assert_eq!(s.raw.lens, Settings::default().raw.lens);
+        assert_eq!(s.highlight_neutralize, 0.0);
     }
 
     #[test]
@@ -682,10 +803,41 @@ mod tests {
         assert!(library::merge::has_merge_name(std::path::Path::new("/x/IMG_1-HDR.dng")));
     }
 
+    /// A camera default of 1.7 (no format, no `sharpenNoise`) gives new photos the noise threshold "Auto", not "off";
+    /// one stored by 1.8 with the threshold off stays off.
+    #[test]
+    fn old_camera_default_keeps_noise_threshold_auto() {
+        let e = entry(&["Schärfen"], Settings { sharpen: 0.6, sharpen_noise: 0.0, ..Settings::default() });
+        let mut old = serde_json::to_value(&Store { format: FORMAT, cameras: vec![e.clone()] }).unwrap();
+        old.as_object_mut().unwrap().remove("format");
+        let back = read_text(&old.to_string());
+        assert_eq!(back[0].settings.sharpen_noise, develop::detail_sharpen::NOISE_AUTO);
+        assert_eq!(back[0].settings.sharpen, 0.6);
+        let new = serde_json::to_string(&Store { format: FORMAT, cameras: vec![e] }).unwrap();
+        assert_eq!(read_text(&new)[0].settings.sharpen_noise, 0.0);
+    }
+
+    /// Clarity and texture moved from "Präsenz" to the group "Klarheit & Struktur" (section "Details"): a camera
+    /// default stored before still applies them; one stored since applies only what was chosen.
+    #[test]
+    fn old_presence_group_keeps_clarity() {
+        let e = entry(&["Präsenz"], Settings { clarity: 0.3, vibrance: 0.2, ..Settings::default() });
+        for format in [0, 2] {
+            let old = serde_json::to_string(&Store { format, cameras: vec![e.clone()] }).unwrap();
+            let back = read_text(&old);
+            assert_eq!(back[0].groups, vec!["Präsenz", "Klarheit & Struktur"]);
+            let s = paste::merge(&Settings::default(), &back[0].settings, &back[0].groups());
+            assert_eq!((s.clarity, s.vibrance), (0.3, 0.2), "format {format}");
+        }
+        let new = read_text(&serde_json::to_string(&Store { format: FORMAT, cameras: vec![e] }).unwrap());
+        assert_eq!(new[0].groups, vec!["Präsenz"]);
+        assert_eq!(paste::merge(&Settings::default(), &new[0].settings, &new[0].groups()).clarity, 0.0);
+    }
+
     #[test]
     fn store_round_trip() {
         let e = entry(&["Tonwert", "Objektivkorrekturen"], Settings { exposure: 0.3, ..Settings::default() });
-        let text = serde_json::to_string(&Store { cameras: vec![e.clone()] }).unwrap();
+        let text = serde_json::to_string(&Store { format: FORMAT, cameras: vec![e.clone()] }).unwrap();
         let back: Store = serde_json::from_str(&text).unwrap();
         assert_eq!(back.cameras, vec![e]);
         let d = std::env::temp_dir().join(format!("graineo-camdef-{}", std::process::id()));
@@ -708,13 +860,13 @@ mod tests {
 
     #[test]
     fn replace_keeps_unchecked_groups() {
-        let old = entry(&["Tonwert", "Präsenz"], Settings { exposure: 0.3, clarity: 0.1, ..Settings::default() });
-        let photo = Settings { exposure: 0.8, clarity: 0.2, ..Settings::default() };
-        let e = Edit { camera: old.camera.clone(), mode: Mode::Replace, settings: photo, groups: paste::Groups::from_names(["Präsenz"]), kept: old.groups(), old: Some(old), base: Settings::default() };
+        let old = entry(&["Tonwert", "Präsenz"], Settings { exposure: 0.3, vibrance: 0.1, ..Settings::default() });
+        let photo = Settings { exposure: 0.8, vibrance: 0.2, ..Settings::default() };
+        let e = Edit { camera: old.key(), mode: Mode::Replace, settings: photo, groups: paste::Groups::from_names(["Präsenz"]), kept: old.groups(), old: Some(old), base: Settings::default() };
         let (g, s) = result(&e);
         assert_eq!(g.names(), vec!["Tonwert", "Präsenz"]);
         assert_eq!(s.exposure, 0.3, "unchecked group stays");
-        assert_eq!(s.clarity, 0.2, "checked group replaced");
+        assert_eq!(s.vibrance, 0.2, "checked group replaced");
         // preselection of a new default: changed groups without the photo-dependent ones
         let p = preselect(&Settings::default(), &Settings { exposure: 0.5, ..Settings::default() });
         assert_eq!(p.names(), vec!["Tonwert"]);
@@ -749,6 +901,7 @@ mod tests {
     fn format_class_of_a_camera() {
         assert!(foveon_camera("SIGMA DP2 Merrill") && foveon_camera("SIGMA sd Quattro H"));
         assert!(!foveon_camera("SIGMA fp L") && !foveon_camera("Canon EOS RP"));
-        assert!(class_base("Canon EOS RP").raw.lens == lens_default());
+        assert!(class_base(&Camera::raw("Canon EOS RP")).raw.lens == lens_default());
+        assert_eq!(class_base(&Camera { name: "Apple iPhone 15 Pro".into(), finished: true }), Settings::default());
     }
 }

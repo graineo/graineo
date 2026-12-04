@@ -1,4 +1,5 @@
 //! New fine sliders stay grouped in the section that is closed by default.
+use crate::sections::Section;
 use crate::{help, lr, App};
 use eframe::egui;
 fn slider(
@@ -27,8 +28,7 @@ impl App {
                 .as_bool()
                 .unwrap_or(false)
         });
-        let section_id = ui.make_persistent_id(("lr-section", "Erweitert"));
-        lr::section(ui, "Erweitert", initial, |ui| {
+        Section::new("Erweitert").default_open(initial).show(ui, |ui| {
             let f = &mut self.entries[index].settings.film;
             subgroup(ui, "Objektiv", |ui| help::info(ui, "optics", crate::tr("Schärfe-Kette"), &help::FILM_OPTICS));
             crate::lr::combo("film-optics").width(ui.available_width() - 8.0)
@@ -98,7 +98,7 @@ impl App {
                         ui.selectable_value(&mut f.halation_type, id.into(), name);
                     }
                 });
-            if ui.button(crate::tr("LICHTPUNKTE")).clicked() {
+            if crate::lr::secondary_button(ui, None, "LICHTPUNKTE").clicked() {
                 self.darkroom.probe_light.an = true;
             }
             subgroup(ui, "Weichzeichner", |ui| help::info(ui, "diffusion", "Weichzeichner", &help::FILM_DIFFUSION));
@@ -166,8 +166,7 @@ impl App {
                 self.darkroom_lut_open();
             }
         });
-        if let Some(state) = egui::collapsing_header::CollapsingState::load(ui.ctx(), section_id) {
-            let open = state.is_open();
+        if let Some(open) = crate::sections::api::open_now("Erweitert") {
             if open != initial {
                 self.darkroom.advanced_open = Some(open);
                 library::settings::set("darkroomAdvanced", serde_json::json!(open));

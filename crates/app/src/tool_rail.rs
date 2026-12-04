@@ -118,6 +118,8 @@ impl App {
         let active = self.tool_rail_active();
         let has_image = if self.in_people() { self.has_photo() } else { self.current.is_some() || self.active_entry().is_some() };
         let mut chosen: Option<ToolTab> = None;
+        // a dot under the tools that changed the photo shown (rail_marks.rs)
+        let marks = if self.in_people() { crate::rail_marks::Marks::default() } else { self.active_entry().map(|i| crate::rail_marks::Marks::of(&self.entries[i].settings)).unwrap_or_default() };
         let compare_blocks = self.compare_in_develop();
         let blocked_tip = lr::with_shortcut("Erst den Vergleich beenden", "compare_open");
         // 1.8 (user): beside the panel's header the rail holds only the panel's collapse button (a rail symbol, never
@@ -166,7 +168,7 @@ impl App {
                     let blocked = compare_blocks && matches!(w, ToolTab::Crop | ToolTab::Masks | ToolTab::Retouch | ToolTab::Merge);
                     let tip = if blocked { blocked_tip.as_str() } else { *tip };
                     let on = active == *w && panel_open;
-                    let (clicked, rect) = lr::tool_rail_button_rect(ui, *icon, on, has_image && !blocked, tip);
+                    let (clicked, rect) = lr::tool_rail_button_marked(ui, *icon, on, has_image && !blocked, marks.has(*w), tip);
                     if on {
                         self.rail_active_rect = Some(rect);
                     }
@@ -234,7 +236,7 @@ impl App {
                 // 1.8 (user): the panel's collapse button sits at the top of the rail (tool_rail), no longer here
                 ui.spacing_mut().item_spacing.x = 0.0;
                 if quick {
-                    self.edit_head_buttons(ui, quick_enabled);
+                    self.edit_head_buttons(ui, quick_enabled, w == ToolTab::Edit);
                 }
                 if w == ToolTab::Crop {
                     crate::help::info(ui, "freistellen-hilfe", "Freistellen & Ausrichten", &crate::help::CROP_ALIGN);
@@ -314,7 +316,7 @@ impl App {
             ui.add_space(8.0);
             // not gold: the one main button of the window is "Export"
             ui.horizontal(|ui| {
-                let r = ui.button(crate::tr("Neue virtuelle Kopie"));
+                let r = crate::lr::secondary_button(ui, None, "Neue virtuelle Kopie");
                 crate::lr::tip_key(ui, &r, "Eigene Einstellungen, dieselbe Datei", "virtual_copy");
                 if r.clicked() {
                     new_copy = true;

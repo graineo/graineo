@@ -94,7 +94,7 @@ pub fn panel_section(ui: &mut egui::Ui, doc: Option<&rawdev::RawDoc>) -> bool {
         }
     }
     ui.add_space(6.0);
-    let b = ui.button(crate::tr("Kamera-Looks …"));
+    let b = crate::lr::secondary_button(ui, None, "Kamera-Looks …");
     lr::hover_tip(ui, &b, crate::tr("Looks der Kameras der Bibliothek: Übersicht, Vergleich mit dem Kamera-JPEG, Lernen aus RAW und Kamera-JPEG der eigenen Fotos, Fassungen und Teilen"));
     b.clicked()
 }

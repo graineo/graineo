@@ -17,13 +17,14 @@ pub fn shown_in(t: ToolTab) -> bool {
 
 impl App {
     /// The buttons in the header of the editing trays (1.7, design): copy, paste, reset all with its "▾" menu (camera
-    /// defaults), added right to left before the collapse button. `enabled`: the shown photo is the active one.
-    pub(crate) fn edit_head_buttons(&mut self, ui: &mut egui::Ui, enabled: bool) {
+    /// defaults), added right to left before the collapse button. `enabled`: the shown photo is the active one. `peek`:
+    /// with the eye left of "reset all" (tray Edit): held down, the photo shows "before" (compare_view.rs `Peek`).
+    pub(crate) fn edit_head_buttons(&mut self, ui: &mut egui::Ui, enabled: bool, peek: bool) {
         let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
         let mut reset_camera = false;
         let has_clip = self.clipboard.is_some();
         let camera = self.current.as_ref().and_then(|c| crate::camera_defaults::camera_of(&c.loaded));
-        let has_default = camera.as_deref().and_then(crate::camera_defaults::find).is_some();
+        let has_default = camera.as_ref().and_then(crate::camera_defaults::find).is_some();
         ui.spacing_mut().item_spacing.x = 0.0;
         // "⋮" (1.8, user: the "▾" was not understood): reset and the camera default entries (camera_defaults.rs), right
         // beside "reset all", as the "⋮" of the section headers
@@ -32,6 +33,20 @@ impl App {
         let r = lr::ghost_icon_button(ui, lr::Icon::RotCcw, lr::ICON_BUTTON, 15.0, false, enabled);
         lr::hover_tip(ui, &r, &lr::with_shortcut("Alle Einstellungen zurücksetzen", "reset_all"));
         let reset = r.clicked() && enabled;
+        if peek {
+            // held, not toggled (⇧V and the toolbar toggle): the same chosen left side as ⇧V and Y
+            let eye = lr::ghost_icon_button(ui, lr::Icon::Eye, lr::ICON_BUTTON, 15.0, self.before.peek.active(), true);
+            if eye.is_pointer_button_down_on() {
+                if !self.before.peek.active() {
+                    crate::log("peek: before shown (eye)");
+                }
+                self.before.peek.press_mouse();
+            }
+            // the label of the chosen left side only while the pointer is over the eye (the tip also needs the frames
+            // without it to reset its delay)
+            let tip = if eye.hovered() { format!("{} · {}", lr::with_shortcut("Gedrückt halten: Vorher zeigen", crate::shortcuts::PEEK), crate::trf!("Vorher: {a}", a = self.before_label())) } else { "-".to_string() };
+            lr::hover_tip(ui, &eye, &tip);
+        }
         let e = lr::ghost_icon_button(ui, lr::Icon::Clipboard, lr::ICON_BUTTON, 15.0, false, enabled && has_clip);
         lr::hover_tip(ui, &e, &lr::with_shortcut("Einstellungen einfügen", "paste_settings"));
         let paste = e.clicked() && has_clip && enabled;
@@ -51,7 +66,7 @@ impl App {
         }
         if hook.as_deref() == Some("camera-default") {
             static HOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            if let Some(c) = camera.as_deref().filter(|_| !HOOK.swap(true, Ordering::Relaxed)) {
+            if let Some(c) = camera.as_ref().filter(|_| !HOOK.swap(true, Ordering::Relaxed)) {
                 if let Some(cur) = self.current.as_ref() {
                     crate::camera_defaults::open_set(c, &self.entries[index].settings, &cur.loaded);
                 }
@@ -63,7 +78,13 @@ impl App {
             // each entry its own symbol of the same family: ↺ reset, ✓ set, camera = back to its default, sliders = manage
             reset_menu = lr::menu_item_icon(ui, lr::Icon::RotCcw, crate::tr("Zurücksetzen"), true);
             ui.separator();
-            if lr::menu_item_icon(ui, lr::Icon::CheckCircle, crate::tr("Als Kamera-Standard festlegen …"), camera.is_some()) {
+            // the photo names no camera (EXIF without maker and model): say why the entry is off
+            let set = if camera.is_some() {
+                lr::menu_item_icon(ui, lr::Icon::CheckCircle, crate::tr("Als Kamera-Standard festlegen …"), true)
+            } else {
+                lr::menu_item_icon_hint(ui, lr::Icon::CheckCircle, crate::tr("Als Kamera-Standard festlegen …"), crate::tr("Kamera unbekannt"), false)
+            };
+            if set {
                 if let (Some(c), Some(cur)) = (&camera, self.current.as_ref()) {
                     crate::camera_defaults::open_set(c, &self.entries[index].settings, &cur.loaded);
                 }

@@ -438,25 +438,25 @@ impl LibraryView {
                     self.pairs.ask = Some(Ask::Confirm);
                 }
                 ui.add_space(8.0);
-                let r = ui.add_enabled(safe_shown > 0, egui::Button::new(crate::tr("Alle sicheren")));
+                let r = ui.add_enabled_ui(safe_shown > 0, |ui| crate::lr::secondary_button(ui, None, "Alle sicheren")).inner;
                 lr::hover_tip(ui, &r, crate::tr("Alle sichtbaren sicheren Paare anhaken"));
                 if r.clicked() {
                     self.pairs.checked.extend(shown.iter().map(|&i| &pairs_all[i]).filter(|p| p.level == Level::Safe).map(|p| p.jpeg.image));
                 }
-                let r = ui.add_enabled(n_checked > 0, egui::Button::new(crate::tr("Keine")));
+                let r = ui.add_enabled_ui(n_checked > 0, |ui| crate::lr::secondary_button(ui, None, "Keine")).inner;
                 lr::hover_tip(ui, &r, crate::tr("Alle sichtbaren Paare abhaken"));
                 if r.clicked() {
                     for &i in shown.iter() {
                         self.pairs.checked.remove(&pairs_all[i].jpeg.image);
                     }
                 }
-                let r = ui.add_enabled(!shown.is_empty() && !busy, egui::Button::new(crate::tr("Paare prüfen …")));
+                let r = ui.add_enabled_ui(!shown.is_empty() && !busy, |ui| crate::lr::secondary_button(ui, None, "Paare prüfen …")).inner;
                 lr::hover_tip(ui, &r, crate::tr("Paare einzeln groß ansehen und anhaken"));
                 if r.clicked() {
                     self.pairs.review = Some(0);
                 }
                 ui.add_space(8.0);
-                if ui.add_enabled(!running && !busy, egui::Button::new(crate::tr("Neu suchen"))).clicked() {
+                if ui.add_enabled_ui(!running && !busy, |ui| crate::lr::secondary_button(ui, None, "Neu suchen")).inner.clicked() {
                     self.pairs_scan(&ctx);
                 }
                 if running {
@@ -500,7 +500,7 @@ impl LibraryView {
                 let mut on = self.pairs.checked.contains(&p.jpeg.image);
                 let can = removable(p);
                 let box_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + 16.0, rect.center().y), egui::vec2(20.0, 20.0));
-                let cb = ui.put(box_rect, |ui: &mut egui::Ui| ui.add_enabled(can, egui::Checkbox::without_text(&mut on)));
+                let cb = ui.put(box_rect, |ui: &mut egui::Ui| ui.add_enabled_ui(can, |ui| crate::lr::checkbox(ui, &mut on, "")).inner);
                 lr::hover_tip(ui, &cb, crate::tr("JPEG zum Entfernen anhaken"));
                 if cb.changed() {
                     toggled.push((p.jpeg.image, on));
@@ -557,20 +557,20 @@ impl LibraryView {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(crate::trf!("Paar {a} von {b}", a = thousands(pos + 1), b = thousands(n))).color(lr::TEXT()));
             ui.add_space(8.0);
-            let r = ui.add_enabled(pos > 0, egui::Button::new(crate::tr("◀ Vorheriges")));
+            let r = ui.add_enabled_ui(pos > 0, |ui| crate::lr::secondary_button(ui, None, "◀ Vorheriges")).inner;
             lr::tip_key(ui, &r, "Vorheriges Paar", "pairs_switch");
             prev |= r.clicked();
-            let r = ui.add_enabled(pos + 1 < n, egui::Button::new(crate::tr("Nächstes ▶")));
+            let r = ui.add_enabled_ui(pos + 1 < n, |ui| crate::lr::secondary_button(ui, None, "Nächstes ▶")).inner;
             lr::tip_key(ui, &r, "Nächstes Paar", "pairs_switch");
             next |= r.clicked();
             ui.add_space(8.0);
-            let r = ui.add_enabled(can, egui::Checkbox::new(&mut on, crate::tr("JPEG entfernen")));
+            let r = ui.add_enabled_ui(can, |ui| crate::lr::checkbox(ui, &mut on, crate::tr("JPEG entfernen"))).inner;
             lr::tip_key(ui, &r, "JPEG zum Entfernen anhaken", "pairs_check");
             if r.changed() {
                 toggle = !toggle;
             }
             ui.add_space(8.0);
-            let r = ui.button(crate::tr("Zur Liste"));
+            let r = crate::lr::secondary_button(ui, None, "Zur Liste");
             lr::tip_key(ui, &r, "Zurück zur Liste", "pairs_list");
             close |= r.clicked();
         });
@@ -747,7 +747,7 @@ impl LibraryView {
                 }
             });
             lr::hover_tip(ui, &r.response, crate::tr("Reihenfolge der Liste; „Abweichung“: anderer Name, Zeitunterschied, Seitenverhältnis, kleineres JPEG"));
-            if *view != View::default() && ui.button(crate::tr("Zurücksetzen")).clicked() {
+            if *view != View::default() && crate::lr::secondary_button(ui, None, "Zurücksetzen").clicked() {
                 *view = View::default();
             }
         });

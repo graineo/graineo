@@ -4,8 +4,7 @@ A short outlook, without dates. graineo is a spare-time project; plans change. D
 
 ## Next
 
-- **Windows:** from preview to a regular build, including a real-world test of the built-in update.
-- **Linux:** from experimental builds to tested packages.
+- **Windows and Linux:** more real-world testing on different hardware, including the built-in update.
 - **Public test suite and CI:** a fixed set of freely licensed sample photos, one command to check a build (`graineo-dev` self-test), and automatic checks for pull requests.
 - **More GPU work:** Bayer demosaicing (RCD) and X-Trans direction decisions on the GPU with the same result as the CPU; film simulation on the GPU for very large pictures (processed in tiles); the spektrafilm diffusion filters computed exactly on the GPU; masks and looks on the GPU for large regions.
 - **Translations:** French, Spanish and Japanese are machine-translated; review by native speakers is welcome.

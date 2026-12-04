@@ -1,6 +1,8 @@
 //! Explicit LUT export, only after the user's choice in the save dialog.
-use crate::{dialog, jobs::Job, App};
+use crate::{dialog, film_profiles_ui::SavedLook, jobs::Job, App};
 use eframe::egui;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct Lut {
     pub open: bool,
@@ -11,6 +13,39 @@ pub struct Lut {
     pub look: bool,
     /// test hook GRAINEO_LOOK_LUT already ran
     pub hook_done: bool,
+    /// the file being written (from the save dialog until the job answers)
+    pub pending: Option<PathBuf>,
+    /// the file written: the dialog shows the result with one "Fertig" (no "Abbrechen" after the work is done)
+    pub saved: Option<PathBuf>,
+    /// the switch "Auch als Look in graineo verfügbar machen" is off (default on, kept for the session)
+    pub no_look: bool,
+    /// the saved file as a look: set by the background job of `film_profiles_ui::add_saved_lut`
+    pub look_state: Arc<Mutex<Option<SavedLook>>>,
+}
+
+impl Lut {
+    fn reset(&mut self) {
+        self.message.clear();
+        self.pending = None;
+        self.saved = None;
+        *self.look_state.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    /// Answer of the export job (main.rs): on success the dialog turns into the result and the file becomes a look.
+    pub(crate) fn exported(&mut self, ctx: &egui::Context, result: Result<(), String>) {
+        self.busy = false;
+        let path = self.pending.take();
+        match (result, path) {
+            (Ok(()), Some(path)) => {
+                self.message.clear();
+                if !self.no_look {
+                    crate::film_profiles_ui::add_saved_lut(ctx, path.clone(), self.look_state.clone());
+                }
+                self.saved = Some(path);
+            }
+            (Ok(()), None) => self.message.clear(),
+            (Err(e), _) => self.message = crate::trf!("LUT konnte nicht gespeichert werden: {e}", e = e),
+        }
+    }
 }
 impl App {
     pub(crate) fn darkroom_lut_open(&mut self) {
@@ -22,7 +57,7 @@ impl App {
                 .map_or(crate::tr("Film-Look").into(), |f| f.name.clone())
         });
         self.darkroom.lut.look = false;
-        self.darkroom.lut.message.clear();
+        self.darkroom.lut.reset();
         self.darkroom.lut.open = true;
     }
     /// What "Look als LUT speichern" can export for the current photo: Ok(()) or the reason why not.
@@ -50,14 +85,19 @@ impl App {
             &c.loaded.camera_mode,
         );
         self.darkroom.lut.look = true;
-        self.darkroom.lut.message.clear();
+        self.darkroom.lut.reset();
         self.darkroom.lut.open = true;
     }
     pub(crate) fn darkroom_lut_dialog(&mut self, ctx: &egui::Context) {
         if !self.darkroom.lut.open {
             return;
         }
+        if self.darkroom.lut.saved.is_some() {
+            self.darkroom_lut_saved(ctx);
+            return;
+        }
         if let Some(path) = crate::file_dialog::fetch_one("dk-lut-speichern") {
+            let path = with_cube_extension(path);
             let name = self.darkroom.lut.name.clone();
             let current = self.current.as_ref().and_then(|c| self.entries.get(c.index).map(|e| (e.settings.clone(), c.loaded.previews.foreign.clone())));
             let job = match current {
@@ -67,6 +107,7 @@ impl App {
                 None => None,
             };
             if let Some(job) = job {
+                self.darkroom.lut.pending = Some(path_of(&job));
                 self.darkroom.lut.busy = true;
                 self.darkroom.lut.message = crate::tr("Wird berechnet …").into();
                 self.worker.send(job);
@@ -90,6 +131,10 @@ impl App {
                 } else {
                     dialog::hint(ui,crate::tr("Körnung und Hof sind nicht enthalten. Auch Weichzeichner, Objektivunschärfe und lokale Masken lassen sich nicht in einer Farb-LUT speichern."));
                 }
+                let mut look = !l.no_look;
+                if crate::lr::switch_label(ui, &mut look, crate::tr("Auch als Look in graineo verfügbar machen")).changed() {
+                    l.no_look = !look;
+                }
                 if !l.message.is_empty() {
                     dialog::text(ui, &l.message);
                 }
@@ -103,6 +148,7 @@ impl App {
                 enabled,
             ),
         );
+        let answer = test_press(ctx, answer, "save", enabled);
         match answer {
             dialog::Answer::Cancel => self.darkroom.lut.open = false,
             dialog::Answer::Primary => {
@@ -113,9 +159,113 @@ impl App {
     }
 }
 
+impl App {
+    /// The result after saving: file name, where the look stands, "Im Finder zeigen" and one "Fertig".
+    fn darkroom_lut_saved(&mut self, ctx: &egui::Context) {
+        let l = &mut self.darkroom.lut;
+        let Some(path) = l.saved.clone() else { return };
+        let state = l.look_state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if state == Some(SavedLook::Adding) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (answer, show) = dialog::show_extra(
+            ctx,
+            "film-lut-export",
+            crate::tr("LUT gespeichert"),
+            480.,
+            |ui| {
+                dialog::outcome(ui, dialog::Verdict::Green, &file, &[]);
+                match &state {
+                    Some(SavedLook::Adding) => dialog::pending(ui, crate::tr("Wird als Look hinzugefügt …")),
+                    Some(SavedLook::Added(_)) => dialog::hint(ui, crate::tr("Als Look verfügbar: bei RAW-Fotos in „Film & Look“ unter „Lookup-Tabellen“.")),
+                    Some(SavedLook::Duplicate(name)) => dialog::hint(ui, &crate::trf!("Dieselbe Tabelle ist schon als Look vorhanden: „{a}“ in „Film & Look“ unter „Lookup-Tabellen“.", a = name)),
+                    Some(SavedLook::Failed) => dialog::warning(ui, crate::tr("Konnte nicht als Look hinzugefügt werden.")),
+                    None => {}
+                }
+            },
+            dialog::Buttons { cancel: "", primary: Some(("Fertig", dialog::Style::Normal, true)) },
+            Some(crate::system::show_label()),
+        );
+        let answer = test_press(ctx, answer, "done", state != Some(SavedLook::Adding));
+        if show {
+            crate::system::show(&path);
+        }
+        // Esc and ↩ close it as well: the work is done either way
+        if answer != dialog::Answer::Open {
+            self.darkroom.lut.open = false;
+            self.darkroom.lut.reset();
+        }
+    }
+}
+
+/// Test hook (only with GRAINEO_DATA_DIR): `GRAINEO_LUT_TEST="save@2,done@3"` presses "Speichern …" / "Fertig" so many
+/// seconds after that step first showed (with `GRAINEO_FILE_DIALOG_RESULT` the whole way runs without a mouse).
+fn test_press(ctx: &egui::Context, answer: dialog::Answer, step: &str, can: bool) -> dialog::Answer {
+    if answer != dialog::Answer::Open || !can || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        return answer;
+    }
+    let Ok(spec) = crate::env::var("GRAINEO_LUT_TEST") else { return answer };
+    let Some(after) = spec.split(',').filter_map(|p| p.trim().split_once('@')).find(|(k, _)| *k == step).and_then(|(_, t)| t.parse::<f64>().ok()) else { return answer };
+    let id = egui::Id::unique(("lut-test", step));
+    let now = ctx.input(|i| i.time);
+    let start = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || now));
+    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    if now - start >= after {
+        ctx.data_mut(|d| d.remove::<f64>(id));
+        crate::log(&format!("lut test: {step}"));
+        dialog::Answer::Primary
+    } else {
+        answer
+    }
+}
+
+fn path_of(job: &Job) -> PathBuf {
+    match job {
+        Job::ExportLut { path, .. } | Job::ExportLookLut { path, .. } => path.clone(),
+        _ => PathBuf::new(),
+    }
+}
+
+/// Save dialogs do not always add the extension (Linux portals ignore the filter): a LUT always ends in `.cube`, so it
+/// can be found and added as a look again.
+fn with_cube_extension(p: PathBuf) -> PathBuf {
+    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cube")) {
+        p
+    } else {
+        let mut s = p.into_os_string();
+        s.push(".cube");
+        PathBuf::from(s)
+    }
+}
+
 /// Suggested file name for the save dialog from the look name.
 fn file_name_of(name: &str) -> String {
     let base: String = name.trim().chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '-' } else { c }).collect();
     let base = base.trim_matches(|c: char| c == '.' || c == '-' || c.is_whitespace());
     format!("{}.cube", if base.is_empty() { "film-look" } else { base })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_lut_always_ends_in_cube() {
+        assert_eq!(with_cube_extension(PathBuf::from("/a/Test LUT")), PathBuf::from("/a/Test LUT.cube"));
+        assert_eq!(with_cube_extension(PathBuf::from("/a/Test LUT.CUBE")), PathBuf::from("/a/Test LUT.CUBE"));
+        assert_eq!(with_cube_extension(PathBuf::from("/a/v1.2")), PathBuf::from("/a/v1.2.cube"));
+    }
+
+    #[test]
+    fn success_turns_the_dialog_into_the_result() {
+        let ctx = egui::Context::default();
+        let mut l = Lut { no_look: true, busy: true, pending: Some(PathBuf::from("/x/a.cube")), ..Default::default() };
+        l.exported(&ctx, Ok(()));
+        assert_eq!(l.saved.as_deref(), Some(std::path::Path::new("/x/a.cube")));
+        assert!(!l.busy && l.message.is_empty());
+        let mut l = Lut { busy: true, pending: Some(PathBuf::from("/x/a.cube")), ..Default::default() };
+        l.exported(&ctx, Err("disk full".into()));
+        assert!(l.saved.is_none() && !l.message.is_empty());
+    }
 }

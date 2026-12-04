@@ -77,6 +77,16 @@ impl Group {
         Some(g)
     }
 
+    /// A frame found missing by the background check (see `hdr_ui::reach`) locks the bracket; redrawn each frame.
+    pub fn recheck(&mut self) {
+        if self.reason.is_none() {
+            if let crate::hdr_ui::Reach::Missing(name) = crate::hdr_ui::reach(&self.rows) {
+                self.reason = Some(crate::trf!("{a} ist nicht erreichbar.", a = name));
+                self.on = false;
+            }
+        }
+    }
+
     /// Capture time of the first shot of the bracket in seconds (order of the list and of the computations).
     pub fn time(&self) -> f64 {
         self.rows.iter().filter_map(|r| r.capture).min().map_or(0.0, |c| c as f64)
@@ -194,6 +204,7 @@ fn options_box(ui: &mut egui::Ui, d: &mut BatchDialog) {
 
 /// One row of the list: switch, title, grey line.
 fn group_row(ui: &mut egui::Ui, g: &mut Group) {
+    g.recheck();
     let locked = g.reason.is_some();
     ui.add_enabled_ui(!locked, |ui| {
         ui.horizontal(|ui| {
@@ -497,8 +508,14 @@ mod tests {
 
     #[test]
     fn group_refuses_unreachable_sources() {
-        let g = Group::new(vec![row("a.CR2", 0.01), row("b.CR2", 0.04), row("c.CR2", 0.16)], false).unwrap();
+        let mut g = Group::new(vec![row("a.CR2", 0.01), row("b.CR2", 0.04), row("c.CR2", 0.16)], false).unwrap();
         assert_eq!(g.rows[0].name, "a.CR2");
+        // the files are checked in the background; the row locks once the answer is there
+        let t = std::time::Instant::now();
+        while g.reason.is_none() && t.elapsed() < std::time::Duration::from_secs(10) {
+            g.recheck();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(g.reason.is_some(), "sources are not on disk");
         assert!(!g.on);
         assert!(Group::new(vec![row("a.CR2", 0.01)], false).is_none());

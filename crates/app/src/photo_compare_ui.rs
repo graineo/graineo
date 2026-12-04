@@ -964,7 +964,7 @@ impl App {
                     }
                 } else if series {
                     let next = lr::main_button(ui, crate::tr("Weiter"), true);
-                    lr::tip_key(ui, &next, "Gesichtet, nächste Serie", "cmp_finish");
+                    lr::tip_key(ui, &next, "Gesichtet, nächste Serie; ohne eigene Wahl wird der Vorschlag Titelfoto", "cmp_finish");
                     if next.clicked() {
                         c.pending.push(Cmd::Finish);
                     }

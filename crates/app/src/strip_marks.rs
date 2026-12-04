@@ -11,19 +11,19 @@ use eframe::egui::{self, Color32, Rect};
 
 use crate::lr;
 
-/// Remembered state of the switch (`sectionOpen` map of `ui_memory`).
+/// Remembered state of the switch (in the open states of `sections::runtime`, `sectionOpen`).
 const MEMORY_KEY: &str = "filmstrip.info";
 /// Height of the label line (points, before snapping to pixels).
 const LABEL_LINE: f32 = 2.0;
 
 /// The remembered state of the switch (off when nothing is stored).
 pub fn remembered() -> bool {
-    crate::ui_memory::section_open(MEMORY_KEY).unwrap_or(false)
+    crate::sections::runtime::is_open(MEMORY_KEY).unwrap_or(false)
 }
 
 /// The switch was toggled: remembered for the next start.
 pub fn remember(on: bool) {
-    crate::ui_memory::set_section_open(MEMORY_KEY, on);
+    crate::sections::runtime::set_open(MEMORY_KEY, on);
 }
 
 /// The header button of the switch; returns true when clicked.

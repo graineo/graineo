@@ -66,26 +66,69 @@ fn opacities(x: f32, sw: f32, hw: f32, mw: f32, fulcrum: f32) -> [f32; 3] {
     [alpha, gamma, beta]
 }
 
-/// HSV hue (degrees) of the tint that a gain colour at Yrg angle `a` (radians) gives a mid grey.
-fn tint_hue(a: f32) -> f32 {
+/// How a wheel acts on grey: as a factor (lift, gain) or as an exponent (power).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Op {
+    /// process 2: a factor, calibrated on one grey for all three wheels
+    Mult,
+    /// process 3: lift, power and gain, each calibrated on the grey of its own range ([`PROBE`])
+    Lift,
+    Power,
+    Gain,
+}
+
+impl Op {
+    /// Linear grey the hue is calibrated on.
+    fn grey(self) -> f32 {
+        match self {
+            Op::Mult => 0.2,
+            Op::Lift => graineo_color::srgb_decode(PROBE[0]),
+            Op::Power => graineo_color::srgb_decode(PROBE[1]),
+            Op::Gain => graineo_color::srgb_decode(PROBE[2]),
+        }
+    }
+}
+
+/// HSV hue (degrees, of the encoded values) of the tint that a gain at Yrg angle `a` (radians) gives a mid grey
+/// (process 2, one table for all three wheels).
+fn tint_hue_op(op: Op, a: f32) -> f32 {
+    crate::look::rgb_to_hsv(tint_rgb(op, a, 0.03)).0
+}
+
+/// Oklab hue (degrees) of the tint that a wheel colour at Yrg angle `a` and chroma `c` gives the grey of `op`.
+fn tint_ok(op: Op, a: f32, c: f32) -> f32 {
+    let lab = crate::skin::to_oklab(tint_rgb(op, a, c));
+    let grey = crate::skin::to_oklab([graineo_color::srgb_encode(op.grey()); 3]);
+    (lab[2] - grey[2]).atan2(lab[1] - grey[1]).to_degrees().rem_euclid(360.0)
+}
+
+/// The grey of `op` tinted by a wheel colour at Yrg angle `a` and chroma `c`, as a factor (lift, gain) or as the power
+/// the midtones use; encoded.
+fn tint_rgb(op: Op, a: f32, c: f32) -> [f32; 3] {
     let norm = ych_to_grading(0.0, 0.0);
-    let v = ych_to_grading(0.03, a);
-    let gain: [f32; 3] = std::array::from_fn(|c| 1.0 + v[c] - norm[c]);
-    let grey = ucs::mulv(&LMS_TO_GRADING, ucs::mulv(&XYZ_TO_LMS, ucs::mulv(&ucs::SRGB_TO_XYZ, [0.2; 3])));
-    let g: [f32; 3] = std::array::from_fn(|c| grey[c] * gain[c]);
+    let v = ych_to_grading(c, a);
+    let grey = ucs::mulv(&LMS_TO_GRADING, ucs::mulv(&XYZ_TO_LMS, ucs::mulv(&ucs::SRGB_TO_XYZ, [op.grey(); 3])));
+    let g: [f32; 3] = match op {
+        Op::Power => std::array::from_fn(|c| ucs::fpow(grey[c], 1.0 / (1.0 + v[c] - norm[c]))),
+        _ => std::array::from_fn(|c| grey[c] * (1.0 + v[c] - norm[c])),
+    };
     let rgb = ucs::mulv(&ucs::XYZ_TO_SRGB, ucs::mulv(&LMS_TO_XYZ, ucs::mulv(&GRADING_TO_LMS, g)));
-    crate::look::rgb_to_hsv(rgb.map(|x| graineo_color::srgb_encode(x.max(0.0)))).0
+    rgb.map(|x| graineo_color::srgb_encode(x.max(0.0)))
 }
 
 /// Yrg angle (radians) for a wheel hue (HSV degrees, as the wheels are painted): the angle whose tint on a mid grey has
 /// exactly that hue. darktable's wheels are painted in Yrg itself (its fixed 30° shift is only right for red); graineo's
-/// show HSV hues, so the angle is looked up from a table of measured tints.
+/// show HSV hues, so the angle is looked up from a table of measured tints. (Process 2; process 3: [`wheel_angle_p3`].)
 fn wheel_angle(hue: f32) -> f32 {
-    static T: std::sync::OnceLock<Vec<(f32, f32)>> = std::sync::OnceLock::new();
-    let t = T.get_or_init(|| (0..720).map(|i| ((i as f32 * 0.5).to_radians(), tint_hue((i as f32 * 0.5).to_radians()))).collect());
-    let h = hue.rem_euclid(360.0);
+    static MULT: std::sync::OnceLock<Vec<(f32, f32)>> = std::sync::OnceLock::new();
+    let t = MULT.get_or_init(|| (0..720).map(|i| ((i as f32 * 0.5).to_radians(), tint_hue_op(Op::Mult, (i as f32 * 0.5).to_radians()))).collect());
+    lookup(t, hue.rem_euclid(360.0), (hue + ANGLE_SHIFT).to_radians())
+}
+
+/// Angle (radians) of table `t` (angle, hue) whose hue is `h`, linear between neighbouring samples; `fallback` if none.
+fn lookup(t: &[(f32, f32)], h: f32, fallback: f32) -> f32 {
     let d = |x: f32| ((x - h + 540.0).rem_euclid(360.0) - 180.0).abs();
-    let (mut best, mut err) = ((hue + ANGLE_SHIFT).to_radians(), f32::MAX);
+    let (mut best, mut err) = (fallback, f32::MAX);
     for i in 0..t.len() {
         let (a0, h0) = t[i];
         let (a1, h1) = t[(i + 1) % t.len()];
@@ -104,6 +147,113 @@ fn wheel_angle(hue: f32) -> f32 {
     best
 }
 
+/// Strengths at which the process-3 tables are measured (the hue of a tint drifts a little with its chroma).
+const P3_STRENGTHS: [f32; 6] = [0.05, 0.15, 0.3, 0.5, 0.75, 1.0];
+
+/// Process 3: Yrg angle (radians) for wheel hue `hue` at strength `s` of a wheel acting as `op` on the grey of its own
+/// range, so that its tint has the Oklab direction the hue means ([`ok_target`]): the same wheel value tints alike in
+/// shadows, midtones, highlights. Tables per operation and strength, linear between strengths.
+fn wheel_angle_p3(op: Op, hue: f32, s: f32) -> f32 {
+    static TABLES: std::sync::OnceLock<Vec<Vec<Vec<(f32, f32)>>>> = std::sync::OnceLock::new();
+    let tables = TABLES.get_or_init(|| {
+        [Op::Lift, Op::Power, Op::Gain]
+            .iter()
+            .map(|&op| {
+                let k = CHROMA[match op {
+                    Op::Lift => 0,
+                    Op::Power => 1,
+                    _ => 2,
+                }];
+                P3_STRENGTHS.iter().map(|&st| (0..720).map(|i| ((i as f32 * 0.5).to_radians(), tint_ok(op, (i as f32 * 0.5).to_radians(), st * k))).collect()).collect()
+            })
+            .collect()
+    });
+    let t = &tables[match op {
+        Op::Lift => 0,
+        Op::Power => 1,
+        _ => 2,
+    }];
+    let target = ok_target(hue);
+    let fallback = (hue + ANGLE_SHIFT).to_radians();
+    let s = s.clamp(P3_STRENGTHS[0], 1.0);
+    let j = P3_STRENGTHS.iter().position(|&v| v >= s).unwrap_or(P3_STRENGTHS.len() - 1).max(1);
+    let (s0, s1) = (P3_STRENGTHS[j - 1], P3_STRENGTHS[j]);
+    let (a0, a1) = (lookup(&t[j - 1], target, fallback), lookup(&t[j], target, fallback));
+    let f = ((s - s0) / (s1 - s0)).clamp(0.0, 1.0);
+    let da = (a1 - a0 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    a0 + da * f
+}
+
+/// Oklab hue (degrees) that a wheel hue means in process 3: the direction of the process-2 gain tint of that hue.
+fn ok_target(hue: f32) -> f32 {
+    let lab = crate::skin::to_oklab(tint_rgb(Op::Mult, wheel_angle(hue), 0.03));
+    let grey = crate::skin::to_oklab([graineo_color::srgb_encode(Op::Mult.grey()); 3]);
+    (lab[2] - grey[2]).atan2(lab[1] - grey[1]).to_degrees().rem_euclid(360.0)
+}
+
+/// Oklab chroma of the global wheel at strength 1 (process 3): about the tint the midtones give a mid grey at full
+/// strength, so the four wheels feel alike (`tests::global_is_even_and_comparable`).
+const GLOBAL_CHROMA: f32 = 0.05;
+
+/// Oklab offset (a, b) of the global wheel: the mean direction of the tints the three tonal wheels give at this hue
+/// (each in its own range, [`tint`]), so global and the tonal wheels agree in hue; the length `strength · GLOBAL_CHROMA`.
+fn global_offset(hue: f32, strength: f32) -> [f32; 2] {
+    let mut d = [0.0f32; 2];
+    for w in 0..3 {
+        let t = tint(crate::process::CURRENT, w, hue, strength.clamp(0.05, 1.0));
+        let len = t[0].hypot(t[1]).max(1e-9);
+        d[0] += t[0] / len;
+        d[1] += t[1] / len;
+    }
+    let len = d[0].hypot(d[1]).max(1e-9);
+    let k = strength.clamp(0.0, 1.0) * GLOBAL_CHROMA / len;
+    [d[0] * k, d[1] * k]
+}
+
+/// The global offset on one colour (XYZ, linear): evenly over the tones in Oklab, fading only at black and white.
+fn global_apply(xyz: [f32; 3], off: [f32; 2]) -> [f32; 3] {
+    let rgb = ucs::mulv(&ucs::XYZ_TO_SRGB, xyz);
+    let mut lab = crate::skin::to_oklab(rgb.map(ucs::encode));
+    let s = |a: f32, b: f32, x: f32| {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let w = s(0.0, 0.12, lab[0]) * (1.0 - s(0.94, 1.0, lab[0]));
+    lab[1] += off[0] * w;
+    lab[2] += off[1] * w;
+    let enc = crate::skin::from_oklab(lab);
+    ucs::mulv(&ucs::SRGB_TO_XYZ, enc.map(ucs::decode))
+}
+
+/// Grey of the probe (encoded) on which [`tint`] measures a wheel: shadows, midtones, highlights in their own range,
+/// global on middle grey.
+pub const PROBE: [f32; 4] = [0.15, 0.45, 0.75, 0.45];
+
+/// The tint a wheel gives in the picture: Oklab offset (a, b) of the probe grey [`PROBE`]`[wheel]` graded with only this
+/// wheel at hue `h` (degrees) and strength `s`, computed by the same kernel as the picture of that process (1: the
+/// legacy offsets, 2 and later: [`Grade`]). `wheel`: 0 shadows, 1 midtones, 2 highlights, 3 global (0 before process 3).
+/// The one source of the colours the interface shows for a wheel value.
+pub fn tint(process: u8, wheel: usize, h: f32, s: f32) -> [f32; 2] {
+    let mut st = Settings { process, ..Settings::default() };
+    match wheel {
+        0 => st.grade_shadows = [h, s],
+        1 => st.grade_midtones = [h, s],
+        2 => st.grade_highlights = [h, s],
+        _ => st.grade_global = [h, s],
+    }
+    let p = PROBE[wheel.min(3)];
+    let out = if process >= crate::process::MODERN {
+        Grade::untabled(&st).map_or([p; 3], |g| g.pixel([p; 3]))
+    } else if wheel < 3 {
+        crate::look::legacy_grade_settings(&st, [p; 3])
+    } else {
+        [p; 3]
+    };
+    let a = crate::skin::to_oklab([p; 3]);
+    let b = crate::skin::to_oklab(out);
+    [b[1] - a[1], b[2] - a[2]]
+}
+
 /// Parameters of one slider state.
 pub struct Grade {
     shadows: [f32; 3],
@@ -111,6 +261,8 @@ pub struct Grade {
     highlights: [f32; 3],
     saturation: [f32; 3],
     brilliance: [f32; 3],
+    /// global wheel (process 3 or later): one Oklab offset (a, b) on every tone, `None` while off
+    global: Option<[f32; 2]>,
     sw: f32,
     hw: f32,
     mw: f32,
@@ -131,16 +283,30 @@ impl Grade {
     /// `strength · CHROMA[wheel]`; balance shifts the mask fulcrum like the legacy pivot (−1 … +1 → encoded 0.8 … 0.2,
     /// decoded to linear); transition −1 … +1 → mask fall-off 0 … 2 (darktable default 1 at 0).
     pub fn new(s: &Settings) -> Option<Self> {
+        let mut g = Self::untabled(s)?;
+        // the 3D table is built here, before any pixel loop: never lazily inside a parallel loop (a parallel builder
+        // inside a OnceLock that the loop's own workers wait on deadlocks)
+        g.lut = g.build_table();
+        Some(g)
+    }
+
+    /// [`Grade::new`] without the 3D table: for single colours ([`Grade::pixel`], e.g. [`tint`]).
+    pub fn untabled(s: &Settings) -> Option<Self> {
         let f = &s.grade_fine;
         let wheels = [s.grade_shadows, s.grade_midtones, s.grade_highlights];
-        if wheels.iter().all(|w| w[1] <= 0.0) && f.brilliance.iter().chain(f.saturation.iter()).all(|v| *v == 0.0) {
+        let global_on = s.process >= crate::process::CURRENT && s.grade_global[1] > 0.0;
+        if !global_on && wheels.iter().all(|w| w[1] <= 0.0) && f.brilliance.iter().chain(f.saturation.iter()).all(|v| *v == 0.0) {
             return None;
         }
         let norm = ych_to_grading(0.0, 0.0);
         let wheel = |w: [f32; 2], k: f32| ych_to_grading(w[1].clamp(0.0, 1.0) * k, wheel_angle(w[0]));
-        let sh = wheel(s.grade_shadows, CHROMA[0]);
-        let mi = wheel(s.grade_midtones, CHROMA[1]);
-        let hi = wheel(s.grade_highlights, CHROMA[2]);
+        // process 3: each wheel's hue comes from a table of its own operation on the grey of its own range, so the
+        // same wheel value tints alike in shadows, midtones and highlights (process 2 used one factor table for all)
+        let p3 = s.process >= crate::process::CURRENT;
+        let wheel_op = |w: [f32; 2], k: f32, op: Op| if p3 { ych_to_grading(w[1].clamp(0.0, 1.0) * k, wheel_angle_p3(op, w[0], w[1])) } else { wheel(w, k) };
+        let sh = wheel_op(s.grade_shadows, CHROMA[0], Op::Lift);
+        let mi = wheel_op(s.grade_midtones, CHROMA[1], Op::Power);
+        let hi = wheel_op(s.grade_highlights, CHROMA[2], Op::Gain);
         let weight = 2.0 + 2.0 * (1.0 + f.transition.clamp(-1.0, 1.0));
         let pivot = (0.5 - 0.3 * s.grade_balance).clamp(0.15, 0.85);
         let mut g = Self {
@@ -149,6 +315,7 @@ impl Grade {
             midtones: std::array::from_fn(|c| 1.0 / (1.0 + mi[c] - norm[c])),
             saturation: f.saturation.map(|v| v.clamp(-1.0, 1.0)),
             brilliance: f.brilliance.map(|v| v.clamp(-1.0, 1.0)),
+            global: global_on.then(|| global_offset(s.grade_global[0], s.grade_global[1])),
             sw: weight,
             hw: weight,
             mw: weight.powi(4) / (2.0 * weight * weight),
@@ -156,10 +323,12 @@ impl Grade {
             fine: f.brilliance.iter().chain(f.saturation.iter()).any(|v| *v != 0.0),
             lut: Vec::new(),
         };
-        // the 3D table is built here, before any pixel loop: never lazily inside a parallel loop (a parallel builder
-        // inside a OnceLock that the loop's own workers wait on deadlocks)
-        g.lut = g.build_table();
         Some(g)
+    }
+
+    /// Points per axis and values of the 3D table over the encoded cube (empty for [`Self::untabled`]).
+    pub fn table(&self) -> (usize, &[[f32; 3]]) {
+        (LUT_N, &self.lut)
     }
 
     fn build_table(&self) -> Vec<[f32; 3]> {
@@ -217,7 +386,10 @@ impl Grade {
             g[c] *= (1.0 - op[2]) * ((1.0 - op[0]) + op[0] * self.shadows[c]) + op[2] * self.highlights[c];
             g[c] = g[c].signum() * ucs::fpow(g[c].abs(), self.midtones[c]);
         }
-        let xyz = ucs::mulv(&LMS_TO_XYZ, ucs::mulv(&GRADING_TO_LMS, g));
+        let mut xyz = ucs::mulv(&LMS_TO_XYZ, ucs::mulv(&GRADING_TO_LMS, g));
+        if let Some(off) = self.global {
+            xyz = global_apply(xyz, off);
+        }
         if !self.fine {
             // without brilliance/saturation only colours pushed out of the gamut need the perceptual soft limit
             let rgb = ucs::mulv(&ucs::XYZ_TO_SRGB, xyz);
@@ -386,6 +558,85 @@ mod tests {
             acc += g.apply([v, v * 0.8, 1.0 - v])[0];
         }
         eprintln!("grade table: {:.1} ns ({acc})", t.elapsed().as_nanos() as f64 / 1e6);
+    }
+
+    fn tint_hue(a: f32) -> f32 {
+        tint_hue_op(Op::Mult, a)
+    }
+
+    fn hue_of(d: [f32; 2]) -> f32 {
+        d[1].atan2(d[0]).to_degrees().rem_euclid(360.0)
+    }
+
+    fn dh(a: f32, b: f32) -> f32 {
+        (a - b + 540.0).rem_euclid(360.0) - 180.0
+    }
+
+    /// Process 3: the same wheel value tints in the same direction in shadows, midtones, highlights and global
+    /// (each measured in its own range), within 3°.
+    #[test]
+    fn process3_wheels_agree_in_hue() {
+        let mut worst = (0.0f32, 0.0f32, 0usize);
+        for k in 0..72 {
+            let h = k as f32 * 5.0;
+            for s in [0.05f32, 0.1, 0.2, 0.37] {
+                let hues: Vec<f32> = (0..4).map(|w| hue_of(tint(crate::process::CURRENT, w, h, s))).collect();
+                for w in 1..4 {
+                    let d = dh(hues[w], hues[0]).abs();
+                    if d > worst.0 {
+                        worst = (d, h, w);
+                    }
+                }
+            }
+        }
+        eprintln!("worst spread {:.2}° at hue {} wheel {}", worst.0, worst.1, worst.2);
+        assert!(worst.0 <= 3.0, "spread {worst:?}");
+        // strong values: dark blues and cyans reach the gamut, whose soft limit keeps the hue in darktable UCS, not in
+        // Oklab; the shadows then turn a few degrees more
+        let mut strong = 0.0f32;
+        for k in 0..72 {
+            let h = k as f32 * 5.0;
+            let hues: Vec<f32> = (0..4).map(|w| hue_of(tint(crate::process::CURRENT, w, h, 0.7))).collect();
+            for w in 1..4 {
+                strong = strong.max(dh(hues[w], hues[0]).abs());
+            }
+        }
+        eprintln!("strength 0.7: worst spread {strong:.2}°");
+        assert!(strong <= 6.0, "strength 0.7: {strong}");
+    }
+
+    /// Process 3: the global wheel tints dark and bright tones alike (not as a gain that leaves shadows untinted), and
+    /// about as strongly as the midtones wheel.
+    #[test]
+    fn global_is_even_and_comparable() {
+        let mut s = Settings { process: crate::process::CURRENT, ..Settings::default() };
+        s.grade_global = [210.0, 0.5];
+        let g = Grade::untabled(&s).unwrap();
+        let chroma = |v: f32| {
+            let a = crate::skin::to_oklab([v; 3]);
+            let b = crate::skin::to_oklab(g.pixel([v; 3]));
+            (b[1] - a[1]).hypot(b[2] - a[2])
+        };
+        let (dark, bright) = (chroma(0.1), chroma(0.8));
+        assert!(dark > 0.7 * bright && dark < 1.3 * bright, "dark {dark} bright {bright}");
+        let mid = tint(crate::process::CURRENT, 1, 210.0, 0.5);
+        let glob = tint(crate::process::CURRENT, 3, 210.0, 0.5);
+        let (m, gl) = (mid[0].hypot(mid[1]), glob[0].hypot(glob[1]));
+        assert!(gl > 0.6 * m && gl < 1.6 * m, "global {gl} midtones {m}");
+    }
+
+    /// Processes 1 and 2 are untouched: global does nothing there, and process 2 keeps the factor table for the
+    /// midtones (its edits stay bit-identical).
+    #[test]
+    fn older_processes_keep_their_tint() {
+        assert_eq!(tint(crate::process::MODERN, 3, 210.0, 0.5), [0.0, 0.0]);
+        assert_eq!(tint(crate::process::LEGACY, 3, 210.0, 0.5), [0.0, 0.0]);
+        let mut s = Settings { process: crate::process::MODERN, ..Settings::default() };
+        s.grade_midtones = [40.0, 0.5];
+        let p2 = Grade::untabled(&s).unwrap().pixel([0.45; 3]);
+        s.process = crate::process::CURRENT;
+        let p3 = Grade::untabled(&s).unwrap().pixel([0.45; 3]);
+        assert_ne!(p2, p3, "process 3 recalibrated the midtones");
     }
 
     #[test]

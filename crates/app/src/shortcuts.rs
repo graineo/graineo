@@ -101,6 +101,9 @@ const fn g(id: &'static str, context: Context, text: &'static str, effect: &'sta
 
 use Context::{SingleImage as E, Raster as R, Sensor as SE, Everywhere as U, Compare as CM, PrintRoom as PR, Slideshow as SL};
 
+/// Hold to show "before" (compare_view.rs `Peek`).
+pub const PEEK: &str = "peek_before";
+
 /// Opens the "Retouch" tool of the rail.
 pub const RETOUCH: &str = "tool_retouch";
 
@@ -145,6 +148,8 @@ pub const ALL: &[Shortcut] = &[
     t("pick", U, N, Key::P, "pick"),
     t("reject", U, N, Key::X, "reject"),
     t("unflag", U, N, Key::U, "Markierung aufheben"),
+    // auto_advance.rs: after P/X to the next undecided photo, after stars and labels to the next one
+    t("auto_advance", U, CA, Key::P, "Nach Markieren weiter ein/aus"),
     t("quick", U, N, Key::B, "zur Schnellsammlung hinzufügen / daraus entfernen"),
     t("quick_show", U, C, Key::B, "Schnellsammlung zeigen"),
     t("quick_save", U, CA, Key::B, "Schnellsammlung als Sammlung sichern …"),
@@ -231,7 +236,7 @@ pub const ALL: &[Shortcut] = &[
     t("cmp_choose", CM, N, Key::Enter, "fokussiertes Foto als bestes wählen (Titelfoto + Markierung „Auswahl“)"),
     t("cmp_rest", CM, S, Key::X, "Rest ablehnen: alle Fotos außer den markierten (ein ⌘Z)"),
     t("cmp_develop", CM, N, Key::D, "fokussiertes Foto in Entwickeln öffnen"),
-    t("cmp_finish", CM, C, Key::Enter, "Serie als gesichtet abschließen, weiter zur nächsten ungesichteten"),
+    t("cmp_finish", CM, C, Key::Enter, "Serie als gesichtet abschließen (der Vorschlag wird Titelfoto, wenn du keins gewählt hast), weiter zur nächsten ungesichteten"),
     t("cmp_back", CM, N, Key::Escape, "Vergleich beenden (im Turnier: anhalten)"),
     // Single image
     t("grid", E, N, Key::G, "zurück ins Raster (auch Esc)"),
@@ -248,6 +253,10 @@ pub const ALL: &[Shortcut] = &[
     t("zoom", E, N, Key::Z, "Einpassen ↔ 100 % (auch Leertaste)"),
     t("zoom_space", E, N, Key::Space, "Einpassen ↔ 100 %"),
     t("before", E, S, Key::V, "Vorher ↔ Nachher: Standardentwicklung ↔ Aktuell (linke Seite wählbar)"),
+    // held, not toggled (compare_view.rs `Peek`); the physical key left of 1 (left hand): "^" on German, "`" on US
+    // keyboards, matched by its physical position whatever the layout (on a German Mac also the "<" key: macOS reports
+    // both as the same physical key)
+    t(PEEK, E, N, Key::Backtick, "Gedrückt halten: Vorher zeigen (gewählte linke Seite, Entwickeln)"),
     t("overlays", E, N, Key::H, "Retusche-Punkte und Maskenkonturen ein/aus (in den Werkzeugen „Masken“ und „Retusche“ sichtbar)"),
     t("tool_retouch", E, N, Key::Q, "rechte Leiste: Werkzeug „Retusche“"),
     t("mask_overlay", E, S, Key::O, "Überlagerung der Maske: Automatisch → Immer (Darstellungen) → Aus (im Werkzeug „Masken“)"),
@@ -256,8 +265,12 @@ pub const ALL: &[Shortcut] = &[
     t("brush_larger", E, N, Key::Period, "Pinsel größer"),
     t("brush_softer", E, S, Key::Comma, "Pinsel weicher"),
     t("brush_harder", E, S, Key::Period, "Pinsel härter"),
+    g("brush_wheel_size", E, "⇧ + Mausrad über dem Foto", "Pinselgröße (alle Pinsel; Trackpad stufenlos)"),
+    g("brush_wheel_hardness", E, if cfg!(target_os = "macos") { "⌃⇧ / ⌘⇧ + Mausrad über dem Foto" } else { "Strg+⇧ + Mausrad über dem Foto" }, "Pinselhärte (Masken, Abwedeln/Nachbelichten)"),
     g("brush_erase", E, "⌥ beim Malen", "Radiert aus der Maske"),
     g("brush_line", E, "⇧-Klick beim Malen", "Gerade Linie vom letzten Punkt"),
+    g("grade_strength", E, "⇧-Ziehen am Farbrad", "Farbtonung: nur die Stärke ändern (Farbton bleibt)"),
+    g("grade_hue", E, if cfg!(target_os = "macos") { "⌘-Ziehen am Farbrad" } else { "Strg-Ziehen am Farbrad" }, "Farbtonung: nur den Farbton ändern (Stärke bleibt)"),
     g("mask_esc", E, "Esc", "Werkzeug der Maske beenden (Pinsel, Griffe, Klick-Auswahl)"),
     g("retouch_select", E, "Klick auf einen Kreis", "Retusche-Punkt wählen; Ziehen verschiebt Punkt oder Quelle"),
     g("retouch_delete", E, "⌫ / Entf", "gewählten Retusche-Punkt löschen (statt des Fotos)"),
@@ -268,7 +281,7 @@ pub const ALL: &[Shortcut] = &[
     t("focus_frame", E, S, Key::F, "Fokusfeld der Kamera ein/aus (Z/Klick: 100 % an dieser Stelle)"),
     t("clipping", E, N, Key::J, "Clipping anzeigen (Sensor-Ansicht: RAW-Clipping)"),
     t("hdr_glow", E, S, Key::J, "HDR: leuchtende Bereiche zeigen (mit HDR-Bildschirm: normal ↔ leuchtend)"),
-    t("eyedropper", E, N, Key::W, "Weißabgleich-Pipette"),
+    t("eyedropper", E, N, Key::W, "Weißabgleich am Bild (Klick: neutral setzen; Mausrad oder Ziehen ändert, ⇧ fein; nochmal W: Temperatur → Tönung → aus)"),
     t("eyedropper_smaller", E, N, Key::Minus, "Weißabgleich-Pipette: kleinere Probe"),
     t("eyedropper_larger", E, N, Key::Plus, "Weißabgleich-Pipette: größere Probe"),
     t("eyedropper_larger_us", E, N, Key::Equals, "Weißabgleich-Pipette: größere Probe (US-Tastatur)"),
@@ -289,6 +302,7 @@ pub const ALL: &[Shortcut] = &[
     t("rotate_left", U, C, Key::R, "90° nach links drehen"),
     t("rotate_right", U, CS, Key::R, "90° nach rechts drehen"),
     t("toolbar", E, S, Key::T, "Werkzeugleiste unter dem Bild ein/aus"),
+    t("color_adjust", E, N, Key::C, "Farben am Bild einstellen (Farbmischer: Mausrad oder Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Farbton → Sättigung → Luminanz → aus)"),
     t("tone_eq_adjust", E, N, Key::T, "Tonwerte am Bild einstellen ein/aus (Tonwert-Equalizer: Mausrad oder Ziehen ändert die Zone unter dem Zeiger)"),
     t("compare", E, N, Key::Y, "Standardentwicklung | Aktuell nebeneinander"),
     t("snapshot", E, S, Key::Y, "Vergleich: jetzigen Stand als linke Seite festhalten"),
@@ -407,6 +421,8 @@ pub fn key_text(k: Key) -> String {
         Key::Tab => "Tab".into(),
         Key::Backspace => "⌫".into(),
         Key::Backslash => "\\".into(),
+        // the key left of 1: shown as engraved on a German keyboard ("^"); the locales give "`" for US keyboards
+        Key::Backtick => crate::tr("^").into(),
         Key::OpenBracket => "[".into(),
         Key::CloseBracket => "]".into(),
         Key::Comma => ",".into(),
@@ -449,6 +465,14 @@ pub fn pressed(ctx: &egui::Context, id: &str) -> bool {
     let Some(k) = find(id) else { return false };
     let Trigger::KeyPress(m, key) = k.trigger else { return false };
     combo_pressed(ctx, m, key)
+}
+
+/// Key and modifiers of a single-key shortcut (for keys that are held, not pressed: [`crate::compare_view::Peek`]).
+pub fn key_of(id: &str) -> Option<(Mods, Key)> {
+    match find(id)?.trigger {
+        Trigger::KeyPress(m, k) => Some((m, k)),
+        _ => None,
+    }
 }
 
 /// Which of the keys of a multi-key shortcut was pressed (index)?

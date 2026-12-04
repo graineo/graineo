@@ -1973,7 +1973,6 @@ Verschieben	Mover
 Siehe „Objektive“	Ver «Objetivos»
 Wirkt in den Objektivkorrekturen; Aktualisieren folgt	Actúa en las correcciones de objetivo; actualización prevista
 Farbmodus der Kamera bzw. Kamera-Look, Intensität	Modo de color de la cámara o look de cámara, intensidad
-Farbmodus der Kamera bzw. Kamera-Look, Intensität, Kalibrierung	Modo de color de la cámara o look de cámara, intensidad, calibración
 Vorgabe, Pipette, Temperatur, Tönung	Preajuste, cuentagotas, temperatura, matiz
 Belichtung, Kontrast, Lichter, Tiefen, Weiß, Schwarz, Lichter neutral	Exposición, contraste, iluminaciones, sombras, blancos, negros, iluminaciones neutras
 Struktur, Klarheit, Dynamik, Sättigung	Textura, claridad, intensidad, saturación
@@ -3127,7 +3126,6 @@ Wie stark Rauschen beim Aufhellen mitwächst.	Cuánto aumenta el ruido al aclara
 Farbstiche	Dominantes de color
 Fill Light, Rauschbremse	Fill Light, limitador de ruido
 Belichtung, Kontrast, Lichter, Tiefen, Weiß, Schwarz	Exposición, contraste, iluminaciones, sombras, blancos, negros
-Struktur, Klarheit, Dunst entfernen, Himmel schützen, Dynamik, Sättigung	Textura, claridad, eliminar neblina, proteger cielo, intensidad, saturación
 Klicken: Stufe wählen · Doppelklick: zurücksetzen · ↑/↓ über dem Regler	Clic: elegir paso · doble clic: restablecer · ↑/↓ sobre el regulador
 Nimmt Farbstiche aus ausgebrannten Lichtern.	Quita dominantes de color de las zonas claras quemadas.
 Aktuell	Actual
@@ -3281,7 +3279,7 @@ Geladen wird nur eine kleine Datei mit der neuesten Versionsnummer; über dich, 
 Zeige graineo, wo der Ordner jetzt liegt. Verglichen werden Name, Größe und Änderungszeit der Fotos, auch in Unterordnern.\n• **Passt nicht alles** – der Dialog nennt die Zahl und fragt nach\n• **Passt nichts** – es wird nichts verknüpft\n\nDie Dateien bleiben unberührt; Bewertungen, Stichwörter, Entwicklung und Vorschauen bleiben erhalten.\n\n### Tipp\nIst nur das Laufwerk getrennt, genügt es, es zu verbinden.	Indica a graineo dónde está ahora la carpeta. Se comparan nombre, tamaño y fecha de modificación de las fotos, también en subcarpetas.\n• **No todo coincide** – el diálogo indica la cantidad y pregunta\n• **Nada coincide** – no se vincula nada\n\nLos archivos no se tocan; se conservan valoraciones, palabras clave, revelado y vistas previas.\n\n### Consejo\nSi solo está desconectada la unidad, basta con conectarla.
 • **Kleine Vorschau** – für Raster, Filmstreifen und Suche; entsteht im Hintergrund für alle Fotos. 1024 px bleibt auch groß scharf, 512 px braucht ein Viertel des Platzes.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); zeigt das Foto auch getrennt und wird nie gelöscht.\n\nUnter 20 GB freiem Platz wird nichts mehr geschrieben. Vorschauen lassen sich jederzeit neu erzeugen.	• **Vista previa pequeña** – para cuadrícula, tira de película y búsqueda; se crea en segundo plano para todas las fotos. 1024 px sigue nítida incluso en grande; 512 px ocupa una cuarta parte del espacio.\n• **Copia sin conexión** – solo para fotos en otras unidades (NAS, discos externos); muestra la foto incluso desconectada y nunca se elimina.\n\nCon menos de 20 GB libres ya no se escribe nada. Las vistas previas se pueden regenerar en cualquier momento.
 Gelesen werden alle Grundregler, Weißabgleich, Kurve, Farbmischer, Schärfen, Rauschminderung, Objektivprofil, Freistellen und das Profil (z. B. „Camera Classic Chrome“ → Kamera-Look). Der Katalog wird nur gelesen.\n\nSehr ähnlich, aber nicht pixelgleich – die Rechenkette ist eine andere. „Zurücksetzen“ beginnt mit der eigenen Standardentwicklung.	Se leen todos los reguladores básicos, balance de blancos, curva, mezclador de color, enfoque, reducción de ruido, perfil de objetivo, recorte y el perfil (p. ej. “Camera Classic Chrome” → look de cámara). El catálogo solo se lee.\n\nMuy parecido, pero no idéntico píxel a píxel: la cadena de cálculo es distinta. “Restablecer” empieza con el revelado predeterminado propio.
-Verstärkt oder glättet Details von wenigen Pixeln auf der Helligkeit – zwischen Schärfen und Klarheit.\n\n### Tipp\nBei 100 % beurteilen.	Refuerza o suaviza detalles de pocos píxeles en la luminosidad: entre Enfoque y Claridad.\n\n### Consejo\nJuzga al 100 %.
+Verstärkt oder glättet mittlere Details auf der Helligkeit – Fell, Stoff, Laub, Rinde –, gröber als Schärfen und feiner als Klarheit. Pixelrauschen hebt Struktur kaum an.\n\nFotos mit Bildberechnung 1.7 behalten die bisherige Wirkung auf Details von wenigen Pixeln.\n\n### Tipp\nBei 100 % beurteilen.	Refuerza o suaviza detalles medianos en la luminosidad (pelaje, tela, follaje, corteza): más gruesos que el Enfoque y más finos que la Claridad. Apenas realza el ruido de píxel.\n\nLas fotos con el procesado 1.7 conservan el efecto anterior sobre detalles de pocos píxeles.\n\n### Consejo\nJuzga al 100 %.
 Korrigiert Verzeichnung, Farbquerfehler und Vignettierung. Quelle der Reihe nach:\n• eigenes Profil\n• Adobe-Profil aus dem DNG Converter (lokal gelesen)\n• Daten der Kamera in der Datei\n• lensfun\n\nDas Etikett nennt die verwendete Quelle.	Corrige distorsión, aberración cromática lateral y viñeteado. Fuente, por orden:\n• perfil propio\n• perfil de Adobe del DNG Converter (leído localmente)\n• datos de la cámara en el archivo\n• lensfun\n\nLa etiqueta indica la fuente usada.
 Die Vorschaubilder zeigen jede Vorgabe an diesem Foto; ein Klick wendet sie an. Eigene Vorgaben speichern alle Regler, aber nicht den Film (dafür gibt es Filmlooks).\n\n### Tasten\n↑ / ↓ – vorige / nächste Vorgabe	Las miniaturas muestran cada preajuste en esta foto; un clic lo aplica. Tus propios preajustes guardan todos los reguladores, pero no la película (para eso están los looks de película).\n\n### Teclas\n↑ / ↓ – preajuste anterior / siguiente
 Zeigt, was der Sensor in jeder Schicht aufgenommen hat.	Muestra lo que el sensor registró en cada capa.
@@ -3368,7 +3366,7 @@ Unbekannt	Desconocido
 • **Untere Zeile** – Flaggen, Sterne, Farbetiketten, Art, RAW+JPEG als ein Foto; zweiter Klick nimmt den Filter weg\n• **Trichter** – Metadaten-Spalten (Kamera, Objektiv, Blende …) mit Trefferzahlen\n• **Chips** unter der Leiste – aktive Filter entfernen oder als Smart-Sammlung sichern\n\nDie Suche findet Wörter in Dateiname, Ordner, Stichwörtern, KI-Beschreibung, Sammlungen, Kamera und Objektiv – auch Teile („5436“ findet DP2M5436).\n\n### Suchsyntax\na | b – eines · -wort – ohne · "…" – genau so\nobjektiv: kamera: blende:<=2.8 brennweite:20-35 iso:>=1600 zeit:<=1/60 jahr: datum:>2020-05 stichwort: ordner: sterne:>=3 format: etikett:rot ki:gut	• **Fila inferior** – marcas, estrellas, etiquetas de color, tipo, RAW+JPEG como una sola foto; un segundo clic quita el filtro\n• **Embudo** – columnas de metadatos (cámara, objetivo, apertura…) con el número de resultados\n• **Chips** bajo la barra – quitar filtros activos o guardarlos como colección inteligente\n\nLa búsqueda encuentra palabras en nombre de archivo, carpeta, palabras clave, descripción de IA, colecciones, cámara y objetivo – también fragmentos (“5436” encuentra DP2M5436).\n\n### Sintaxis de búsqueda\na | b – uno u otro · -palabra – sin · "…" – exactamente\nobjektiv: kamera: blende:<=2.8 brennweite:20-35 iso:>=1600 zeit:<=1/60 jahr: datum:>2020-05 stichwort: ordner: sterne:>=3 format: etikett:rot ki:gut
 • **Ansicht** – Aktuell, Standardentwicklung | Aktuell (Y), Standardentwicklung allein (\\), Kamera-JPEG (⇧R); das linke Schild wählt, womit verglichen wird (Standardentwicklung, anderes Verfahren, Momentaufnahme, Kamera-JPEG, Version); „+“ daneben hält den jetzigen Stand als linke Seite fest, „↔“ tauscht links und rechts\n• **Sterne, Markieren, Ablehnen** – 1–5, P, X\n• **Freistellen** (R) · **Clipping** (J) · **Info** (I)\n• **HDR** – Fotos mit Gain-Map heller als Weiß (HDR-Bildschirm)\n• **Gesichter** – Rahmen mit Namen; Klick aufs Schild benennt\n• **Drehen** (⌘R / ⇧⌘R) · **Zoom** (− / Stufe / +)\n• **!** – Zustand des Fotos; ein Klick erklärt ihn\n\n### Tasten\nZ oder Leertaste: Einpassen ↔ 100 %	• **Vista** – Actual, Revelado predeterminado | Actual (Y), Revelado predeterminado solo (\\), JPEG de cámara (⇧R); la etiqueta izquierda elige con qué comparar (revelado predeterminado, otro método, instantánea, JPEG de cámara, versión); «+» al lado fija el estado actual como lado izquierdo, «↔» intercambia izquierda y derecha\n• **Estrellas, marcar, rechazar** – 1–5, P, X\n• **Recorte** (R) · **Clipping** (J) · **Info** (I)\n• **HDR** – fotos con gain map más brillantes que el blanco (pantalla HDR)\n• **Rostros** – marcos con nombres; clic en la etiqueta para nombrar\n• **Girar** (⌘R / ⇧⌘R) · **Zoom** (− / nivel / +)\n• **!** – estado de la foto; un clic lo explica\n\n### Teclas\nZ o barra espaciadora: Ajustar ↔ 100 %
 Ordner für Ordner: Kopie mit Prüfsumme, Bibliothek umstellen, erst dann gehen die alten Dateien in den Papierkorb. Auf demselben Laufwerk wird nur umbenannt.\n• **Gleiche Datei am Ziel** – gilt als vorhanden\n• **Anderer Inhalt, gleicher Name** – nie überschrieben; bleibt liegen und steht im Bericht\n• **Inhalt direkt einsortieren** – Inhalt statt Ordner ins Ziel\n\n### Tipp\nAnhalten geht jederzeit, auch nach Absturz geht es weiter. Unter 20 GB frei hält es an: Papierkorb leeren, fortsetzen.	Carpeta por carpeta: copia con suma de verificación, se actualiza la biblioteca y solo entonces los archivos antiguos van a la papelera. En la misma unidad solo se renombra.\n• **Mismo archivo en el destino** – cuenta como ya existente\n• **Contenido distinto, mismo nombre** – nunca se sobrescribe; se queda y aparece en el informe\n• **Colocar el contenido directamente** – el contenido en lugar de la carpeta en el destino\n\n### Consejo\nPuedes pausar en cualquier momento; incluso tras un bloqueo, continúa donde se quedó. Con menos de 20 GB libres se pausa: vacía la papelera y continúa.
-• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht\n• **Perspektive** – stürzende Linien entzerren\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⌘ Linie im Freistellen · A Ausrichten · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **Recorte** – elige un formato (el candado mantiene la proporción), arrastra el marco; arrastrar fuera gira\n• **Enderezar** – haz clic en dos puntos del horizonte, o Auto, Horizontal, Vertical\n• **Perspectiva** – corregir líneas convergentes\n\nCancelar restablece todo como antes de abrir.\n\n### Teclas\n⇧ al arrastrar una esquina: mantener proporción · ⌘ línea al recortar · A enderezar · doble clic en el marco o Intro: aplicar · Esc descartar línea
+• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht\n• **Perspektive** – stürzende Linien entzerren\n\n**Histogramm** – zählt nur den freigestellten Ausschnitt, auch während der Rahmen gezogen wird (angeheftet sichtbar); gedrehte Ecken außerhalb des Fotos zählen nicht.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⌘ Linie im Freistellen · A Ausrichten · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **Recorte** – elige un formato (el candado mantiene la proporción), arrastra el marco; arrastrar fuera gira\n• **Enderezar** – haz clic en dos puntos del horizonte, o Auto, Horizontal, Vertical\n• **Perspectiva** – corregir líneas convergentes\n\n**Histograma** – cuenta solo la parte recortada, también mientras se arrastra el marco (visible si está anclado); las esquinas giradas fuera de la foto no cuentan.\n\nCancelar restablece todo como antes de abrir.\n\n### Teclas\n⇧ al arrastrar una esquina: mantener proporción · ⌘ línea al recortar · A enderezar · doble clic en el marco o Intro: aplicar · Esc descartar línea
 Dateien prüfen …	Comprobando archivos…
 {a} · 1 Foto	{a} · 1 foto
 Foveon: Quattro	Foveon: Quattro
@@ -3819,16 +3817,16 @@ Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurüc
 Schalter im Kopf: Abschnitt vorübergehend abschalten (Werte bleiben), wieder einschalten · ↺: Abschnitt auf Standard zurücksetzen · Gruppenüberschrift: Doppelklick oder ⌥-Klick setzt die Gruppe zurück · Rechtsklick auf den Kopf: kopieren, einfügen, zurücksetzen	Interruptor en la cabecera: desactivar la sección temporalmente (los valores se conservan), volver a activarla · ↺: restablecer la sección a valores predeterminados · título de grupo: doble clic o ⌥-clic restablece el grupo · clic derecho en la cabecera: copiar, pegar, restablecer
 RGB-Parade	Desfile RGB
 Verteilung der Helligkeit im Bild, Rot, Grün und Blau getrennt.	Distribución del brillo en la imagen, rojo, verde y azul por separado.
-Links sind die Tiefen, rechts die Lichter. Die Dreiecke oben links und rechts leuchten hell, sobald Schatten oder Lichter abgeschnitten sind.\n• **Klick auf ein Dreieck** – zeigt das Clipping im Bild (J)\n• **Waagerecht ziehen** – verstellt Tiefen, Belichtung oder Lichter direkt; der Bereich unter dem Zeiger ist hell unterlegt	A la izquierda están las sombras, a la derecha las iluminaciones. Los triángulos de arriba a la izquierda y a la derecha se iluminan en cuanto se recortan sombras o iluminaciones.\n• **Clic en un triángulo** – muestra el recorte en la imagen (J)\n• **Arrastrar en horizontal** – ajusta directamente sombras, exposición o iluminaciones; la zona bajo el puntero se resalta
+Links sind die Tiefen, rechts die Lichter. Die Dreiecke oben links und rechts leuchten hell, sobald Schatten oder Lichter abgeschnitten sind.\n• **Klick auf ein Dreieck** – zeigt das Clipping im Bild (J)\n• **Waagerecht ziehen** – verstellt Tiefen, Belichtung oder Lichter direkt; der Bereich unter dem Zeiger ist hell unterlegt\n• **Zeiger auf dem Foto** – farbige Punkte zeigen, wo der Bildpunkt unter dem Zeiger liegt (⋮ oben: Punkte, Linien oder aus)	A la izquierda están las sombras, a la derecha las iluminaciones. Los triángulos de arriba a la izquierda y a la derecha se iluminan en cuanto se recortan sombras o iluminaciones.\n• **Clic en un triángulo** – muestra el recorte en la imagen (J)\n• **Arrastrar en horizontal** – ajusta directamente sombras, exposición o iluminaciones; la zona bajo el puntero se resalta\n• **Puntero sobre la foto** – puntos de color muestran dónde está el píxel bajo el puntero (⋮ arriba: puntos, líneas o desactivado)
 Helligkeit über die Bildbreite.	Brillo a lo ancho de la imagen.
 Links im Bild ist links in der Anzeige. Oben ist hell, unten dunkel.\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt	La izquierda de la imagen es la izquierda de la vista. Arriba es claro, abajo oscuro.\n• **Arrastrar en vertical** – ajusta directamente sombras (abajo), exposición (centro) o iluminaciones (arriba); la zona bajo el puntero se resalta
 Rot, Grün und Blau nebeneinander, jeweils über die Bildbreite.	Rojo, verde y azul uno junto a otro, cada uno a lo ancho de la imagen.
-Oben ist hell, unten dunkel. Gleich hohe Spuren an einer Stelle bedeuten neutrales Grau; ein Farbstich zeigt sich als Spur, die höher oder tiefer liegt als die anderen.\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt	Arriba es claro, abajo oscuro. Trazas de igual altura en un mismo punto indican gris neutro; una dominante se ve como una traza más alta o más baja que las demás.\n• **Arrastrar en vertical** – ajusta directamente sombras (abajo), exposición (centro) o iluminaciones (arriba); la zona bajo el puntero se resalta
+Oben ist hell, unten dunkel. Gleich hohe Spuren an einer Stelle bedeuten neutrales Grau; ein Farbstich zeigt sich als Spur, die höher oder tiefer liegt als die anderen.\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt\n• **Zeiger auf dem Foto** – farbige Punkte zeigen, wo der Bildpunkt unter dem Zeiger liegt (⋮ oben: Punkte, Linien oder aus)	Arriba es claro, abajo oscuro. Trazas de igual altura en un mismo punto indican gris neutro; una dominante se ve como una traza más alta o más baja que las demás.\n• **Arrastrar en vertical** – ajusta directamente sombras (abajo), exposición (centro) o iluminaciones (arriba); la zona bajo el puntero se resalta\n• **Puntero sobre la foto** – puntos de color muestran dónde está el píxel bajo el puntero (⋮ arriba: puntos, líneas o desactivado)
 Rot, Grün und Blau übereinander, über die Bildbreite.	Rojo, verde y azul superpuestos, a lo ancho de la imagen.
-Links im Bild ist links in der Anzeige. Oben ist hell, unten dunkel; wo sich alle drei Farben decken, wird die Spur weiß (neutral).\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt	La izquierda de la imagen es la izquierda de la vista. Arriba es claro, abajo oscuro; donde coinciden los tres colores, la traza se vuelve blanca (neutro).\n• **Arrastrar en vertical** – ajusta directamente sombras (abajo), exposición (centro) o iluminaciones (arriba); la zona bajo el puntero se resalta
+Links im Bild ist links in der Anzeige. Oben ist hell, unten dunkel; wo sich alle drei Farben decken, wird die Spur weiß (neutral).\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt\n• **Zeiger auf dem Foto** – farbige Punkte zeigen, wo der Bildpunkt unter dem Zeiger liegt (⋮ oben: Punkte, Linien oder aus)	La izquierda de la imagen es la izquierda de la vista. Arriba es claro, abajo oscuro; donde coinciden los tres colores, la traza se vuelve blanca (neutro).\n• **Arrastrar en vertical** – ajusta directamente sombras (abajo), exposición (centro) o iluminaciones (arriba); la zona bajo el puntero se resalta\n• **Puntero sobre la foto** – puntos de color muestran dónde está el píxel bajo el puntero (⋮ arriba: puntos, líneas o desactivado)
 Gruppe von Reglern zu einem Thema.	Grupo de reguladores sobre un mismo tema.
 Der Kopf lässt sich auf- und zuklappen. Sobald im Abschnitt etwas verstellt ist, erscheinen rechts im Kopf der Schalter und der Rücksetzknopf.	La cabecera despliega y pliega la sección. En cuanto se ajusta algo en ella, aparecen a la derecha de la cabecera el interruptor y el botón de restablecer.
-Jedes Rad legt einen Farbton (Richtung) und dessen Stärke (Abstand zur Mitte) fest; die Helligkeit bleibt gleich. Klassisch: kühle Schatten, warme Lichter – oder Sepia und Selen für Schwarzweiß.\n\n### Bedienung\nRad ziehen: Farbton und Stärke · ⇧ beim Ziehen: nur die Stärke · Doppelklick: neutral	Cada rueda fija un matiz (dirección) y su intensidad (distancia al centro); el brillo no cambia. Clásico: sombras frías, iluminaciones cálidas; o sepia y selenio para blanco y negro.\n\n### Uso\nArrastrar una rueda: tono e intensidad · ⇧ al arrastrar: solo intensidad · doble clic: neutro
+Ein Kreis trägt die Punkte Tiefen (dunkel), Mitten (grau), Lichter (hell) und Global (Ring, ab Bildberechnung 1.8): die Richtung ist der Farbton, der Abstand zur Mitte die Stärke. Die Helligkeit bleibt gleich. Eine Form (Einfarbig, Analog, Komplementär, Split, Dreiklang) hält die Punkte zusammen: Zieht man einen, drehen die anderen mit. Die Wahl einer Form rückt die Punkte auf die nächste passende Anordnung. Startpunkte setzen eine bewährte Tönung, danach frei nachziehen. Die drei einzelnen Räder gibt es im Menü ⋮.\n\n### Reihenfolge\nZuerst den Tonbereich tönen, der im Foto überwiegt, dann den Gegenpunkt, die Mitten zuletzt und schwach. Wirkt die Tönung ausgewaschen, mit der Luminanz des Bereichs gegensteuern (ab Bildberechnung 1.7).\n\n### Bedienung\nPunkt ziehen: Farbton und Stärke · ⇧ beim Ziehen: nur die Stärke · ⌘ beim Ziehen: nur der Farbton · ⌥-Klick oder Doppelklick: neutral · ⌘Z nimmt Formwahl und Startpunkt zurück	Un círculo reúne los puntos Sombras (oscuro), Medios tonos (gris), Luces (claro) y Global (anillo, desde el procesado 1.8): la dirección es el tono y la distancia al centro, la intensidad. El brillo no cambia. Una forma (Mono, Análogo, Complementario, Split, Tríada) mantiene los puntos juntos: al arrastrar uno, los demás giran con él. Elegir una forma mueve los puntos a la disposición más cercana. Los puntos de partida aplican un tono probado; después se ajusta libremente. Las tres ruedas separadas están en el menú ⋮.\n\n### Orden\nPrimero el rango tonal que domina la foto, luego el punto opuesto y los medios tonos al final y suaves. Si el tono parece desvaído, compénsalo con la luminancia de ese rango (desde el procesado 1.7).\n\n### Uso\nArrastrar un punto: tono e intensidad · ⇧ al arrastrar: solo intensidad · ⌘ al arrastrar: solo tono · ⌥-clic o doble clic: neutro · ⌘Z deshace la forma o el punto de partida
 Entwickeln zeigt die Farben ohne Beschneiden auf sRGB, wenn der Bildschirm mehr kann (MacBook Pro, EIZO): eingepasst, vergrößert, Lupe und Vergleich. Gilt für Foveon und alle anderen Formate, nicht für Film, Schwarzweiß und ältere Foveon-Kameras (DP1, DP2, SD15 …)	Revelar muestra los colores sin recortarlos a sRGB cuando la pantalla puede mostrar más (MacBook Pro, EIZO): ajustada, ampliada, lupa y comparación. Se aplica a Foveon y a todos los demás formatos, no a la película, al blanco y negro ni a las cámaras Foveon antiguas (DP1, DP2, SD15…)
 • **Farbproof** – Ansicht → Farbproof: Voller Umfang, sRGB, Display P3, Adobe RGB oder ProPhoto. Farben außerhalb des gewählten Raums werden auf seinen Rand gesetzt. ⌘Y wechselt zwischen vollem Umfang und dem zuletzt gewählten Raum.\n• **Farbumfang-Warnung** – ⇧⌘Y färbt Bildpunkte magenta, die außerhalb des Proof-Raums liegen.\n\nGilt überall, wo Entwickeln das Foto zeigt: eingepasst, vergrößert, in der Lupe, im Navigator und beim Vergleichen, auch in der Dunkelkammer. Miniaturen (Bibliothek, Filmstreifen) sowie Film und Schwarzweiß sind sRGB-Bilder; sie liegen in jedem Proof-Raum, dort ändert der Proof nichts. Die Wahl gilt bis zum Beenden; hier stellst du ein, womit graineo startet.	• **Prueba en pantalla** – Vista → Prueba en pantalla: gama completa, sRGB, Display P3, Adobe RGB o ProPhoto. Los colores fuera del espacio elegido se llevan a su borde. ⌘Y alterna entre la gama completa y el último espacio elegido.\n• **Aviso de gama** – ⇧⌘Y colorea de magenta los píxeles que quedan fuera del espacio de prueba.\n\nSe aplica dondequiera que Revelar muestre la foto: ajustada, ampliada, en la lupa, en el navegador y al comparar, también en el cuarto oscuro. Las miniaturas (Biblioteca, tira de película), así como la película y el blanco y negro, son imágenes sRGB; caben en cualquier espacio de prueba, así que allí la prueba no cambia nada. La elección dura hasta que cierres graineo; aquí eliges con qué arranca.
 Voller Umfang	Gama completa
@@ -4905,7 +4903,6 @@ Ausgleich	Equilibrio
 Feineinstellung	Ajuste fino
 + hellt Schatten auf, Lichter bleiben · − dunkelt Lichter ab, Schatten bleiben	+ aclara las sombras, las iluminaciones se mantienen · − oscurece las iluminaciones, las sombras se mantienen
 Der Ordner ist nicht lesbar (keine Berechtigung oder Laufwerk nicht verbunden).	La carpeta no se puede leer (sin permiso o unidad no conectada).
-Keine Fotos oder Videos. Gefunden: {a} andere Dateien in diesem Ordner und {b} Unterordnern, keine in einem Format, das graineo zeigt.	Ninguna foto ni vídeo. Se han encontrado {a} archivos de otro tipo en esta carpeta y sus {b} subcarpetas; ninguno tiene un formato que graineo pueda mostrar.
 Der Ordner ist leer.	La carpeta está vacía.
 Keine Fotos in diesem Ordner	No hay fotos en esta carpeta
 Bibliothek wiederherstellen?	¿Restaurar la biblioteca?
@@ -5527,7 +5524,7 @@ fokussiertes Foto als bestes wählen	elegir la foto enfocada como mejor
 Rest ablehnen: alle Fotos der Serie außer den markierten (ein ⌘Z)	Rechazar el resto: todas las fotos de la serie salvo las elegidas (un ⌘Z)
 gekoppelter Zoom 1:1 an der schärfsten Stelle ↔ Einpassen	zoom acoplado 1:1 en el punto más nítido ↔ ajustar
 Gesichterleiste ein/aus	barra de caras sí/no
-Serie als gesichtet abschließen, weiter zur nächsten ungesichteten	terminar la serie como revisada, ir a la siguiente sin revisar
+Serie als gesichtet abschließen (der Vorschlag wird Titelfoto, wenn du keins gewählt hast), weiter zur nächsten ungesichteten	terminar la serie como revisada (la sugerencia pasa a ser la portada si no elegiste una), ir a la siguiente sin revisar
 nächste Serie (ohne Abschluss)	serie siguiente (sin terminar)
 vorige Serie	serie anterior
 zurück ins Raster	volver a la cuadrícula
@@ -5784,12 +5781,10 @@ OBJEKTE ENTFERNEN	ELIMINAR OBJETOS
 Alle entfernen	Quitar todo
 {n} entfernte Stellen	{n} puntos eliminados
 Wirkung der gewählten Maske rot zeigen (im Werkzeug „Masken“)	Mostrar en rojo el efecto de la máscara elegida (en la herramienta «Máscaras»)
-Berechnung fehlgeschlagen: {e}	Error en el cálculo: {e}
 Auswahl nicht gespeichert: {e}	Selección no guardada: {e}
 Kein Motiv erkannt	No se detectó ningún motivo
 Keine Person erkannt	No se detectó ninguna persona
 {n} gefunden · {t} s	{n} encontrados · {t} s
-Auswahl fehlt – Modul „Klick-Auswahl“ nicht installiert	Falta la selección: módulo «Selección por clic» no instalado
 Auswahl steht aus	Selección pendiente
 Auswahl fehlt – auf diesem System nicht berechenbar	Falta la selección: no se puede calcular en este sistema
 Auswahl fehlt in der Bibliothek	Falta la selección en la biblioteca
@@ -5816,7 +5811,6 @@ Auswahl mit der Bildanalyse neu berechnen (z. B. nach einer geänderten Objektiv
 Mit dem Pinsel zur Auswahl hinzufügen	Añadir a la selección con el pincel
 Mit dem Pinsel aus der Auswahl entfernen	Quitar de la selección con el pincel
 Objekt im Bild anklicken; ⌥-Klick nimmt Bereiche heraus (rechnet auf dem Rechner)	Pulsa un objeto en la imagen; ⌥-clic excluye zonas (se calcula en el ordenador)
-Braucht das Modul „Klick-Auswahl“ (Einstellungen → Module)	Requiere el módulo «Selección por clic» (Ajustes → Módulos)
 Wirkung der gewählten Maske rot im Bild zeigen	Mostrar en rojo el efecto de la máscara elegida
 Stelle anklicken: der Bereich wird mit erfundenem Inhalt aus der Umgebung gefüllt (rechnet auf dem Rechner)	Pulsa un punto: la zona se rellena con contenido inventado a partir del entorno (se calcula en el ordenador)
 Braucht das Modul „Objekte entfernen“ (Einstellungen → Module)	Requiere el módulo «Eliminar objetos» (Ajustes → Módulos)
@@ -6195,12 +6189,11 @@ Kein Gesicht erkannt	No se encontró ninguna cara
 Nicht gefunden	No encontrado
 Auswahl fehlt – nur auf dem Mac berechenbar	Falta la selección: solo se puede calcular en el Mac
 Zeigt, welche Farben im Bild stecken: Winkel = Farbton, Abstand von der Mitte = Sättigung.	Muestra qué colores hay en la imagen: ángulo = tono, distancia al centro = saturación.
-Jeder Bildpunkt landet an einer Stelle im Kreis. Die Richtung sagt, welche Farbe er hat (oben Rot, rechts Blau, unten Cyan, links Gelb), der Abstand von der Mitte, wie kräftig sie ist. Je heller ein Fleck, desto mehr Pixel haben diese Farbe.\n• **Mitte** – neutrales Grau, Weiß und Schwarz; ein Farbstich schiebt die ganze Wolke zur Seite\n• **Ringe** – Sättigung in Prozent (die Zahlen unten links)\n• **Kästchen** – Rot, Magenta, Blau, Cyan, Grün und Gelb bei 75 % Sättigung\n• **Haut** – die Hauttonlinie: Haut aller Menschen liegt nahe daran; weicht sie ab, hat die Haut einen Stich\n• **×1 · ×2 · ×4** – vergrößert die Mitte, denn die meisten Fotos sind nur wenig gesättigt\n• **S · M · L** – Größe der Anzeige im Kopf; ein Doppelklick auf die Anzeige wählt die nächste\n\nÜber der Anzeige steht oben links Farbton und Sättigung an der Zeigerposition.	Cada píxel cae en algún punto del círculo. La dirección indica su color (rojo arriba, azul a la derecha, cian abajo, amarillo a la izquierda), la distancia al centro, su intensidad. Cuanto más clara es una mancha, más píxeles tienen ese color.\n• **Centro** – gris neutro, blanco y negro; una dominante desplaza toda la nube hacia un lado\n• **Anillos** – saturación en porcentaje (los números abajo a la izquierda)\n• **Casillas** – rojo, magenta, azul, cian, verde y amarillo al 75 % de saturación\n• **Piel** – la línea de tonos de piel: la piel de todas las personas queda cerca; si se aleja, la piel tiene una dominante\n• **×1 · ×2 · ×4** – amplía el centro, porque la mayoría de las fotos están poco saturadas\n• **S · M · L** – tamaño de la vista en la cabecera; un doble clic en la vista elige el siguiente\n\nArriba a la izquierda de la vista aparecen el tono y la saturación bajo el puntero.
+Jeder Bildpunkt landet an einer Stelle im Kreis. Die Richtung sagt, welche Farbe er hat (oben Rot, rechts Blau, unten Cyan, links Gelb), der Abstand von der Mitte, wie kräftig sie ist. Je heller ein Fleck, desto mehr Pixel haben diese Farbe.\n• **Mitte** – neutrales Grau, Weiß und Schwarz; ein Farbstich schiebt die ganze Wolke zur Seite\n• **Ringe** – Sättigung in Prozent (die Zahlen unten links)\n• **Kästchen** – Rot, Magenta, Blau, Cyan, Grün und Gelb bei 75 % Sättigung\n• **Haut** – die Hauttonlinie: Haut aller Menschen liegt nahe daran; weicht sie ab, hat die Haut einen Stich\n• **×1 · ×2 · ×4** – vergrößert die Mitte, denn die meisten Fotos sind nur wenig gesättigt\n• **S · M · L** – Größe der Anzeige im Kopf; ein Doppelklick auf die Anzeige wählt die nächste\n\nÜber der Anzeige steht oben links Farbton und Sättigung an der Zeigerposition.\n• **Zeiger auf dem Foto** – farbige Punkte zeigen, wo der Bildpunkt unter dem Zeiger liegt (⋮ oben: Punkte, Linien oder aus)	Cada píxel cae en algún punto del círculo. La dirección indica su color (rojo arriba, azul a la derecha, cian abajo, amarillo a la izquierda), la distancia al centro, su intensidad. Cuanto más clara es una mancha, más píxeles tienen ese color.\n• **Centro** – gris neutro, blanco y negro; una dominante desplaza toda la nube hacia un lado\n• **Anillos** – saturación en porcentaje (los números abajo a la izquierda)\n• **Casillas** – rojo, magenta, azul, cian, verde y amarillo al 75 % de saturación\n• **Piel** – la línea de tonos de piel: la piel de todas las personas queda cerca; si se aleja, la piel tiene una dominante\n• **×1 · ×2 · ×4** – amplía el centro, porque la mayoría de las fotos están poco saturadas\n• **S · M · L** – tamaño de la vista en la cabecera; un doble clic en la vista elige el siguiente\n\nArriba a la izquierda de la vista aparecen el tono y la saturación bajo el puntero.\n• **Puntero sobre la foto** – puntos de color muestran dónde está el píxel bajo el puntero (⋮ arriba: puntos, líneas o desactivado)
 Winkel = Farbton	Ángulo = tono
 Abstand = Sättigung	Distancia = saturación
 Mitte = neutral	Centro = neutro
 Helligkeit = Anzahl Pixel	Brillo = número de píxeles
-Größe der Anzeige: {s} (Doppelklick auf die Anzeige: nächste Größe)	Tamaño de la vista: {s} (doble clic en la vista: siguiente tamaño)
 Gelbgrün	Verde amarillento
 Türkisgrün	Verde primavera
 Cyan	Cian
@@ -6220,17 +6213,13 @@ Tiefe	Profundidad
 Genauer	Más preciso
 Tiefe wird geschätzt …	Estimando la profundidad …
 Himmel wird gesucht …	Buscando el cielo …
-Braucht das Modul „Tiefe“ (Einstellungen → Module)	Necesita el módulo «Profundidad» (Ajustes → Módulos)
-Braucht die Module „Klick-Auswahl“ und „Tiefe“ (Einstellungen → Module)	Necesita los módulos «Selección por clic» y «Profundidad» (Ajustes → Módulos)
 Himmel automatisch auswählen (Tiefe und Klick-Auswahl, ändert keine Pixel)	Seleccionar el cielo automáticamente (profundidad y selección por clic, no cambia píxeles)
 Tiefe (Modul): Depth Anything V2 Small, L. Yang et al. (Apache-2.0)	Profundidad (módulo): Depth Anything V2 Small, L. Yang et al. (Apache-2.0)
 Optional, nicht mitgeliefert, nur nicht-kommerziell: {a}	Opcional, no incluido, solo uso no comercial: {a}
-Kein Tiefenbild im Foto – Modul „Tiefe“ laden (Einstellungen → Module)	No hay mapa de profundidad en la foto: carga el módulo «Profundidad» (Ajustes → Módulos)
 Himmel gefunden	Cielo encontrado
 Kein Himmel erkannt	No se detectó cielo
 Tiefe aus dem Foto gelesen	Profundidad leída de la foto
 Tiefe geschätzt	Profundidad estimada
-Auswahl fehlt – {why}	Falta la selección: {why}
 Tiefe aus dem Foto (gemessen)	Profundidad de la foto (medida)
 Tiefe berechnet	Profundidad calculada
 Himmel berechnet	Cielo calculado
@@ -6439,7 +6428,6 @@ Pinsel malt · ⌥ radiert · ⇧-Klick Linie	El pincel pinta · ⌥ borra · �
 Angesehen	Vista
 Ordner neu einlesen	Volver a leer la carpeta
 angesehenen Ordner neu einlesen	volver a leer la carpeta vista
-Keine Fotos direkt in diesem Ordner. „Unterordner einbeziehen“ zeigt auch die {a} Unterordner.	No hay fotos directamente en esta carpeta. «Incluir subcarpetas» muestra también las {a} subcarpetas.
 Keine Fotos oder Videos – auch nicht in den {a} Unterordnern.	Sin fotos ni vídeos, tampoco en las {a} subcarpetas.
 Nur die ersten {a} Fotos gezeigt	Solo se muestran las primeras {a} fotos
 Nur die ersten {a} Unterordner durchsucht	Solo se han revisado las primeras {a} subcarpetas
@@ -6642,7 +6630,6 @@ Mindestens zwei Aufnahmen.	Al menos dos tomas.
 Geister entfernen	Eliminar fantasmas
 Bereich malen	Pintar zona
 Über einen Geist malen, dann die Aufnahme für den Bereich wählen	Pinta sobre un fantasma y elige la toma para la zona
-Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich (größer: ])	Tamaño del pincel, igual en pantalla al ampliar (mayor: ])
 Neuer Bereich	Nueva zona
 Bereich löschen	Eliminar zona
 Bereich {k} · aus {f}	Zona {k} · de {f}
@@ -6662,7 +6649,7 @@ Aus Aufnahme	De la toma
 Die Aufnahmen der Belichtungsreihe, nach Belichtung geordnet.	Las tomas de la serie, ordenadas por exposición.
 • **Haken** – Aufnahme benutzen; ohne Haken bleibt sie gedimmt an ihrem Platz\n• **Stern** – Referenz: ihre Lage, Farbe und Belichtung gelten für das Ergebnis\n• **Maustaste halten** – diese Aufnahme groß zeigen (loslassen = zurück zum HDR)\n• **Foto aus dem Filmstreifen hierher ziehen** – als Aufnahme hinzufügen	• **Marca** – usar la toma; sin marca queda atenuada en su lugar\n• **Estrella** – referencia: su posición, color y exposición valen para el resultado\n• **Mantener pulsado** – mostrar esta toma en grande (soltar = volver al HDR)\n• **Arrastrar una foto de la tira aquí** – añadirla como toma
 Zurück zur vorigen Ansicht	Volver a la vista anterior
-Gesichtet, nächste Serie	Revisada, siguiente serie
+Gesichtet, nächste Serie; ohne eigene Wahl wird der Vorschlag Titelfoto	Revisada, siguiente serie; sin elección propia, la sugerencia pasa a ser la portada
 Nächste Serie	Siguiente serie
 Vorige Serie	Serie anterior
 Vergleich: bis zu 4 Fotos groß	Comparar: hasta 4 fotos en grande
@@ -6831,7 +6818,7 @@ Ausrichten: kein Feld ist einzeln verschoben (⇧-Ziehen)	Alinear: ningún campo
 Fokuspunkt: in diesen Dateien nicht gespeichert	Punto de enfoque: no guardado en estos archivos
 Messen vergleicht die Schärfe mehrerer Felder – erst zwei Fotos auswählen	Medir compara la nitidez de varios campos: primero seleccionar dos fotos
 Gesichterleiste: in diesen Fotos keine Gesichter gefunden	Barra de caras: no se encontraron caras en estas fotos
-Die Fotos kommen aus der Auswahl im Filmstreifen: ⌘-Klick nimmt eins hinzu oder heraus, Klick tauscht es gegen das fokussierte Feld.\n• **Vergleich** – bis zu 4 große Felder, mit der Anordnung „Alle“ bis zu 8 kleinere; Zoom und Verschieben wirken in allen Feldern gleich, ⇧-Ziehen verschiebt ein Feld einzeln; mehr Fotos blättern ‹ › oben rechts\n• **Turnier** – zwei Fotos je Duell bis Platz 1–3; danach steht die Rangliste in der Anordnung „Alle“ (Platz-Marken 1., 2., 3.), gesetzt wird erst mit „Übernehmen“: Platz 1 wird Auswahl und Titelfoto, alle anderen werden abgelehnt (ein ⌘Z)\n\nDie Hinweise sind relativ zur Auswahl: Schärfe als Anteil des schärfsten Fotos, Augen und Gesichter (Apple Vision, nur macOS), abgeschnittene Lichter, Bewegungsunschärfe. Der Vorschlag nennt seinen Grund und setzt nichts.\n\n### Tasten\n↩ bestes wählen · ⇧X Rest ablehnen · P/X/U/0–5 wirken auf das fokussierte Feld · Z Zoom · Leertaste halten 100 % an der Maus · L gekoppelt · H Gesichter · ⌘↩ gesichtet, weiter · Esc zurück	Las fotos vienen de la selección de la tira: ⌘-clic añade o quita una, un clic la pone en el campo enfocado.\n• **Comparar** – hasta 4 campos grandes, hasta 8 más pequeños con la disposición «Todas»; zoom y desplazamiento iguales en todos, ⇧-arrastrar desplaza un solo campo; ‹ › arriba a la derecha pasa a las demás fotos\n• **Torneo** – dos fotos por duelo hasta los puestos 1–3; después la clasificación aparece en la disposición «Todas» (marcas de puesto 1., 2., 3.), no se aplica nada hasta «Aplicar»: el puesto 1 queda como selección y portada, todas las demás se rechazan (un ⌘Z)\n\nLas indicaciones son relativas a la selección: nitidez como parte de la foto más nítida, ojos y rostros (Apple Vision, solo macOS), luces recortadas, desenfoque de movimiento. La sugerencia da su motivo y no aplica nada.\n\n### Teclas\n↩ elegir la mejor · ⇧X rechazar el resto · P/X/U/0–5 actúan en el campo enfocado · Z zoom · mantener espacio 100 % en el puntero · L vinculado · H rostros · ⌘↩ revisada, siguiente · Esc volver
+Die Fotos kommen aus der Auswahl im Filmstreifen: ⌘-Klick nimmt eins hinzu oder heraus, Klick tauscht es gegen das fokussierte Feld.\n• **Vergleich** – bis zu 4 große Felder, mit der Anordnung „Alle“ bis zu 8 kleinere; Zoom und Verschieben wirken in allen Feldern gleich, ⇧-Ziehen verschiebt ein Feld einzeln; mehr Fotos blättern ‹ › oben rechts\n• **Turnier** – zwei Fotos je Duell bis Platz 1–3; danach steht die Rangliste in der Anordnung „Alle“ (Platz-Marken 1., 2., 3.), gesetzt wird erst mit „Übernehmen“: Platz 1 wird Auswahl und Titelfoto, alle anderen werden abgelehnt (ein ⌘Z)\n\nDie Hinweise sind relativ zur Auswahl: Schärfe als Anteil des schärfsten Fotos, Augen und Gesichter (Apple Vision, nur macOS), abgeschnittene Lichter, Bewegungsunschärfe. Der Vorschlag nennt seinen Grund; ⌘↩ macht ihn zum Titelfoto, wenn du keins gewählt hast.\n\n### Tasten\n↩ bestes wählen · ⇧X Rest ablehnen · P/X/U/0–5 wirken auf das fokussierte Feld · Z Zoom · Leertaste halten 100 % an der Maus · L gekoppelt · H Gesichter · ⌘↩ gesichtet, weiter · Esc zurück	Las fotos vienen de la selección de la tira: ⌘-clic añade o quita una, un clic la pone en el campo enfocado.\n• **Comparar** – hasta 4 campos grandes, hasta 8 más pequeños con la disposición «Todas»; zoom y desplazamiento iguales en todos, ⇧-arrastrar desplaza un solo campo; ‹ › arriba a la derecha pasa a las demás fotos\n• **Torneo** – dos fotos por duelo hasta los puestos 1–3; después la clasificación aparece en la disposición «Todas» (marcas de puesto 1., 2., 3.), no se aplica nada hasta «Aplicar»: el puesto 1 queda como selección y portada, todas las demás se rechazan (un ⌘Z)\n\nLas indicaciones son relativas a la selección: nitidez como parte de la foto más nítida, ojos y rostros (Apple Vision, solo macOS), luces recortadas, desenfoque de movimiento. La sugerencia da su motivo; ⌘↩ la convierte en portada si no elegiste una.\n\n### Teclas\n↩ elegir la mejor · ⇧X rechazar el resto · P/X/U/0–5 actúan en el campo enfocado · Z zoom · mantener espacio 100 % en el puntero · L vinculado · H rostros · ⌘↩ revisada, siguiente · Esc volver
 Mehr Fotos als Felder: die Pfeile blättern, ein Klick im Filmstreifen holt ein Foto ins gewählte Feld, die Anordnung „Alle“ zeigt bis zu 8	Más fotos que campos: las flechas pasan página, un clic en la tira lleva una foto al campo elegido, la disposición «Todas» muestra hasta 8
 Reihe aufklappen	Desplegar horquillado
 Reihe zuklappen	Plegar horquillado
@@ -7063,8 +7050,10 @@ Diese Gruppen gelten beim ersten Öffnen neuer, noch unbearbeiteter Fotos dieser
 Übernommen werden die aktuellen Werte des geöffneten Fotos.	Se toman los valores actuales de la foto abierta.
 Festlegen	Establecer
 Eigene Standardwerte · {n} Kameras	Valores predeterminados propios · {n} cámaras
-Noch keine Kamera eingetragen. In Bearbeiten über „Zurücksetzen ▾“ → „Als Standard für … festlegen …“ die Werte des geöffneten Fotos als Standard seiner Kamera übernehmen.	Todavía no hay ninguna cámara. En Editar, «Restablecer ▾» → «Establecer como predeterminado para … …» toma los valores de la foto abierta como predeterminados de su cámara.
-Gilt für neu geöffnete Fotos dieser Kamera und übersteuert für die enthaltenen Werte die Voreinstellungen unter „Entwickeln“. Bereits bearbeitete Fotos, Lightroom-Übernahmen und zusammengefügte Fotos bleiben, wie sie sind; JPEG, HEIC und TIFF hat die Kamera schon entwickelt.	Se aplica a las fotos de esta cámara que se abren por primera vez y, para los valores que contiene, prevalece sobre las preferencias de «Revelar». Las fotos ya editadas, las importadas de Lightroom y las fusionadas no cambian; JPEG, HEIC y TIFF ya los reveló la cámara.
+Noch keine Kamera eingetragen. In Bearbeiten über „⋮“ → „Als Kamera-Standard festlegen …“ die Werte des geöffneten Fotos als Standard seiner Kamera übernehmen.	Aún no hay ninguna cámara. En Editar, usa «⋮» → «Establecer como predeterminado de la cámara …» para tomar los valores de la foto abierta como predeterminados de su cámara.
+Gilt für neu geöffnete Fotos dieser Kamera und übersteuert für die enthaltenen Werte die Voreinstellungen unter „Entwickeln“. Bereits bearbeitete Fotos, Lightroom-Übernahmen und zusammengefügte Fotos bleiben, wie sie sind. JPEG, HEIC und TIFF (auch vom Handy) bekommen einen eigenen Standard je Kamera, getrennt von ihren RAWs.	Se aplica a las fotos de esta cámara que se abren por primera vez y, para los valores que contiene, sustituye las preferencias de «Revelar». Las fotos ya editadas, las importaciones de Lightroom y las fotos combinadas se quedan como están. JPEG, HEIC y TIFF (también del móvil) tienen su propio predeterminado por cámara, separado de sus RAW.
+Kamera unbekannt	Cámara desconocida
+{c} (JPEG/HEIC)	{c} (JPEG/HEIC)
 Kamera-Standard für {c}:	Predeterminado de cámara para {c}:
 Weitere Möglichkeiten zum Zurücksetzen	Otras formas de restablecer
 Auf Kamera-Standard zurücksetzen	Restablecer al predeterminado de la cámara
@@ -7117,7 +7106,7 @@ Grafikkarte nicht mehr verfügbar – graineo rechnet bis zum Neustart auf dem P
 Farbe oder Schwarzweiß.	Color o blanco y negro.
 **Schwarzweiß** entwickelt das Foto in Graustufen. Bei Sigma-Fotos mischt graineo dafür die Sensorschichten direkt (Abschnitt „S/W-Mischung“). Zurück auf **Farbe** stellt das farbige Bild wieder her.	**Blanco y negro** revela la foto en escala de grises. En las fotos Sigma, graineo mezcla directamente las capas del sensor (sección «Mezcla B/N»). Volver a **Color** restablece la imagen en color.
 Welches Licht im Foto als neutral gilt.	Qué luz se considera neutra en la foto.
-**Wie Aufnahme** übernimmt die Einstellung der Kamera, **Automatisch** schätzt sie aus dem Bild, die Vorgaben (Tageslicht, Schatten, Bewölkt …) passen zu typischem Licht. Mit der Pipette eine Stelle anklicken, die weiß oder grau sein soll. Temperatur und Tönung darunter stimmen fein nach.	**Como en la toma** usa el ajuste de la cámara, **Automático** lo estima a partir de la imagen y los ajustes preestablecidos (Luz de día, Sombra, Nublado …) se adaptan a luces típicas. Con el cuentagotas, haz clic en un punto que deba ser blanco o gris. Temperatura y Matiz, debajo, lo afinan.
+**Wie Aufnahme** übernimmt die Einstellung der Kamera, **Automatisch** schätzt sie aus dem Bild, die Vorgaben (Tageslicht, Schatten, Bewölkt …) passen zu typischem Licht. Mit der Pipette eine Stelle anklicken, die weiß oder grau sein soll. Temperatur und Tönung darunter stimmen fein nach. Mit **W** ändern Mausrad oder senkrechtes Ziehen am Bild die Temperatur, nach einem zweiten W die Tönung (⇧ fein); das dritte W oder Esc beendet. Ein Klick setzt weiter neutral, der Modus bleibt danach an.	**Como en la toma** usa el ajuste de la cámara, **Automático** lo estima a partir de la imagen y los ajustes preestablecidos (Luz de día, Sombra, Nublado …) se adaptan a luces típicas. Con el cuentagotas, haz clic en un punto que deba ser blanco o gris. Temperatura y Matiz, debajo, lo afinan. Con **W**, la rueda o un arrastre vertical en la foto cambia la temperatura, tras una segunda W el matiz (⇧ fino); la tercera W o Esc termina. Un clic sigue fijando el neutro y el modo sigue activo después.
 Profile werden gelesen …	Leyendo perfiles …
 Keine Adobe-Profile installiert	No hay perfiles de Adobe instalados
 Profil (eigenes, lensfun oder Adobe) für dieses Foto, die Auswahl oder alle Fotos dieses Objektivs wählen	Elegir un perfil (propio, lensfun o Adobe) para esta foto, la selección o todas las fotos de este objetivo
@@ -7272,7 +7261,7 @@ Linien löschen	Borrar líneas
 Linien widersprechen sich	Las líneas se contradicen
 Korrektur begrenzt	Corrección limitada
  · Linien	 · Líneas
-• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht; in Entwickeln auch mit der rechten Maustaste eine Linie ziehen\n• **Perspektive** – stürzende Linien mit Reglern entzerren\n• **Linien** – bis zu vier Kanten nachziehen, die senkrecht oder waagerecht sein sollen. Die Rolle (V/H) folgt dem Winkel, ein Klick auf die Linie wechselt sie. Eine Linie dreht, zwei gleiche richten eine Achse, zwei und zwei entzerren ganz. **Viereck**: vier Ecken auf ein Rechteck im Motiv legen. **Stärke** unter 100 % lässt Türme leicht zusammenlaufen. **Ränder zeigen** zeigt das ganze entzerrte Bild; Ausschnitt **Ganz** füllt die Ränder grau. Solange Linien gesetzt sind, sind die Perspektive-Regler gesperrt.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⇧ beim Ziehen eines Linienendes: an erkannte Kante einrasten · ⌘ Linie im Freistellen · A Ausrichten · ⌥ beim Ziehen eines Reglers: Feinarbeit · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **Recortar** – elegir formato (el candado mantiene la proporción), arrastrar el marco; arrastrar fuera gira\n• **Enderezar** – hacer clic en dos puntos del horizonte, o Auto, Horizontal, Vertical; en Revelar también arrastrar una línea con el botón derecho\n• **Perspectiva** – corregir líneas convergentes con reguladores\n• **Líneas** – trazar hasta cuatro bordes que deben ser verticales u horizontales. La función (V/H) sigue al ángulo; un clic en la línea la cambia. Una línea gira, dos iguales enderezan un eje, dos y dos corrigen por completo. **Rectángulo**: colocar cuatro esquinas sobre un rectángulo del motivo. **Intensidad** por debajo del 100 % deja que las torres converjan un poco. **Mostrar bordes** muestra toda la imagen corregida; el recorte **Completo** rellena los bordes de gris. Mientras haya líneas, los reguladores de perspectiva están bloqueados.\n\nCancelar restaura todo como antes de abrir.\n\n### Teclas\n⇧ al arrastrar una esquina: mantener proporción · ⇧ al arrastrar el extremo de una línea: ajustar a un borde detectado · ⌘ línea en Recortar · A Enderezar · ⌥ al arrastrar un regulador: ajuste fino · doble clic en el marco o Intro: aplicar · Esc descartar línea
+• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht; in Entwickeln auch mit der rechten Maustaste eine Linie ziehen\n• **Perspektive** – stürzende Linien mit Reglern entzerren\n• **Linien** – bis zu vier Kanten nachziehen, die senkrecht oder waagerecht sein sollen. Die Rolle (V/H) folgt dem Winkel, ein Klick auf die Linie wechselt sie. Eine Linie dreht, zwei gleiche richten eine Achse, zwei und zwei entzerren ganz. **Viereck**: vier Ecken auf ein Rechteck im Motiv legen. **Stärke** unter 100 % lässt Türme leicht zusammenlaufen. **Ränder zeigen** zeigt das ganze entzerrte Bild; Ausschnitt **Ganz** füllt die Ränder grau. Solange Linien gesetzt sind, sind die Perspektive-Regler gesperrt.\n\n**Histogramm** – zählt nur den freigestellten Ausschnitt, auch während der Rahmen gezogen wird (angeheftet sichtbar); gedrehte Ecken außerhalb des Fotos zählen nicht.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⇧ beim Ziehen eines Linienendes: an erkannte Kante einrasten · ⌘ Linie im Freistellen · A Ausrichten · ⌥ beim Ziehen eines Reglers: Feinarbeit · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **Recortar** – elegir formato (el candado mantiene la proporción), arrastrar el marco; arrastrar fuera gira\n• **Enderezar** – hacer clic en dos puntos del horizonte, o Auto, Horizontal, Vertical; en Revelar también arrastrar una línea con el botón derecho\n• **Perspectiva** – corregir líneas convergentes con reguladores\n• **Líneas** – trazar hasta cuatro bordes que deben ser verticales u horizontales. La función (V/H) sigue al ángulo; un clic en la línea la cambia. Una línea gira, dos iguales enderezan un eje, dos y dos corrigen por completo. **Rectángulo**: colocar cuatro esquinas sobre un rectángulo del motivo. **Intensidad** por debajo del 100 % deja que las torres converjan un poco. **Mostrar bordes** muestra toda la imagen corregida; el recorte **Completo** rellena los bordes de gris. Mientras haya líneas, los reguladores de perspectiva están bloqueados.\n\n**Histograma** – cuenta solo la parte recortada, también mientras se arrastra el marco (visible si está anclado); las esquinas giradas fuera de la foto no cuentan.\n\nCancelar restaura todo como antes de abrir.\n\n### Teclas\n⇧ al arrastrar una esquina: mantener proporción · ⇧ al arrastrar el extremo de una línea: ajustar a un borde detectado · ⌘ línea en Recortar · A Enderezar · ⌥ al arrastrar un regulador: ajuste fino · doble clic en el marco o Intro: aplicar · Esc descartar línea
 Diashow	Presentación
 Keine Fotos für die Diashow	No hay fotos para la presentación
 Weiter abspielen	Reanudar
@@ -7319,7 +7308,6 @@ Tonwerte am Bild einstellen	Ajustar tonos en la foto
 Tonwerte am Bild einstellen ein/aus (Tonwert-Equalizer: Mausrad oder Ziehen ändert die Zone unter dem Zeiger)	Activar/desactivar el ajuste de tonos en la foto (ecualizador de tonos: la rueda o un arrastre cambia la zona bajo el puntero)
 Leiste einklappen	Contraer panel
 Filmstreifen einklappen	Contraer tira de fotos
-Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich ({a} kleiner, {b} größer)	Tamaño del pincel, se mantiene igual en pantalla al hacer zoom ({a} más pequeño, {b} más grande)
 Offener Ordner · {a}	Carpeta abierta · {a}
 Offener Ordner	Carpeta abierta
 Zoomstufen	Niveles de zoom
@@ -7368,12 +7356,8 @@ Vorschauen im Raster größer (US-Tastatur)	Miniaturas más grandes en la cuadr�
 Filter ein-/ausklappen	Mostrar/ocultar filtros
 Alle Filter zeigen	Mostrar todos los filtros
 Stichwort entfernen	Quitar palabra clave
-Klicken: auf/zu · Ziehen: verschieben	Clic: abrir/cerrar · Arrastrar: mover
 Loslassen: als schwebendes Feld lösen	Soltar: separar como panel flotante
 Ziehen: Höhe ändern · Doppelklick: volle Höhe	Arrastrar: cambiar la altura · doble clic: altura completa
-Bildberechnung aktualisiert	Cálculo de imagen actualizado
-Bildberechnung aktualisiert; {a} übersprungen: Original nicht erreichbar	Cálculo de imagen actualizado; {a} omitidas: original no accesible
-Bildberechnung aktualisieren	Actualizar cálculo de imagen
 Ausgebrannte Stellen aus den Nachbarfarben ergänzen	Completar las zonas quemadas con los colores vecinos
 Brillanz Lichter	Brillo altas luces
 Brillanz Mitte	Brillo medios tonos
@@ -7382,14 +7366,13 @@ Für große ausgebrannte Flächen wie Himmel, Sonne oder Lampen	Para grandes zon
 Große Flächen	Zonas grandes
 Helligkeit bunter Farben in diesem Tonbereich, Grautöne bleiben	Luminosidad de los colores vivos en este rango tonal; los grises se mantienen
 Lichter-Rekonstruktion	Reconstrucción de altas luces
-Bildberechnung	Cálculo de imagen
+Bildberechnung	Procesado
 Rekonstruktion	Reconstrucción
 Sättigung Lichter	Saturación altas luces
 Sättigung Mitte	Saturación medios tonos
 Sättigung Schatten	Saturación sombras
 Sättigung in diesem Tonbereich, wahrnehmungsgleich und im Farbraum gehalten	Saturación en este rango tonal, perceptualmente uniforme y dentro de la gama
 Zuklappen	Contraer
-Bildberechnung von {n} Fotos aktualisiert (⌘Z nimmt es zurück)	Cálculo de imagen de {n} fotos actualizado (⌘Z lo deshace)
 − weicher, + härterer Übergang zwischen Schatten, Mitte und Lichtern	− más suave, + más dura: transición entre sombras, medios tonos y altas luces
 Ziehen: Breite · Doppelklick: Standard	Arrastrar: ancho · doble clic: predeterminado
 Ziehen: Höhe · Doppelklick: Standard	Arrastrar: altura · doble clic: predeterminado
@@ -7512,9 +7495,6 @@ Ausgebrannte Lichter	Luces quemadas
 S/W-Mischung	Mezcla B/N
 Farbtonung	Gradación de color
 Zusätzlich zum Filmkorn – am besten in 100 % beurteilen	Además del grano de la película – mejor valorarlo al 100 %
-Ältere Bildberechnung	Cálculo de imagen anterior
-Bildberechnung aktualisiert (⌘Z nimmt es zurück)	Cálculo de imagen actualizado (⌘Z lo deshace)
-Dieses Foto nutzt die Berechnung früherer Versionen. Aktualisieren rechnet Farben, Klarheit und Kontrast mit den neuen Verfahren; das Bild kann sich leicht ändern. Mit ⌘Z rückgängig.	Esta foto usa el cálculo de versiones anteriores. Actualizar calcula colores, claridad y contraste con los nuevos métodos; la imagen puede cambiar ligeramente. ⌘Z para deshacer.
 Weitere Aktionen	Más acciones
 Lösen	Desanclar
 Anheften	Anclar
@@ -7658,3 +7638,354 @@ Körnungs-Lupe: Erklärung	Lupa de grano: explicación
 keine Masken	sin máscaras
 1 Maske	1 máscara
 {n} Masken	{n} máscaras
+Helligkeitsrauschen, Verstärken und Glätten	Ruido de luminancia, realzar y suavizar
+Farbrauschen und Farb-Glättung	Ruido de color y suavizado de color
+Rauschschwelle automatisch	Umbral de ruido automático
+Schärft nur Details, die über dem Rauschen des Fotos liegen	Enfoca solo los detalles por encima del ruido de la foto
+Verfahren	Método
+Klassisch	Clásico
+Ohne Halos	Sin halos
+Unscharfe Maske: kräftig, kann an harten Kanten helle und dunkle Säume bilden	Máscara de enfoque: potente, puede formar bordes claros y oscuros en aristas duras
+Schärft in kleinen Schritten und bleibt im Tonwertbereich der Nachbarn: keine Säume	Enfoca en pequeños pasos y se mantiene en el rango tonal de los vecinos: sin bordes
+Rauschschwelle	Umbral de ruido
+0 = aus, 100 = Rauschen des Fotos: nur Details darüber werden geschärft	0 = desactivado, 100 = ruido de la foto: solo se enfocan los detalles por encima
+Form	Forma
+Textur	Textura fina
+Farbrauschen	Ruido de color
+Verstärken	Realzar
+Glätten	Suavizar
+grob → fein	grueso → fino
+Rauschschwelle dämpft das Schärfen im Rauschen	El umbral de ruido frena el enfoque en el ruido
+Verstärkt auch das Rauschen (markiert)	También realza el ruido (marcado)
+Farbe am Foto wählen	Elegir un color en la foto
+Doppelklick: Wert eintippen	Doble clic: escribir un valor
+Farbmischer-Pipette: Farbe im Foto anklicken · Esc beendet	Cuentagotas del mezclador: haz clic en un color de la foto · Esc termina
+Das Band zeigt die Farbtöne von links nach rechts, die Höhe ist der Wert. Die acht Punkte sind die Farbbereiche; die Kurve zeigt, wie weit jeder Wert weich in die Nachbartöne reicht. Grautöne bleiben unberührt. Der Streifen darunter zeigt, welche Farben im Foto vor dem Farbmischer vorkommen.\n\n### Bedienung\n• **Ziehen** im Band bewegt den nächsten Punkt, ⌥ fein\n• **Doppelklick** im Band setzt den Punkt zurück, auf den Wert darunter: Wert eintippen\n• **Wirkungsbreite** – beim gewählten Punkt zeigt eine Glocke, wie weit er wirkt; ihre zwei Griffe auseinander ziehen macht ihn breiter, zusammen schmaler (⌥ fein, Doppelklick: Standard)\n• **↑/↓** ändert den Wert, **←/→** wählt den Nachbarpunkt\n• **Pipette** – zeigt die Farbe unter dem Zeiger im Band, ein Klick ins Foto wählt den Punkt\n• **Am Bild** (Zielscheibe neben der Pipette, C) – Mausrad mit Rasten oder senkrechtes Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Sättigung, Luminanz, aus · zwei Finger auf dem Trackpad verschieben nur\n\nBeispiel: Blau-Luminanz senkt den Himmel ab, Wolken und Laub bleiben.	La banda muestra los tonos de izquierda a derecha; la altura es el valor. Los ocho puntos son los rangos de color; la curva muestra hasta dónde llega cada valor suavemente en los tonos vecinos. Los grises no cambian. La franja de abajo muestra qué colores contiene la foto antes del mezclador.\n\n### Controles\n• **Arrastrar** en la banda mueve el punto más cercano, ⌥ para ajuste fino\n• **Doble clic** en la banda restablece el punto; sobre el valor de abajo: escribir un valor\n• **Anchura de efecto** – el punto seleccionado muestra una campana con su alcance; separar sus dos asas lo ensancha, juntarlas lo estrecha (⌥ fino, doble clic: estándar)\n• **↑/↓** cambia el valor, **←/→** selecciona el punto vecino\n• **Cuentagotas** – marca en la banda el color bajo el puntero; un clic en la foto selecciona el punto\n• **En la foto** (diana junto al cuentagotas, C) – la rueda con muescas o un arrastre vertical cambia la gama de color bajo el puntero, ⇧ fino; C de nuevo: saturación, luminancia, desactivado · dos dedos en el trackpad solo desplazan\n\nEjemplo: bajar la luminancia del azul oscurece el cielo; las nubes y el follaje se mantienen.
+Wirkungsbreite ziehen (Doppelklick: Standard)	Arrastrar la anchura de efecto (doble clic: estándar)
+Das Band zeigt die Farbtöne von links nach rechts, die Höhe ist der Wert. Die acht Punkte sind die Farbbereiche; die Kurve zeigt, wie weit jeder Wert weich in die Nachbartöne reicht. Grautöne bleiben unberührt. Der Streifen darunter zeigt, welche Farben im Foto vorkommen.\n\n### Bedienung\n• **Ziehen** im Band bewegt den nächsten Punkt, ⌥ fein\n• **Doppelklick** im Band setzt den Punkt zurück, auf den Wert darunter: Wert eintippen\n• **↑/↓** ändert den Wert, **←/→** wählt den Nachbarpunkt\n• **Pipette** – zeigt die Farbe unter dem Zeiger im Band, ein Klick ins Foto wählt den Punkt\n\nBeispiel: Blau-Luminanz senkt den Himmel ab, Wolken und Laub bleiben.	La banda muestra los tonos de izquierda a derecha; la altura es el valor. Los ocho puntos son los rangos de color; la curva muestra hasta dónde llega cada valor suavemente en los tonos vecinos. Los grises no cambian. La franja de abajo muestra qué colores contiene la foto.\n\n### Controles\n• **Arrastrar** en la banda mueve el punto más cercano, ⌥ para ajuste fino\n• **Doble clic** en la banda restablece el punto; sobre el valor de abajo: escribir un valor\n• **↑/↓** cambia el valor, **←/→** selecciona el punto vecino\n• **Cuentagotas** – marca en la banda el color bajo el puntero; un clic en la foto selecciona el punto\n\nEjemplo: bajar la luminancia del azul oscurece el cielo; las nubes y el follaje se mantienen.
+Farbharmonie	Armonía de color
+Drehung {a}°	Rotación {a}°
+Drehung, die das Foto am wenigsten verbiegt	Rotación que menos altera la foto
+Wie stark die Farbtöne zur Sektormitte gezogen werden	Intensidad con la que los tonos se atraen al centro del sector
+Wie breit jeder Sektor bei voller Stärke bleibt, in Grad	Anchura que conserva cada sector a intensidad máxima, en grados
+Hauttöne behalten ihren Farbton	Los tonos de piel conservan su tono
+Ziehen dreht die Sektoren, Doppelklick setzt die Drehung zurück	Arrastrar gira los sectores, doble clic restablece la rotación
+Zieht alle Farbtöne des Fotos sanft zur nächsten Sektormitte einer Farbharmonie.	Atrae suavemente todos los tonos de la foto hacia el centro de sector más cercano de una armonía de color.
+Kompl.	Compl.
+Analog	Análoga
+Dreikl.	Tríada
+Split	Dividida
+Komplementär: zwei gegenüberliegende Farbtöne	Complementaria: dos tonos opuestos
+Analog: drei benachbarte Farbtöne	Análoga: tres tonos vecinos
+Dreiklang: drei Farbtöne im gleichen Abstand	Tríada: tres tonos equidistantes
+Split-Komplementär: ein Farbton und die beiden Nachbarn seines Gegenübers	Complementaria dividida: un tono y los dos vecinos de su opuesto
+Viereck: vier Farbtöne im gleichen Abstand	Cuadrado: cuatro tonos equidistantes
+Harmonie, Drehung, Stärke, Breite, Haut schützen	Armonía, rotación, intensidad, anchura, proteger la piel
+Haut schützen	Proteger la piel
+• **Harmonie** – Komplementär, Analog, Dreiklang, Split-Komplementär oder Viereck\n• **Kreis ziehen** – dreht die Sektoren; Doppelklick setzt die Drehung zurück\n• **Automatisch** – die Drehung, die das Foto am wenigsten verbiegt\n• **Stärke** – wie weit die Farbtöne gezogen werden\n• **Breite** – wie weit um jede Sektormitte die Wirkung reicht\n• **Haut schützen** – Hauttöne behalten ihren Farbton\n\nDie Punkte zeigen die Farben des Fotos: Winkel = Farbton, Abstand zur Mitte = Sättigung, Größe = Anteil. Die Linie zeigt, wohin ein Farbton gezogen wird. Helligkeit und Sättigung bleiben, Grau bleibt Grau.	• **Armonía** – complementaria, análoga, tríada, complementaria dividida o cuadrado\n• **Arrastrar la rueda** – gira los sectores; doble clic restablece la rotación\n• **Automático** – la rotación que menos altera la foto\n• **Intensidad** – cuánto se atraen los tonos\n• **Anchura** – hasta dónde llega el efecto alrededor de cada centro de sector\n• **Proteger la piel** – los tonos de piel conservan su tono\n\nLos puntos muestran los colores de la foto: ángulo = tono, distancia al centro = saturación, tamaño = proporción. La línea muestra hacia dónde se atrae un tono. Luminosidad y saturación se mantienen, el gris sigue gris.
+Ausgebrannte Stellen bleiben wie aufgenommen	Las zonas quemadas quedan como se tomaron
+Farbe ausgebrannter Stellen aus den Nachbarfarben und der Umgebung ergänzen	Completar el color de las zonas quemadas con los colores vecinos y el entorno
+Schärft nur Details über dem Rauschen des Fotos. Auto (100) = gemessenes Rauschen, 0 = aus, höher = strenger	Enfoca solo los detalles por encima del ruido de la foto. Auto (100) = ruido medido, 0 = desactivado, más alto = más estricto
+• **Harmonie** – Komplementär, Analog, Dreiklang, Split-Komplementär oder Viereck\n• **Kreis ziehen** – dreht die Sektoren; Doppelklick setzt die Drehung zurück\n• **Automatisch** – die Drehung, die das Foto am wenigsten verbiegt\n• **Stärke** – wie weit die Farbtöne gezogen werden\n• **Breite** – wie breit die Farben um jede Sektormitte bei voller Stärke bleiben\n• **Haut schützen** – Hauttöne behalten ihren Farbton\n\nDie Punkte zeigen die Farben des Fotos: Winkel = Farbton, Abstand zur Mitte = Sättigung, Größe = Anteil. Die Linie zeigt, wohin ein Farbton gezogen wird. Die Helligkeit bleibt, Farben zwischen den Sektoren werden etwas zurückgenommen, Grau bleibt Grau.	• **Armonía** – complementaria, análoga, tríada, complementaria dividida o cuadrado\n• **Arrastrar la rueda** – gira los sectores; doble clic restablece la rotación\n• **Automático** – la rotación que menos altera la foto\n• **Intensidad** – cuánto se atraen los tonos\n• **Anchura** – anchura que conservan los colores alrededor de cada centro de sector a intensidad máxima\n• **Proteger la piel** – los tonos de piel conservan su tono\n\nLos puntos muestran los colores de la foto: ángulo = tono, distancia al centro = saturación, tamaño = proporción. La línea muestra hacia dónde se atrae un tono. La luminosidad se mantiene, los colores entre los sectores se atenúan un poco, el gris sigue gris.
+Haut glätten	Suavizar piel
+Poren erhalten	Conservar poros
+Gesichtshaut mit „Haut glätten“ (Details): glättet Unebenheiten, Poren bleiben	Piel del rostro con «Suavizar piel» (Detalles): suaviza irregularidades, los poros se mantienen
+Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich ({a} kleiner, {b} größer)	Tamaño del pincel, se mantiene igual en pantalla al hacer zoom ({a} más pequeño, {b} más grande)
+Messbild konnte nicht berechnet werden	No se pudo calcular la imagen de medición
+Farbtafel einmessen	Medir la carta de color
+Farbtafel übernommen: ΔE00 Ø {a} → {b}	Carta de color aplicada: ΔE00 media {a} → {b}
+Die Ecken überkreuzen sich: im Uhrzeigersinn ziehen, „Dark Skin“ oben links.	Las esquinas se cruzan: colóquelas en sentido horario, «Dark Skin» arriba a la izquierda.
+Das Raster ragt über das Bild hinaus.	La cuadrícula sobresale de la imagen.
+Die Graufelder sind zu dunkel: Raster auf die Tafel legen.	Los parches grises son demasiado oscuros: coloque la cuadrícula sobre la carta.
+Die Messung passt nicht zu einer ColorChecker-Tafel: Raster genau auf die 24 Felder legen.	La medición no corresponde a una carta ColorChecker: coloque la cuadrícula exactamente sobre los 24 parches.
+Ziehe die vier Ecken des Rasters auf die äußeren Ecken der 24 Felder, „Dark Skin“ oben links. Gemessen wird die Mitte jedes Feldes.	Arrastre las cuatro esquinas de la cuadrícula a las esquinas exteriores de los 24 parches, «Dark Skin» arriba a la izquierda. Se mide el centro de cada parche.
+Messbild wird berechnet …	Calculando la imagen de medición…
+ΔE00 je Feld erscheint, sobald das Messbild da ist.	El ΔE00 por parche aparece cuando la imagen de medición está lista.
+max {m}	máx. {m}
+Feld	Parche
+Die Graufelder haben einen Farbstich (Δab {c}). Weißabgleich mit der Pipette auf ein Graufeld setzen, dann erneut einmessen.	Los parches grises tienen una dominante (Δab {c}). Ajuste el balance de blancos con el cuentagotas sobre un parche gris y vuelva a medir.
+Einige Felder sind ungleichmäßig: liegt das Raster genau auf der Tafel?	Algunos parches no son uniformes: ¿está la cuadrícula exactamente sobre la carta?
+Die Tafel liegt anders herum als das Raster; die Felder wurden passend zugeordnet.	La carta está orientada al revés que la cuadrícula; los parches se asignaron en consecuencia.
+WebP (.webp): kleiner als JPEG, für Webseiten; 8 Bit, auch verlustfrei	WebP (.webp): más pequeño que JPEG, para la web; 8 bits, también sin pérdida
+Verlustfrei	Sin pérdida
+ · WebP ohne HDR-Gain-Map	 · WebP sin mapa de ganancia HDR
+ΔE00 Ø {a} → {b}	ΔE00 media {a} → {b}
+Korrektur aus dem Foto einer ColorChecker-Tafel (24 Felder) messen	Medir una corrección a partir de una foto de una carta ColorChecker (24 parches)
+Farbtafel	Carta de color
+Einmessen …	Medir…
+Als Kamera-Standard …	Como predeterminado de la cámara…
+Farbtafel-Korrektur entfernen	Quitar la corrección de carta de color
+Farbmodus der Kamera bzw. Kamera-Look, Intensität, Kalibrierung, Farbtafel	Modo de color de la cámara o look de cámara, intensidad, calibración, carta de color
+ΔE00 Ø	ΔE00 media
+Objektiv-Unschärfe	Desenfoque del objetivo
+Weiches Leuchten um helle Bereiche, wie ein Diffusionsfilter	Resplandor suave alrededor de las zonas claras, como un filtro de difusión
+Entfaltet die Unschärfe des Objektivs, ohne Säume; die Rauschschwelle gilt mit	Deconvoluciona el desenfoque del objetivo, sin halos; también se aplica el umbral de ruido
+Wie weit das Leuchten reicht	Hasta dónde llega el resplandor
+Schwelle	Umbral
+Nur was heller ist, leuchtet	Solo brilla lo que es más claro
+Mit Film wirken Diffusionsfilter und Lichthof des Films (Film & Look)	Con una película se aplican su filtro de difusión y su halación (Película y look)
+Weiches Leuchten um helle Bereiche, wie ein Diffusionsfilter vor dem Objektiv.	Resplandor suave alrededor de las zonas claras, como un filtro de difusión delante del objetivo.
+Licht über der Schwelle wird weich gestreut und um die hellen Stellen verteilt. Lampen bekommen einen Hof; große helle Flächen werden nur wenig angehoben, das Foto wird nicht flau. Gerechnet in linearem Licht.\n\n• **Größe** – wie weit das Leuchten reicht, von einem engen Hof bis zu weitem Schimmer\n• **Schwelle** – nur was heller ist, leuchtet; niedriger lässt auch helle Flächen glühen\n\n### Gut zu wissen\nMit einer Filmsimulation wirken stattdessen Diffusionsfilter und Lichthof des Films (Film & Look). ⌥ beim Ziehen von **Größe** oder **Schwelle** zeigt die Ausbreitung bzw. die betroffenen Bereiche in Graustufen, nur solange gezogen wird.	La luz por encima del umbral se dispersa suavemente alrededor de las zonas claras. Las lámparas obtienen un halo; las superficies claras grandes apenas se aclaran, la foto no pierde contraste. Calculado en luz lineal.\n\n• **Tamaño** – hasta dónde llega el resplandor, de un halo estrecho a un brillo amplio\n• **Umbral** – solo brilla lo que es más claro; valores bajos hacen brillar también superficies claras\n\n### Conviene saber\nCon una simulación de película se aplican en su lugar el filtro de difusión y la halación de la película (Película y look). ⌥ al arrastrar **Tamaño** o **Umbral** muestra la difusión o las zonas afectadas en grises, solo mientras se arrastra.
+Holt die leichte Unschärfe zurück, die jedes Objektiv und der Tiefpassfilter hinterlassen.	Recupera el ligero desenfoque que dejan todos los objetivos y el filtro de paso bajo.
+Statt nur den Kantenkontrast zu heben (wie Schärfen), rechnet graineo die Unschärfe in mehreren kleinen Schritten zurück (Entfaltung). Feine Strukturen werden dabei wirklich schärfer.\n\n• **Keine Säume** – kein Pixel verlässt den Tonwertbereich seiner Nachbarn\n• **Rauschen** – die Rauschschwelle des Abschnitts gilt mit (bei 0: automatisch); Rauschen wird nicht hochgezogen\n\n### Gut zu wissen\nWirkt ab etwa halber Auflösung; in der verkleinerten Vorschau kaum sichtbar, am besten in 100 % beurteilen. Für Bayer-Fotos und weiche Bildränder; bei Sigma-Fotos meist nur in kleinen Dosen.	En lugar de solo subir el contraste de bordes (como el enfoque), graineo revierte el desenfoque en varios pasos pequeños (deconvolución). Las estructuras finas se vuelven realmente más nítidas.\n\n• **Sin halos** – ningún píxel sale del rango tonal de sus vecinos\n• **Ruido** – se aplica el umbral de ruido de la sección (en 0: automático); el ruido no se realza\n\n### Conviene saber\nActúa a partir de aproximadamente media resolución; apenas visible en la vista previa reducida, mejor juzgar al 100 %. Para fotos Bayer y bordes suaves; en fotos Sigma, normalmente solo en dosis pequeñas.
+WebP unterstützt Bildmaße bis 16.383 Pixel; für größere Bilder TIFF wählen	WebP admite tamaños de imagen de hasta 16.383 píxeles; para imágenes mayores elige TIFF
+Klarheit & Struktur	Claridad y textura
+Klarheit, Struktur	Claridad, textura
+Dunst entfernen, Himmel schützen, Dynamik, Sättigung	Eliminar neblina, proteger cielo, intensidad, saturación
+Ordner wird gelesen …	Leyendo la carpeta…
+Ordner wird gelesen … {s} s	Leyendo la carpeta… {s} s
+HDR: prüfe, ob die {n} Aufnahmen erreichbar sind …	HDR: comprobando si las {n} tomas están accesibles…
+HDR: prüfe, ob die {n} Aufnahmen erreichbar sind … {s} s	HDR: comprobando si las {n} tomas están accesibles… {s} s
+{a} antwortet nicht (Netzlaufwerk?). Später noch einmal versuchen.	{a} no responde (¿unidad de red?). Vuelve a intentarlo más tarde.
+· Einlesen gestoppt	· lectura detenida
+Fehler beim Einlesen neuer Fotos: {e}	Error al leer las fotos nuevas: {e}
+Bildberechnung {v}	Procesado {v}
+Auf {name} umstellen	Cambiar a {name}
+Dieses Foto nutzt die {old}. Umstellen auf {new} rechnet Farben, Klarheit, Kontrast, Schatten und Lichter mit den neuen Verfahren; das Bild kann sich leicht ändern. Mit ⌘Z rückgängig.	Esta foto usa el {old}. Cambiar a {new} calcula colores, claridad, contraste, sombras y luces con los nuevos métodos; la imagen puede cambiar ligeramente. ⌘Z lo deshace.
+Auf {v} umstellen	Cambiar a {v}
+Auf {name} umgestellt (⌘Z nimmt es zurück)	Cambiado a {name} (⌘Z lo deshace)
+Auf {name} umgestellt; {a} übersprungen: Original nicht erreichbar	Cambiado a {name}; {a} omitidas: original no accesible
+{n} Fotos auf {name} umgestellt (⌘Z nimmt es zurück)	{n} fotos cambiadas a {name} (⌘Z lo deshace)
+Auf {name} umgestellt	Cambiado a {name}
+Größe ({a} kleiner, {b} größer, {c})	Tamaño ({a} menor, {b} mayor, {c})
+Härte ({a} weicher, {b} härter, {c})	Dureza ({a} más suave, {b} más dura, {c})
+⇧ + Mausrad über dem Foto	⇧ + rueda del ratón sobre la foto
+Pinselgröße (alle Pinsel; Trackpad stufenlos)	Tamaño del pincel (todos los pinceles; trackpad de forma continua)
+⌃⇧ / ⌘⇧ + Mausrad über dem Foto	⌃⇧ / ⌘⇧ + rueda del ratón sobre la foto
+Strg+⇧ + Mausrad über dem Foto	Ctrl+⇧ + rueda del ratón sobre la foto
+Pinselhärte (Masken, Abwedeln/Nachbelichten)	Dureza del pincel (máscaras, sobreexponer/subexponer)
+Größe {a} %	Tamaño {a} %
+Härte {a} %	Dureza {a} %
+Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich ({a} kleiner, {b} größer, {c})	Tamaño del pincel, igual en pantalla al hacer zoom ({a} menor, {b} mayor, {c})
+Größe {a} pt	Tamaño {a} pt
+Pinselgröße ({a})	Tamaño del pincel ({a})
+Radius ({a})	Radio ({a})
+Weitere Optionen der Anzeige	Más opciones de la vista
+Zeiger im Diagramm	Puntero en la vista
+Punkte (Standard)	Puntos (predeterminado)
+Auto anwenden	Aplicar Auto
+Alle vier	Los cuatro
+{a} · auch im Abschnitt Rauschen	{a} · también en la sección Ruido
+{a} · Abschnitt Rauschen ist ausgeschaltet	{a} · la sección Ruido está desactivada
+{a} · im Abschnitt Rauschen gesperrt	{a} · bloqueado en la sección Ruido
+Rauschminderung (Luminanz)	Reducción de ruido (luminancia)
+Rauschminderung (Farbe)	Reducción de ruido (color)
+Nichts Neues – {e} Fotos schon in der Bibliothek	Nada nuevo – {e} fotos ya en la biblioteca
+{n} neu, {e} schon vorhanden	{n} nuevas, {e} ya presentes
+{n} neu aus 1 Unterordner, {e} schon vorhanden	{n} nuevas de 1 subcarpeta, {e} ya presentes
+{n} neu aus {k} Unterordnern, {e} schon vorhanden	{n} nuevas de {k} subcarpetas, {e} ya presentes
+Unterordner mit Fotos: {n}	Subcarpetas con fotos: {n}
+{t} · 1 Foto geändert	{t} · 1 foto cambiada
+Farben am Bild einstellen	Ajustar colores en la foto
+Neutral – keine Farbe	Neutro – sin color
+Weißabgleich · Temperatur: Klick neutral · Rad/Ziehen ändert, ⇧ fein · W: Tönung · ⇧-Klick weitere Probe · −/+ Größe · Esc beendet	Balance de blancos · temperatura: clic neutro · rueda/arrastrar cambia, ⇧ fino · W: matiz · ⇧-clic otra muestra · −/+ tamaño · Esc termina
+Weißabgleich · Tönung: Klick neutral · Rad/Ziehen ändert, ⇧ fein · W: aus · ⇧-Klick weitere Probe · −/+ Größe · Esc beendet	Balance de blancos · matiz: clic neutro · rueda/arrastrar cambia, ⇧ fino · W: desactivado · ⇧-clic otra muestra · −/+ tamaño · Esc termina
+Farben am Bild einstellen (Farbmischer: Mausrad oder Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Farbton → Sättigung → Luminanz → aus)	Ajustar colores en la foto (mezclador de color: la rueda o un arrastre cambia la gama de color bajo el puntero, ⇧ fino; C de nuevo: tono → saturación → luminancia → desactivado)
+Weißabgleich am Bild (Klick: neutral setzen; Mausrad oder Ziehen ändert, ⇧ fein; nochmal W: Temperatur → Tönung → aus)	Balance de blancos en la foto (clic: fijar neutro; la rueda o un arrastre cambia, ⇧ fino; W de nuevo: temperatura → matiz → desactivado)
+{n} ungesichtet	{n} por revisar
+{n} Serien sind fertig erkannt und warten nur auf deine Sichtung (Foto → Serie sichten). Die Zahl sinkt mit jeder gesichteten Serie.	{n} series ya detectadas que solo esperan tu revisión (Foto → Revisar serie). El número baja con cada serie revisada.
+Offline-Kopien: noch {a}	Copias sin conexión: faltan {a}
+Vorschauen: noch {a} · Offline-Kopien: noch {b}	Vistas previas: faltan {a} · copias sin conexión: faltan {b}
+Der Graph zeigt, wie das Bild von grob bis fein verändert wird.	El gráfico muestra cómo se modifica la imagen de lo grueso a lo fino.
+Ganz nach oben	Arriba del todo
+An den Standardplatz	A su lugar predeterminado
+Alle zuklappen	Contraer todo
+Alle aufklappen	Expandir todo
+Geändert: {names}	Modificado: {names}
+Klick auf den Kopf: auf- oder zuklappen, ⌘-Klick: alle Abschnitte der Leiste · Kopf ziehen: Abschnitt an eine andere Stelle, in einen Bereich oder aufs Foto als Feld · Schalter im Kopf: Abschnitt vorübergehend abschalten (Werte bleiben), wieder einschalten · ⋯ im Kopf oder Rechtsklick: ganz nach oben, an den Standardplatz, alle zu- oder aufklappen, herauslösen, kopieren, einfügen, zurücksetzen · Doppelklick auf den Kopf setzt den Abschnitt zurück · Gruppenüberschrift: Doppelklick oder ⌥-Klick setzt die Gruppe zurück	Clic en el encabezado: expandir o contraer, ⌘-clic: todas las secciones del panel · Arrastrar el encabezado: mover la sección a otro lugar, a un área o a la foto como panel flotante · Interruptor del encabezado: desactivar la sección temporalmente (los valores se conservan) y volver a activarla · ⋯ en el encabezado o clic derecho: arriba del todo, a su lugar predeterminado, contraer o expandir todo, separar, copiar, pegar, restablecer · Doble clic en el encabezado restablece la sección · Subtítulo de grupo: doble clic o ⌥-clic restablece el grupo
+Abschnitte mit Pfeil	Flechas en las secciones
+Die Bibliothek war gerade belegt. Bitte den Ordner noch einmal hinzufügen.	La biblioteca estaba ocupada. Vuelve a añadir la carpeta.
+Ordner nicht hinzugefügt: {e}	Carpeta no añadida: {e}
+Ordner nicht hinzugefügt	Carpeta no añadida
+Keine Änderung	Sin cambios
+1 Foto geändert	1 foto cambiada
+{n} Fotos geändert	{n} fotos cambiadas
+{a} · abgebrochen	{a} · cancelado
+Nichts in die Bibliothek eingetragen	No se añadió nada a la biblioteca
+Vorgabe oder Anzeige nach dem Import fehlgeschlagen	Error en el ajuste preestablecido o la vista tras la importación
+läuft seit {a}	en curso desde hace {a}
+Nicht in die Bibliothek eingetragen: {x}	No añadido a la biblioteca: {x}
+{a} kopiert, nicht in die Bibliothek eingetragen	{a} copiados, no añadidos a la biblioteca
+Doppelklick aufs Diagramm: Größe umschalten	Doble clic en el gráfico: cambiar tamaño
+Waagrecht	Horizontal
+Übersichtlich	Vista general
+Genau (Pixel)	Exacto (píxeles)
+Gestaucht	Comprimido
+Regler zusätzlich zeigen	Mostrar también los reguladores
+Schärfe-Optionen	Opciones de enfoque
+Links große Formen – dort wirkt Klarheit. Dann mittlere Struktur – dort wirkt Struktur. Dann feine Details – dort wirkt das Schärfen. Ganz rechts feinstes Rauschen. Über der Nulllinie wird verstärkt, darunter geglättet. Der Graph ist die Bedienung: Punkte senkrecht ziehen, der Punkt bleibt unter dem Zeiger (⇧: feiner); Ziehen an der Kurve nimmt den nächsten Punkt mit. Ein Klick wählt einen Punkt: ↑/↓ (oder →/←) ändern ihn, ⇧ in großen, ⌥ in kleinen Schritten, Tab geht zum nächsten Punkt, Enter öffnet ein Feld für den genauen Wert, Esc beendet die Wahl. Doppelklick auf einen Punkt setzt ihn zurück, daneben schaltet er die Größe um. Die hohlen Ringe sind die Rauschminderung: dieselben Werte wie im Abschnitt Rauschen, still, solange er ausgeschaltet ist.\n• **Ansicht Helligkeit/Farbe** – Wirkung auf die Helligkeit oder auf die Farbe\n• **Menü ⋮** – Größe S/M/L; waagrecht „Genau (Pixel)“ (Detailgröße in Pixeln des ganzen Bildes, die Punkte stehen, wo die Bearbeitung wirklich wirkt) oder „Übersichtlich“ (fünf gleiche Zonen); senkrecht „Gestaucht“ (Werte nahe 0 gedehnt, große gestaucht; die Skala steht an echten, ungleichen Abständen) oder „Linear“; „Regler zusätzlich zeigen“ für Klarheit, Struktur und Schärfen\n• **Schärfe-Optionen** – Radius, Maskieren, Verfahren (Klassisch/Ohne Halos) und Rauschschwelle (nur Details über dem Rauschen des Fotos schärfen; 0 = aus)	Formas grandes a la izquierda: ahí actúa la claridad. Luego la estructura media: ahí actúa la textura. Luego el detalle fino: ahí actúa el enfoque. A la derecha del todo, el ruido más fino. Por encima de la línea cero se refuerza, por debajo se suaviza. El gráfico es el control: arrastra los puntos arriba y abajo, el punto se queda bajo el puntero (⇧: más fino); arrastrar la curva toma el punto más cercano. Un clic selecciona un punto: ↑/↓ (o →/←) lo cambian, ⇧ en pasos grandes, ⌥ en pequeños, Tab pasa al siguiente punto, Intro abre un campo para el valor exacto, Esc termina la selección. Doble clic en un punto lo restablece; al lado cambia el tamaño. Los anillos huecos son la reducción de ruido: los mismos valores que en la sección Ruido, bloqueados mientras esté desactivada.\n• **Vista Luminancia/Color** – efecto sobre el brillo o sobre el color\n• **Menú ⋮** – tamaño S/M/L; horizontal «Exacto (píxeles)» (tamaño del detalle en píxeles de toda la imagen; los puntos están donde el procesado actúa de verdad) o «Vista general» (cinco zonas iguales); vertical «Comprimido» (valores cerca de 0 ampliados, grandes comprimidos; la escala está en sus distancias reales, desiguales) o «Lineal»; «Mostrar también los reguladores» para claridad, textura y enfoque\n• **Opciones de enfoque** – radio, máscara, método (Clásico/Sin halos) y umbral de ruido (solo enfocar detalle por encima del ruido de la foto; 0 = desactivado)
+Weißer Ring: Kanal in der Anzeige ausgebrannt (im RAW evtl. noch Zeichnung)	Anillo blanco: canal quemado en la vista (el RAW aún puede conservar detalle)
+Roter Ring, RAW: Kanal im RAW übergelaufen, keine Zeichnung mehr	Anillo rojo, RAW: canal saturado en el RAW, sin detalle
+{a} schon an anderer Stelle in der Bibliothek	{a} ya en otro lugar de la biblioteca
+Foto ist	foto está
+Fotos sind	fotos están
+„{name}“ ganz aufnehmen?	¿Añadir «{name}» completa?
+weiteres Foto	foto más
+weitere Fotos	fotos más
+Ordnern	carpetas
+{photos} in {folders} kommen dazu.	Se añadirán {photos} en {folders}.
+Bisher sind nur ausgewählte Fotos dieses Ordners in der Bibliothek. Danach gehört der ganze Ordner dazu, auch neue Unterordner.	Hasta ahora solo hay fotos elegidas de esta carpeta en la biblioteca. Después, toda la carpeta forma parte de ella, también las subcarpetas nuevas.
+neues Foto	foto nueva
+neue Fotos	fotos nuevas
+{photos} in „{name}“ nicht aufgenommen – nur ausgewählte Fotos (Kontextmenü: Ganzen Ordner aufnehmen)	{photos} en «{name}» sin añadir – solo fotos elegidas (menú contextual: Añadir carpeta completa)
+{photos} in {n} Ordnern mit Auswahl nicht aufgenommen	{photos} en {n} carpetas con selección sin añadir
+Startvolume	Disco de arranque
+{name} · nicht verbunden	{name} · no conectado
+Ganzen Ordner aufnehmen …	Añadir carpeta completa…
+Zeigen	Mostrar
+Nicht selbst in der Bibliothek – enthält Ordner der Bibliothek	No está en la biblioteca – contiene carpetas de la biblioteca
+Nur ausgewählte Fotos – neue Dateien in diesem Ordner kommen nicht von selbst dazu	Solo fotos elegidas – los archivos nuevos de esta carpeta no se añaden automáticamente
+Auswahl aufnehmen	Añadir selección
+Neue Ordner aufnehmen?	¿Añadir carpetas nuevas?
+neuen Ordner	carpeta nueva
+neuen Ordnern	carpetas nuevas
+In deinen Lightroom-Ordnern liegen {photos} in {folders}, die noch nicht in der Bibliothek sind. Welche aufnehmen?	Tus carpetas de Lightroom contienen {photos} en {folders} que aún no están en la biblioteca. ¿Cuáles añadir?
+In deinen Ordnern sind {photos} in {folders} neu dazugekommen. Welche aufnehmen?	Han aparecido {photos} en {folders} en tus carpetas. ¿Cuáles añadir?
+Nicht gewählte Ordner bleiben dauerhaft draußen. Gewählt: {n}	Las carpetas no seleccionadas quedan fuera para siempre. Seleccionadas: {n}
+Noch nicht aufgenommen: {a} in {b}	Aún no añadidas: {a} en {b}
+{a} aufgenommen, {b} ausgelassen	{a} añadidas, {b} omitidas
+Neue Ordner	Carpetas nuevas
+Solo-Modus	Modo solo
+Doppelklick	Doble clic
+Doppelklick oder ⌥-Klick: zurücksetzen	Doble clic o ⌥-clic: restablecer
+Gruppe einschalten	Activar grupo
+Gruppe vorübergehend ausschalten	Desactivar el grupo temporalmente
+{tip} · verändert	{tip} · modificado
+Aufklappen eines Abschnitts klappt die anderen derselben Leiste zu	Al expandir una sección se contraen las demás del mismo panel
+F {h}° · S {s}	T {h}° · I {s}
+Automatisch: der Tonbereich, der im Foto überwiegt, wird der aktive Punkt; die Form dreht sich zu den Farben des Fotos	Automático: el rango tonal que domina la foto pasa a ser el punto activo; la forma gira hacia los colores de la foto
+⇧-Ziehen am Farbrad	⇧ + arrastrar en una rueda de color
+Farbtonung: nur die Stärke ändern (Farbton bleibt)	Gradación de color: cambiar solo la intensidad (el tono se mantiene)
+⌘-Ziehen am Farbrad	⌘ + arrastrar en una rueda de color
+Strg-Ziehen am Farbrad	Ctrl + arrastrar en una rueda de color
+Farbtonung: nur den Farbton ändern (Stärke bleibt)	Gradación de color: cambiar solo el tono (la intensidad se mantiene)
+Mono	Mono
+Frei: jeder Punkt für sich	Libre: cada punto por separado
+Einfarbig: alle drei auf einem Farbton, Stärken frei	Monocromo: los tres en un tono, intensidades libres
+Analog: drei benachbarte Farbtöne (±30°), Mitten in der Mitte	Análogo: tres tonos vecinos (±30°), medios tonos en el centro
+Komplementär: Schatten und Lichter gegenüber, Mitten auf einer Seite	Complementario: sombras y luces opuestas, medios tonos en un lado
+Split-Komplementär: Schatten gegenüber, Mitten und Lichter als die beiden Arme des Y	Complementario dividido: sombras enfrente, medios tonos y luces como los dos brazos de la Y
+Dreiklang: drei Farbtöne im Abstand von 120°, Mitten oben	Tríada: tres tonos a 120°, medios tonos arriba
+Global	Global
+Luminanz Schatten	Luminancia sombras
+Luminanz Mitte	Luminancia medios
+Luminanz Lichter	Luminancia luces
+Luminanz Global	Luminancia global
+Wie weit das Leuchten reicht; ⌥ beim Ziehen zeigt die Ausbreitung	Hasta dónde llega el resplandor; ⌥ al arrastrar muestra la difusión
+Nur was heller ist, leuchtet; ⌥ beim Ziehen zeigt die betroffenen Bereiche	Solo brilla lo que es más claro; ⌥ al arrastrar muestra las zonas afectadas
+Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⌥ fein) · Doppelklick: Standard · ein Klick ins Foto nimmt die Tiefe dort	Rango de profundidad: arrastrar el centro lo desplaza, los tiradores cambian núcleo y transición suave (⌥ fino) · doble clic: estándar · un clic en la foto toma la profundidad allí
+Nah	Cerca
+Fern	Lejos
+{a} – {b} %	{a} – {b} %
+Segmente	Segmentos
+Bereich	Rango
+Umkehren	Invertir
+Tiefenkarte wird berechnet …	Calculando mapa de profundidad…
+Tiefenkarte zeigen	Mostrar mapa de profundidad
+Tiefe im Foto als Graustufen (hell = nah), der gewählte Bereich farbig	Profundidad en la foto en grises (claro = cerca), el rango elegido en color
+Tiefe: Klick wählt die Tiefe dort · Esc beendet	Profundidad: un clic elige la profundidad allí · Esc termina
+Zu Favoriten	Añadir a favoritos
+Aus Favoriten entfernen	Quitar de favoritos
+Alle Favoriten entfernen	Quitar todos los favoritos
+LUT gespeichert	LUT guardado
+Looks hinzufügen …	Añadir looks …
+Looks hinzufügen	Añadir looks
+Auch als Look in graineo verfügbar machen	Disponible también como look en graineo
+Wird als Look hinzugefügt …	Añadiendo como look …
+Konnte nicht als Look hinzugefügt werden.	No se pudo añadir como look.
+3D-LUTs (.cube) oder Look-Profile (.xmp) wählen; ziehen aufs Fenster geht auch	Elige LUT 3D (.cube) o perfiles de look (.xmp); también puedes arrastrarlos a la ventana
+Punkt ziehen: Farbton und Stärke ({keys})	Arrastra un punto: tono e intensidad ({keys})
+{name} {h}° · {s} %	{name} {h}° · {s} %
+Ein Kreis	Un círculo
+Drei Räder	Tres ruedas
+Alle Bereiche	Todos los rangos
+Mitten	Medios tonos
+Tiefen wählen	Elegir sombras
+Mitten wählen	Elegir medios tonos
+Lichter wählen	Elegir luces
+Global wählen: tönt alle Bereiche (ab Bildberechnung 1.8)	Elegir global: tiñe todos los rangos (desde el procesado 1.8)
+Startpunkt Blaugrün/Orange: kühle Tiefen, warme Lichter (danach frei nachziehen, ⌘Z nimmt es zurück)	Punto de partida verde azulado/naranja: sombras frías, luces cálidas (luego ajusta libremente, ⌘Z lo deshace)
+Startpunkt Warm/Kalt: blaue Tiefen, goldene Lichter	Punto de partida cálido/frío: sombras azules, luces doradas
+Startpunkt Sepia: alle Bereiche warm braun	Punto de partida sepia: todos los rangos marrón cálido
+Startpunkt Kühl entsättigt: leicht blaue Tönung, Farben zurückgenommen	Punto de partida frío desaturado: ligero tono azul, colores atenuados
+Startpunkt Cross: Tiefen blaugrün, Mitten grün, Lichter gelb wie Crossentwicklung	Punto de partida cross: sombras verde azulado, medios verdes, luces amarillas como el proceso cruzado
+Farbton dieses Bereichs; mit einer Form drehen die anderen mit	Tono de este rango; con una forma los demás giran con él
+Stärke der Tönung (Abstand zur Mitte des Kreises)	Intensidad del tono (distancia al centro del círculo)
+− weicher, + härterer Übergang zwischen Schatten, Mitte und Lichtern (ab Bildberechnung 1.7)	− más suave, + más dura la transición entre sombras, medios y luces (desde el procesado 1.7)
+Als Look verfügbar: bei RAW-Fotos in „Film & Look“ unter „Lookup-Tabellen“.	Disponible como look: en fotos RAW, en «Película y look», en «Tablas LUT».
+Dieselbe Tabelle ist schon als Look vorhanden: „{a}“ in „Film & Look“ unter „Lookup-Tabellen“.	La misma tabla ya existe como look: «{a}» en «Película y look», en «Tablas LUT».
+„{a}“ ist schon vorhanden als „{b}“.	«{a}» ya existe como «{b}».
+… und {a} weitere schon vorhandene.	… y {a} más que ya existen.
+Hebt oder senkt die Helligkeit dieses Tonbereichs, gegen eine ausgewaschene Tönung (ab Bildberechnung 1.7)	Sube o baja el brillo de este rango tonal, contra un tono desvaído (desde el procesado 1.7)
+Hebt oder senkt die Helligkeit dieses Tonbereichs	Sube o baja el brillo de este rango tonal
+Skala	Escala
+Gestaucht (Standard)	Comprimida (predeterminada)
+Nach Markieren weiter	Avanzar al marcar
+Nach Markieren weiter ein/aus	Activar/desactivar avanzar al marcar
+Alle Fotos markiert	Todas las fotos marcadas
+Bis zum Ende alle markiert	Todas marcadas hasta el final
+„{n}“	«{n}»
+{a} und {b}	{a} y {b}
+Schätzt, was im Foto nah und was fern ist.	Estima qué está cerca y qué está lejos en la foto.
+Schätzt die Tiefe feiner, etwa viermal langsamer.	Estima la profundidad con más detalle, unas cuatro veces más lento.
+Findet das Objekt unter einem Klick im Bild.	Encuentra el objeto bajo un clic en la imagen.
+Füllt markierte Bereiche mit passendem Inhalt.	Rellena las zonas marcadas con contenido adecuado.
+Braucht das Modul {m} ({s}, einmal laden) – ein Klick bietet das Laden an	Necesita el módulo {m} ({s}, descarga única) – un clic ofrece descargarlo
+Braucht die Module {m} ({s}, einmal laden) – ein Klick bietet das Laden an	Necesita los módulos {m} ({s}, descarga única) – un clic ofrece descargarlos
+Modul {m} laden?	¿Descargar el módulo {m}?
+Module für „{t}“ laden?	¿Descargar los módulos para «{t}»?
+Lädt {m} · {p} %	Descargando {m} · {p} %
+Laden fehlgeschlagen. „Erneut versuchen“ setzt den Download fort.	Error en la descarga. «Reintentar» reanuda la descarga.
+Modul nach dem Laden nicht verwendbar	Módulo no utilizable tras la descarga
+Auswahl fehlt – Modul {m} nicht geladen	Falta la selección – módulo {m} no descargado
+Die Testversion liest das Modul der installierten graineo-App nur; entfernen lässt es sich dort	La versión de prueba solo lee el módulo de la app graineo instalada; se elimina allí
+aus graineo · {a}	desde graineo · {a}
+graineo lädt einmalig {s} für „{t}“. Danach arbeitet es ohne Internet.	graineo descarga una sola vez {s} para «{t}». Después funciona sin internet.
+graineo lädt einmalig die Module {m} ({s}) für „{t}“. Danach arbeiten sie ohne Internet.	graineo descarga una sola vez los módulos {m} ({s}) para «{t}». Después funcionan sin internet.
+„{t}“ konnte nicht berechnet werden	No se pudo calcular «{t}»
+„Erneut versuchen“ startet die Berechnung noch einmal; die Maske bleibt dabei erhalten.	«Reintentar» vuelve a iniciar el cálculo; la máscara se conserva.
+Serien gesucht · {n} ungesichtet	Series buscadas · {n} sin revisar
+Serien gesucht · keine ungesichtet	Series buscadas · ninguna sin revisar
+Alle ungesichteten übernehmen …	Aceptar todas sin revisar …
+{n} ungesichtete Serien dieser Ansicht übernehmen: das vorgeschlagene beste Foto wird Titelfoto, die Serie gilt als gesichtet (ein ⌘Z)	Aceptar {n} series sin revisar de esta vista: la mejor foto sugerida pasa a ser la portada, la serie cuenta como revisada (un ⌘Z)
+Keine ungesichteten Serien in dieser Ansicht	No hay series sin revisar en esta vista
+1 ungesichtete Serie übernehmen?	¿Aceptar 1 serie sin revisar?
+{n} ungesichtete Serien übernehmen?	¿Aceptar {n} series sin revisar?
+Je Serie wird das vorgeschlagene beste Foto Titelfoto (ohne Vorschlag bleibt das bisherige), dann gilt sie als gesichtet und klappt zu.	En cada serie, la mejor foto sugerida pasa a ser la portada (sin sugerencia se queda la actual); después cuenta como revisada y se contrae.
+Nichts wird abgelehnt, gelöscht oder aus einer Serie genommen; Sterne und Markierungen bleiben. ⌘Z nimmt alles zurück.	No se rechaza, borra ni saca nada de una serie; estrellas y marcas se mantienen. ⌘Z lo deshace todo.
+1 Serie übernommen	1 serie aceptada
+{n} Serien übernommen	{n} series aceptadas
+Serien werden geprüft … {d} von {n} Fotos	Comprobando series … {d} de {n} fotos
+Serien werden gesucht … {d} von {n} Fotos	Buscando series … {d} de {n} fotos
+Serien: warten auf Vorschauen · noch {n} Fotos	Series: esperando vistas previas · quedan {n} fotos
+wartet auf Vorschauen	esperando vistas previas
+Fotos ohne Vorschau werden verglichen, sobald ihre Vorschau da ist.	Las fotos sin vista previa se comparan en cuanto la tengan.
+{a} Unterordner – „Unterordner einbeziehen“ zeigt sie	{a} subcarpetas – «Incluir subcarpetas» las muestra
+{a} andere Dateien in diesem Ordner und {b} Unterordnern, in keinem Format, das graineo zeigt	{a} archivos de otro tipo en esta carpeta y {b} subcarpetas, ninguno en un formato que graineo muestre
+Serien werden gesucht	Buscando series
+Serien werden vorbereitet	Preparando series
+Suchindex wird gebaut	Creando el índice de búsqueda
+{d} von {n} Fotos{s}	{d} de {n} fotos{s}
+{d} von {n} Tagen{s}	{d} de {n} días{s}
+Serien warten auf Vorschauen	Las series esperan a las vistas previas
+noch {n} Fotos	faltan {n} fotos
+beginnt gleich	empieza en breve
+Einstellungen → Bibliothek	Ajustes → Biblioteca
+Eigener Stapel: Foto → Als Stapel bündeln ({g}) · Sichten: Foto → Serie sichten ({r})	Pila propia: Foto → Agrupar como pila ({g}) · Revisar: Foto → Revisar serie ({r})
+Die Erkennung läuft leise im Hintergrund und nutzt nur die Vorschauen. Zuerst wird der Suchindex gebaut (höchstens 5 Minuten); Fotos ohne Vorschau kommen dran, sobald ihre Vorschau da ist.\n\nAusschalten: Einstellungen → Bibliothek → Serien automatisch erkennen.	La detección funciona en segundo plano sin hacer ruido y solo usa las vistas previas. Primero se crea el índice de búsqueda (5 minutos como máximo); las fotos sin vista previa llegan cuando la tengan.\n\nDesactivar: Ajustes → Biblioteca → Detectar series automáticamente.
+Serien sind Fotos kurz nacheinander mit gleichem Motiv.	Las series son fotos tomadas una tras otra en poco tiempo con el mismo motivo.
+Masken oben festhalten: Überlagerung und Liste bleiben stehen, darunter scrollt das Fach	Mantener las máscaras arriba: la superposición y la lista se quedan fijas, el resto del panel se desplaza debajo
+Beim Öffnen	Al abrir
+Vorher · {a}	Antes · {a}
+Vorher: {a}	Antes: {a}
+Gedrückt halten: Vorher zeigen	Mantener pulsado: mostrar antes
+Gedrückt halten: Vorher zeigen (gewählte linke Seite, Entwickeln)	Mantener pulsado: mostrar antes (lado izquierdo elegido, Revelar)
+^	`
+Höchste Qualität, bei der die Datei samt Metadaten unter die Grenze passt; reicht das nicht, wird das Foto verkleinert	La calidad más alta con la que el archivo, metadatos incluidos, queda por debajo del límite; si no basta, la foto se reduce
+Nur für JPEG sowie JPEG XL und WebP mit Verlust	Solo para JPEG y para JPEG XL y WebP con pérdida
+Mit begrenzter Dateigröße ohne HDR-Gain-Map	Con tamaño de archivo limitado, sin mapa de ganancia HDR
+ · ohne HDR-Gain-Map (Dateigröße begrenzt)	 · sin mapa de ganancia HDR (tamaño de archivo limitado)
+ · {a} über der Größengrenze	 · {a} por encima del límite de tamaño
+Grenze {a} nicht erreicht: {b} bei {c} px, Qualität {d}	Límite {a} no alcanzado: {b} a {c} px, calidad {d}
+{a} · Qualität {b}	{a} · calidad {b}
+ · auf {a} px verkleinert	 · reducida a {a} px

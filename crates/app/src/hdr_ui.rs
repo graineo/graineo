@@ -124,10 +124,74 @@ pub fn refusal(rows: &[SourceRow]) -> Option<String> {
             return Some(crate::tr("Die Fotos unterscheiden sich kaum in der Belichtung (weniger als 0,5 EV).").to_string());
         }
     }
-    if let Some(r) = rows.iter().find(|r| !r.path.is_file()) {
-        return Some(crate::trf!("{a} ist nicht erreichbar.", a = r.name));
+    if let Reach::Missing(name) = reach(rows) {
+        return Some(crate::trf!("{a} ist nicht erreichbar.", a = name));
     }
     None
+}
+
+/// What is known about the frames' files now. Never waits (a hanging network drive must not freeze the window): the
+/// checks run in the background (`path_check`) and the window is redrawn when they answer.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    All,
+    /// name of the first frame that is not there
+    Missing(String),
+    /// some answer is still outstanding
+    Checking,
+}
+
+pub(crate) fn reach(rows: &[SourceRow]) -> Reach {
+    let mut checking = false;
+    for r in rows {
+        match crate::path_check::peek(&r.path, crate::path_check::Kind::File) {
+            Some(false) => return Reach::Missing(r.name.clone()),
+            None => checking = true,
+            Some(true) => {}
+        }
+    }
+    if checking {
+        Reach::Checking
+    } else {
+        Reach::All
+    }
+}
+
+/// How long a merge waits for the frames' drive to answer before it says so.
+const REACH_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// A merge asked for while the frames' files are still being checked: taken up in `hdr_step` once they answered.
+enum Parked {
+    Start { rows: Vec<SourceRow>, outside: Option<String> },
+    LeavesOut { rows: Vec<SourceRow>, left: Vec<(i64, String)>, own: Option<i64>, outside: Option<String> },
+}
+
+impl Parked {
+    fn rows(&self) -> &[SourceRow] {
+        match self {
+            Parked::Start { rows, .. } | Parked::LeavesOut { rows, .. } => rows,
+        }
+    }
+}
+
+static PARKED: Mutex<Option<(Parked, std::time::Instant)>> = Mutex::new(None);
+
+/// Park the request unless every frame's file is known (see [`Reach`]). Returns the request back when it can go on.
+fn park_unless_known(p: Parked) -> Option<Parked> {
+    if reach(p.rows()) != Reach::Checking {
+        return Some(p);
+    }
+    *PARKED.lock().unwrap_or_else(|e| e.into_inner()) = Some((p, std::time::Instant::now()));
+    None
+}
+
+/// A merge waiting for the frames' files is shown as such (`Some`: the status text).
+pub(crate) fn checking_text() -> Option<String> {
+    let g = PARKED.lock().unwrap_or_else(|e| e.into_inner());
+    let (p, since) = g.as_ref()?;
+    let n = p.rows().len();
+    let s = since.elapsed().as_secs();
+    Some(if s >= 1 { crate::trf!("HDR: prüfe, ob die {n} Aufnahmen erreichbar sind … {s} s", n = n, s = s) } else { crate::trf!("HDR: prüfe, ob die {n} Aufnahmen erreichbar sind …", n = n) })
 }
 
 /// The merge of these photos with the standard settings (no questions beforehand: everything can be changed in the
@@ -1274,31 +1338,61 @@ mod tests {
     /// The plausibility check before any computation: number, kind, camera and size, exposure spread, reachable.
     #[test]
     fn refuses_with_reason() {
-        assert!(refusal(&[row("a", 0.01)]).is_some());
+        assert!(refusal_settled(&[row("a", 0.01)]).is_some());
         let mut b = row("b", 0.04);
         b.camera = Some("Nikon".into());
-        assert!(refusal(&[row("a", 0.01), b]).unwrap().contains("Kameras"));
+        assert!(refusal_settled(&[row("a", 0.01), b]).unwrap().contains("Kameras"));
         // a camera not read yet is no other camera
         let mut u = row("u", 0.02);
         u.camera = None;
-        assert!(!refusal(&[row("a", 0.01), u]).unwrap().contains("Kameras"));
+        assert!(!refusal_settled(&[row("a", 0.01), u]).unwrap().contains("Kameras"));
         let mut j = row("c.jpg", 0.04);
         j.format = "JPG".into();
-        assert!(refusal(&[row("a", 0.01), j]).is_some());
+        assert!(refusal_settled(&[row("a", 0.01), j]).is_some());
         let mut s = row("s", 0.04);
         s.width = Some(50);
-        assert!(refusal(&[row("a", 0.01), s]).unwrap().contains("Größen"));
+        assert!(refusal_settled(&[row("a", 0.01), s]).unwrap().contains("Größen"));
         // hardly any difference in exposure (1/100 and 1/80 s ≈ 0.3 EV)
-        assert!(refusal(&[row("a", 0.01), row("b", 0.0125)]).unwrap().contains("0,5 EV"));
-        // two exposures of a series one EV apart pass up to the reachability (the test files do not exist)
-        assert!(refusal(&[row("a", 0.01), row("b", 0.02)]).unwrap().contains("nicht erreichbar"));
+        assert!(refusal_settled(&[row("a", 0.01), row("b", 0.0125)]).unwrap().contains("0,5 EV"));
+        // two exposures of a series one EV apart pass up to the reachability (the test files do not exist); that is
+        // checked in the background, never waited for
+        assert!(refusal_settled(&[row("a", 0.01), row("b", 0.02)]).unwrap().contains("nicht erreichbar"));
         // without exposure data the spread is not checked
         let (mut x, mut y) = (row("x", 0.01), row("y", 0.01));
         x.time = None;
         y.time = None;
-        assert!(refusal(&[x, y]).unwrap().contains("nicht erreichbar"));
+        assert!(refusal_settled(&[x, y]).unwrap().contains("nicht erreichbar"));
         let ten: Vec<SourceRow> = (0..10).map(|i| row(&format!("{i}"), 0.01 * (i + 1) as f64)).collect();
-        assert!(refusal(&ten).is_some());
+        assert!(refusal_settled(&ten).is_some());
+    }
+
+    /// [`refusal`] once the background checks of the files answered.
+    fn refusal_settled(rows: &[SourceRow]) -> Option<String> {
+        let t = std::time::Instant::now();
+        while reach(rows) == Reach::Checking {
+            assert!(t.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        refusal(rows)
+    }
+
+    /// A slow drive (simulated): asking never waits, the answer comes from the background.
+    #[test]
+    fn reach_never_waits() {
+        let d = std::env::temp_dir().join(format!("{}hdr-{}", crate::test_delay::SLOW_MARK, std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let mut a = row("a", 0.01);
+        a.path = d.join("a.CR2");
+        std::fs::write(&a.path, b"x").unwrap();
+        let t = std::time::Instant::now();
+        assert_eq!(reach(std::slice::from_ref(&a)), Reach::Checking);
+        assert!(t.elapsed() < std::time::Duration::from_millis(100));
+        while reach(std::slice::from_ref(&a)) == Reach::Checking {
+            assert!(t.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(reach(&[a]), Reach::All);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The request sorts dark → bright and takes the standard settings (middle exposure as reference, aligned,
@@ -1595,6 +1689,7 @@ impl crate::App {
     /// merged photo whose frames these are is offered to open (like an HDR of exactly these frames); otherwise the
     /// question names the photos left out before merging the others.
     pub(crate) fn hdr_leaves_out(&mut self, rows: Vec<SourceRow>, left: Vec<(i64, String)>, own: Option<i64>, outside: Option<String>) {
+        let Some(Parked::LeavesOut { rows, left, own, outside }) = park_unless_known(Parked::LeavesOut { rows, left, own, outside }) else { return };
         let left_names = left.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
         let own = own.and_then(|o| left.iter().find(|(b, _)| *b == o).cloned());
         match request(rows) {
@@ -1624,6 +1719,11 @@ impl crate::App {
         if !debounced() {
             return;
         }
+        let Some(Parked::Start { rows, outside }) = park_unless_known(Parked::Start { rows, outside }) else { return };
+        self.hdr_start_checked(rows, outside);
+    }
+
+    fn hdr_start_checked(&mut self, rows: Vec<SourceRow>, outside: Option<String>) {
         match request(rows) {
             Ok(req) => self.hdr_next(req, outside, Check::Exists),
             Err(why) => ask_question(Question::Refused(why)),
@@ -1667,6 +1767,34 @@ impl crate::App {
     }
 
     /// Each frame: what the merge jobs delivered (grid previews, pixels of the open photo, success, failure).
+    /// A merge parked until the frames' files answered (see [`Parked`]): goes on, or says that the drive does not
+    /// answer; meanwhile the status line says what runs.
+    fn hdr_take_parked(&mut self, ctx: &egui::Context) {
+        let mut g = PARKED.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((p, since)) = g.as_ref() else { return };
+        let state = reach(p.rows());
+        let gave_up = state == Reach::Checking && since.elapsed() >= REACH_GIVE_UP;
+        if state == Reach::Checking && !gave_up {
+            drop(g);
+            if let Some(t) = checking_text() {
+                self.status = t;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            return;
+        }
+        let (p, _) = g.take().expect("parked");
+        drop(g);
+        self.status.clear();
+        if gave_up {
+            let name = p.rows().iter().find(|r| crate::path_check::peek(&r.path, crate::path_check::Kind::File).is_none()).map(|r| r.name.clone()).unwrap_or_default();
+            return ask_question(Question::Refused(crate::trf!("{a} antwortet nicht (Netzlaufwerk?). Später noch einmal versuchen.", a = name)));
+        }
+        match p {
+            Parked::Start { rows, outside } => self.hdr_start_checked(rows, outside),
+            Parked::LeavesOut { rows, left, own, outside } => self.hdr_leaves_out(rows, left, own, outside),
+        }
+    }
+
     pub(crate) fn hdr_step(&mut self, ctx: &egui::Context) {
         // "HDR entfernen": the develop settings of the open photo go to the library first (they are part of what ⌘Z
         // brings back)
@@ -1678,6 +1806,7 @@ impl crate::App {
         if let Some(rows) = asked {
             self.start_hdr(rows);
         }
+        self.hdr_take_parked(ctx);
         if let Some(reqs) = crate::hdr_batch::show(ctx) {
             self.lib.start_merge_batch(reqs);
         }

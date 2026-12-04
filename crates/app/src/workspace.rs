@@ -4,6 +4,7 @@
 //! sensor a view of the single image. Multi-selection: slider movements apply relatively to
 //! all selected images ([`crate::multi_edit`]).
 
+use crate::sections::Section;
 use eframe::egui;
 use egui::Color32;
 
@@ -178,7 +179,7 @@ impl App {
             return;
         }
         let p = |k: egui::Key| ctx.input(|i| i.key_pressed(k) && !i.modifiers.command && !i.modifiers.alt);
-        // Panels as in common photo apps (in the library and single image; the darkroom has its own Tab/F6):
+        // Panels as in common photo apps (in the library and single image; the darkroom has its own Tab/F6–F8 in darkroom.rs):
         // Tab = side panels, ⇧Tab = all panels, F5–F8 individually
         let darkroom = self.darkroom_active();
         if let Some(shift) = self.tab_pressed.take_if(|_| !darkroom) {
@@ -267,17 +268,20 @@ impl App {
     pub(crate) fn right_panel(&mut self, ui: &mut egui::Ui) -> Vec<library_ui::Action> {
         ui.add_space(4.0);
         let active = self.tool_rail_active();
-        self.tool_header(ui, active);
-        // Multi-selection: hint only when several images are selected
-        // in single image view the sliders only affect the shown photo: no hint there
-        // (editing tools: the band "Selection: n photos" below the histogram, see multi_edit.rs)
-        let n = if self.in_grid() && !self.in_people() { self.selection_count() } else { 0 };
-        let text = if n > 1 && !active.editing() { crate::trf!("{n} Fotos ausgewählt", n = n) } else { String::new() };
-        if !text.is_empty() {
-            ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(&text)).small().color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0xc0, 0x70)))).truncate());
-        }
+        // 1.8: the tray's header lies on the window's ground above its cards, flush with their titles
+        crate::sections::card::inset(ui, |ui| {
+            self.tool_header(ui, active);
+            // Multi-selection: hint only when several images are selected
+            // in single image view the sliders only affect the shown photo: no hint there
+            // (editing tools: the band "Selection: n photos" below the histogram, see multi_edit.rs)
+            let n = if self.in_grid() && !self.in_people() { self.selection_count() } else { 0 };
+            let text = if n > 1 && !active.editing() { crate::trf!("{n} Fotos ausgewählt", n = n) } else { String::new() };
+            if !text.is_empty() {
+                ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(&text)).small().color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0xc0, 0x70)))).truncate());
+            }
+        });
         // 1.7 (design): no tray has a rule under its header (correction 3: also Info, Sensor, Versions …)
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         match active {
             ToolTab::Info => {
                 self.update_file_details();
@@ -317,44 +321,41 @@ impl App {
         }
     }
 
+    /// The Presets tray (a tray as well: its sections can be re-sorted, moved into zones and detached): navigator,
+    /// presets, history, in the order they are shown (`sections::dispatch`).
+    fn presets_tray(&mut self, ui: &mut egui::Ui) {
+        crate::section_dock::scope(ui, "presets", |ui| {
+            let mut tray = crate::sections::dispatch::Tray::<App>::new();
+            if !self.in_grid() {
+                tray.add("Navigator", |ui, this: &mut App| {
+                    Section::new("Navigator").show(ui, |ui| this.navigator(ui));
+                });
+            }
+            // the history after the presets in the default order: a hovered step reaches their hover preview in the
+            // next frame
+            tray.add("Vorgaben", |ui, this: &mut App| this.left_panel_lists(ui));
+            tray.add("Verlauf", |ui, this: &mut App| this.history_section(ui));
+            tray.run(ui, self);
+        });
+    }
+
     /// The trays not drawn this frame whose sections are on screen elsewhere – moved into a zone of a side panel
     /// (`panel_zones`) or detached as floating fields while Develop is active (design) – are drawn invisibly: only those
-    /// sections show (`section_dock::fields_only`). The presets tray draws only the parts that are away, so its preview
-    /// tiles are not computed for a tray nobody sees.
+    /// sections show (`section_dock::fields_only`; a tray calls only those, `sections::dispatch`).
     pub(crate) fn tray_passes(&mut self, ui: &mut egui::Ui) {
-        let mut trays = crate::panel_zones::trays_to_pass();
-        if !self.in_grid() && self.show_right {
-            for t in ["edit", "presets"] {
-                if crate::section_dock::has_fields(t) && !trays.iter().any(|x| x == t) && !crate::panel_zones::tray_was_drawn(t) {
-                    trays.push(t.to_string());
-                }
-            }
-        }
-        for tray in trays {
+        use crate::sections::host;
+        let with_fields: &[&str] = if !self.in_grid() && self.show_right { &["edit", "presets"] } else { &[] };
+        for tray in host::away_trays(with_fields, crate::panel_zones::tray_was_drawn) {
             match tray.as_str() {
-                "edit" if self.current.is_some() => crate::section_dock::fields_only(ui, |ui| self.develop_controls(ui, ToolTab::Edit)),
-                "presets" if self.current.is_some() => {
-                    let away = |k: &str| crate::panel_zones::in_zone("presets", k) || crate::section_dock::layout("presets").floating(k).is_some();
-                    let (nav, presets, history) = (away("navigator"), away("presets"), away("history"));
-                    crate::section_dock::fields_only(ui, |ui| {
-                        crate::section_dock::scope(ui, "presets", |ui| {
-                            if nav && !self.in_grid() {
-                                lr::section(ui, "Navigator", true, |ui| self.navigator(ui));
-                            }
-                            if presets {
-                                self.left_panel_lists(ui);
-                            }
-                            if history {
-                                self.history_section(ui);
-                            }
-                        })
-                    });
-                }
+                "edit" if self.current.is_some() => host::hidden(ui, |ui| self.develop_controls(ui, ToolTab::Edit)),
+                // only its sections in zones and fields are called (`sections::dispatch`): its preview tiles are not
+                // computed for a tray nobody sees
+                "presets" if self.current.is_some() => host::hidden(ui, |ui| self.presets_tray(ui)),
                 "info" => {
                     self.update_file_details();
                     let grid = self.in_grid();
                     let mut actions = Vec::new();
-                    crate::section_dock::fields_only(ui, |ui| actions = self.lib.info(ui, grid));
+                    host::hidden(ui, |ui| actions = self.lib.info(ui, grid));
                     self.library_actions(actions);
                 }
                 _ => {}
@@ -369,7 +370,6 @@ impl App {
             self.controls(ui);
             return;
         }
-        let w = ui.available_width();
         // the display at the top of Edit and Masks, pinned above the scroll area (histogram_pin.rs); while another
         // photo of the same kind loads it stays in place, locked like the sliders
         {
@@ -378,24 +378,23 @@ impl App {
             let kind = |i: Option<usize>| i.and_then(|i| self.entries.get(i)).map(|e| crate::image_kind::of(&e.path));
             let shown = matches!(self.tool_rail_active(), ToolTab::Edit | ToolTab::Masks | ToolTab::Retouch) && (active == loaded || kind(active) == kind(loaded));
             self.pinned_histogram(ui, shown, active == loaded);
+            // the masks card of the Masks tool below it, pinned the same way (tray_pin.rs)
+            let masks = shown && self.tool_rail_active() == ToolTab::Masks;
+            self.pinned_masks(ui, masks, active == loaded);
         }
         // copy / paste / reset sit in the tray's header since 1.7 (edit_footer.rs, tool_rail.rs `tool_header`)
-        let mut surface = egui::ScrollArea::vertical().id_salt("bearbeiten").auto_shrink([false; 2]).max_width(w);
         // Test hook: GRAINEO_SIDEBAR_SCROLL=<points> scrolls the Edit panel on the first draw (for screenshots)
-        if let Some(px) = crate::scroll_hold::first_offset(ui, "edit", self.current.is_some() && self.loading.is_none()) {
-            surface = surface.vertical_scroll_offset(px);
-        }
-        // placeholder frames (photo opened again, another photo loading) keep the scroll position (scroll_hold.rs)
-        let out = surface.show(ui, |ui| crate::scroll_hold::scope(ui, "edit", |ui| ((), self.edit_panel_content(ui))));
-        lr::panel_scroll_fades(ui, &out);
-        // what the tray needs, for the heights of the zones of the right panel (panel_zones.rs)
-        crate::panel_zones::note_home(crate::panel_zones::Side::Right, out.inner_rect.top(), out.content_size.y);
+        let ready = self.current.is_some() && self.loading.is_none();
+        // placeholder frames (photo opened again, another photo loading) keep the scroll position (scroll_hold.rs); the
+        // tray's scroll area as every tray's (sections::host), its content lays out its own column of cards
+        crate::sections::host::TrayHost::new(ui).id_salt("bearbeiten").max_width().test_scroll(ui, "edit", ready).hold("edit").own_column().home(crate::panel_zones::Side::Right, 0.0).show(ui, |ui| ((), self.edit_panel_content(ui)));
     }
 
     /// Scrolled content of the Edit panel; returns true while only a placeholder stands in for the controls.
     fn edit_panel_content(&mut self, ui: &mut egui::Ui) -> bool {
         let mut transient = false;
-        crate::sticky::scope(ui, |ui| {
+        // 1.8: every section a card, the rest (histogram, look row, a tool's own controls) on cards of its own
+        crate::sticky::scope(ui, |ui| crate::sections::card::column_filled(ui, |ui| {
             if self.current.is_none() {
                 transient = self.loading.is_some();
                 let text = match self.not_developable.and_then(|i| self.entries.get(i)) {
@@ -444,19 +443,11 @@ impl App {
                 ToolTab::Crop => self.crop_panel(ui),
                 ToolTab::Versions => self.versions_panel(ui),
                 ToolTab::Merge => self.merge_panel(ui),
-                // concept B in this tray as well: its sections can be pinned, re-sorted and detached (section_dock.rs)
-                ToolTab::Presets => crate::section_dock::scope(ui, "presets", |ui| {
-                    if !self.in_grid() {
-                        lr::section(ui, "Navigator", true, |ui| self.navigator(ui));
-                    }
-                    // the "Presets" section, then the history (drawn after the presets: a hovered step reaches their
-                    // hover preview in the next frame)
-                    self.left_panel_lists(ui);
-                    self.history_section(ui);
-                }),
+                // a tray as well: its sections can be re-sorted, moved into zones and detached (section_dock.rs)
+                ToolTab::Presets => self.presets_tray(ui),
                 part => self.develop_controls(ui, part),
             }
-        });
+        }));
         transient
     }
 
@@ -501,6 +492,8 @@ impl App {
                     "png" => develop::export::Format::Png16,
                     "jxl" => develop::export::Format::JXL_DEFAULT,
                     "jxl-lossless" => develop::export::Format::Jxl { quality: 92, lossless: true, bits16: true },
+                    "webp" => develop::export::Format::WEBP_DEFAULT,
+                    "webp-lossless" => develop::export::Format::Webp { quality: 90, lossless: true },
                     _ => develop::export::Format::Jpeg { quality: 92 },
                 };
                 self.export_dir = Some(std::path::PathBuf::from(dir));
@@ -518,12 +511,13 @@ impl App {
                     "delete" => self.confirm_delete = true,
                     "delete-selection" => self.request_delete(),
                     "export" => {
-                        // GRAINEO_EXPORT_FORMAT=jpg|tif|png|jxl preselects the format (screenshots of the format rows)
+                        // GRAINEO_EXPORT_FORMAT=jpg|tif|png|jxl|webp preselects the format (screenshots of the format rows)
                         if let Ok(f) = crate::env::var("GRAINEO_EXPORT_FORMAT") {
                             self.export_format = match f.as_str() {
                                 "tif" => develop::export::Format::Tiff16,
                                 "png" => develop::export::Format::Png16,
                                 "jxl" => develop::export::Format::JXL_DEFAULT,
+                                "webp" => develop::export::Format::WEBP_DEFAULT,
                                 _ => develop::export::Format::Jpeg { quality: 92 },
                             };
                         }
@@ -823,6 +817,11 @@ impl App {
                     }
                 }
                 library_ui::Action::PasteSettings => self.paste_settings(),
+                library_ui::Action::Auto(m) => {
+                    let autos = crate::hist_block::Auto::ALL.into_iter().enumerate().filter(|(i, _)| m & (1 << i) != 0).map(|(_, a)| a).collect();
+                    let now = self.worker.ctx().input(|i| i.time);
+                    self.run_auto_library(autos, now);
+                }
                 library_ui::Action::UpdateProcess => self.update_process_selection(),
                 library_ui::Action::Turn(clockwise) => self.rotate_selection(clockwise),
                 library_ui::Action::ShowFolder(image) => {

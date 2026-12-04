@@ -128,6 +128,7 @@ fn column<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) -> R
 enum Kind {
     Jpeg,
     Jxl,
+    Webp,
     Tiff,
     Png,
     Dng,
@@ -232,8 +233,8 @@ impl App {
         let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 19.5), egui::Sense::click());
         let color = if r.hovered() { crate::lr::TEXT_STRONG() } else { crate::lr::TEXT() };
         // the Phosphor caret of the section headers (1.7; was a text triangle), the title after it
-        lr::paint_icon(ui.painter(), egui::Rect::from_center_size(egui::pos2(rect.left() + 5.5, rect.center().y), egui::vec2(11.0, 11.0)), if open { lr::Icon::CaretDown } else { lr::Icon::CaretRight }, if r.hovered() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
-        let rect = rect.with_min_x(rect.left() + 16.0);
+        let title_x = lr::paint_fold_caret(ui.painter(), rect.left(), rect.center().y, 11.0, open, if r.hovered() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
+        let rect = rect.with_min_x(title_x);
         let title = crate::tr("Erweitert").to_string();
         let mut line = rect;
         if !open && !set.is_empty() {
@@ -318,13 +319,14 @@ impl App {
             _ if self.export_original => Kind::Original,
             Format::Jpeg { .. } => Kind::Jpeg,
             Format::Jxl { .. } => Kind::Jxl,
+            Format::Webp { .. } => Kind::Webp,
             Format::Tiff16 | Format::TiffFloat | Format::RawLayers => Kind::Tiff,
             Format::Png16 => Kind::Png,
             Format::DngProfiles => Kind::Dng,
             Format::Dng => Kind::Linear,
             Format::Exr { .. } => Kind::Exr,
         };
-        let mut kinds = vec![(Kind::Jpeg, "JPEG"), (Kind::Jxl, "JPEG XL"), (Kind::Tiff, "TIFF"), (Kind::Png, "PNG")];
+        let mut kinds = vec![(Kind::Jpeg, "JPEG"), (Kind::Jxl, "JPEG XL"), (Kind::Webp, "WebP"), (Kind::Tiff, "TIFF"), (Kind::Png, "PNG")];
         if x3f_only {
             kinds.push((Kind::Dng, "DNG (Raw)"));
         }
@@ -339,6 +341,7 @@ impl App {
             .map(|(k, _)| match k {
                 Kind::Jpeg => crate::tr("Fertiges Bild zum Teilen, für Web und Handy."),
                 Kind::Jxl => crate::tr("JPEG XL (.jxl): kleiner als JPEG bei gleicher Qualität, auch verlustfrei und mit 16 Bit"),
+                Kind::Webp => crate::tr("WebP (.webp): kleiner als JPEG, für Webseiten; 8 Bit, auch verlustfrei"),
                 Kind::Tiff | Kind::Png => crate::tr("Fertiges Bild ohne Verlust, für Druck und Bildbearbeitung."),
                 Kind::Dng if mono => crate::tr("Foveon-Schwarzweiß als Raw; deine Regler kommen als XMP mit."),
                 Kind::Dng => crate::tr("Raw mit dem Farbmodus der Kamera als Kameraprofil; deine Regler kommen als XMP mit."),
@@ -367,6 +370,10 @@ impl App {
             Kind::Jxl => match self.export_format {
                 f @ Format::Jxl { .. } => f,
                 _ => Format::JXL_DEFAULT,
+            },
+            Kind::Webp => match self.export_format {
+                f @ Format::Webp { .. } => f,
+                _ => Format::WEBP_DEFAULT,
             },
             Kind::Tiff => match self.export_format {
                 Format::TiffFloat if raw_ok => self.export_format,
@@ -462,6 +469,7 @@ impl App {
         section(ui, crate::tr("Größe und Metadaten"));
         self.export_size_row(ui, finished);
         self.export_resize_row(ui, finished);
+        self.export_file_size_row(ui, finished);
 
         // ── Metadata (never serial numbers or names of people)
         let before = self.export_options.metadata;
@@ -514,6 +522,18 @@ impl App {
                         row(ui, crate::tr("Qualität"), |ui| quality_slider(ui, &mut q));
                     }
                     self.export_format = Format::Jxl { quality: q, lossless, bits16 };
+                }
+            }
+            Kind::Webp => {
+                if let Format::Webp { quality, mut lossless } = self.export_format {
+                    let mut q = quality;
+                    row(ui, crate::tr("Verlustfrei"), |ui| {
+                        crate::lr::switch(ui, &mut lossless);
+                    });
+                    if !lossless {
+                        row(ui, crate::tr("Qualität"), |ui| quality_slider_with(ui, &mut q, 90.0));
+                    }
+                    self.export_format = Format::Webp { quality: q, lossless };
                 }
             }
             Kind::Tiff => {
@@ -585,12 +605,66 @@ impl App {
         }
     }
 
-    /// Row "HDR": Aus | Gain-Map, shown only for JPEG; greyed unless sRGB/Display P3 and a photo has HDR on.
+    /// Row "HDR": Aus | Gain-Map, shown only for JPEG; greyed unless sRGB/Display P3 and a photo has HDR on, and with
+    /// "Dateigröße begrenzen" (the gain map is then left out; the tooltip says so).
     fn export_hdr_row(&mut self, ui: &mut egui::Ui, has_hdr: bool) {
-        let on = has_hdr && matches!(self.export_color_space, Space::Srgb | Space::DisplayP3);
+        let limited = self.export_options.file_size_limit.for_format(self.export_format).is_some();
+        let on = has_hdr && matches!(self.export_color_space, Space::Srgb | Space::DisplayP3) && !limited;
+        let row_top = ui.cursor().top();
         row_if(ui, crate::tr("HDR"), on, |ui| {
             choice(ui, "export-hdr", &mut self.export_gain_map, &[(false, "Aus"), (true, "Gain-Map")], &["", "Nur JPEG, sRGB oder Display P3"]);
         });
+        if has_hdr && limited {
+            let r = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), row_top), egui::pos2(ui.max_rect().right(), ui.cursor().top()));
+            let r = ui.interact(r, ui.id().with("export-hdr-locked"), egui::Sense::hover());
+            lr::hover_tip(ui, &r, crate::tr("Mit begrenzter Dateigröße ohne HDR-Gain-Map"));
+        }
+    }
+
+    /// Row "Dateigröße": switch, maximum size and unit (KB/MB); only for the lossy formats JPEG, JPEG XL and WebP,
+    /// otherwise greyed out with the reason in the tooltip. The export then searches the highest quality that fits and
+    /// makes the photo smaller in steps when even the lowest quality is too large (`export_size_limit`).
+    fn export_file_size_row(&mut self, ui: &mut egui::Ui, finished: bool) {
+        use develop::size_fit::SizeUnit;
+        let lossy = finished && develop::size_fit::supports(self.export_format);
+        let before = self.export_options.file_size_limit;
+        let row_top = ui.cursor().top();
+        row_if(ui, crate::tr("Dateigröße"), lossy, |ui| {
+            let limit = &mut self.export_options.file_size_limit;
+            let r = lr::switch_text(ui, &mut limit.on, crate::tr("begrenzen"));
+            lr::hover_tip(ui, &r, crate::tr("Höchste Qualität, bei der die Datei samt Metadaten unter die Grenze passt; reicht das nicht, wird das Foto verkleinert"));
+            ui.add_space(4.0);
+            ui.add_enabled_ui(limit.on, |ui| {
+                let (range, speed, decimals) = match limit.unit {
+                    SizeUnit::Kb => (10.0..=100_000.0, 5.0, 0),
+                    SizeUnit::Mb => (0.01..=100.0, 0.05, 2),
+                };
+                lr::text_field(ui, lr::localized(egui::DragValue::new(&mut limit.amount).range(range).clamp_existing_to_range(false).speed(speed).max_decimals(decimals)));
+                let old = limit.unit;
+                if lr::segmented_tips(ui, &mut limit.unit, &[(SizeUnit::Kb, "KB"), (SizeUnit::Mb, "MB")], &[], 8.0) && limit.unit != old {
+                    // the same size in the other unit
+                    limit.amount = match limit.unit {
+                        SizeUnit::Kb => (limit.amount * 1000.0).round(),
+                        SizeUnit::Mb => ((limit.amount / 1000.0) * 100.0).round() / 100.0,
+                    }
+                    .max(match limit.unit {
+                        SizeUnit::Kb => 10.0,
+                        SizeUnit::Mb => 0.01,
+                    });
+                }
+            });
+        });
+        if !lossy {
+            // greyed out: say why (a disabled widget reports no hover, so a hover area over the row)
+            let r = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), row_top), egui::pos2(ui.max_rect().right(), ui.cursor().top()));
+            let r = ui.interact(r, ui.id().with("export-file-size-locked"), egui::Sense::hover());
+            lr::hover_tip(ui, &r, crate::tr("Nur für JPEG sowie JPEG XL und WebP mit Verlust"));
+        }
+        if self.export_options.file_size_limit != before {
+            if let Ok(v) = serde_json::to_value(&self.export_options) {
+                library::settings::set("exportOptions", v);
+            }
+        }
     }
 
     /// Row "Größe": full resolution or a limit (kind, value, a few common values when there is room).
@@ -685,7 +759,9 @@ impl App {
     fn export_resize_row(&mut self, ui: &mut egui::Ui, finished: bool) {
         use develop::resize::ResizeFilter as F;
         let before = self.export_resize;
-        row_if(ui, crate::tr("Verkleinerung"), finished && self.export_limit_size, |ui| {
+        // also with "Dateigröße begrenzen": its search may make the photo smaller
+        let shrinks = self.export_limit_size || self.export_options.file_size_limit.for_format(self.export_format).is_some();
+        row_if(ui, crate::tr("Verkleinerung"), finished && shrinks, |ui| {
             let name = |f: F| match f {
                 F::Sharp => crate::tr("Scharf"),
                 F::Balanced => crate::tr("Ausgewogen"),
@@ -844,7 +920,7 @@ impl App {
                     let cancelling = jobs::EXPORT_CANCEL.load(std::sync::atomic::Ordering::SeqCst);
                     let bar = (ui.available_width() - 130.0).max(60.0);
                     ui.allocate_ui(egui::vec2(bar, STATUS_H), |ui| crate::dialog::progress(ui, (t > 0).then(|| d as f32 / t as f32), &self.export_status));
-                    if ui.add_enabled(!cancelling, egui::Button::new(if cancelling { crate::tr("Wird angehalten …") } else { crate::tr("Export anhalten") })).clicked() {
+                    if ui.add_enabled_ui(!cancelling, |ui| crate::lr::secondary_button(ui, None, if cancelling { crate::tr("Wird angehalten …") } else { crate::tr("Export anhalten") })).inner.clicked() {
                         jobs::EXPORT_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
                 });
@@ -870,41 +946,18 @@ impl App {
     }
 }
 
-/// Quality slider 60–100 for JPEG and JPEG XL (lossy), in the look of the 1.7 slider rows (thin track, square knob,
-/// value at the right; a click or drag sets it, a double click goes back to 92, ← → step by one; the wheel does
-/// nothing).
+/// Quality 60–100 for JPEG and JPEG XL (lossy): the slider of the settings and dialog rows (lr::settings_slider,
+/// track and knob of the panels, value at the right; double-click: 92).
 fn quality_slider(ui: &mut egui::Ui, v: &mut u8) {
-    const DEFAULT: u8 = 92;
-    let w = (ui.available_width() - 4.0).clamp(80.0, 260.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::click_and_drag());
-    let value_w = 30.0;
-    let track = egui::Rect::from_min_max(egui::pos2(rect.left() + 6.0, rect.center().y - 1.0), egui::pos2(rect.right() - value_w - 10.0, rect.center().y + 1.0));
-    let to_v = |x: f32| (60.0 + ((x - track.left()) / track.width()).clamp(0.0, 1.0) * 40.0).round() as u8;
-    if resp.double_clicked() {
-        *v = DEFAULT;
-    } else if resp.dragged() || resp.clicked() {
-        if let Some(p) = resp.interact_pointer_pos() {
-            *v = to_v(p.x);
-        }
+    quality_slider_with(ui, v, 92.0);
+}
+
+/// Quality 60–100; a double click resets to `default`.
+fn quality_slider_with(ui: &mut egui::Ui, v: &mut u8, default: f64) {
+    let mut q = *v as f64;
+    if crate::lr::settings_slider(ui, "export-quality", &mut q, 60.0..=100.0, default, 1.0, 0, "") {
+        *v = q.round() as u8;
     }
-    if resp.has_focus() {
-        let (l, r) = ui.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
-        if l {
-            *v = v.saturating_sub(1).max(60);
-        }
-        if r {
-            *v = (*v + 1).min(100);
-        }
-    }
-    let t = (*v as f32 - 60.0) / 40.0;
-    let x = track.left() + t * track.width();
-    let p = ui.painter();
-    p.rect_filled(track, 1.0, lr::SLIDER_RAIL());
-    p.rect_filled(egui::Rect::from_min_max(track.min, egui::pos2(x, track.max.y)), 1.0, lr::SLIDER_FILL());
-    let knob = egui::Rect::from_center_size(egui::pos2(x, track.center().y), egui::vec2(10.0, 10.0));
-    p.rect_filled(knob, 1.0, if resp.hovered() || resp.dragged() { lr::TEXT_STRONG() } else { lr::SLIDER_KNOB() });
-    p.text(egui::pos2(rect.right() - 2.0, rect.center().y), egui::Align2::RIGHT_CENTER, v.to_string(), egui::FontId::monospace(11.0), lr::TEXT());
-    lr::hover_tip(ui, &resp, crate::tr("Verlustbehaftet; 92 ist kaum vom Original zu unterscheiden"));
 }
 
 #[cfg(test)]
@@ -944,7 +997,7 @@ mod tests {
         };
         a.export_names_ui.advanced = Some(false);
         let mut heights = Vec::new();
-        for (format, original) in [(Format::Jpeg { quality: 92 }, false), (Format::Png16, false), (Format::Tiff16, false), (Format::JXL_DEFAULT, false), (Format::Jpeg { quality: 92 }, true)] {
+        for (format, original) in [(Format::Jpeg { quality: 92 }, false), (Format::Png16, false), (Format::Tiff16, false), (Format::JXL_DEFAULT, false), (Format::WEBP_DEFAULT, false), (Format::Webp { quality: 90, lossless: true }, false), (Format::Jpeg { quality: 92 }, true)] {
             a.export_format = format;
             a.export_original = original;
             let (items, h) = measure(&mut a, true);

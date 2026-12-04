@@ -29,13 +29,74 @@ pub const BLOCK: usize = 250;
 /// A step that turns a photo's settings into the new ones.
 pub type Step = Arc<dyn Fn(&Settings) -> Settings + Send + Sync>;
 
-/// One photo of a request. `set`: exactly these settings (undo/redo); otherwise the steps of the request.
+/// One photo of a request. `set`: exactly these settings (undo/redo); `patch`: only these values laid onto the photo's
+/// settings as loaded when its block is saved ([`patch_of`], an auto setting measured earlier: edits made meanwhile
+/// stay); otherwise the steps of the request.
 #[derive(Clone)]
 pub struct Target {
     pub image: i64,
     pub copy: Option<String>,
     pub path: PathBuf,
     pub set: Option<Settings>,
+    pub patch: Option<Arc<serde_json::Value>>,
+}
+
+/// The values that differ from `before` to `after` (stored form, objects compared key by key, anything else whole).
+pub fn patch_of(before: &Settings, after: &Settings) -> serde_json::Value {
+    diff(&crate::history::value(before), &crate::history::value(after)).unwrap_or(serde_json::Value::Null)
+}
+
+/// `s` with the values of `patch` laid on (the others stay as they are in `s`).
+pub fn apply_patch(s: &Settings, patch: &serde_json::Value) -> Settings {
+    if patch.is_null() {
+        return s.clone();
+    }
+    let mut v = crate::history::value(s);
+    merge(&mut v, patch);
+    serde_json::from_value(v).unwrap_or_else(|_| s.clone())
+}
+
+fn diff(a: &serde_json::Value, b: &serde_json::Value) -> Option<serde_json::Value> {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            let mut m: serde_json::Map<String, Value> = y.iter().filter_map(|(k, vb)| match x.get(k) {
+                Some(va) => diff(va, vb).map(|d| (k.clone(), d)),
+                None => Some((k.clone(), vb.clone())),
+            }).collect();
+            // a value back at its default that is not written (skip_serializing_if): removed, so the default applies
+            for k in x.keys().filter(|k| !y.contains_key(*k)) {
+                m.insert(k.clone(), removed());
+            }
+            (!m.is_empty()).then_some(Value::Object(m))
+        }
+        _ => (a != b).then(|| b.clone()),
+    }
+}
+
+/// Marks a value the patch removes (settings never contain this key).
+fn removed() -> serde_json::Value {
+    serde_json::json!({ "$removed": true })
+}
+
+fn merge(base: &mut serde_json::Value, patch: &serde_json::Value) {
+    use serde_json::Value;
+    match (base, patch) {
+        (Value::Object(x), Value::Object(y)) => {
+            for (k, v) in y {
+                match x.get_mut(k) {
+                    _ if *v == removed() => {
+                        x.remove(k);
+                    }
+                    Some(b) if b.is_object() && v.is_object() => merge(b, v),
+                    _ => {
+                        x.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (b, p) => *b = p.clone(),
+    }
 }
 
 pub struct Request {
@@ -97,9 +158,10 @@ pub fn run(
                 }
             };
             let before = stored(&now);
-            let after = match &t.set {
-                Some(s) => stored(s),
-                None => stored(&req.steps.iter().fold(now, |s, f| f(&s))),
+            let after = match (&t.set, &t.patch) {
+                (Some(s), _) => stored(s),
+                (None, Some(p)) => stored(&apply_patch(&now, p)),
+                (None, None) => stored(&req.steps.iter().fold(now, |s, f| f(&s))),
             };
             if after != before {
                 changes.push((t, Change { image: t.image, copy: t.copy.clone(), before, after }, meta));
@@ -192,7 +254,7 @@ impl Runner {
         let mut q = m.lock().unwrap_or_else(|e| e.into_inner());
         // a waiting request with the same photos takes the new step along (the last state counts, one pass)
         if let Some(last) = q.waiting.back_mut() {
-            let same = last.record == record && targets.iter().all(|t| t.set.is_none()) && last.targets.iter().all(|t| t.set.is_none()) && last.targets.len() == targets.len() && last.targets.iter().zip(&targets).all(|(a, b)| a.image == b.image && a.copy == b.copy);
+            let same = last.record == record && targets.iter().all(|t| t.set.is_none() && t.patch.is_none()) && last.targets.iter().all(|t| t.set.is_none() && t.patch.is_none()) && last.targets.len() == targets.len() && last.targets.iter().zip(&targets).all(|(a, b)| a.image == b.image && a.copy == b.copy);
             if same && !steps.is_empty() {
                 last.steps.extend(steps);
                 return last.id;
@@ -267,7 +329,7 @@ mod tests {
     use std::collections::HashMap;
 
     fn targets(n: usize) -> Vec<Target> {
-        (0..n as i64).map(|i| Target { image: i, copy: None, path: PathBuf::from(format!("/x/{i}.X3F")), set: None }).collect()
+        (0..n as i64).map(|i| Target { image: i, copy: None, path: PathBuf::from(format!("/x/{i}.X3F")), set: None, patch: None }).collect()
     }
 
     fn plus(ev: f64) -> Step {
@@ -315,6 +377,28 @@ mod tests {
         assert!((lib.s.borrow()[&2999].exposure - (29.99 + 0.5)).abs() < 1e-9, "relative: own value + change");
     }
 
+    /// An auto setting measured earlier lays only its values onto the photo as saved now: an edit made during the run
+    /// (here the exposure and the raw tint) stays, the measured white balance arrives.
+    #[test]
+    fn patch_keeps_edits_made_meanwhile() {
+        let measured = Settings::default();
+        let auto = Settings { wb_temp: 0.3, wb_tint: -0.1, ..measured.clone() };
+        let patch = patch_of(&measured, &auto);
+        assert!(patch.as_object().is_some_and(|m| m.len() == 2 && m.contains_key("wb_temp")), "{patch}");
+        let lib = Lib::new(2);
+        lib.s.borrow_mut().get_mut(&1).unwrap().raw.tint = 12.0;
+        let t = |i| Target { image: i, copy: None, path: PathBuf::new(), set: None, patch: Some(Arc::new(patch.clone())) };
+        lib.go(&Request { id: 1, steps: vec![], targets: vec![t(0), t(1)], record: true, history: None }, None);
+        let s = lib.s.borrow();
+        assert_eq!((s[&1].wb_temp, s[&1].wb_tint, s[&1].raw.tint), (0.3, -0.1, 12.0));
+        assert!((s[&1].exposure - 0.01).abs() < 1e-9, "the photo's own exposure stays");
+        assert_eq!(apply_patch(&s[&0], &serde_json::Value::Null), s[&0]);
+        // a value the stored form leaves out at its default (binning automatic) returns to it
+        let fixed = Settings { binning: develop::Binning::On, ..Settings::default() };
+        let back = apply_patch(&fixed, &patch_of(&fixed, &Settings::default()));
+        assert_eq!(back.binning, Settings::default().binning);
+    }
+
     #[test]
     fn last_block_may_be_short() {
         let lib = Lib::new(2806);
@@ -343,7 +427,7 @@ mod tests {
         let msgs = lib.go(&Request { id: 1, steps: vec![plus(0.3)], targets: targets(600), record: true, history: None }, None);
         let changes: Vec<Change> = msgs.into_iter().flat_map(|m| if let Msg::Block { changes, .. } = m { changes.into_iter().map(|(c, _)| c).collect() } else { Vec::new() }).collect();
         // one undo step: all photos back (the request of ⌘Z sets "before")
-        let back: Vec<Target> = changes.iter().map(|c| Target { image: c.image, copy: None, path: PathBuf::new(), set: Some(c.before.clone()) }).collect();
+        let back: Vec<Target> = changes.iter().map(|c| Target { image: c.image, copy: None, path: PathBuf::new(), set: Some(c.before.clone()), patch: None }).collect();
         lib.go(&Request { id: 2, steps: vec![], targets: back, record: false, history: None }, None);
         let s = lib.s.borrow();
         assert!((0..600).all(|i| s[&i] == stored(&start[&i])));
@@ -388,7 +472,7 @@ mod tests {
         let db = library::db::Db::open(&library::db_path()).unwrap();
         library::reconcile::add_root(&db, &root, &|_| {}).unwrap();
         let files: Vec<(i64, PathBuf)> = (0..n).map(|k| dir.join(format!("p{k:04}.png"))).map(|p| (library::store::locate(&p).expect("in the library").0, p)).collect();
-        let targets: Vec<Target> = files.iter().map(|(f, p)| Target { image: *f, copy: None, path: p.clone(), set: None }).collect();
+        let targets: Vec<Target> = files.iter().map(|(f, p)| Target { image: *f, copy: None, path: p.clone(), set: None, patch: None }).collect();
         let before = library::store::commits();
         let mut r = Runner::default();
         let id = r.submit(None, vec![plus(0.5)], targets, true);
@@ -454,7 +538,7 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         };
-        let targets: Vec<Target> = files.iter().map(|(f, p)| Target { image: *f, copy: None, path: p.clone(), set: None }).collect();
+        let targets: Vec<Target> = files.iter().map(|(f, p)| Target { image: *f, copy: None, path: p.clone(), set: None, patch: None }).collect();
         let id = r.submit_with(None, vec![plus(0.4)], targets, true, job(false));
         let changes = wait(&r, id);
         assert_eq!(changes.len(), n);
@@ -466,7 +550,7 @@ mod tests {
             assert_eq!((steps[1].kind.as_str(), steps[1].command, cursor), ("paste", Some(cmd.id), None));
         }
         // undo of the command: every cursor back on the start, the paste step stays
-        let back: Vec<Target> = changes.iter().map(|c| Target { image: c.image, copy: None, path: files.iter().find(|(f, _)| *f == c.image).unwrap().1.clone(), set: Some(c.before.clone()) }).collect();
+        let back: Vec<Target> = changes.iter().map(|c| Target { image: c.image, copy: None, path: files.iter().find(|(f, _)| *f == c.image).unwrap().1.clone(), set: Some(c.before.clone()), patch: None }).collect();
         let id = r.submit_with(None, Vec::new(), back, false, job(true));
         wait(&r, id);
         assert!(library::store::flush(std::time::Duration::from_secs(60)));

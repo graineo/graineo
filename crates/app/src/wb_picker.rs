@@ -657,7 +657,8 @@ mod app_tests {
         let picked = wb(&a);
         assert_eq!(picked.0, "custom");
         assert!((picked.1 - 3200.0).abs() < 25.0 && picked.2.abs() < 1.0, "grey card under 3200 K: {picked:?}");
-        assert!(!a.wb_picker, "a plain click ends the picker");
+        assert!(a.wb_picker, "the mode stays on after a click, as C does (fine-tune right after)");
+        assert_eq!(a.wb_pick.taken.len(), 1, "the click's sample is the start of a ⇧-click mean");
 
         // ⌘Z: back to as shot; ⇧⌘Z: the picked white balance again
         frame(&mut a, key(egui::Key::Z, mods(true, false)));
@@ -673,7 +674,7 @@ mod app_tests {
             frame(&mut a, e);
         }
         assert!(a.wb_picker, "⇧-click keeps the picker on");
-        assert_eq!(a.wb_pick.taken.len(), 1);
+        assert_eq!(a.wb_pick.taken.len(), 2, "⇧-click: the plain click's sample and this one");
         // the samples belong to their photo: after a switch to another photo the next ⇧-click starts afresh
         assert_eq!(a.wb_pick.image, Some(cur));
         a.wb_pick.image = Some(usize::MAX);
@@ -685,6 +686,53 @@ mod app_tests {
         frame(&mut a, key(egui::Key::Escape, mods(false, false)));
         frame(&mut a, vec![]);
         assert!(!a.wb_picker && a.wb_pick.taken.is_empty(), "Esc ends the picker and forgets the samples");
+        // W steps as C does: temperature, tint, off; Esc ends it from any step and the next W starts at the temperature
+        let w = |a: &mut App, frame: &mut dyn FnMut(&mut App, Vec<egui::Event>)| {
+            frame(a, key(egui::Key::W, mods(false, false)));
+            frame(a, vec![]);
+        };
+        w(&mut a, &mut frame);
+        assert!(a.wb_picker && !crate::wb_adjust::tint_step(), "W: temperature");
+        w(&mut a, &mut frame);
+        assert!(a.wb_picker && crate::wb_adjust::tint_step(), "W W: tint");
+        w(&mut a, &mut frame);
+        assert!(!a.wb_picker, "W W W: off");
+        w(&mut a, &mut frame);
+        w(&mut a, &mut frame);
+        frame(&mut a, key(egui::Key::Escape, mods(false, false)));
+        frame(&mut a, vec![]);
+        assert!(!a.wb_picker && !crate::wb_adjust::tint_step(), "Esc ends the tint step too");
+        w(&mut a, &mut frame);
+        assert!(a.wb_picker && !crate::wb_adjust::tint_step(), "after Esc W starts at the temperature");
+        // one photo mode at a time, switched straight over by its key (QA 1.8.0-test.4: T while W was on did nothing,
+        // the tone equalizer's mode ended in the same frame)
+        w(&mut a, &mut frame);
+        assert!(a.wb_picker && crate::wb_adjust::tint_step());
+        let pointer = egui::Event::PointerMoved(on_card);
+        frame(&mut a, vec![pointer.clone()]);
+        frame(&mut a, key(egui::Key::T, mods(false, false)));
+        for _ in 0..4 {
+            frame(&mut a, vec![pointer.clone()]);
+        }
+        assert!(crate::tone_eq_ui::adjust_on() && !a.wb_picker, "W, then T: the tone mode is on and stays on, W is off");
+        w(&mut a, &mut frame);
+        for _ in 0..4 {
+            frame(&mut a, vec![pointer.clone()]);
+        }
+        assert!(a.wb_picker && !crate::tone_eq_ui::adjust_on(), "T, then W: W is on, T is off");
+        frame(&mut a, key(egui::Key::C, mods(false, false)));
+        for _ in 0..4 {
+            frame(&mut a, vec![pointer.clone()]);
+        }
+        assert!(crate::color_adjust::on() && !a.wb_picker, "W, then C: C is on and stays on, W is off");
+        frame(&mut a, key(egui::Key::T, mods(false, false)));
+        for _ in 0..4 {
+            frame(&mut a, vec![pointer.clone()]);
+        }
+        assert!(crate::tone_eq_ui::adjust_on() && !crate::color_adjust::on(), "C, then T: T is on, C is off");
+        frame(&mut a, key(egui::Key::Escape, mods(false, false)));
+        frame(&mut a, vec![]);
+        assert!(!crate::tone_eq_ui::adjust_on() && !crate::color_adjust::on() && !a.wb_picker);
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

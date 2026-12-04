@@ -4,7 +4,8 @@
 # With TARGET=x86_64-apple-darwin, the version for Intel Macs is built instead: not installed, but as a
 # ZIP under dist/ (for copying to the other Mac). Requires at least macOS 12 (Monterey).
 # With CHANNEL=performance (test build next to the real app): "graineo Test.app", bundle ID <bundle ID>.test,
-# own data and cache folders (LSEnvironment), installed next to – never over – graineo.app. Version from Cargo.toml
+# own data and cache folders (LSEnvironment), installed next to – never over – graineo.app. Modules (model files)
+# the installed app has loaded are read from its folder (GRAINEO_SHARED_MODULES, read-only, library::module). Version from Cargo.toml
 # (branch version like 0.86.2-performance.N; no tag).
 # With NO_INSTALL=1 the app is only built and packed as a ZIP under dist/ (nothing in ~/Applications changes).
 # The bundle contains two Quick Look extensions for X3F (space bar and Finder thumbnails, see
@@ -38,6 +39,7 @@ if [[ -n "$CHANNEL" ]]; then
     <key>GRAINEO_CACHE_DIR</key><string>$HOME/Library/Caches/$APP_NAME Test/spp</string>
     <key>GRAINEO_LIBRARY_SIDECARS</key><string>0</string>
     <key>GRAINEO_NO_PHOTOKIT</key><string>1</string>
+    <key>GRAINEO_SHARED_MODULES</key><string>$HOME/Library/Application Support/$APP_NAME/modules</string>
   </dict>"
 fi
 BUILD_DIR="${CARGO_TARGET_DIR:-target}"

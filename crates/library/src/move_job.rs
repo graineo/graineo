@@ -82,6 +82,20 @@ pub fn touches(root: &str) -> bool {
     PENDING.lock().unwrap().iter().any(|(_, v)| v.iter().any(|p| p.starts_with(r) || r.starts_with(p)))
 }
 
+/// May the root folder `root` (absolute path) not be merged into another one now? A running or paused job (also one
+/// only in the journal, before [`load_open`] ran at startup) whose source, target or their root folders lie in it or
+/// around it finds its folders by root folder path and relative path; a merge would pull them away under it.
+pub fn blocks_merge(root: &str) -> bool {
+    if touches(root) {
+        return true;
+    }
+    let r = Path::new(root.trim_end_matches('/'));
+    let near = |p: &Path| p.starts_with(r) || r.starts_with(p);
+    jobs().iter().filter(|j| j.open()).any(|j| {
+        near(&j.source) || near(&j.target) || near(Path::new(j.source_root_path.trim_end_matches('/'))) || j.target_root.as_deref().is_some_and(|t| near(Path::new(t.trim_end_matches('/'))))
+    })
+}
+
 struct RunningGuard;
 
 impl RunningGuard {
@@ -1180,6 +1194,10 @@ pub fn run(db: &Db, job: &mut Job, cache: &Cache, cancel: &AtomicBool, progress:
         }
     }
     job.save()?;
+    if matches!(stop, Stop::Finished) {
+        // nested root folders that waited for this job
+        crate::folder_model::merge_deferred(db);
+    }
     Ok(stop)
 }
 
@@ -1854,5 +1872,7 @@ pub fn stop(db: &Db, job: &mut Job, cache: &Cache, dispose: Dispose) -> Result<(
         }
     }
     job.status = "stopped".into();
-    job.save()
+    job.save()?;
+    crate::folder_model::merge_deferred(db);
+    Ok(())
 }

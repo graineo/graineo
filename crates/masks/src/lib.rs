@@ -3,11 +3,14 @@
 mod correction;
 pub mod curve;
 mod filters;
+pub mod grade_table;
 pub mod gpu;
 pub mod raster;
 pub mod refine;
-pub use raster::{DepthClass, DepthData, Instances, PersonPart, RasterData, RasterSource};
-pub use correction::{apply, apply_view, margin, Adjustments, CURVE_POINTS_MAX};
+mod skin_smooth;
+pub use raster::{DepthBand, DepthClass, DepthData, Instances, PersonPart, RasterData, RasterSource};
+pub use grade_table::{GradeTable, GradeTables};
+pub use correction::{apply, apply_view, apply_view_graded, margin, Adjustments, CURVE_POINTS_MAX};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 pub type Result<T> = std::result::Result<T, String>;
@@ -107,6 +110,18 @@ impl Layer {
             refine::refine(&mut w, image.data, image.width, image.height, view.short(), self.refine, false);
         }
         Ok(w)
+    }
+    /// Do the weights depend on the picture the layer sees (luminance, colour and colour-range leaves, auto brush
+    /// strokes, refined edge, raster leaves made from the picture)? Otherwise they depend on geometry alone.
+    pub fn weights_follow_image(&self) -> bool {
+        if self.refines() {
+            return true;
+        }
+        let mut follows = false;
+        self.mask.visit(&mut |m| {
+            follows |= matches!(m, Mask::Luminance { .. } | Mask::Color { .. } | Mask::ColorRange { .. } | Mask::Raster { .. } | Mask::Brush { auto: Some(_), .. })
+        });
+        follows
     }
     /// Does the layer change the image (switched on, strength above 0, a slider away from neutral)?
     pub fn active(&self) -> bool {
@@ -296,7 +311,7 @@ impl Document {
                 Mask::Raster { source, feather, range, edge, .. } => {
                     // the classes of a depth mask work on any photo, the clicked segments belong to this one
                     let source = match source {
-                        RasterSource::Depth { model, classes, .. } => RasterSource::Depth { model: model.clone(), classes: classes.clone(), toggled: Vec::new() },
+                        RasterSource::Depth { model, classes, band, .. } => RasterSource::Depth { model: model.clone(), classes: classes.clone(), toggled: Vec::new(), ranks: String::new(), band: *band },
                         s => s.clone(),
                     };
                     Some(Mask::Raster { raster: String::new(), source, feather: *feather, range: *range, edge: *edge })
@@ -952,6 +967,7 @@ impl<'a> Prepared<'a> {
             Mask::ColorRange { samples, .. } => result.labs = samples.iter().map(|c| oklab(*c)).collect(),
             Mask::Raster { raster: id, feather, edge, source, .. } => {
                 result.raster = match source {
+                    RasterSource::Depth { band: Some(band), ranks, .. } => raster::Sampler::new_band(ranks, *band, *feather, *edge, [w, h]),
                     RasterSource::Depth { classes, toggled, .. } => raster::Sampler::new_segments(id, classes, toggled, *feather, *edge, [w, h]),
                     _ => raster::Sampler::new(id, *feather, *edge, [w, h]),
                 };

@@ -1087,12 +1087,12 @@ fn side_ui(ui: &mut egui::Ui, w: &mut Window) {
         lr::category(ui, crate::tr("Teilen"));
         ui.horizontal(|ui| {
             let has = look_files(&key).versions.first().is_some_and(|v| v.current);
-            let e = ui.add_enabled(has, egui::Button::new(crate::tr("Exportieren …")));
+            let e = ui.add_enabled_ui(has, |ui| crate::lr::secondary_button(ui, None, "Exportieren …")).inner;
             lr::hover_tip(ui, &e, crate::tr("Gelernten Look als .x3look (für graineo) oder .cube (auch für andere Programme) speichern: nur Farbwerte mit Herkunft und Güte, keine Bilder, keine Aufnahmedaten"));
             if e.clicked() {
                 w.action = Some(Action::Export);
             }
-            let i = ui.button(crate::tr("Importieren …"));
+            let i = crate::lr::secondary_button(ui, None, "Importieren …");
             lr::hover_tip(ui, &i, crate::tr("Geteilten Look (.x3look oder .cube) für diese Kamera und diesen Bildstil laden; ein vorhandener gelernter Look wird aufbewahrt"));
             if i.clicked() {
                 w.action = Some(Action::Import);
@@ -1113,7 +1113,7 @@ fn main_button_row(ui: &mut egui::Ui, w: &mut Window, sel: Option<(&str, Learnab
             if b.clicked() {
                 w.action = Some(Action::Adopt);
             }
-            let again = ui.add_enabled(!running, egui::Button::new(crate::tr("Erneut lernen")));
+            let again = ui.add_enabled_ui(!running, |ui| crate::lr::secondary_button(ui, None, "Erneut lernen")).inner;
             lr::hover_tip(ui, &again, crate::tr("Noch einmal lernen (verwirft das Ergebnis, nicht den Look in Gebrauch)"));
             if again.clicked() {
                 w.action = Some(Action::Learn);
@@ -1135,7 +1135,7 @@ fn main_button_row(ui: &mut egui::Ui, w: &mut Window, sel: Option<(&str, Learnab
             }
         }
         let mut inc = w.include_adaptive;
-        let r = ui.add_enabled(!running, egui::Checkbox::new(&mut inc, crate::tr("adaptive einbeziehen")));
+        let r = ui.add_enabled_ui(!running, |ui| crate::lr::checkbox(ui, &mut inc, crate::tr("adaptive einbeziehen"))).inner;
         lr::hover_tip(ui, &r, crate::tr("Auch Fotos mit adaptiven Kamera-Einstellungen nutzen (DR Auto, Schattenkorrektur, Auto-Optimierung …); sie passen das Kamera-JPEG an die Szene an, daher sonst ausgelassen"));
         if inc != w.include_adaptive {
             w.include_adaptive = inc;
@@ -1220,7 +1220,7 @@ fn live_ui(ui: &mut egui::Ui, w: &mut Window) {
         });
     });
     drop(live);
-    let b = ui.button(crate::tr("Abbrechen"));
+    let b = crate::lr::secondary_button(ui, None, "Abbrechen");
     lr::hover_tip(ui, &b, crate::tr("Lernen beenden; es wird nichts geändert"));
     if b.clicked() {
         l.job.cancel.store(true, Ordering::Relaxed);
@@ -1339,7 +1339,7 @@ fn looks_ui(ui: &mut egui::Ui, w: &mut Window, key: &str, row: &StyleRow, st: &S
     // too few photos: a related camera's look as a clearly marked starting point
     if st.learned.is_none() && st.bundled.is_none() && assess(row, w.include_adaptive, None).0 == Learnable::No {
         if let Some((from, learned)) = related(key).into_iter().next() {
-            let b = ui.add_enabled(w.learning.is_none(), egui::Button::new(crate::trf!("Look von {a} als Startwert …", a = from.split_once('/').map_or(from.clone(), |(c, st)| format!("{} {}", c.to_uppercase(), style_label(st))))));
+            let b = ui.add_enabled_ui(w.learning.is_none(), |ui| crate::lr::secondary_button(ui, None, &crate::trf!("Look von {a} als Startwert …", a = from.split_once('/').map_or(from.clone(), |(c, st)| format!("{} {}", c.to_uppercase(), style_label(st)))))).inner;
             lr::hover_tip(ui, &b, crate::tr("Zu wenige Fotos: den Look einer verwandten Kamera übernehmen, gekennzeichnet als Basis ohne Messung"));
             if b.clicked() {
                 w.action = Some(Action::StartFrom(from, learned));

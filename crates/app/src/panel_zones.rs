@@ -4,21 +4,23 @@
 //! - **Home zone** (index 0 of a side): what the panel always showed – the library on the left, the active tool's tray
 //!   with the display block on the right. Its content is drawn by its own code, as before.
 //! - **A second zone** (at most [`MAX_ZONES`] per side including the home zone) holds sections taken out of a tray
-//!   (`edit`, `presets`, `info`, see [`TRAYS`]): an item is `"tray/key"` (`presets/history` …). The tray's code still
-//!   draws the section (`section_dock::place` gives it [`crate::section_dock::Placement::Zone`]); `lr` draws it into the
+//!   (the movable trays of the register, `sections::registry`): an item is `"tray/key"` (`presets/history` …). The tray's code still
+//!   draws the section (`section_dock::place` gives it [`crate::section_dock::Placement::Zone`]); `sections::host::ZoneHost` sets it into the
 //!   zone at its slot, clipped to the zone and shifted by the zone's own scroll offset. A tray that is not shown (another
 //!   tool, panel closed) is drawn invisibly once at the end of the frame so its moved sections stay ([`App::tray_passes`]).
 //! - **Heights** follow the content ([`split_heights`]): every zone needs only its content; a collapsed one shrinks to
 //!   its headers and the room goes to the others. When not everything fits, the room is shared by weights, set with the
 //!   line between two zones (only active while one of them is cut). When everything fits, the last zone reaches down.
-//! - **Moving**: a section's grip (`lr`, the caret cell while its header is hovered) drags it between sections of a
-//!   zone, into another zone or back into its tray (onto the right home zone) ([`Arrangement::move_to`]). While a
+//! - **Moving**: a section's header (`lr`) drags it between sections of a zone, into another zone or back into its
+//!   tray (onto a home zone that is a tray); the drag and its target are `sections::drag` (judged on what this module
+//!   drew, [`take_hit`]), the move is a command of the model ([`Arrangement::move_to`]). While a
 //!   section is dragged, every side that has room for a second zone opens a drop field below its home zone: the home
 //!   zone shrinks softly by [`FIELD_H`] and an empty surface "Neuer Bereich" appears one gap below it; dropped there,
 //!   the field becomes the second zone without a jump. Let go elsewhere, the field closes softly; a second zone left
 //!   empty closes the same way ([`layout`]).
-//! - **Stored** per view (library grid, Develop, Print) in `settings.json` ([`KEY`], English keys, versioned). Missing, old or
-//!   broken values fall back to the default per side ([`Arrangement::from_value`]); by default each side has its home
+//! - **Stored** per view (library grid, Develop, Print) in `settings.json` (`panelZones`, English keys, versioned; read
+//!   and written by `sections::store`, owned at run time by `sections::runtime`). Missing, old or broken values fall
+//!   back to the default per side; by default each side has its home
 //!   zone only.
 //!
 //! The pure parts (model, persistence, heights, drop index) are tested below; the runtime keeps this frame's and the
@@ -28,283 +30,22 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use eframe::egui;
-use egui::{Pos2, Rect};
-use serde_json::{json, Value};
+use egui::Rect;
 
 use crate::lr;
 
-/// Key in `settings.json`.
-pub const KEY: &str = "panelZones";
-/// Version of the stored value; any other version gives the default.
-const VERSION: i64 = 1;
-/// At most this many zones per side, the home zone included (user 30.11.2026: one by default, two at most).
-pub const MAX_ZONES: usize = 2;
 /// Lowest height of a zone: one section header and the padding.
 pub const MIN_ZONE: f32 = 44.0;
-/// Default weights: the home zone and a further zone.
-pub const HOME_W: f32 = 3.0;
-pub const ZONE_W: f32 = 2.0;
-/// Padding above and below the sections of a further zone.
-pub const PAD: f32 = 6.0;
-/// The trays whose sections can be moved into zones.
-pub const TRAYS: [&str; 8] = ["edit", "presets", "info", "print-left", "print-right", "darkroom-negative", "darkroom-print", "darkroom-dodge"];
+/// Padding above and below the sections of a further zone: none since 1.8, its sections are cards on the window's
+/// ground (`sections::card`) beginning at its top.
+pub const PAD: f32 = 0.0;
 /// Height of the drop field that opens below a panel while a section is dragged.
 pub const FIELD_H: f32 = 38.0;
 /// Time of the opening and closing (seconds, ease-out).
 const ANIM: f32 = 0.18;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Side {
-    Left,
-    Right,
-}
-
-impl Side {
-    fn key(self) -> &'static str {
-        match self {
-            Side::Left => "left",
-            Side::Right => "right",
-        }
-    }
-}
-
-/// The views with their own arrangement (the full preview has no such panels).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum View {
-    Library,
-    Develop,
-    /// the module Print: both home zones are trays (`print-left`, `print-right`)
-    Print,
-    /// the darkroom: the film list is the left home zone, the tray of the active darkroom tool the right one
-    /// (`darkroom-…`, darkroom_panel.rs)
-    Darkroom,
-}
-
-impl View {
-    fn key(self) -> &'static str {
-        match self {
-            View::Library => "library",
-            View::Develop => "develop",
-            View::Print => "print",
-            View::Darkroom => "darkroom",
-        }
-    }
-}
-
-/// A further zone: its weight and its sections, top to bottom.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Zone {
-    pub w: f32,
-    pub items: Vec<String>,
-}
-
-/// One side: the weight of the home zone and the further zones below it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SideLayout {
-    pub home_w: f32,
-    pub zones: Vec<Zone>,
-}
-
-impl Default for SideLayout {
-    fn default() -> Self {
-        SideLayout { home_w: HOME_W, zones: Vec::new() }
-    }
-}
-
-impl SideLayout {
-    /// Weights in frame order (home first).
-    pub fn weights(&self) -> Vec<f32> {
-        std::iter::once(self.home_w).chain(self.zones.iter().map(|z| z.w)).collect()
-    }
-
-    fn weight_mut(&mut self, frame: usize) -> Option<&mut f32> {
-        if frame == 0 {
-            Some(&mut self.home_w)
-        } else {
-            self.zones.get_mut(frame - 1).map(|z| &mut z.w)
-        }
-    }
-}
-
-/// The panels of one view.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Arrangement {
-    pub left: SideLayout,
-    pub right: SideLayout,
-}
-
-/// Where a dragged section goes.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Target {
-    /// into further zone `zone` (frame index, 1 …) of `side`, before the `index`-th of its other sections
-    Zone { side: Side, zone: usize, index: usize },
-    /// a new zone at the bottom of `side`
-    NewZone(Side),
-    /// back into its tray
-    Home,
-}
-
-/// Stand-in while an item is moved (never a valid item).
-const SENTINEL: &str = "\u{0}";
-
-/// Is `s` a movable section (`"tray/key"`, tray of [`TRAYS`], key in English lower case)?
-pub fn valid_item(s: &str) -> bool {
-    let Some((tray, key)) = s.split_once('/') else { return false };
-    TRAYS.contains(&tray) && !key.is_empty() && key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-}
-
-/// The item of section `key` of tray `panel`.
-pub fn item(panel: &str, key: &str) -> String {
-    format!("{panel}/{key}")
-}
-
-impl Arrangement {
-    /// The start: one zone per side, every section in its tray (user 30.11.2026).
-    pub fn default_for(_view: View) -> Self {
-        // the same in every view, Print included: one zone per side
-        Arrangement { left: SideLayout::default(), right: SideLayout::default() }
-    }
-
-    pub fn side(&self, s: Side) -> &SideLayout {
-        match s {
-            Side::Left => &self.left,
-            Side::Right => &self.right,
-        }
-    }
-
-    pub fn side_mut(&mut self, s: Side) -> &mut SideLayout {
-        match s {
-            Side::Left => &mut self.left,
-            Side::Right => &mut self.right,
-        }
-    }
-
-    /// Side and frame index (1 …) of the zone holding `item`.
-    pub fn zone_of(&self, item: &str) -> Option<(Side, usize)> {
-        for s in [Side::Left, Side::Right] {
-            if let Some(i) = self.side(s).zones.iter().position(|z| z.items.iter().any(|x| x == item)) {
-                return Some((s, i + 1));
-            }
-        }
-        None
-    }
-
-    fn take(&mut self, item: &str) {
-        for s in [Side::Left, Side::Right] {
-            for z in &mut self.side_mut(s).zones {
-                z.items.retain(|i| i != item);
-            }
-        }
-    }
-
-    fn prune(&mut self) {
-        for s in [Side::Left, Side::Right] {
-            self.side_mut(s).zones.retain(|z| !z.items.is_empty());
-        }
-    }
-
-    /// Move `item` to `t`; false (and nothing changed) when that is not possible (a fourth zone, an unknown zone).
-    pub fn move_to(&mut self, item: &str, t: Target) -> bool {
-        if !valid_item(item) {
-            return false;
-        }
-        let before = self.clone();
-        match t {
-            Target::Home => self.take(item),
-            Target::NewZone(side) => {
-                self.take(item);
-                self.prune();
-                if self.side(side).zones.len() + 1 >= MAX_ZONES {
-                    *self = before;
-                    return false;
-                }
-                self.side_mut(side).zones.push(Zone { w: ZONE_W, items: vec![item.to_string()] });
-            }
-            Target::Zone { side, zone, index } => {
-                let Some(z) = zone.checked_sub(1).and_then(|i| self.side_mut(side).zones.get_mut(i)) else { return false };
-                // the index counts the zone's other sections; a stand-in keeps the place while the item leaves
-                let mut list: Vec<String> = z.items.iter().filter(|i| *i != item).cloned().collect();
-                list.insert(index.min(list.len()), SENTINEL.to_string());
-                z.items = list;
-                self.take(item);
-                for s in [Side::Left, Side::Right] {
-                    for z in &mut self.side_mut(s).zones {
-                        for i in &mut z.items {
-                            if i == SENTINEL {
-                                *i = item.to_string();
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        self.prune();
-        *self != before
-    }
-
-    /// Read a stored arrangement: each side on its own; anything missing, of the wrong type or of another version gives
-    /// that side's default, unknown or doubled sections are left out, empty zones dropped, never more than
-    /// [`MAX_ZONES`].
-    pub fn from_value(view: View, v: &Value) -> Self {
-        let def = Self::default_for(view);
-        let Some(o) = v.as_object().filter(|o| o.get("v").and_then(Value::as_i64) == Some(VERSION)) else { return def };
-        let Some(vo) = o.get(view.key()).and_then(Value::as_object) else { return def };
-        let mut seen: HashSet<String> = HashSet::new();
-        let weight = |x: Option<&Value>, d: f32| x.and_then(Value::as_f64).filter(|w| w.is_finite() && *w > 0.0 && *w <= 1000.0).map_or(d, |w| w as f32);
-        let mut side = |s: Side| -> SideLayout {
-            let Some(so) = vo.get(s.key()).and_then(Value::as_object) else { return def.side(s).clone() };
-            let mut out = SideLayout { home_w: weight(so.get("w"), HOME_W), zones: Vec::new() };
-            for z in so.get("zones").and_then(Value::as_array).map(|a| a.as_slice()).unwrap_or(&[]) {
-                let Some(zo) = z.as_object() else { continue };
-                let mut items = Vec::new();
-                for i in zo.get("items").and_then(Value::as_array).map(|a| a.as_slice()).unwrap_or(&[]) {
-                    // the darkroom's former tray "Rand" (1.7): its sections went into the tray "Abzug"
-                    let moved = i.as_str().map(|i| i.replacen(crate::section_dock::FORMER_BORDER_TRAY, "darkroom-print", 1));
-                    if let Some(i) = moved.as_deref().filter(|i| valid_item(i)) {
-                        // a split section (1.7): both parts take its place
-                        let (tray, key) = i.split_once('/').unwrap_or((i, ""));
-                        for k in crate::section_dock::renamed(key) {
-                            let i = item(tray, k);
-                            if seen.insert(i.clone()) {
-                                items.push(i);
-                            }
-                        }
-                    }
-                }
-                if !items.is_empty() && out.zones.len() + 1 < MAX_ZONES {
-                    out.zones.push(Zone { w: weight(zo.get("w"), ZONE_W), items });
-                }
-            }
-            out
-        };
-        let left = side(Side::Left);
-        let right = side(Side::Right);
-        Arrangement { left, right }
-    }
-
-    /// The value stored for this view (inside the object of all views, see [`all_to_value`]).
-    pub fn to_value(&self) -> Value {
-        let side = |s: &SideLayout| {
-            let zones: Vec<Value> = s.zones.iter().map(|z| json!({ "w": round(z.w), "items": z.items })).collect();
-            json!({ "w": round(s.home_w), "zones": zones })
-        };
-        json!({ "left": side(&self.left), "right": side(&self.right) })
-    }
-}
-
-fn round(w: f32) -> f64 {
-    (w as f64 * 1000.0).round() / 1000.0
-}
-
-/// The stored object of all views.
-#[cfg(test)]
-pub fn all_to_value(views: &[(View, &Arrangement)]) -> Value {
-    let mut v = json!({ "v": VERSION });
-    for (view, a) in views {
-        v[view.key()] = a.to_value();
-    }
-    v
-}
+/// The model of the zones (`sections::model`): views, sides, zones, the arrangement of a view and moving into it.
+pub use crate::sections::model::{item, valid_item, Arrangement, Side, SideLayout, Target, View, Zone, HOME_W, MAX_ZONES, ZONE_W};
 
 /// Heights of the zones of one side (frame order) in `avail` points: `needs` their content (incl. padding, may be
 /// infinite), `weights` how room is shared when not everything fits. Everything fits: each zone gets its need, the
@@ -367,12 +108,6 @@ pub fn split_drag(wa: f32, wb: f32, ha: f32, hb: f32, d: f32) -> (f32, f32) {
     (a, sum - a)
 }
 
-/// Insertion index of a dragged section among the other sections of a zone (`centers`: their vertical centres, top
-/// to bottom) for the pointer at `y`.
-pub fn insert_index(centers: &[f32], y: f32) -> usize {
-    centers.iter().position(|c| y < *c).unwrap_or(centers.len())
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // Runtime
 // ---------------------------------------------------------------------------------------------------------------
@@ -385,12 +120,6 @@ pub struct Frame {
     /// where its sections lie (clip of the sections)
     pub inner: Rect,
     pub layer: egui::LayerId,
-}
-
-#[derive(Clone, Debug)]
-struct Drag {
-    item: String,
-    target: Option<Target>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -407,11 +136,10 @@ struct Split {
 #[derive(Default)]
 struct Rt {
     view: Option<View>,
-    loaded: HashMap<View, Arrangement>,
-    /// test hook active: nothing is written
-    test: bool,
     frames: HashMap<(Side, usize), Frame>,
     frames_prev: HashMap<(Side, usize), Frame>,
+    /// the view of `frames_prev`
+    view_prev: Option<View>,
     heights: HashMap<String, f32>,
     heights_prev: HashMap<String, f32>,
     slots: HashMap<String, Rect>,
@@ -427,7 +155,6 @@ struct Rt {
     /// a section asked to be opened and scrolled into view (the collapsed left panel's symbols), with the frames left
     reveal: Option<(String, u8)>,
     trays_drawn: HashSet<String>,
-    drag: Option<Drag>,
     /// the open drop field of each side this frame (while a section is dragged)
     field_rects: HashMap<Side, Rect>,
     /// a surface below the home zone that is not a zone (yet or any more): the opening drop field or a closing zone
@@ -435,10 +162,17 @@ struct Rt {
     /// height below the home zone last frame (zone, field or closing), per side
     below: HashMap<Side, f32>,
     split: Option<Split>,
-    /// spacing between two sections (the trays' item spacing)
-    spacing: f32,
+    /// the placeholder cards of further zones drawn this frame (sections the photo does not have)
+    placeholders: Vec<(String, Rect)>,
+    /// sections of further zones whose height was not known when a slot below them was placed this pass (taken as a
+    /// closed card); drawn higher, the pass is discarded
+    guessed: HashSet<String>,
+    /// a guessed height was wrong this pass: discard it (`end_frame`)
+    discard: bool,
     /// a need changed outside `end_frame` (the home zones): repaint
     dirty: bool,
+    /// the zones as drawn this frame, for judging a drag in the next one (`sections::drag::HitMap`)
+    hit: crate::sections::drag::HitMap,
 }
 
 thread_local!(static RT: RefCell<Rt> = RefCell::new(Rt::default()));
@@ -447,23 +181,21 @@ fn with<R>(f: impl FnOnce(&mut Rt) -> R) -> R {
     RT.with(|r| f(&mut r.borrow_mut()))
 }
 
-fn arrangement_mut(rt: &mut Rt, view: View) -> &mut Arrangement {
-    if !rt.loaded.contains_key(&view) {
-        let a = match test_hook() {
-            Some(t) if t.view == view => {
-                rt.test = true;
-                t.arrangement
-            }
-            _ => Arrangement::from_value(view, &library::settings::value(KEY)),
-        };
-        rt.loaded.insert(view, a);
-    }
-    rt.loaded.get_mut(&view).expect("inserted above")
+/// The arrangement of `view` (the model, `sections::runtime`).
+pub fn arrangement(view: View) -> Arrangement {
+    test_hook_once();
+    crate::sections::runtime::arrangement(view)
 }
 
-/// The arrangement of `view`.
-pub fn arrangement(view: View) -> Arrangement {
-    with(|rt| arrangement_mut(rt, view).clone())
+/// The test hook `GRAINEO_PANELS_TEST` shows its arrangement in its view (once per thread; nothing is written then).
+fn test_hook_once() {
+    thread_local!(static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    if DONE.with(|d| d.replace(true)) {
+        return;
+    }
+    if let Some(t) = test_hook() {
+        crate::sections::runtime::set_zones_for_test(t.view, t.arrangement);
+    }
 }
 
 /// The view shown this frame (`None`: darkroom, full preview).
@@ -475,11 +207,12 @@ pub fn view() -> Option<View> {
 /// drawn, else the known name): the collapsed left panel shows a symbol for each.
 pub fn side_items(side: Side) -> Vec<(String, String)> {
     let Some(a) = current() else { return Vec::new() };
-    a.side(side).zones.iter().flat_map(|z| z.items.iter()).filter(|it| valid_item(it)).map(|it| (it.clone(), with(|rt| rt.titles.get(it).cloned()).unwrap_or_else(|| title_of(it)))).collect()
+    a.side(side).zones.iter().flat_map(|z| z.items.iter()).filter(|it| valid_item(it)).map(|it| (it.clone(), with(|rt| rt.titles.get(it).cloned()).unwrap_or_else(|| crate::sections::registry::title_of(it)))).collect()
 }
 
 /// Open section `item` of a further zone and scroll it into view over the next frames (its height settles once open).
 pub fn reveal(item_: &str) {
+    crate::sections::runtime::set_open(item_, true);
     with(|rt| rt.reveal = Some((item_.to_string(), 6)));
 }
 
@@ -493,51 +226,51 @@ pub fn current() -> Option<Arrangement> {
     view().map(arrangement)
 }
 
-fn store(rt: &mut Rt) {
-    if rt.test {
-        return;
-    }
-    let views: Vec<(View, Arrangement)> = rt.loaded.iter().map(|(v, a)| (*v, a.clone())).collect();
-    let mut v = crate::ui_memory::value(KEY);
-    if !v.is_object() || v.get("v").and_then(Value::as_i64) != Some(VERSION) {
-        v = json!({ "v": VERSION });
-    }
-    for (view, a) in views {
-        v[view.key()] = a.to_value();
-    }
-    crate::ui_memory::save(KEY, v);
-}
-
-/// Change the arrangement of the shown view and store it.
+/// Change the arrangement of the shown view and store it (tests set up arrangements with it; the app changes it only by
+/// commands, `sections::runtime::apply`).
+#[cfg(test)]
 pub fn change(f: impl FnOnce(&mut Arrangement) -> bool) -> bool {
-    with(|rt| {
-        let Some(view) = rt.view else { return false };
-        let changed = f(arrangement_mut(rt, view));
-        if changed {
-            store(rt);
-        }
-        changed
-    })
+    let Some(view) = with(|rt| rt.view) else { return false };
+    test_hook_once();
+    crate::sections::runtime::change_zones(view, true, f)
 }
 
 /// "Standard wiederherstellen": the default arrangement of the shown view.
 pub fn reset() {
-    with(|rt| {
-        if let Some(view) = rt.view {
-            rt.loaded.insert(view, Arrangement::default_for(view));
-            rt.scroll.retain(|(v, ..), _| *v != view);
-            store(rt);
-        }
-    });
+    let Some(view) = with(|rt| {
+        let view = rt.view?;
+        rt.scroll.retain(|(v, ..), _| *v != view);
+        Some(view)
+    }) else {
+        return;
+    };
+    test_hook_once();
+    crate::sections::runtime::apply(crate::sections::model::Command::ResetZones(view));
+}
+
+/// The weights of the frames of `side` in `view` with `f` applied (`stored`: written now, else when the gesture ends,
+/// `sections::runtime::save_zones`).
+fn set_weights(view: View, side: Side, stored: bool, f: impl FnOnce(&mut [f32])) {
+    let mut weights = arrangement(view).side(side).weights();
+    f(&mut weights);
+    let c = crate::sections::model::Command::SetZoneWeights { view, side, weights };
+    if stored {
+        crate::sections::runtime::apply(c);
+    } else {
+        crate::sections::runtime::apply_unsaved(c);
+    }
 }
 
 /// A new frame: `view` is what is shown (`None`: no side panels with zones).
 pub fn begin_frame(view: Option<View>) {
     with(|rt| {
-        rt.view = view;
+        rt.view_prev = std::mem::replace(&mut rt.view, view);
         rt.frames_prev = std::mem::take(&mut rt.frames);
         rt.heights_prev = std::mem::take(&mut rt.heights);
         rt.slots_prev = std::mem::take(&mut rt.slots);
+        rt.placeholders.clear();
+        rt.guessed.clear();
+        rt.discard = false;
         rt.home_noted.clear();
         rt.trays_drawn.clear();
         rt.shown.clear();
@@ -545,23 +278,24 @@ pub fn begin_frame(view: Option<View>) {
     });
 }
 
-/// Has `side` a second zone in the shown view?
-pub fn has_zones(side: Side) -> bool {
-    current().is_some_and(|a| !a.side(side).zones.is_empty())
-}
-
-/// Does `side` show more than its home zone this frame (a second zone, an opening drop field, a closing zone)? Then
-/// each part paints its own surface.
-pub fn split_shown(side: Side) -> bool {
-    has_zones(side) || with(|rt| rt.drag.is_some() || rt.below.get(&side).is_some_and(|h| *h > 0.5))
-}
-
 /// Time of the soft opening and closing (test hook `anim=` may slow it down for screenshots).
 fn anim_time() -> f32 {
     test_hook().and_then(|t| t.anim).unwrap_or(ANIM)
 }
 
-/// The surfaces of the zones of `side` (frame order, home first) within `rect` (the whole side), [`lr::GAP`] apart.
+/// Room between the home zone of `side` and what lies below it: where the home zone is a tray (its sections are cards),
+/// exactly the gap between two cards ([`crate::sections::card::gap`]: the last card of the tray and the first of the zone
+/// below stand as far apart as any two cards; user 03.12.2026, the gap there was 14 pt); else [`lr::GAP`] like the
+/// panel's other surfaces.
+fn zone_gap(view: View, side: Side) -> f32 {
+    if home_sides(view).contains(&side) {
+        crate::sections::card::gap()
+    } else {
+        lr::GAP
+    }
+}
+
+/// The surfaces of the zones of `side` (frame order, home first) within `rect` (the whole side), [`zone_gap`] apart.
 /// What lies below the home zone – the second zone, the drop field while a section is dragged, a zone closing – moves
 /// softly: its height follows its target over [`ANIM`] (ease-out for the field), the home zone takes the rest.
 pub fn layout(ctx: &egui::Context, side: Side, rect: Rect) -> Vec<Rect> {
@@ -569,14 +303,16 @@ pub fn layout(ctx: &egui::Context, side: Side, rect: Rect) -> Vec<Rect> {
     let a = arrangement(view);
     let s = a.side(side);
     let dur = anim_time();
-    let (dragging, splitting) = with(|rt| (rt.drag.is_some(), rt.split.is_some_and(|x| x.side == side)));
+    let gap = zone_gap(view, side);
+    let dragging = crate::sections::interact::zones_open();
+    let splitting = with(|rt| rt.split.is_some_and(|x| x.side == side));
     // the drop field: open while a section is dragged and this side has room for a second zone
     let room = s.zones.len() + 1 < MAX_ZONES;
     let t_field = ctx.animate_bool_with_time_and_easing(egui::Id::new(("zone-drop-field", side.key())), dragging && room, dur, egui::emath::easing::cubic_out);
     let has_zone = !s.zones.is_empty();
     let (target, time) = if has_zone {
         let n = s.zones.len() + 1;
-        let avail = rect.height() - lr::GAP * (n - 1) as f32;
+        let avail = rect.height() - gap * (n - 1) as f32;
         let needs: Vec<f32> = with(|rt| (0..n).map(|i| rt.needs.get(&(view, side, i)).copied().unwrap_or(if i == 0 { f32::INFINITY } else { MIN_ZONE })).collect());
         let h = split_heights(avail, &needs, &s.weights());
         (h[1], if splitting { 0.0 } else { dur })
@@ -587,7 +323,7 @@ pub fn layout(ctx: &egui::Context, side: Side, rect: Rect) -> Vec<Rect> {
         // nothing below (any more): a zone that went closes softly
         (0.0, dur)
     };
-    let below = ctx.animate_value_with_time(egui::Id::new(("zone-below", side.key(), view.key())), target, time).clamp(0.0, (rect.height() - MIN_ZONE - lr::GAP).max(0.0));
+    let below = ctx.animate_value_with_time(egui::Id::new(("zone-below", side.key(), view.key())), target, time).clamp(0.0, (rect.height() - MIN_ZONE - gap).max(0.0));
     with(|rt| {
         rt.below.insert(side, below);
         if !(t_field > 0.001 && !has_zone) {
@@ -598,7 +334,7 @@ pub fn layout(ctx: &egui::Context, side: Side, rect: Rect) -> Vec<Rect> {
         with(|rt| rt.shown.insert(side, vec![rect.height()]));
         return vec![rect];
     }
-    let home = Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.height() - below - lr::GAP));
+    let home = Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.height() - below - gap));
     let lower = Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - below), rect.max);
     if has_zone {
         with(|rt| rt.shown.insert(side, vec![home.height(), lower.height()]));
@@ -621,11 +357,10 @@ pub fn register(side: Side, index: usize, surface: Rect, inner: Rect, layer: egu
     with(|rt| rt.frames.insert((side, index), Frame { surface, inner, layer }));
 }
 
-/// Paint a further zone's surface and register it (`margin`: left and right padding of its sections).
-pub fn zone_surface(ui: &egui::Ui, side: Side, index: usize, surface: Rect, margin: f32) {
-    ui.painter().rect_filled(surface, lr::RADIUS_SURFACE, lr::PANEL());
-    let inner = Rect::from_min_max(egui::pos2(surface.left() + margin, surface.top() + PAD), egui::pos2(surface.right() - margin, surface.bottom() - PAD));
-    register(side, index, surface, inner, ui.layer_id());
+/// Register a further zone: it has no surface of its own (1.8), its sections are cards across its width
+/// (`sections::card`), the band of its scroll bar at the right kept free.
+pub fn zone_surface(ui: &egui::Ui, side: Side, index: usize, surface: Rect) {
+    register(side, index, surface, surface, ui.layer_id());
 }
 
 /// The home zone's scroll area of `side` lies from `top` and holds `content` points: its need for the next frame.
@@ -637,7 +372,10 @@ pub fn note_home(side: Side, top: f32, content: f32) {
     with(|rt| {
         let Some(view) = rt.view else { return };
         let Some(f) = rt.frames.get(&(side, 0)) else { return };
-        let need = (top - f.surface.top()).max(0.0) + content + 8.0;
+        // a tray: exactly down to its last card (a zone below starts one card gap further down); other homes keep a
+        // little room below their last surface
+        let extra = if home_sides(view).contains(&side) { 0.0 } else { 8.0 };
+        let need = ((top - f.surface.top()).max(0.0) + content + extra).ceil();
         rt.home_noted.insert(side);
         if rt.needs.insert((view, side, 0), need).is_none_or(|o| (o - need).abs() > 0.5) {
             rt.dirty = true;
@@ -647,21 +385,41 @@ pub fn note_home(side: Side, top: f32, content: f32) {
 
 /// Frame of zone `index` of `side` this frame.
 pub fn frame(side: Side, index: usize) -> Option<Frame> {
-    with(|rt| rt.frames.get(&(side, index)).copied())
+    with(|rt| frame_(rt, side, index))
+}
+
+/// Zone `index` of `side` as registered this frame, else as last frame in the same view: a tray drawn before the panel
+/// that holds the zone (the darkroom's tray before the film list, the presets tray before the right panel) still
+/// draws its sections moved there into the zone, not a second time in itself (before: shown in the tray, a
+/// placeholder in the zone).
+fn frame_(rt: &Rt, side: Side, index: usize) -> Option<Frame> {
+    rt.frames.get(&(side, index)).or_else(|| rt.frames_prev.get(&(side, index)).filter(|_| rt.view.is_some() && rt.view == rt.view_prev)).copied()
 }
 
 /// Where section `key` of tray `panel` goes in the shown view: its zone (side, frame index) and whether that zone is
 /// on screen this frame. `None`: in its tray.
 pub fn placement(panel: &str, key: &str) -> Option<(Side, usize, bool)> {
-    if !TRAYS.contains(&panel) {
+    if !crate::sections::registry::movable(panel) {
         return None;
     }
     let it = item(panel, key);
     with(|rt| {
         let view = rt.view?;
-        let (side, zone) = arrangement_mut(rt, view).zone_of(&it)?;
-        Some((side, zone, rt.frames.contains_key(&(side, zone))))
+        let (side, zone) = arrangement(view).zone_of(&it)?;
+        Some((side, zone, frame_(rt, side, zone).is_some()))
     })
+}
+
+/// Where section `key` of `panel` stands among the sections of the zones of this view (side, zone, place in it):
+/// a tray calls its sections in zones in this order (`section_dock::call_order`), so a slot rests on the heights
+/// of the sections above it from this pass. `None`: in no zone.
+pub fn rank(panel: &str, key: &str) -> Option<(usize, usize, usize)> {
+    let it = item(panel, key);
+    let view = with(|rt| rt.view)?;
+    let a = arrangement(view);
+    let (side, zone) = a.zone_of(&it)?;
+    let place = a.side(side).zones.get(zone - 1)?.items.iter().position(|x| *x == it)?;
+    Some((if side == Side::Left { 0 } else { 1 }, zone, place))
 }
 
 /// Is section `key` of `panel` in a zone that is on screen this frame (else it stays in its tray)?
@@ -671,26 +429,37 @@ pub fn in_zone(panel: &str, key: &str) -> bool {
 
 /// Can sections of tray `panel` be moved into zones (here)?
 pub fn movable(panel: &str) -> bool {
-    TRAYS.contains(&panel) && view().is_some()
+    crate::sections::registry::movable(panel) && view().is_some()
 }
 
 /// Top of the slot of `item` in zone `index` of `side`: below the sections above it (this frame's height where drawn
-/// already, else the last one), shifted by the zone's scroll offset.
+/// already, else the last one; never drawn – the first pass after switching views, a section of another tray drawn later
+/// in the pass (each tray calls its own in zone order, `section_dock::call_order`) – a closed card, and the pass is
+/// discarded when it is drawn higher), each one card gap ([`crate::sections::card::gap`]) below the one before, shifted by the
+/// zone's scroll offset. The gap is fixed, never measured: the first pass with zones had none (S7: the slots one gap
+/// too close for a frame after switching views).
 pub fn slot_top(side: Side, index: usize, item_: &str) -> f32 {
     with(|rt| {
         let Some(view) = rt.view else { return 0.0 };
-        let Some(f) = rt.frames.get(&(side, index)).copied() else { return 0.0 };
-        let a = arrangement_mut(rt, view).clone();
+        let Some(f) = frame_(rt, side, index) else { return 0.0 };
+        let a = arrangement(view);
         let Some(z) = index.checked_sub(1).and_then(|i| a.side(side).zones.get(i)) else { return f.inner.top() };
         let mut y = f.inner.top() - rt.scroll.get(&(view, side, index)).copied().unwrap_or(0.0);
+        let mut guessed = Vec::new();
         for it in &z.items {
             if it == item_ {
                 break;
             }
-            if let Some(h) = rt.heights.get(it).or(rt.heights_prev.get(it)) {
-                y += h + rt.spacing;
-            }
+            let h = match rt.heights.get(it).or(rt.heights_prev.get(it)) {
+                Some(h) => *h,
+                None => {
+                    guessed.push(it.clone());
+                    crate::sections::card::HEAD_H
+                }
+            };
+            y += h + crate::sections::card::gap();
         }
+        rt.guessed.extend(guessed);
         y
     })
 }
@@ -698,13 +467,14 @@ pub fn slot_top(side: Side, index: usize, item_: &str) -> f32 {
 /// While a section is dragged over zone `index` of `side`: how far `item` of it moves down (eased, a header's height
 /// when it is at or after the insertion point; a gap opens where the dragged section would go).
 pub fn slot_shift(ctx: &egui::Context, side: Side, index: usize, item_: &str) -> f32 {
+    let drag = crate::sections::interact::zone_drag();
     let opens = with(|rt| {
         let Some(view) = rt.view else { return false };
-        let Some(Drag { item: dragged, target: Some(Target::Zone { side: s, zone, index: ins }) }) = rt.drag.clone() else { return false };
+        let Some((dragged, Some(Target::Zone { side: s, zone, index: ins }))) = drag else { return false };
         if s != side || zone != index || dragged == item_ {
             return false;
         }
-        let a = arrangement_mut(rt, view).clone();
+        let a = arrangement(view);
         let Some(z) = index.checked_sub(1).and_then(|i| a.side(side).zones.get(i)) else { return false };
         // where it already is: no gap
         if z.items.iter().position(|i| *i == dragged) == Some(ins) {
@@ -712,36 +482,26 @@ pub fn slot_shift(ctx: &egui::Context, side: Side, index: usize, item_: &str) ->
         }
         z.items.iter().filter(|i| **i != dragged).position(|i| i == item_).is_some_and(|p| p >= ins)
     });
-    let k = ctx.animate_bool_with_time(egui::Id::unique(("zone-gap", item_)), opens, crate::section_dock::LIFT_TIME as f32);
-    lr::SECTION_HEAD_H * crate::section_dock::ease_out(k)
+    let k = ctx.animate_bool_with_time(egui::Id::unique(("zone-gap", item_)), opens, crate::section_dock::GAP_TIME as f32);
+    crate::sections::card::slot_gap() * crate::section_dock::ease_out(k)
 }
 
-/// Is `item` the first section of zone `index` of `side`?
-pub fn is_first(side: Side, index: usize, item_: &str) -> bool {
+/// Section `item` (title `title`) was drawn at `rect` this frame (`sections::host::ZoneHost`).
+pub fn drawn(item_: &str, title: &str, rect: Rect) {
     with(|rt| {
-        let Some(view) = rt.view else { return true };
-        let a = arrangement_mut(rt, view).clone();
-        index.checked_sub(1).and_then(|i| a.side(side).zones.get(i)).is_none_or(|z| z.items.first().is_none_or(|f| f == item_))
-    })
-}
-
-/// The drag of `item` was cancelled (Escape): no target any more.
-pub fn drag_cancel(item_: &str) {
-    with(|rt| {
-        if rt.drag.as_ref().is_some_and(|d| d.item == item_) {
-            rt.drag = None;
+        if rt.guessed.contains(item_) && (rect.height() - crate::sections::card::HEAD_H).abs() > 0.5 {
+            rt.discard = true;
         }
-    });
-}
-
-/// Section `item` (title `title`) was drawn at `rect` this frame; `spacing` the gap the trays keep between sections.
-pub fn drawn(item_: &str, title: &str, rect: Rect, spacing: f32) {
-    with(|rt| {
         rt.heights.insert(item_.to_string(), rect.height());
         rt.slots.insert(item_.to_string(), rect);
         rt.titles.insert(item_.to_string(), title.to_string());
-        rt.spacing = spacing;
     });
+}
+
+/// The placeholder cards drawn in further zones this frame (item, rectangle): sections the photo does not have. They
+/// are cards like the others (the monkey test's check of the card gaps counts them).
+pub fn placeholders() -> Vec<(String, Rect)> {
+    with(|rt| rt.placeholders.clone())
 }
 
 /// Tray `panel` was drawn this frame (visibly or for its moved sections).
@@ -761,7 +521,7 @@ pub fn tray_was_drawn(panel: &str) -> bool {
 pub fn trays_to_pass() -> Vec<String> {
     with(|rt| {
         let Some(view) = rt.view else { return Vec::new() };
-        let a = arrangement_mut(rt, view).clone();
+        let a = arrangement(view);
         let mut out = Vec::new();
         for s in [Side::Left, Side::Right] {
             for (i, z) in a.side(s).zones.iter().enumerate() {
@@ -780,11 +540,6 @@ pub fn trays_to_pass() -> Vec<String> {
     })
 }
 
-/// Is `p` over one of the side panels (any zone)?
-pub fn over_panels(p: Pos2) -> bool {
-    with(|rt| rt.frames.values().chain(rt.frames_prev.values()).any(|f| f.surface.expand(lr::GAP).contains(p)) || rt.field_rects.values().any(|r| r.expand(lr::GAP).contains(p)))
-}
-
 /// The sides whose home zone is a tray (a section dropped there goes back into its tray): the right one, in Print both.
 fn home_sides(view: View) -> &'static [Side] {
     match view {
@@ -793,83 +548,33 @@ fn home_sides(view: View) -> &'static [Side] {
     }
 }
 
-/// Is `p` over a home zone that is a tray (re-sorting pinned sections happens there)? True without zones.
-pub fn over_right_home(p: Pos2) -> bool {
-    with(|rt| {
-        let sides = rt.view.map_or(&[Side::Right][..], home_sides);
-        let homes: Vec<Frame> = sides.iter().filter_map(|s| rt.frames.get(&(*s, 0)).or(rt.frames_prev.get(&(*s, 0))).copied()).collect();
-        homes.is_empty() || homes.iter().any(|f| f.surface.contains(p))
-    })
+/// The zones drawn in the last frame, for judging a drag (taken once per frame by `sections::interact`).
+pub fn take_hit() -> crate::sections::drag::HitMap {
+    with(|rt| std::mem::take(&mut rt.hit))
 }
 
-/// The column (left edge and width) of the zone under `p`, for the copy of a dragged header.
-pub fn column_at(p: Pos2) -> Option<(f32, f32)> {
-    with(|rt| {
-        rt.frames_prev
-            .iter()
-            .find(|(_, f)| f.surface.contains(p))
-            .map(|((_, i), f)| if *i == 0 { (f.surface.left() + 8.0, f.surface.width() - 16.0) } else { (f.inner.left(), f.inner.width()) })
-            .or_else(|| rt.field_rects.values().find(|r| r.contains(p)).map(|r| (r.left() + 8.0, r.width() - 16.0)))
-    })
-}
-
-/// Where `item` would go with the pointer at `p` (`None`: nowhere special – re-sorting in the tray, detaching on the
-/// photo or nothing are decided by `section_dock`).
-fn target_at(rt: &mut Rt, item_: &str, p: Pos2) -> Option<Target> {
-    let view = rt.view?;
-    let a = arrangement_mut(rt, view).clone();
-    let frames: HashMap<(Side, usize), Frame> = if rt.frames_prev.is_empty() { rt.frames.clone() } else { rt.frames_prev.clone() };
-    for (side, r) in &rt.field_rects {
-        if r.contains(p) {
-            let mut b = a.clone();
-            return b.move_to(item_, Target::NewZone(*side)).then_some(Target::NewZone(*side));
+/// The zones as drawn this frame: further zones with their sections, the home zones that are trays, every surface, the
+/// drop fields.
+fn note_hit(rt: &mut Rt, view: View, a: &Arrangement) {
+    use crate::sections::drag::ZoneHit;
+    let mut zones = Vec::new();
+    for side in [Side::Left, Side::Right] {
+        for (zi, z) in a.side(side).zones.iter().enumerate() {
+            let Some(f) = rt.frames.get(&(side, zi + 1)) else { continue };
+            let items = z.items.iter().filter_map(|i| rt.slots.get(i).map(|r| (i.clone(), *r))).collect();
+            zones.push(ZoneHit { side, index: zi + 1, surface: f.surface, inner: f.inner, items });
         }
     }
-    for ((side, index), f) in &frames {
-        if *index == 0 || !f.surface.contains(p) {
-            continue;
-        }
-        let Some(z) = a.side(*side).zones.get(index - 1) else { continue };
-        let centers: Vec<f32> = z.items.iter().filter(|i| *i != item_).filter_map(|i| rt.slots_prev.get(i).or(rt.slots.get(i)).map(|r| r.center().y)).collect();
-        return Some(Target::Zone { side: *side, zone: *index, index: insert_index(&centers, p.y) });
-    }
-    if a.zone_of(item_).is_some() && home_sides(view).iter().any(|s| frames.get(&(*s, 0)).is_some_and(|f| f.surface.contains(p))) {
-        return Some(Target::Home);
-    }
-    None
-}
-
-/// A section's grip is dragged with the pointer at `p`: where would it go?
-pub fn drag_update(item_: &str, p: Pos2) -> Option<Target> {
-    with(|rt| {
-        let t = target_at(rt, item_, p);
-        rt.drag = Some(Drag { item: item_.to_string(), target: t });
-        t
-    })
-}
-
-/// The grip was let go at `p`: move the section when it was over a zone target; true when it was.
-pub fn drag_end(item_: &str, p: Pos2) -> bool {
-    let t = with(|rt| {
-        let t = target_at(rt, item_, p);
-        rt.drag = None;
-        t
-    });
-    match t {
-        Some(t) => {
-            let moved = change(|a| a.move_to(item_, t));
-            if moved {
-                crate::log(&format!("section {item_} moved to {t:?}"));
-            }
-            true
-        }
-        None => false,
-    }
-}
-
-/// Take `item` out of its zone (detached as a floating field).
-pub fn remove(item_: &str) {
-    change(|a| a.move_to(item_, Target::Home));
+    let homes = home_sides(view).iter().filter_map(|s| rt.frames.get(&(*s, 0)).map(|f| f.surface)).collect();
+    rt.hit = crate::sections::drag::HitMap {
+        view: Some(view),
+        arrangement: a.clone(),
+        zones,
+        homes,
+        panels: rt.frames.values().map(|f| f.surface).collect(),
+        new_zones: rt.field_rects.iter().map(|(s, r)| (*s, *r)).collect(),
+        ..Default::default()
+    };
 }
 
 /// End of the frame: placeholders for moved sections whose tray was not drawn, the needs of the zones for the next
@@ -877,12 +582,20 @@ pub fn remove(item_: &str) {
 pub fn end_frame(ctx: &egui::Context) {
     let Some(view) = view() else {
         with(|rt| {
-            rt.drag = None;
             rt.field_rects.clear();
+            rt.hit = Default::default();
         });
         return;
     };
     let a = arrangement(view);
+    if crate::section_order_trace::on() {
+        for side in [Side::Left, Side::Right] {
+            for (zi, z) in a.side(side).zones.iter().enumerate() {
+                let items: Vec<(String, Option<Rect>)> = with(|rt| z.items.iter().map(|i| (i.clone(), rt.slots.get(i).copied())).collect());
+                crate::section_order_trace::zone(view.key(), side.key(), zi + 1, &items);
+            }
+        }
+    }
     let mut ui = egui::Ui::new(ctx.clone(), egui::Id::new("panel-zones-end"), egui::UiBuilder::new().layer_id(egui::LayerId::background()));
     let mut repaint = false;
     let pointer = ctx.pointer_latest_pos();
@@ -901,7 +614,7 @@ pub fn end_frame(ctx: &egui::Context) {
             let index = zi + 1;
             let Some(f) = frame(side, index) else { continue };
             let scroll = with(|rt| rt.scroll.get(&(view, side, index)).copied().unwrap_or(0.0));
-            let spacing = with(|rt| if rt.spacing > 0.0 { rt.spacing } else { 5.0 });
+            let spacing = crate::sections::card::gap();
             let mut y = f.inner.top() - scroll;
             let mut content = 0.0;
             let mut reveal_at: Option<f32> = None;
@@ -913,12 +626,12 @@ pub fn end_frame(ctx: &egui::Context) {
                     Some(h) => h,
                     None => {
                         // not drawn this frame (no photo, the section does not exist for it): its header, dimmed
-                        let title = with(|rt| rt.titles.get(it).cloned()).unwrap_or_else(|| title_of(it));
-                        let r = Rect::from_min_size(egui::pos2(f.inner.left(), y), egui::vec2(f.inner.width() - lr::SCROLL_BAND, lr::SECTION_HEAD_H));
-                        lr::section_placeholder(&ui.painter().with_clip_rect(f.inner).with_layer_id(f.layer), r, &title);
+                        let title = with(|rt| rt.titles.get(it).cloned()).unwrap_or_else(|| crate::sections::registry::title_of(it));
+                        let r = crate::sections::host::ZoneHost::placeholder(ctx, f, y, &title);
                         with(|rt| {
                             rt.heights.insert(it.clone(), r.height());
                             rt.slots.insert(it.clone(), r);
+                            rt.placeholders.push((it.clone(), r));
                         });
                         r.height()
                     }
@@ -947,12 +660,11 @@ pub fn end_frame(ctx: &egui::Context) {
                     }
                 });
             }
-            if let Some(p) = pointer.filter(|p| f.inner.contains(*p) && ctx.layer_id_at(*p).is_none_or(|l| l == f.layer)) {
+            if pointer.is_some_and(|p| f.inner.contains(p) && ctx.layer_id_at(p).is_none_or(|l| l == f.layer)) {
                 let dy = ctx.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
                 if dy != 0.0 && max > 0.0 {
                     off = (off - dy).clamp(0.0, max);
                 }
-                let _ = p;
             }
             if max > 0.0 {
                 off = scroll_bar(&mut ui, (side, index), f, content, off, max);
@@ -960,13 +672,24 @@ pub fn end_frame(ctx: &egui::Context) {
             if (off - scroll).abs() > 0.01 {
                 repaint = true;
             }
+            // the same fades as the trays' own scroll areas (lr::card_scroll_fades): the cards fade into the window's
+            // ground where more content follows above or below (user, 03.12.2026: the left zones cut off hard)
+            if max > 0.0 {
+                let p = ui.painter().with_clip_rect(f.inner).with_layer_id(f.layer);
+                lr::scroll_fades(&p, f.inner, lr::IMAGE_BG(), off > 0.5, off < max - 0.5);
+            }
             with(|rt| rt.scroll.insert((view, side, index), off));
         }
         repaint |= split_lines(&mut ui, view, side);
     }
     paint_ghosts(ctx);
     drag_overlay(ctx, &a);
+    with(|rt| note_hit(rt, view, &a));
     repaint |= with(|rt| std::mem::take(&mut rt.dirty));
+    if with(|rt| std::mem::take(&mut rt.discard)) {
+        // a slot was placed below a section of unknown height that turned out higher: the pass is not shown
+        ctx.request_discard("zone slots changed");
+    }
     if repaint {
         ctx.request_repaint();
     }
@@ -1017,14 +740,12 @@ fn split_lines(ui: &mut egui::Ui, view: View, side: Side) -> bool {
         }
         lr::hover_tip(ui, &r, crate::tr("Ziehen: Höhe der Bereiche ändern · Doppelklick: Standard"));
         if r.double_clicked() {
-            change(|a| {
-                let s = a.side_mut(side);
+            set_weights(view, side, true, |w| {
                 for k in [i - 1, i] {
-                    if let Some(w) = s.weight_mut(k) {
+                    if let Some(w) = w.get_mut(k) {
                         *w = if k == 0 { HOME_W } else { ZONE_W };
                     }
                 }
-                true
             });
             repaint = true;
             continue;
@@ -1037,13 +758,12 @@ fn split_lines(ui: &mut egui::Ui, view: View, side: Side) -> bool {
         if r.dragged() {
             if let (Some(s), Some(d)) = (with(|rt| rt.split), r.total_drag_delta()) {
                 let (wa, wb) = split_drag(s.wa, s.wb, s.ha, s.hb, d.y);
-                with(|rt| {
-                    let a = arrangement_mut(rt, view);
-                    let sl = a.side_mut(side);
-                    if let Some(w) = sl.weight_mut(i - 1) {
+                // written when the line is let go
+                set_weights(view, side, false, |w| {
+                    if let Some(w) = w.get_mut(i - 1) {
                         *w = wa;
                     }
-                    if let Some(w) = sl.weight_mut(i) {
+                    if let Some(w) = w.get_mut(i) {
                         *w = wb;
                     }
                 });
@@ -1051,10 +771,8 @@ fn split_lines(ui: &mut egui::Ui, view: View, side: Side) -> bool {
             }
         }
         if r.drag_stopped() {
-            with(|rt| {
-                rt.split = None;
-                store(rt);
-            });
+            with(|rt| rt.split = None);
+            crate::sections::runtime::save_zones();
         }
     }
     repaint
@@ -1064,14 +782,14 @@ fn split_lines(ui: &mut egui::Ui, view: View, side: Side) -> bool {
 /// with a fine dashed frame and "＋ Neuer Bereich"; under the pointer a little lighter with a clearer frame) and a
 /// second zone closing after its last section went.
 fn paint_ghosts(ctx: &egui::Context) {
-    let (ghosts, target) = with(|rt| (rt.ghosts.clone(), rt.drag.as_ref().and_then(|d| d.target)));
+    let ghosts = with(|rt| rt.ghosts.clone());
     let painter = ctx.layer_painter(egui::LayerId::background());
     for (side, (r, field)) in ghosts {
         if !field {
             painter.rect_filled(r, lr::RADIUS_SURFACE, lr::PANEL());
             continue;
         }
-        let hot = target == Some(Target::NewZone(side));
+        let hot = crate::sections::interact::new_zone_target(side);
         painter.rect_filled(r, lr::RADIUS_SURFACE, if hot { lr::HOVER_FILL() } else { lr::PANEL() });
         dashed(&painter, r.shrink(0.5), if hot { lr::TEXT() } else { lr::FIELD_FRAME() });
         // the label only once the field is open far enough for it
@@ -1083,38 +801,16 @@ fn paint_ghosts(ctx: &egui::Context) {
     }
 }
 
-/// While a section is dragged: the line where it would go, the outline of the tray it would go back into.
+/// While a section is dragged over an empty zone: its outline (among sections, the gap that opens shows the place,
+/// `slot_shift`; back in its tray, the gap there, `section_dock::finish`).
 fn drag_overlay(ctx: &egui::Context, a: &Arrangement) {
-    let drag = with(|rt| rt.drag.clone());
-    let Some(d) = drag else { return };
-    if !ctx.input(|i| i.pointer.primary_down()) && crate::section_dock::test_drag_item(ctx).is_none() {
-        // let go somewhere the grip did not see (its section was not drawn)
-        with(|rt| rt.drag = None);
-        ctx.request_repaint();
-        return;
-    }
+    let Some((dragged, Some(Target::Zone { side, zone, .. }))) = crate::sections::interact::zone_drag() else { return };
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("panel-zones-drag")));
-    let frames = with(|rt| rt.frames.clone());
-    match d.target {
-        Some(Target::Zone { side, zone, .. }) => {
-            let Some(f) = frames.get(&(side, zone)) else { return };
-            let slots = with(|rt| rt.slots.clone());
-            let others: Vec<Rect> = a.side(side).zones.get(zone - 1).map(|z| z.items.iter().filter(|i| **i != d.item).filter_map(|i| slots.get(i).copied()).collect()).unwrap_or_default();
-            if others.is_empty() {
-                dashed(&painter, f.surface.shrink(2.0), lr::TEXT_STRONG());
-                return;
-            }
-            // otherwise the gap that opens among its sections shows the place (`slot_shift`)
-        }
-        Some(Target::Home) => {
-            // the tray it goes back into: its own side's home zone
-            let tray = d.item.split_once('/').map_or("", |(t, _)| t);
-            let side = if tray == "print-left" { Side::Left } else { Side::Right };
-            if let Some(f) = frames.get(&(side, 0)) {
-                dashed(&painter, f.surface.shrink(2.0), lr::TEXT_STRONG());
-            }
-        }
-        _ => {}
+    let (frame, slots) = with(|rt| (rt.frames.get(&(side, zone)).copied(), rt.slots.clone()));
+    let Some(f) = frame else { return };
+    let others = a.side(side).zones.get(zone - 1).map_or(0, |z| z.items.iter().filter(|i| **i != dragged && slots.contains_key(*i)).count());
+    if others == 0 {
+        dashed(&painter, f.surface.shrink(2.0), lr::TEXT_STRONG());
     }
 }
 
@@ -1122,57 +818,6 @@ fn drag_overlay(ctx: &egui::Context, a: &Arrangement) {
 fn dashed(p: &egui::Painter, r: Rect, c: egui::Color32) {
     let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
     p.extend(egui::Shape::dashed_line(&pts, egui::Stroke::new(1.0, c), 4.0, 3.0));
-}
-
-/// German title of a known item (translation key), for the placeholder of a section never drawn yet.
-fn title_of(item_: &str) -> String {
-    let key = item_.split_once('/').map_or(item_, |(_, k)| k);
-    let known = [
-        ("white_balance", "Weißabgleich"),
-        ("tone", "Tonwert"),
-        ("presence", "Präsenz"),
-        ("color_casts", "Ausgebrannte Lichter"),
-        ("tone_equalizer", "Tonwert-Equalizer"),
-        ("tone_curve", "Gradationskurve"),
-        ("color_mixer", "Farbmischer"),
-        ("skin_tones", "Hauttöne"),
-        ("calibration", "Kalibrierung"),
-        ("bw_layer_mix", "S/W-Mischung"),
-        ("color_grading", "Farbtonung"),
-        ("effects", "Effekte"),
-        ("lens", "Objektivkorrekturen"),
-        ("sharpening", "Schärfen"),
-        ("noise", "Rauschen"),
-        ("navigator", "Navigator"),
-        ("presets", "Vorgaben"),
-        ("history", "Verlauf"),
-        ("rating", "Bewertung"),
-        ("metadata", "Metadaten"),
-        ("capture_details", "Aufnahmedetails"),
-        ("keywords", "Stichwörter"),
-        ("collections", "Sammlungen"),
-        ("people", "Personen"),
-        // Darkroom
-        ("sigma_analog", "Sigma-Analog"),
-        ("entwicklung", "Entwicklung"),
-        ("korn_lichthof", "Korn & Lichthof"),
-        ("farbton", "Farbton"),
-        ("aufnahmefilter", "Aufnahmefilter"),
-        ("erweitert", "Erweitert"),
-        ("papier", "Papier"),
-        ("grad_und_papierton", "Grad und Papierton"),
-        ("abzug", "Abzug"),
-        ("abwedeln_nachbelichten", "Abwedeln / Nachbelichten"),
-        ("rand_rahmen", "Rand & Rahmen"),
-        // Print
-        ("vorlagen", "Vorlagen"),
-        ("seiten", "Seiten"),
-        ("seite", "Seite"),
-        ("bild", "Bild"),
-        ("ausgabe", "Ausgabe"),
-        ("text", "Text"),
-    ];
-    known.iter().find(|(k, _)| *k == key).map_or_else(|| key.replace('_', " "), |(_, t)| t.to_string())
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1194,8 +839,7 @@ struct TestHook {
 /// `scroll=` scrolls a zone (side and frame index) by that many points, `anim=` sets the time of the soft opening and
 /// closing in seconds (screenshots of the animation running).
 fn test_hook() -> Option<TestHook> {
-    crate::env::var_os("GRAINEO_DATA_DIR")?;
-    parse_test(&crate::env::var("GRAINEO_PANELS_TEST").ok()?)
+    parse_test(&crate::sections::test_hooks::var("GRAINEO_PANELS_TEST")?)
 }
 
 fn parse_test(v: &str) -> Option<TestHook> {
@@ -1231,7 +875,7 @@ fn parse_test(v: &str) -> Option<TestHook> {
             _ => {}
         }
     }
-    let mut a = if std { Arrangement::default_for(view) } else { Arrangement { left: SideLayout::default(), right: SideLayout::default() } };
+    let mut a = if std { Arrangement::default() } else { Arrangement { left: SideLayout::default(), right: SideLayout::default() } };
     for (side, items) in zones {
         if !items.is_empty() && a.side(side).zones.len() + 1 < MAX_ZONES {
             a.side_mut(side).zones.push(Zone { w: ZONE_W, items });
@@ -1275,11 +919,40 @@ pub fn test_scroll_once(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
+
+    fn from_value(view: View, v: &Value) -> Arrangement {
+        crate::sections::store::arrangement_from_value(view, v)
+    }
+
+    /// The stored object of all views.
+    fn all_to_value(views: &[(View, &Arrangement)]) -> Value {
+        let mut v = json!({ "v": 1 });
+        for (view, a) in views {
+            v[view.key()] = crate::sections::store::arrangement_to_value(a);
+        }
+        v
+    }
+
+    /// A zone registered last frame counts for a tray drawn before its panel this frame (darkroom: the tray before the
+    /// film list), in the same view only.
+    #[test]
+    fn a_zone_of_the_last_frame_counts_in_the_same_view_only() {
+        let r = Rect::from_min_size(egui::pos2(0.0, 400.0), egui::vec2(300.0, 200.0));
+        let layer = egui::LayerId::background();
+        begin_frame(Some(View::Darkroom));
+        register(Side::Left, 1, r, r, layer);
+        begin_frame(Some(View::Darkroom));
+        assert_eq!(frame(Side::Left, 1).map(|f| f.inner), Some(r), "drawn later this frame: last frame's");
+        register(Side::Left, 1, r, r, layer);
+        begin_frame(Some(View::Develop));
+        assert!(frame(Side::Left, 1).is_none(), "another view: none");
+    }
 
     #[test]
     fn the_former_border_tray_moves_into_the_print_tray() {
-        let v = json!({"v": VERSION, "darkroom": {"left": {"zones": [{"items": ["darkroom-border/rand_rahmen"]}]}}});
-        let a = Arrangement::from_value(View::Darkroom, &v);
+        let v = json!({"v": 1, "darkroom": {"left": {"zones": [{"items": ["darkroom-border/rand_rahmen"]}]}}});
+        let a = from_value(View::Darkroom, &v);
         assert_eq!(a.left.zones[0].items, vec!["darkroom-print/rand_rahmen".to_string()]);
     }
 
@@ -1330,7 +1003,7 @@ mod tests {
 
     #[test]
     fn moving_between_zones_sides_and_back_home() {
-        let mut a = Arrangement::default_for(View::Develop);
+        let mut a = Arrangement::default();
         assert!(a.left.zones.is_empty() && a.right.zones.is_empty(), "one zone per side by default");
         assert_eq!(a.zone_of("presets/history"), None, "the history stays in its tray by default");
         // a second zone on the left, then on the right
@@ -1356,7 +1029,7 @@ mod tests {
 
     #[test]
     fn at_most_two_zones_per_side() {
-        let mut a = Arrangement::default_for(View::Develop);
+        let mut a = Arrangement::default();
         assert!(a.move_to("edit/details", Target::NewZone(Side::Left)));
         assert_eq!(a.left.zones.len(), 1);
         assert!(!a.move_to("edit/lens", Target::NewZone(Side::Left)), "a third zone");
@@ -1365,48 +1038,39 @@ mod tests {
         assert!(a.move_to("edit/lens", Target::Zone { side: Side::Left, zone: 1, index: 1 }));
         assert_eq!(a.left.zones[0].items, vec!["edit/details", "edit/lens"]);
         // the only section of the second zone may start it again (its own zone goes first): same arrangement
-        let mut b = Arrangement::default_for(View::Develop);
+        let mut b = Arrangement::default();
         b.move_to("edit/details", Target::NewZone(Side::Left));
         assert!(!b.move_to("edit/details", Target::NewZone(Side::Left)));
         assert_eq!(b.left.zones.len(), 1);
     }
 
     #[test]
-    fn the_drop_index_follows_the_pointer() {
-        let c = [100.0, 200.0, 300.0];
-        assert_eq!(insert_index(&c, 50.0), 0);
-        assert_eq!(insert_index(&c, 150.0), 1);
-        assert_eq!(insert_index(&c, 350.0), 3);
-        assert_eq!(insert_index(&[], 10.0), 0);
-    }
-
-    #[test]
     fn stored_and_read_back_the_same() {
-        let mut a = Arrangement::default_for(View::Develop);
+        let mut a = Arrangement::default();
         a.move_to("edit/tone_curve", Target::NewZone(Side::Right));
         a.move_to("presets/history", Target::NewZone(Side::Left));
         a.left.home_w = 2.5;
         let v = all_to_value(&[(View::Develop, &a)]);
-        assert_eq!(Arrangement::from_value(View::Develop, &v), a);
+        assert_eq!(from_value(View::Develop, &v), a);
         // the other view was not stored: its default
-        assert_eq!(Arrangement::from_value(View::Library, &v), Arrangement::default_for(View::Library));
+        assert_eq!(from_value(View::Library, &v), Arrangement::default());
     }
 
     #[test]
     fn old_missing_and_broken_values_fall_back_to_the_default() {
-        let d = Arrangement::default_for(View::Develop);
-        assert_eq!(Arrangement::from_value(View::Develop, &Value::Null), d);
-        assert_eq!(Arrangement::from_value(View::Develop, &json!("kaputt")), d);
+        let d = Arrangement::default();
+        assert_eq!(from_value(View::Develop, &Value::Null), d);
+        assert_eq!(from_value(View::Develop, &json!("kaputt")), d);
         // another version
-        assert_eq!(Arrangement::from_value(View::Develop, &json!({"v": 99, "develop": {"left": {"zones": []}}})), d);
+        assert_eq!(from_value(View::Develop, &json!({"v": 99, "develop": {"left": {"zones": []}}})), d);
         // a side of the wrong type: that side's default, the other side as stored
         let v = json!({"v": 1, "develop": {"left": 5, "right": {"w": 2, "zones": [{"items": ["edit/lens"]}]}}});
-        let a = Arrangement::from_value(View::Develop, &v);
+        let a = from_value(View::Develop, &v);
         assert_eq!(a.left, d.left);
         assert_eq!(a.right, SideLayout { home_w: 2.0, zones: vec![zone(&["edit/lens"])] });
         // split sections (1.7): both parts take the place of the stored one
         let v = json!({"v": 1, "develop": {"right": {"zones": [{"items": ["edit/effects", "edit/basic", "edit/details"]}]}}});
-        let a = Arrangement::from_value(View::Develop, &v);
+        let a = from_value(View::Develop, &v);
         assert_eq!(a.right.zones[0].items, vec!["edit/effects", "edit/white_balance", "edit/tone", "edit/sharpening", "edit/noise"]);
         // unknown, doubled, empty and wrongly typed parts are left out; weights out of range take the default
         let v = json!({"v": 1, "develop": {
@@ -1419,7 +1083,7 @@ mod tests {
             ]},
             "right": {"zones": [{"items": ["edit/details"]}]}
         }});
-        let a = Arrangement::from_value(View::Develop, &v);
+        let a = from_value(View::Develop, &v);
         assert_eq!(a.left.home_w, HOME_W);
         // an older arrangement with three zones per side: the zones beyond the second go, their sections back home
         assert_eq!(a.left.zones, vec![zone(&["presets/history"])], "at most two zones per side");
@@ -1427,7 +1091,7 @@ mod tests {
         assert_eq!(a.zone_of("edit/lens"), None);
         assert!(a.right.zones.is_empty(), "a section is never in two zones");
         // what is written is read back the same
-        assert_eq!(Arrangement::from_value(View::Develop, &all_to_value(&[(View::Develop, &a)])), a);
+        assert_eq!(from_value(View::Develop, &all_to_value(&[(View::Develop, &a)])), a);
     }
 
     #[test]
@@ -1439,7 +1103,7 @@ mod tests {
         assert_eq!(t.arrangement.right.zones, vec![zone(&["edit/lens"])]);
         assert_eq!(t.closed, vec!["presets/history"]);
         assert_eq!(t.scroll, vec![(Side::Left, 1, 120.0)]);
-        assert_eq!(parse_test("std").unwrap().arrangement, Arrangement::default_for(View::Develop));
+        assert_eq!(parse_test("std").unwrap().arrangement, Arrangement::default());
         assert!(parse_test("none").unwrap().arrangement.left.zones.is_empty());
         let p = parse_test("view=print;right=print-left/vorlagen").unwrap();
         assert_eq!(p.view, View::Print);
@@ -1450,7 +1114,7 @@ mod tests {
     /// Develop, the default is one zone per side, and each view reads back only its own.
     #[test]
     fn print_is_stored_on_its_own_and_falls_back_to_one_zone_per_side() {
-        let d = Arrangement::default_for(View::Print);
+        let d = Arrangement::default();
         assert!(d.left.zones.is_empty() && d.right.zones.is_empty());
         let mut a = d.clone();
         assert!(a.move_to("print-right/ausgabe", Target::NewZone(Side::Left)));
@@ -1459,23 +1123,29 @@ mod tests {
         assert_eq!(a.left.zones, vec![zone(&["print-right/text", "print-right/ausgabe"])]);
         // never a third zone on a side
         assert!(!a.move_to("print-right/bild", Target::NewZone(Side::Left)));
-        let mut dev = Arrangement::default_for(View::Develop);
+        let mut dev = Arrangement::default();
         assert!(dev.move_to("presets/history", Target::NewZone(Side::Left)));
         let v = all_to_value(&[(View::Develop, &dev), (View::Print, &a)]);
-        assert_eq!(Arrangement::from_value(View::Print, &v), a);
-        assert_eq!(Arrangement::from_value(View::Develop, &v), dev);
-        assert_eq!(Arrangement::from_value(View::Library, &v), Arrangement::default_for(View::Library));
+        assert_eq!(from_value(View::Print, &v), a);
+        assert_eq!(from_value(View::Develop, &v), dev);
+        assert_eq!(from_value(View::Library, &v), Arrangement::default());
         // back home: the zone closes
         assert!(a.move_to("print-left/seiten", Target::Home));
         assert!(a.right.zones.is_empty());
         // missing, broken, of another version or with unknown sections: one zone per side
-        assert_eq!(Arrangement::from_value(View::Print, &json!({"v": VERSION})), d);
-        assert_eq!(Arrangement::from_value(View::Print, &json!({"v": VERSION, "print": "kaputt"})), d);
-        assert_eq!(Arrangement::from_value(View::Print, &json!({"v": 99, "print": {"left": {"zones": [{"items": ["print-left/seite"]}]}}})), d);
-        let v = json!({"v": VERSION, "print": {"left": {"w": -3, "zones": [{"w": "x", "items": ["unknown/x", "print-left/vorlagen", "print-left/vorlagen", 7]}]}, "right": 5}});
-        let r = Arrangement::from_value(View::Print, &v);
+        assert_eq!(from_value(View::Print, &json!({"v": 1})), d);
+        assert_eq!(from_value(View::Print, &json!({"v": 1, "print": "kaputt"})), d);
+        assert_eq!(from_value(View::Print, &json!({"v": 99, "print": {"left": {"zones": [{"items": ["print-left/seite"]}]}}})), d);
+        let v = json!({"v": 1, "print": {"left": {"w": -3, "zones": [{"w": "x", "items": ["unknown/x", "print-left/vorlagen", "print-left/vorlagen", 7]}]}, "right": 5}});
+        let r = from_value(View::Print, &v);
         assert_eq!(r.left.home_w, HOME_W);
         assert_eq!(r.left.zones, vec![Zone { w: ZONE_W, items: vec!["print-left/vorlagen".into()] }]);
         assert_eq!(r.right, d.right);
     }
+}
+
+/// Tests: where `item` was drawn last (in a zone).
+#[cfg(test)]
+pub fn slot_rect_for_test(item_: &str) -> Option<Rect> {
+    with(|rt| rt.slots.get(item_).copied())
 }

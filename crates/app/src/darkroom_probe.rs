@@ -103,7 +103,7 @@ impl App {
                 } else {
                     crate::tr("Wird berechnet …").to_string()
                 });
-                if ui.button(crate::tr("SCHLIESSEN")).clicked() {
+                if crate::lr::secondary_button(ui, None, "SCHLIESSEN").clicked() {
                     p.an = false;
                 }
             });

@@ -42,6 +42,7 @@ use x3f::{CamfEntry, MatrixData, X3fFile};
 
 mod preview_probe;
 mod look_kernels;
+mod detail_stats_check;
 mod hl_speed;
 mod classic_output;
 mod gamut_study;
@@ -49,6 +50,7 @@ mod decode_bench;
 mod perf_bench;
 mod skin_chart;
 mod skin_image;
+mod harmony_image;
 mod hlclip_cmd;
 mod hdr_app;
 mod auto_look_cmd;
@@ -409,10 +411,18 @@ fn main() -> Result<()> {
         return auto_look_cmd::run(file, &args[2..]);
     }
     // skin-tone sliders on one picture: per-pixel against smoothed weights, times, see skin_image.rs
+    // colour harmony on one picture: before/after and time, see harmony_image.rs
+    if cmd == "harmony-image" {
+        return harmony_image::run(file, &args[2..]);
+    }
     if cmd == "skin-image" {
         return skin_image::run(file, &args[2..]);
     }
     // look-stage kernels of process 1 and 2 on one picture: times, ΔE00, crop consistency, see look_kernels.rs
+    // shared sharpening statistics: preview / crops / export before and after, see detail_stats_check.rs
+    if cmd == "detail-stats" {
+        return detail_stats_check::run(file, &args[2..]);
+    }
     if cmd == "look-kernels" {
         return look_kernels::run(file, &args[2..]);
     }
@@ -956,7 +966,7 @@ fn x3fuse_cmd(file: &str, out: &str, flags: &[String]) -> Result<()> {
 /// Metadata of an exported JPEG/JPEG XL/TIFF/PNG as in the app (same function, without the library's personal fields).
 pub(crate) fn export_metadata(out: &std::path::Path, original: &std::path::Path, format: develop::export::Format, opts: &develop::export::Options, shot: Option<library::export_meta::Shot>) {
     use develop::export::{Format, Metadata};
-    if opts.metadata == Metadata::None || !matches!(format, Format::Jpeg { .. } | Format::Jxl { .. } | Format::Tiff16 | Format::Png16) {
+    if opts.metadata == Metadata::None || !format.is_finished_image() {
         return;
     }
     let f = library::imageio::ExportFields { personal: opts.metadata == Metadata::All, gps: opts.gps, shot, ..Default::default() };
@@ -1005,6 +1015,11 @@ fn develop_cmd(file: &str, out: &str, flags: &[String]) -> Result<()> {
                 "lossless" => develop::export::Format::Jxl { quality: 92, lossless: true, bits16: true },
                 "lossless8" => develop::export::Format::Jxl { quality: 92, lossless: true, bits16: false },
                 q => develop::export::Format::Jxl { quality: q.parse::<u8>().ok().filter(|q| (1..=100).contains(q)).context("--jxl=1..100|lossless|lossless8")?, lossless: false, bits16: true },
+            }),
+            // WebP (out.webp): quality 1–100 or "lossless"
+            Some(("--webp", v)) => forced = Some(match v {
+                "lossless" => develop::export::Format::Webp { quality: 90, lossless: true },
+                q => develop::export::Format::Webp { quality: q.parse::<u8>().ok().filter(|q| (1..=100).contains(q)).context("--webp=1..100|lossless")?, lossless: false },
             }),
             // metadata of exported JPEG/TIFF/PNG: none | shooting (default) | all; --gps takes over the location
             Some(("--metadata", v)) => opts.metadata = develop::export::Metadata::parse(v).context("--metadata=none|shooting|all")?,
@@ -1387,7 +1402,7 @@ fn defringe_cmd(file: &str, prefix: &str, flags: &[String]) -> Result<()> {
     if let (Some(base), Some(m)) = (session.spp_base(), session.spp_matrix()) {
         let p = develop::session::Preview::from_spp(&base, m, 2000);
         let img = p.render(&session.cal, &d);
-        let geo_p = develop::look::Geo { full_w: w, full_h: h, off_x: 0, off_y: 0, scale: p.factor as f32, camera: 0 };
+        let geo_p = develop::look::Geo { full_w: w, full_h: h, off_x: 0, off_y: 0, scale: p.factor as f32, camera: 0, detail: None };
         let mut best = f64::MAX;
         for _ in 0..5 {
             let mut c = cp(&img);
@@ -1881,7 +1896,7 @@ fn sync_cmd(args: &[String]) -> Result<()> {
         0.0
     };
     let (t, c) = (Instant::now(), cpu());
-    let b = library::reconcile::run(&db, None, &library::reconcile::Options { depth, write_now: Some(false), progress: &|_| {}, count: &|_, _| {}, pause: &|| {} }).map_err(anyhow::Error::msg)?;
+    let b = library::reconcile::run(&db, None, &library::reconcile::Options { depth, write_now: Some(false), progress: &|_| {}, count: &|_, _| {}, pause: &|| {}, ask_large: false, stop: None }).map_err(anyhow::Error::msg)?;
     let (wall, proc_s) = (t.elapsed().as_secs_f64(), cpu() - c);
     println!(
         "{:?}: {:.3} s, CPU {:.3} s ({:.0} %) · files {} · present {} · new {} · missing {} · folders read {} · unchanged {} · stat {}",

@@ -119,6 +119,11 @@ pub(super) struct SeriesView {
     /// writes of open / closed states started so far (the token of each)
     writes: u64,
     pub(super) ask: Option<ScopeAsk>,
+    /// stacks (ids) opened in the view "Serien" (one tile per series there; only in memory, every stack starts closed
+    /// there and the stored state of the other views stays as it is)
+    pub(super) view_open: HashSet<i64>,
+    /// "Alle offenen Serien übernehmen …" asks about these stacks (ids) (library_series_accept.rs)
+    pub(super) accept_ask: Option<Vec<i64>>,
     /// the question was answered: the next export/delete goes through without asking
     answered: bool,
     /// stacks (ids) held open while the comparison is shown: every stack a compared photo belongs to stands expanded
@@ -134,6 +139,9 @@ pub(super) struct SeriesView {
     rows_seen: u64,
     /// test aid `GRAINEO_SERIES_TEST="compare=…"`: photos to compare and since when it waits
     test_compare: Option<(std::time::Instant, Vec<i64>)>,
+    /// test aid `GRAINEO_SERIES_TEST="expand@<s>;accept@<s>;acceptgo@<s>"`: steps due at these seconds after the
+    /// stacks came (open the first series shown, ask "Alle ungesichteten übernehmen …", take over without asking)
+    test_steps: Vec<(std::time::Instant, String)>,
     /// stack (id) opened by ⌥←/→ only in memory: it closes again as soon as the active photo leaves it
     pub(super) peek: Option<i64>,
     /// ⌥←/→ went into this stack (id): after the next filtering its first (forward) or last member becomes active;
@@ -325,15 +333,21 @@ pub(super) fn toggle_text(kind: StackKind, collapsed: bool) -> &'static str {
     if collapsed { t.open } else { t.close }
 }
 
-/// Is the stack collapsed in the grid? The source "Serien" shows every stack as one tile.
-fn collapsed(s: &Stack, forced: bool) -> bool {
-    forced || s.collapsed
+/// Is the stack collapsed in the grid? The source "Serien" (`series_view`) shows every stack as one tile unless it was
+/// opened there (`view_open`); elsewhere its stored state counts.
+fn collapsed(s: &Stack, series_view: bool, view_open: &HashSet<i64>) -> bool {
+    if series_view { !view_open.contains(&s.id) } else { s.collapsed }
 }
 
 impl LibraryView {
     /// A camera JPEG folded into its RAW (RAW+JPEG stacks on): no picture of its own, it follows the RAW.
     pub(super) fn folded_jpeg(&self, image: i64) -> bool {
         self.stack && self.index.get(&image).is_some_and(|&i| self.rows[i].jpeg_for.is_some())
+    }
+
+    /// Series not reviewed yet (the note at the end of a long search).
+    pub fn unreviewed_series(&self) -> usize {
+        self.series.open_count()
     }
 
     /// Pictures of a stack as the grid counts them: members in the library; a camera JPEG folded into its RAW is
@@ -346,6 +360,16 @@ impl LibraryView {
     pub(super) fn series_poll(&mut self) {
         // a stack opened by ⌥←/→ closes again once the active photo left it (also by a click or a plain arrow)
         self.series_peek_check();
+        // the view "Serien" is open: the user waits for the series, the job works one class higher; the frames go
+        // on while it runs (otherwise an idle window would let the class drop back)
+        if self.source == Source::Series {
+            crate::series_job::watched_now();
+            if crate::series_job::display_active() {
+                if let Some(c) = &self.quick_ctx {
+                    c.request_repaint_after(std::time::Duration::from_secs(1));
+                }
+            }
+        }
         // the job read shooting data (right after an import, without a sync): the rows follow in the background, the
         // active photo and the scroll position stay (`adopt_load`)
         let rows = crate::series_job::rows_generation();
@@ -356,6 +380,8 @@ impl LibraryView {
                 self.reload();
             }
         }
+        self.series_test_steps();
+        self.series_test_view();
         if self.series.test_compare.as_ref().is_some_and(|(t, _)| t.elapsed() > std::time::Duration::from_secs(3)) {
             if let Some((_, ids)) = self.series.test_compare.take() {
                 if let Some(&first) = ids.first() {
@@ -496,7 +522,7 @@ impl LibraryView {
             // pictures shown (a virtual copy shares the place of its original)
             let shown = vis.iter().map(|&r| rows[r].file).collect::<HashSet<_>>().len();
             let hold = held(s);
-            if collapsed(s, forced) && !hold {
+            if collapsed(s, forced, &st.view_open) && !hold {
                 let top = s.top();
                 // the cover if it matches the filter, else the matching original rated best
                 let rep = vis
@@ -585,10 +611,9 @@ impl LibraryView {
         // in the view "Serien", which shows one tile per series, "8 vergleichen"), anchored at the same corner.
         let series_view = self.source == Source::Series;
         let hot = ui.rect_contains_pointer(rect);
-        let text = match (hot, series_view, m.collapsed) {
-            (true, true, _) => crate::trf!("{n} vergleichen", n = m.total),
-            (true, false, true) => format!("{} ▸", m.total),
-            (true, false, false) => format!("{} ◂", tile_number(&m)),
+        let text = match (hot, m.collapsed) {
+            (true, true) => format!("{} ▸", m.total),
+            (true, false) => format!("{} ◂", tile_number(&m)),
             _ => tile_number(&m),
         };
         let g = p.layout_no_wrap(text, egui::FontId::proportional(10.0), if hot { crate::lr::TEXT_STRONG() } else { look.text });
@@ -617,7 +642,7 @@ impl LibraryView {
         let tip = self.mark_tip(&m, series_view, false);
         lr::hover_tip(ui, &resp, &tip);
         if resp.clicked() {
-            return Some(number_click(series_view));
+            return Some(StackCmd::Toggle);
         }
         None
     }
@@ -636,14 +661,19 @@ impl LibraryView {
         let s = &self.series.stacks[m.stack];
         // the keys act on the series of the active photo: named only on that one (QA 5)
         let keys = self.keys_reach(m.stack);
-        let action = if series_view {
-            if keys { lr::with_shortcut("Im Vergleich öffnen", "stack_review") } else { crate::tr("Im Vergleich öffnen").to_string() }
-        } else if m.held {
+        let action = if m.held {
             crate::tr("Die verglichenen Serien bleiben aufgeklappt, solange der Vergleich offen ist").to_string()
         } else if keys {
             lr::with_shortcut(toggle_text(s.kind, m.collapsed), "stack_toggle")
         } else {
             toggle_text(s.kind, m.collapsed).to_string()
+        };
+        // the view "Serien": comparing is the other way in (N, context menu)
+        let action = if series_view && !m.held {
+            let compare = if keys { lr::with_shortcut("Vergleichen", "stack_review") } else { crate::tr("Vergleichen").to_string() };
+            format!("{action} · {compare}")
+        } else {
+            action
         };
         match reason_short(s) {
             Some(r) => format!("{r}\n{action}"),
@@ -660,7 +690,7 @@ impl LibraryView {
     pub fn strip_mark(&self, image: i64) -> Option<StripMark> {
         let m = self.series.marks.get(&image)?;
         let series_view = self.source == Source::Series;
-        let usable = series_view || (!m.held && self.toggle_refused(image).is_none());
+        let usable = !m.held && self.toggle_refused(image).is_none();
         Some(StripMark { text: tile_number(m), tip: self.mark_tip(m, series_view, true), usable })
     }
 
@@ -669,8 +699,7 @@ impl LibraryView {
     pub fn strip_mark_click(&mut self, image: i64) -> Vec<Action> {
         let mut actions = Vec::new();
         if self.strip_mark(image).is_some_and(|m| m.usable) {
-            let cmd = number_click(self.source == Source::Series);
-            self.series_command(cmd, image, &mut actions);
+            self.series_command(StackCmd::Toggle, image, &mut actions);
         }
         actions
     }
@@ -680,7 +709,7 @@ impl LibraryView {
     /// something changed.
     pub fn strip_double_click(&mut self, image: i64, was_active: bool) -> Option<i64> {
         let m = *self.series.marks.get(&image)?;
-        if m.held || self.source == Source::Series || self.toggle_refused(image).is_some() || (!m.collapsed && !was_active) {
+        if m.held || self.toggle_refused(image).is_some() || (!m.collapsed && !was_active) {
             return None;
         }
         self.series_command(StackCmd::Toggle, image, &mut Vec::new());
@@ -789,7 +818,7 @@ impl LibraryView {
     pub fn enter_expand(&mut self) -> bool {
         let Some(a) = self.active else { return false };
         let collapsed = self.series.marks.get(&a).is_some_and(|m| m.collapsed && !m.held);
-        if !collapsed || self.source == Source::Series || self.toggle_refused(a).is_some() {
+        if !collapsed || self.toggle_refused(a).is_some() {
             return false;
         }
         self.series_command(StackCmd::Toggle, a, &mut Vec::new());
@@ -827,9 +856,6 @@ impl LibraryView {
     /// Top entry of a filmstrip cell's context menu when the cell is too small for the number button: open / close
     /// its stack (named after the kind, with the key; greyed with the reason). Returns `true` when chosen.
     pub fn strip_toggle_menu(&self, ui: &mut egui::Ui, image: i64) -> bool {
-        if self.source == Source::Series {
-            return false;
-        }
         let Some(m) = self.series.marks.get(&image) else { return false };
         let s = &self.series.stacks[m.stack];
         let text = toggle_text(s.kind, m.collapsed);
@@ -967,8 +993,18 @@ impl LibraryView {
         let collapse = self.series_all() == SeriesAll::Collapse;
         self.series.peek = None;
         self.series.strip_keep = Some(std::time::Instant::now());
-        for s in self.series.stacks.iter_mut() {
-            s.collapsed = collapse;
+        if self.source == Source::Series {
+            // only this view's own state: the stacks it shows
+            let shown: Vec<i64> = self.series.marks.values().map(|m| self.series.stacks[m.stack].id).collect();
+            if collapse {
+                self.series.view_open.clear();
+            } else {
+                self.series.view_open.extend(shown);
+            }
+        } else {
+            for s in self.series.stacks.iter_mut() {
+                s.collapsed = collapse;
+            }
         }
         // collapsing: the active photo's stack keeps one tile, its cover becomes the active photo (as S does)
         if collapse && self.compare.is_none() {
@@ -979,14 +1015,13 @@ impl LibraryView {
         self.refilter = true;
         // the active photo stays in view (the grid grows or shrinks above it)
         self.to_active = true;
-        self.store_all_collapsed(collapse);
+        if self.source != Source::Series {
+            self.store_all_collapsed(collapse);
+        }
     }
 
     /// What the button "all series" offers in the current view (grid row and filmstrip header).
     pub fn series_all(&self) -> SeriesAll {
-        if self.source == Source::Series {
-            return SeriesAll::SeriesView;
-        }
         all_state(self.series.marks.values())
     }
 
@@ -1011,16 +1046,14 @@ impl LibraryView {
                 // a stack opened by ⌥←/→ becomes an ordinary one (its state is written now)
                 self.series.peek = None;
                 self.series.strip_keep = Some(std::time::Instant::now());
-                let s = &mut self.series.stacks[k];
-                s.collapsed = !now_collapsed;
-                let (id, c, top) = (s.id, s.collapsed, s.top());
+                let (id, c, top) = (self.series.stacks[k].id, !now_collapsed, self.series.stacks[k].top());
                 // collapsing: the tile left is the cover – it becomes the active photo, but only when the active photo
                 // was in this stack (QA 5: closing another series by its number made its cover active)
                 if c && self.active.is_some_and(|a| self.series.of(a) == Some(k)) {
                     self.active = Some(top);
                 }
                 self.refilter = true;
-                self.store_collapsed(vec![id], c);
+                self.set_shown_collapsed(vec![id], c);
             }
             // the series as a whole into the comparison (a selection without a series: the selection)
             StackCmd::Review => self.request_compare(k.map(|k| self.series.stacks[k].id), None),
@@ -1069,6 +1102,25 @@ impl LibraryView {
                 self.series_change(move |db| ser::split_at(db, image)?.ok_or_else(|| crate::tr("Hier lässt sich nicht teilen").to_string()), crate::tr("Serie teilen").to_string());
             }
         }
+    }
+
+    /// Open or close stacks `ids` as the view shows them: in the view "Serien" only there (in memory), elsewhere the
+    /// stored state (written in the background).
+    pub(super) fn set_shown_collapsed(&mut self, ids: Vec<i64>, collapsed: bool) {
+        if self.source == Source::Series {
+            for id in ids {
+                if collapsed {
+                    self.series.view_open.remove(&id);
+                } else {
+                    self.series.view_open.insert(id);
+                }
+            }
+            return;
+        }
+        for s in self.series.stacks.iter_mut().filter(|s| ids.contains(&s.id)) {
+            s.collapsed = collapsed;
+        }
+        self.store_collapsed(ids, collapsed);
     }
 
     /// Store the open / closed state of stacks `ids` in the background (the state in memory is set already). A load of
@@ -1165,6 +1217,9 @@ impl LibraryView {
         } else if a == crate::dialog::Answer::Primary {
             let ask = self.series.ask.take().unwrap();
             // open the stacks and select all their photos: the action then sees every one of them
+            if self.source == Source::Series {
+                self.series.view_open.extend(ask.stacks.iter().copied());
+            }
             for s in self.series.stacks.iter_mut().filter(|s| ask.stacks.contains(&s.id)) {
                 s.collapsed = false;
             }
@@ -1192,26 +1247,35 @@ impl LibraryView {
         let text = crate::tr("Serien");
         let empty = self.series.stacks.is_empty();
         let now = crate::series_job::row_state();
-        let (phase, done, total) = (now.phase, now.done, now.total);
-        let st = crate::series_job::empty_state(now.enabled, phase, done, total, now.passed, now.low_power);
-        let searching = phase != crate::series_job::Phase::Idle;
-        let right = series_row_count(empty, searching, open, &st.count);
+        let st = crate::series_job::empty_state(now.enabled, now.shown, now.passed, now.low_power);
+        let searching = now.shown != crate::series_job::Shown::Hidden;
+        // with series: always the review backlog (the search's progress is in the title bar), so the number never
+        // swaps with "sucht …" between the passes
+        let right = series_row_count(empty, open, &st.count);
         let (click, _, resp) = Self::list_row_icon(ui, Some(lr::Icon::CopySimple), text, right, self.source_marked(&Source::Series), 0, None, empty);
         if empty || searching {
-            let mut tip = format!("{}\n{}", st.title, st.tip);
+            let mut tip = [st.title.as_str(), st.line.as_str()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join(" · ");
             if !empty {
                 tip = format!("{}\n{tip}", crate::tr("Alle Serien und Stapel, je eine Kachel; ungesichtete zuerst"));
             }
+            lr::hover_tip(ui, &resp, &tip);
+        } else if open > 0 {
+            let tip = format!(
+                "{}\n{}",
+                crate::tr("Alle Serien und Stapel, je eine Kachel; ungesichtete zuerst"),
+                crate::trf!("{n} Serien sind fertig erkannt und warten nur auf deine Sichtung (Foto → Serie sichten). Die Zahl sinkt mit jeder gesichteten Serie.", n = thousands(open))
+            );
             lr::hover_tip(ui, &resp, &tip);
         } else {
             lr::hover_tip(ui, &resp, crate::tr("Alle Serien und Stapel, je eine Kachel; ungesichtete zuerst"));
         }
         // the search runs: the line follows it
-        if searching {
+        if crate::series_job::display_active() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         }
         if click {
             self.enter_special_source();
+            self.series.view_open.clear();
             self.source = Source::Series;
             self.source_ids = None;
             self.loupe = false;
@@ -1237,17 +1301,20 @@ impl LibraryView {
 
     /// Middle of the grid for the source "Serien" while there are none: the state of the detection and the ways in.
     pub(super) fn series_empty(&mut self, ui: &mut egui::Ui) {
-        let (phase, done, total) = crate::series_job::progress();
-        let st = crate::series_job::empty_state(crate::series_job::enabled(), phase, done, total, crate::series_job::passed(), crate::perf_mode::power() == crate::perf_mode::Power::LowPower);
+        let now = crate::series_job::row_state();
+        let st = crate::series_job::empty_state(now.enabled, now.shown, now.passed, now.low_power);
         ui.add_space(36.0);
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new(&st.title).size(16.0).color(lr::TEXT()));
-            ui.add_space(6.0);
-            for t in st.tip.lines() {
-                ui.label(egui::RichText::new(t).color(lr::TEXT_DIM()));
+            // title and at most one line of state; what series are is in the card "?" next to the title
+            let title = ui.label(egui::RichText::new(&st.title).size(16.0).color(lr::TEXT()));
+            let id = ui.id().with("series-empty-help");
+            crate::help::question_mark(ui, egui::pos2(title.rect.right() + 14.0, title.rect.center().y), id, true, "Serien", "", &crate::help::SERIES_VIEW, &crate::series_job::help_controls());
+            if !st.line.is_empty() {
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(&st.line).color(lr::TEXT_DIM()));
             }
         });
-        if phase != crate::series_job::Phase::Idle {
+        if crate::series_job::display_active() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         }
     }
@@ -1256,6 +1323,10 @@ impl LibraryView {
     /// for the active photo or the selection.
     pub fn stack_menu_command(&mut self, cmd: StackMenu) -> Vec<Action> {
         let mut actions = Vec::new();
+        if cmd == StackMenu::AcceptAll {
+            self.series_accept_request(&mut actions);
+            return actions;
+        }
         if cmd == StackMenu::ToggleAll {
             // as the button: what it does, or why it does nothing here (the reason of the greyed button)
             match self.series_all() {
@@ -1274,7 +1345,7 @@ impl LibraryView {
             StackMenu::Group => self.series_command(StackCmd::Group, active, &mut actions),
             StackMenu::Dissolve if self.series.of(active).is_none() => actions.push(Action::Status(crate::tr("Das Foto liegt in keiner Serie und keinem Stapel").into())),
             StackMenu::Dissolve => self.series_command(StackCmd::Dissolve, active, &mut actions),
-            StackMenu::ToggleAll => {}
+            StackMenu::ToggleAll | StackMenu::AcceptAll => {}
         }
         actions
     }
@@ -1287,6 +1358,8 @@ pub enum StackMenu {
     Group,
     Dissolve,
     ToggleAll,
+    /// "Alle offenen Serien übernehmen …" (library_series_accept.rs)
+    AcceptAll,
 }
 
 impl LibraryView {
@@ -1317,6 +1390,11 @@ impl LibraryView {
                 }
                 // "compare=11+15+12": these photos (image ids) selected and compared, 3 s after the stacks are there
                 // (the start restores the last active photo meanwhile)
+                p if ["expand@", "accept@", "acceptgo@", "best@", "finish@"].iter().any(|k| p.starts_with(k)) => {
+                    if let Some((step, s)) = p.split_once('@').and_then(|(a, b)| Some((a.to_string(), b.parse::<f64>().ok()?))) {
+                        self.series.test_steps.push((std::time::Instant::now() + std::time::Duration::from_secs_f64(s), step));
+                    }
+                }
                 p if p.starts_with("compare=") => {
                     let ids: Vec<i64> = p["compare=".len()..].split('+').filter_map(|t| t.trim().parse().ok()).collect();
                     self.series.test_compare = Some((std::time::Instant::now(), ids));
@@ -1328,13 +1406,87 @@ impl LibraryView {
     }
 }
 
+impl LibraryView {
+    /// Test aid `GRAINEO_SERIES_TEST=view` (only with `GRAINEO_DATA_DIR`): the source "Serien" right after the first
+    /// load, also while there are no series yet (the user watching the search: measurements of its priority).
+    fn series_test_view(&mut self) {
+        static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if DONE.load(std::sync::atomic::Ordering::Relaxed) || self.first_loading() || self.rows.is_empty() || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+            return;
+        }
+        DONE.store(true, std::sync::atomic::Ordering::Relaxed);
+        if crate::env::var("GRAINEO_SERIES_TEST").is_ok_and(|v| v.split(';').any(|p| p.trim() == "view")) {
+            self.enter_special_source();
+            self.source = Source::Series;
+            self.refilter = true;
+            crate::log("series test: view \"Serien\" opened");
+        }
+    }
+
+    /// Due steps of the test aid (see [`SeriesView::test_steps`]); they act as the button or the number would.
+    fn series_test_steps(&mut self) {
+        let now = std::time::Instant::now();
+        let due: Vec<String> = self.series.test_steps.iter().filter(|(t, _)| *t <= now).map(|(_, s)| s.clone()).collect();
+        if due.is_empty() {
+            return;
+        }
+        self.series.test_steps.retain(|(t, _)| *t > now);
+        for step in due {
+            match step.as_str() {
+                "expand" => {
+                    // the first tile shown (grid order)
+                    if let Some(b) = self.visible.iter().map(|&i| self.rows[i].image).find(|b| self.series.marks.get(b).is_some_and(|m| m.collapsed)) {
+                        self.active = Some(b);
+                        self.series_command(StackCmd::Toggle, b, &mut Vec::new());
+                        let ids: Vec<i64> = self.series.stacks.iter().map(|s| s.id).collect();
+                        crate::log(&format!("series test: expanded the series of {b} (open {:?}, stacks {ids:?})", self.series.view_open));
+                        self.series.test_steps.push((now + std::time::Duration::from_secs(3), "report".into()));
+                    }
+                }
+                "report" => {
+                    let ids: Vec<i64> = self.series.stacks.iter().map(|s| s.id).collect();
+                    let open = self.series.marks.values().filter(|m| !m.collapsed).count();
+                    crate::log(&format!("series test: open {:?}, stacks {ids:?}, {open} open tiles, source {:?}", self.series.view_open, self.source == Source::Series));
+                }
+                "accept" => {
+                    self.series_accept_request(&mut Vec::new());
+                    crate::log("series test: asked to accept the open series");
+                }
+                // in the comparison: "best" chooses its last photo as ↩ would, "finish" is ⌘↩ (the button "Weiter");
+                // the series' cover and state are logged 3 s later
+                "best" | "finish" => {
+                    let Some(c) = self.compare.as_mut() else { continue };
+                    let (id, last, suggestion) = (c.stack, c.images.last().copied(), c.suggestion.best.and_then(|i| c.images.get(i).copied()));
+                    match step.as_str() {
+                        "best" => c.pending.extend(last.map(crate::photo_compare::Cmd::Best)),
+                        _ => c.pending.push(crate::photo_compare::Cmd::Finish),
+                    }
+                    crate::log(&format!("series test: {step} in the comparison of stack {id:?} (last photo {last:?}, suggestion {suggestion:?})"));
+                    if let Some(id) = id {
+                        self.series.test_steps.push((now + std::time::Duration::from_secs(3), format!("cover:{id}")));
+                    }
+                }
+                p if p.starts_with("cover:") => {
+                    let id: i64 = p["cover:".len()..].parse().unwrap_or(0);
+                    let s = self.series.stacks.iter().find(|s| s.id == id);
+                    crate::log(&format!("series test: stack {id} cover {:?} by user {:?} reviewed {:?}", s.map(|s| s.top()), s.map(|s| s.cover_by_user), s.map(|s| s.reviewed.is_some())));
+                }
+                _ => {
+                    let ids: Vec<i64> = self.open_series_shown().into_iter().map(|k| self.series.stacks[k].id).collect();
+                    crate::log(&format!("series test: accepting {} open series", ids.len()));
+                    self.series.accept_ask = None;
+                    self.series_accept(ids);
+                }
+            }
+        }
+    }
+}
+
 /// State of the button "all series and stacks expand / collapse".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeriesAll {
     /// no series or stack among the shown photos: greyed with the reason
     None,
-    /// the view "Serien" shows one tile per series on purpose: greyed with the reason
-    SeriesView,
     /// at least one shown stack is collapsed: a click expands all
     Expand,
     /// every shown stack is expanded: a click collapses all
@@ -1343,13 +1495,15 @@ pub enum SeriesAll {
     Held,
 }
 
-/// Number column of the row "Serien": the state of the detection while it searches or nothing was found yet,
-/// otherwise the series not reviewed yet ("3 offen"), else nothing.
-fn series_row_count(empty: bool, searching: bool, open: usize, state: &str) -> Option<String> {
-    if empty || searching {
+/// Number column of the row "Serien": the state of the detection while there are no series yet, otherwise the series
+/// not reviewed yet ("3 ungesichtet"), else nothing.
+fn series_row_count(empty: bool, open: usize, state: &str) -> Option<String> {
+    if empty {
         Some(state.to_string())
     } else {
-        (open > 0).then(|| crate::trf!("{n} offen", n = thousands(open)))
+        // "ungesichtet", not "offen": in English "pending" read as a job queue that never moved (tester feedback 1.7.0,
+        // 1526 series): the number is the review backlog and only shrinks when the user reviews a series
+        (open > 0).then(|| crate::trf!("{n} ungesichtet", n = thousands(open)))
     }
 }
 
@@ -1409,7 +1563,6 @@ impl SeriesAll {
     fn look(self) -> (lr::Icon, String, bool) {
         match self {
             SeriesAll::None => (lr::Icon::ArrowsOutLineH, crate::tr("Keine Serien oder Stapel in dieser Ansicht").to_string(), false),
-            SeriesAll::SeriesView => (lr::Icon::ArrowsOutLineH, crate::tr("Die Ansicht „Serien“ zeigt je Serie eine Kachel").to_string(), false),
             SeriesAll::Expand => (lr::Icon::ArrowsOutLineH, lr::with_shortcut("Alle Serien aufklappen", "stack_toggle_all"), true),
             SeriesAll::Collapse => (lr::Icon::ArrowsInLineH, lr::with_shortcut("Alle Serien zuklappen", "stack_toggle_all"), true),
             SeriesAll::Held => (lr::Icon::ArrowsInLineH, crate::tr("Die verglichenen Serien bleiben aufgeklappt, solange der Vergleich offen ist").to_string(), false),
@@ -1474,9 +1627,6 @@ fn mark_look(m: &Mark, open: Option<usize>) -> MarkLook {
 /// What a click on the number field of a tile does. The view "Serien" shows every series as one tile on purpose
 /// (its tiles stay collapsed whatever the series' own state, see `collapsed`): expanding would change nothing there,
 /// so the click opens the series in the comparison; elsewhere it expands or collapses the series in place.
-fn number_click(series_view: bool) -> StackCmd {
-    if series_view { StackCmd::Review } else { StackCmd::Toggle }
-}
 
 /// What N compares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1534,16 +1684,18 @@ fn paint_kind(p: &egui::Painter, c: egui::Pos2, s: &Stack) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_click_on_the_number_in_the_series_view_opens_the_comparison() {
-        // the view "Serien" keeps every tile collapsed: toggling would show nothing new there
+    fn the_series_view_has_its_own_open_state() {
+        // the view "Serien": one tile per series unless opened there; its stored state does not count there
         let st = Stack { id: 1, kind: StackKind::Series, origin: "auto".into(), cover: None, cover_by_user: false, collapsed: false, reviewed: None, reason: Default::default(), day: None, images: vec![1, 2] };
-        assert!(super::collapsed(&st, true), "forced collapsed in the view \"Serien\"");
-        assert!(super::number_click(true) == super::StackCmd::Review);
-        assert!(super::number_click(false) == super::StackCmd::Toggle);
+        let mut open = std::collections::HashSet::new();
+        assert!(super::collapsed(&st, true, &open), "a tile in the view \"Serien\"");
+        assert!(!super::collapsed(&st, false, &open), "elsewhere the stored state");
+        open.insert(1);
+        assert!(!super::collapsed(&st, true, &open), "opened in the view \"Serien\"");
     }
 
     use super::*;
-    use crate::series_job::{empty_state, Phase};
+    use crate::series_job::{empty_state, Phase, Shown};
 
     fn texts(output: &egui::FullOutput) -> Vec<String> {
         output.shapes.iter().filter_map(|s| if let egui::epaint::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect()
@@ -1552,8 +1704,8 @@ mod tests {
     #[test]
     fn series_row_is_there_without_series_and_says_what_happens() {
         // the detection's state is process-wide (other tests run a pass or switch it): fixed for this test
-        use crate::series_job::{Phase, RowState};
-        crate::series_job::fix_row_state(Some(RowState { enabled: true, phase: Phase::Idle, done: 0, total: 0, passed: false, low_power: false }));
+        use crate::series_job::{RowState, Shown};
+        crate::series_job::fix_row_state(Some(RowState { enabled: true, shown: Shown::Hidden, passed: false, low_power: false }));
         let ctx = egui::Context::default();
         let mut library = LibraryView::new(&ctx);
         assert!(library.series.stacks.is_empty());
@@ -1570,10 +1722,10 @@ mod tests {
     /// The number column: the detection's state while it searches or nothing is there, else "n offen".
     #[test]
     fn series_row_count_says_state_or_open() {
-        assert_eq!(super::series_row_count(true, false, 0, "keine").as_deref(), Some("keine"));
-        assert_eq!(super::series_row_count(false, true, 3, "sucht 19/27").as_deref(), Some("sucht 19/27"));
-        assert_eq!(super::series_row_count(false, false, 3, "x").as_deref(), Some("3 offen"));
-        assert_eq!(super::series_row_count(false, false, 0, "x"), None);
+        assert_eq!(super::series_row_count(true, 0, "keine").as_deref(), Some("keine"));
+        // series there: the backlog, also while the search runs (no swap with "sucht …")
+        assert_eq!(super::series_row_count(false, 3, "sucht 19/27").as_deref(), Some("3 ungesichtet"));
+        assert_eq!(super::series_row_count(false, 0, "x"), None);
     }
 
     /// The row keeps its height when the first series is found (review 1.3.0, logic N5: everything below moved up).
@@ -1724,6 +1876,87 @@ mod tests {
     }
 
     /// A member hidden by a filter: the shown ones are numbered 1…n of the shown; collapsed: "shown/all".
+    /// Wish of a tester: in the view "Serien" a series opens like everywhere (number button, S, double click in the
+    /// filmstrip, ↩), its photos stand together in the grid and the filmstrip (the same list), the others stay tiles;
+    /// closing brings the tile back. Comparing stays reachable (N, context menu).
+    #[test]
+    fn a_series_opens_in_the_series_view() {
+        let rows = rows_with_pairs(&[(1, "A", false), (2, "B", false), (3, "C", false), (4, "D", false), (5, "E", false)]);
+        let mut library = library_with(rows, vec![stack(1, vec![1, 2, 3], true), stack(2, vec![4, 5], false)]);
+        library.source = Source::Series;
+        let tiles = |library: &mut LibraryView| numbers(library, |_| true);
+        let n = tiles(&mut library);
+        assert_eq!(n.len(), 2, "one tile per series: {n:?}");
+        // the number button of the first series: open (no comparison)
+        library.series_command(StackCmd::Toggle, 1, &mut Vec::new());
+        assert!(library.compare_request.is_none());
+        let n = tiles(&mut library);
+        let images: Vec<i64> = n.iter().map(|x| x.0).collect();
+        assert_eq!(images.len(), 4, "three photos and the other tile: {n:?}");
+        assert!([1, 2, 3].iter().all(|b| images.contains(b)));
+        let place: Vec<usize> = [1, 2, 3].iter().map(|b| images.iter().position(|x| x == b).unwrap()).collect();
+        assert!(place.windows(2).all(|w| w[1] == w[0] + 1), "the members stand together: {images:?}");
+        assert_eq!(n.iter().filter(|x| [1, 2, 3].contains(&x.0)).map(|x| x.1.as_str()).collect::<Vec<_>>(), ["1/3", "2/3", "3/3"]);
+        // the stored state is not touched (the other views keep theirs)
+        assert!(library.series.stacks[0].collapsed);
+        // the filmstrip's number button is usable there, its double click and ↩ open too
+        assert!(library.strip_mark(4).is_some_and(|m| m.usable));
+        library.active = Some(4);
+        assert!(library.enter_expand());
+        assert_eq!(tiles(&mut library).len(), 5);
+        // close again: the tile comes back, the cover is the active photo
+        library.active = Some(2);
+        library.series_command(StackCmd::Toggle, 2, &mut Vec::new());
+        assert_eq!(library.active, Some(1));
+        assert_eq!(tiles(&mut library).len(), 3);
+        // comparing is still there: the menu's command on the tile
+        library.series_command(StackCmd::Review, 1, &mut Vec::new());
+        assert!(library.compare_request.is_some());
+        // the real way through the filtering of the grid (as the app draws it)
+        library.compare_request = None;
+        library.series.view_open.clear();
+        library.refilter = true;
+        library.apply_filter();
+        assert_eq!(library.visible.len(), 2, "tiles");
+        let first = library.rows[library.visible[0]].image;
+        library.series_command(StackCmd::Toggle, first, &mut Vec::new());
+        library.apply_filter();
+        assert!(library.visible.len() > 2, "opened in the grid: {:?}", library.visible);
+    }
+
+    /// "Alle ungesichteten übernehmen …": the scope is the open series with a tile in the view (filters count),
+    /// not reviewed ones, not own stacks; with none it says so instead of asking.
+    #[test]
+    fn accepting_all_takes_the_open_series_shown() {
+        let rows = rows_with_pairs(&[(1, "A", false), (2, "B", false), (3, "C", false), (4, "D", false), (5, "E", false), (6, "F", false), (7, "G", false), (8, "H", false)]);
+        let mut reviewed = stack(3, vec![5, 6], true);
+        reviewed.reviewed = Some(1);
+        let mut own = stack(4, vec![7, 8], true);
+        own.kind = StackKind::Manual;
+        let mut library = library_with(rows, vec![stack(1, vec![1, 2], true), stack(2, vec![3, 4], true), reviewed, own]);
+        library.source = Source::Series;
+        numbers(&mut library, |_| true);
+        let ids = |library: &LibraryView| library.open_series_shown().iter().map(|&k| library.series.stacks[k].id).collect::<Vec<_>>();
+        assert_eq!(ids(&library), [1, 2]);
+        // a filter hides series 2: only series 1 is meant
+        numbers(&mut library, |z| z.image != 3 && z.image != 4);
+        assert_eq!(ids(&library), [1]);
+        let mut actions = Vec::new();
+        library.series_accept_request(&mut actions);
+        assert_eq!(library.series.accept_ask.as_deref(), Some(&[1][..]), "asks first");
+        assert!(actions.is_empty());
+        // nothing open shown: no question, the reason in the status line
+        library.series.accept_ask = None;
+        numbers(&mut library, |z| z.image >= 5);
+        library.series_accept_request(&mut actions);
+        assert!(library.series.accept_ask.is_none());
+        assert_eq!(actions.len(), 1);
+        // taking over marks them reviewed at once in the grid (written in the background, one ⌘Z)
+        library.series_accept(vec![1, 3]);
+        assert!(library.series.stacks[0].reviewed.is_some());
+        assert!(library.series.stacks[1].reviewed.is_none(), "not asked about");
+    }
+
     #[test]
     fn numbers_of_a_filtered_stack_have_no_gap() {
         let rows = rows_with_pairs(&[(1, "A", false), (2, "B", false), (3, "C", false), (4, "D", false)]);
@@ -1871,13 +2104,17 @@ mod tests {
         assert_eq!(library.series_all(), SeriesAll::None);
         library.series_all_click();
         assert!(library.series.stacks.iter().all(|s| !s.collapsed));
-        // the view "Serien": greyed with its own reason
+        // the view "Serien": its tiles start closed whatever the stored state; ⇧S opens them there only
         library.source = Source::Series;
-        assert_eq!(library.series_all(), SeriesAll::SeriesView);
+        assert_eq!(shown(&mut library), SeriesAll::Expand);
         library.series_all_click();
-        assert!(library.series.stacks.iter().all(|s| !s.collapsed));
+        assert_eq!(shown(&mut library), SeriesAll::Collapse);
+        assert_eq!(library.series.view_open.len(), 2);
+        library.series_all_click();
+        assert!(library.series.view_open.is_empty());
+        assert!(library.series.stacks.iter().all(|s| !s.collapsed), "the stored state of the other views stays");
         // greyed states say why, usable ones carry the shortcut
-        for (st, usable) in [(SeriesAll::None, false), (SeriesAll::SeriesView, false), (SeriesAll::Expand, true), (SeriesAll::Collapse, true)] {
+        for (st, usable) in [(SeriesAll::None, false), (SeriesAll::Expand, true), (SeriesAll::Collapse, true)] {
             let (_, tip, u) = st.look();
             assert_eq!(u, usable);
             assert!(!tip.is_empty());
@@ -1896,9 +2133,11 @@ mod tests {
         numbers(&mut library, |_| true);
         assert!(library.stack_menu_command(StackMenu::ToggleAll).is_empty());
         assert!(!library.series.stacks[0].collapsed, "opened");
+        // the view "Serien": ⇧S opens its tiles there (only in that view)
         library.source = Source::Series;
-        let a = library.stack_menu_command(StackMenu::ToggleAll);
-        assert!(matches!(a.as_slice(), [Action::Status(t)] if !t.is_empty()), "a reason, not silence");
+        numbers(&mut library, |_| true);
+        assert!(library.stack_menu_command(StackMenu::ToggleAll).is_empty());
+        assert_eq!(library.series.view_open.len(), 1);
         library.source = Source::All;
         library.active = Some(1);
         library.nothing_selected = false;
@@ -2203,7 +2442,7 @@ mod tests {
     #[test]
     fn all_series_button_keeps_its_place() {
         let ctx = egui::Context::default();
-        for st in [SeriesAll::None, SeriesAll::SeriesView, SeriesAll::Expand, SeriesAll::Collapse, SeriesAll::Held] {
+        for st in [SeriesAll::None, SeriesAll::Expand, SeriesAll::Collapse, SeriesAll::Held] {
             let mut size = egui::Vec2::ZERO;
             crate::ui_test::run(&ctx, egui::RawInput::default(), |ui| {
                 let top = ui.cursor().min;
@@ -2274,20 +2513,26 @@ mod tests {
 
     #[test]
     fn empty_state_lines() {
-        let s = empty_state(true, Phase::Grouping, 3, 120, false, false);
-        assert_eq!(s.short, "Suche … 3 von 120 Tagen");
-        assert_eq!(s.title, "Serien werden gesucht … 3 von 120 Tagen");
-        let s = empty_state(true, Phase::Signatures, 40, 2321, false, true);
-        assert_eq!(s.short, "Suche … 40 von 2321 Fotos · gedrosselt");
-        assert!(s.title.ends_with("gedrosselt: Stromsparmodus"));
-        let s = empty_state(true, Phase::WaitIndex, 0, 0, false, false);
-        assert_eq!(s.short, "wartet auf den Suchindex");
-        assert!(s.tip.contains("5 Minuten"));
-        assert_eq!(empty_state(true, Phase::Idle, 0, 0, true, false).title, "Noch keine Serien gefunden");
-        assert_eq!(empty_state(true, Phase::Idle, 0, 0, false, false).title, "Serien werden gesucht …");
-        assert_eq!(empty_state(false, Phase::Idle, 0, 0, true, false).short, "Erkennung aus");
-        // the ways in are always named
-        assert!(empty_state(true, Phase::Idle, 0, 0, true, false).tip.contains("⌘G"));
+        // title and at most one short line of state; the explanation is in the card "?"
+        let s = empty_state(true, Shown::Searching { phase: Phase::Grouping, done: 3, total: 120 }, false, false);
+        assert_eq!((s.short.as_str(), s.title.as_str(), s.line.as_str()), ("Suche … 3 von 120 Tagen", "Serien werden gesucht", "3 von 120 Tagen"));
+        let s = empty_state(true, Shown::Searching { phase: Phase::Signatures, done: 40, total: 2321 }, false, true);
+        assert_eq!(s.short, "Suche … 40 von 2\u{202f}321 Fotos · gedrosselt");
+        assert_eq!(s.line, "40 von 2\u{202f}321 Fotos · gedrosselt: Stromsparmodus");
+        let s = empty_state(true, Shown::WaitIndex, false, false);
+        assert_eq!((s.short.as_str(), s.title.as_str(), s.line.as_str()), ("wartet auf den Suchindex", "Serien werden vorbereitet", "Suchindex wird gebaut"));
+        assert_eq!(empty_state(true, Shown::WaitPreviews { photos: 37 }, false, false).line, "noch 37 Fotos");
+        assert_eq!(empty_state(true, Shown::Hidden, true, false).title, "Noch keine Serien gefunden");
+        assert_eq!(empty_state(true, Shown::Hidden, false, false).title, "Serien werden gesucht");
+        assert_eq!(empty_state(false, Shown::Hidden, true, false).short, "Erkennung aus");
+        let all = [Shown::Hidden, Shown::WaitIndex, Shown::WaitPreviews { photos: 5 }, Shown::Searching { phase: Phase::Quality, done: 1, total: 9 }, Shown::Searching { phase: Phase::Idle, done: 0, total: 0 }];
+        for (enabled, shown, passed, slow) in all.iter().flat_map(|&s| [(true, s, false, false), (true, s, true, true), (false, s, true, false)]) {
+            let st = empty_state(enabled, shown, passed, slow);
+            assert!(!st.line.contains('\n') && st.line.chars().count() <= 48, "one short line: {st:?}");
+            assert!(!st.title.contains('\n') && st.title.chars().count() <= 32, "short title: {st:?}");
+        }
+        // the ways in (keys from shortcuts.rs) are named in the card
+        assert!(crate::series_job::help_controls().contains("⌘G"));
     }
 
     #[test]

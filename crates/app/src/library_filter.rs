@@ -724,16 +724,24 @@ impl Facets {
         let active = self.slot_active(slot);
         ui.allocate_ui_with_layout(egui::vec2(iw, HEAD_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            crate::lr::combo(("bib-facette-wahl", i))
-                .selected_text(crate::tr(slot.title()))
-                .width(iw - CLEAR_W - 4.0)
-                .show_ui(ui, |ui| {
-                    for sl in sorted_slots() {
-                        if ui.selectable_label(sl == slot, crate::tr(sl.title())).clicked() {
-                            *swap = Some((i, sl));
+            // the combo grows with its title: in a narrow column (1000 pt window, both panels open) it pushed the
+            // column wider than its frame and the rows followed into the gap to the next column; a fixed box with
+            // a truncated title keeps it inside
+            let cw = iw - CLEAR_W - 4.0;
+            ui.allocate_ui_with_layout(egui::vec2(cw, HEAD_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_max_width(cw);
+                crate::lr::combo(("bib-facette-wahl", i))
+                    .selected_text(crate::tr(slot.title()))
+                    .width(cw)
+                    .wrap_mode(egui::TextWrapMode::Truncate)
+                    .show_ui(ui, |ui| {
+                        for sl in sorted_slots() {
+                            if ui.selectable_label(sl == slot, crate::tr(sl.title())).clicked() {
+                                *swap = Some((i, sl));
+                            }
                         }
-                    }
-                });
+                    });
+            });
             // the ✕ keeps its place also without a selection: nothing moves when it appears
             let (r, resp) = ui.allocate_exact_size(egui::vec2(CLEAR_W, CLEAR_W), if active { egui::Sense::click() } else { egui::Sense::hover() });
             if active {
@@ -1275,4 +1283,44 @@ pub(crate) mod tests {
             })
         })
     }
+
+    /// Narrow middle (1000 pt window, both panels open): every widget of a column stays inside its frame, the
+    /// header combo no longer grows with its title and pushes the rows into the next column.
+    #[test]
+    fn narrow_columns_stay_inside_their_frames() {
+        let mut rows = vec![row(19.0, 0.01, 100, 2.8); 3];
+        for (i, r) in rows.iter_mut().enumerate() {
+            r.image = i as i64 + 1;
+            r.lens = Some(format!("SIGMA 19mm f/2.8 lens number {i}"));
+        }
+        let mut f = Facets::build(&rows, &[], &HashMap::new());
+        let all: Vec<usize> = (0..rows.len()).collect();
+        f.apply(&rows, &all);
+        let ctx = egui::Context::default();
+        let width = 300.0;
+        let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0))), ..Default::default() };
+        for _ in 0..3 {
+            let _ = crate::ui_test::run(&ctx, input(), |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.0))), |ui| {
+                    f.ui(ui);
+                });
+            });
+        }
+        let n = 3.0;
+        let w = ((width - 6.0 * (n - 1.0)) / n).floor();
+        let frames: Vec<(f32, f32)> = (0..3).map(|i| (i as f32 * (w + 6.0), i as f32 * (w + 6.0) + w)).collect();
+        let widgets: Vec<egui::Rect> = ctx.viewport(|v| {
+            let w = &v.prev_pass.widgets;
+            w.layer_ids().flat_map(|l| w.get_layer(l).map(|r| r.rect).collect::<Vec<_>>()).collect()
+        });
+        let mut checked = 0;
+        for r in widgets.iter().filter(|r| r.width() < width - 1.0 && r.height() < 60.0) {
+            if let Some((a, b)) = frames.iter().find(|(a, b)| r.center().x >= *a && r.center().x <= *b) {
+                assert!(r.left() >= a - 0.5 && r.right() <= b + 0.5, "widget {r:?} leaves its column {a}..{b}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 9, "header, search and rows of three columns ({checked})");
+    }
+
 }

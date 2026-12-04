@@ -7,23 +7,25 @@ use eframe::egui;
 use crate::lr;
 
 pub const GROUPS: [(&str, &str); N] = [
-    ("Profil", "Farbmodus der Kamera bzw. Kamera-Look, Intensität, Kalibrierung"),
+    ("Profil", "Farbmodus der Kamera bzw. Kamera-Look, Intensität, Kalibrierung, Farbtafel"),
     ("Weißabgleich", "Vorgabe, Pipette, Temperatur, Tönung"),
     ("Tonwert", "Belichtung, Kontrast, Lichter, Tiefen, Weiß, Schwarz, HDR"),
     ("Fill Light", "Fill Light, Rauschbremse"),
-    ("Präsenz", "Struktur, Klarheit, Dunst entfernen, Himmel schützen, Dynamik, Sättigung"),
+    ("Präsenz", "Dunst entfernen, Himmel schützen, Dynamik, Sättigung"),
     ("Ausgebrannte Lichter", "Lichter neutral, Lichter-Farbe, Lichter-Detail, Rekonstruktion"),
     ("Tonwert-Equalizer", "Belichtung je Helligkeitszone, Maske"),
     ("Gradationskurve", "Punktkurve RGB, Rot, Grün, Blau"),
     ("Schwarzweiß", "Behandlung und Schichtmischung"),
     ("Farbmischer", ""),
     ("Hauttöne", "Hautton, Hautsättigung"),
+    ("Farbharmonie", "Harmonie, Drehung, Stärke, Breite, Haut schützen"),
     ("Schichtmischer", "Foveon-Schichten frei auf Rot, Grün, Blau verteilen"),
     ("Farbtonung", ""),
     ("Effekte", "Vignette, Korn, matte Tiefen"),
     ("Film", "Filmsimulation: Film, Papier, Belichtung, Abzugsfarbe, Korn, Halation, Kontrast"),
     ("Objektivkorrekturen", "Objektivprofil bzw. chromatische Aberration"),
     ("Farbsäume", "Violett und Grün: Betrag, Farbton-Bereich"),
+    ("Klarheit & Struktur", "Klarheit, Struktur"),
     ("Schärfen", "Foveon-Schärfe und zusätzliches Schärfen"),
     ("Rauschreduzierung", ""),
     ("Lokale Korrekturen", "Masken und lokale Regler"),
@@ -31,7 +33,7 @@ pub const GROUPS: [(&str, &str); N] = [
 ];
 
 /// Number of groups.
-pub const N: usize = 21;
+pub const N: usize = 23;
 
 /// The current name of a group stored under an older name (camera defaults): "Farbstiche" and "Color Grading" were
 /// renamed in 1.7.
@@ -72,6 +74,7 @@ pub fn for_section(title: &str) -> Option<Groups> {
         "S/W-Mischung" => &["Schwarzweiß"],
         "Farbmischer" => &["Farbmischer"],
         "Hauttöne" => &["Hauttöne"],
+        "Farbharmonie" => &["Farbharmonie"],
         "Schichtmischer" => &["Schichtmischer"],
         "Farbtonung" => &["Farbtonung"],
         "Kalibrierung" => &["Profil"],
@@ -79,7 +82,7 @@ pub fn for_section(title: &str) -> Option<Groups> {
         "Film" | "Filmsimulation" => &["Film"],
         "Objektivkorrekturen" => &["Objektivkorrekturen", "Farbsäume"],
         "Lokale Korrekturen" => &["Lokale Korrekturen"],
-        "Schärfen" => &["Schärfen"],
+        "Details" => &["Klarheit & Struktur", "Schärfen"],
         "Rauschen" => &["Rauschreduzierung"],
         "Freistellen & Ausrichten" => &["Freistellen & Drehen"],
         _ => return None,
@@ -103,6 +106,12 @@ impl Default for Groups {
 pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
     let mut s = dst.clone();
     let on = |name: &str| g.0[index(name)];
+    // the presence switch of 1.7 spans "Präsenz" and "Klarheit & Struktur": on both sides by its exact equivalent, so
+    // each group carries only its own part
+    let src_bypass = src.bypass.split_presence();
+    if on("Präsenz") || on("Klarheit & Struktur") {
+        s.bypass = s.bypass.split_presence();
+    }
     // bitmap masks belong to one image: on the target they are computed again from their rule (subject, people),
     // click selections are left out (`masks::Document::for_other_photo`)
     if on("Lokale Korrekturen") { s.local = src.local.as_ref().and_then(|d| d.for_other_photo().0); }
@@ -114,6 +123,7 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         s.raw.look_package = src.raw.look_package.clone();
         // Calibration changes the primaries of the profile
         s.raw.calibration = src.raw.calibration;
+        s.chart = src.chart.clone();
         s.bypass.calibration = src.bypass.calibration;
     }
     if on("Weißabgleich") {
@@ -143,14 +153,18 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         s.noise_brake = src.noise_brake;
     }
     if on("Präsenz") {
-        s.clarity = src.clarity;
         s.dehaze = src.dehaze;
         s.sky_protect = src.sky_protect;
         s.vibrance = src.vibrance;
         s.saturation = src.saturation;
-        s.raw.texture = src.raw.texture;
-        s.bypass.presence = src.bypass.presence;
+        s.bypass.vibrance = src_bypass.vibrance;
         s.bypass.dehaze = src.bypass.dehaze;
+    }
+    // section "Details" since 1.8 (until 1.7 part of "Präsenz")
+    if on("Klarheit & Struktur") {
+        s.clarity = src.clarity;
+        s.raw.texture = src.raw.texture;
+        s.bypass.clarity = src_bypass.clarity;
     }
     if on("Ausgebrannte Lichter") {
         s.highlight_neutralize = src.highlight_neutralize;
@@ -177,12 +191,21 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
     }
     if on("Farbmischer") {
         s.hsl = src.hsl;
+        s.hsl_width = src.hsl_width;
+        if develop::process::smooth_mixer(src) {
+            // the target photo is not known here: the safe side (a non-Sigma photo with colour noise reduction stays)
+            develop::process::mixer_touched(&mut s, true);
+        }
         s.bypass.mixer = src.bypass.mixer;
     }
     if on("Hauttöne") {
         s.skin_hue = src.skin_hue;
         s.skin_sat = src.skin_sat;
         s.bypass.skin = src.bypass.skin;
+    }
+    if on("Farbharmonie") {
+        s.harmony = src.harmony;
+        s.bypass.harmony = src.bypass.harmony;
     }
     if on("Schichtmischer") {
         s.layer_matrix = src.layer_matrix;
@@ -192,6 +215,7 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         s.grade_shadows = src.grade_shadows;
         s.grade_midtones = src.grade_midtones;
         s.grade_highlights = src.grade_highlights;
+        s.grade_global = src.grade_global;
         s.grade_balance = src.grade_balance;
         s.bypass.grading = src.bypass.grading;
     }
@@ -202,7 +226,11 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         s.grain_size = src.grain_size;
         s.grain_rough = src.grain_rough;
         s.fade = src.fade;
+        s.glow = src.glow;
         s.bypass.effects = src.bypass.effects;
+        s.bypass.vignette = src.bypass.vignette;
+        s.bypass.grain = src.bypass.grain;
+        s.bypass.glow = src.bypass.glow;
     }
     if on("Film") {
         s.film = src.film.clone();
@@ -232,6 +260,9 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         s.sharpen = src.sharpen;
         s.sharpen_radius = src.sharpen_radius;
         s.sharpen_mask = src.sharpen_mask;
+        s.sharpen_method = src.sharpen_method;
+        s.sharpen_noise = src.sharpen_noise;
+        s.lens_deblur = src.lens_deblur;
         s.bypass.details = src.bypass.details;
         s.bypass.sharpen = src.bypass.sharpen;
         s.bypass.sharpening = src.bypass.sharpening;
@@ -349,7 +380,10 @@ mod tests {
         let basic = merge(&wb, &src, &for_section("Tonwert").unwrap());
         // presence is a section of its own since 1.7
         let presence = merge(&basic, &src, &for_section("Präsenz").unwrap());
-        let both = merge(&presence, &src, &for_section("Ausgebrannte Lichter").unwrap());
+        // clarity and texture belong to "Details" since 1.8
+        assert_eq!((presence.clarity, presence.raw.texture, presence.vibrance), (0.0, 0.0, 0.15));
+        let details = merge(&presence, &src, &for_section("Details").unwrap());
+        let both = merge(&details, &src, &for_section("Ausgebrannte Lichter").unwrap());
         assert_eq!(fields(&both), fields(&src));
         // the cast section copies only its own sliders and switch
         let casts = merge(&d, &src, &for_section("Ausgebrannte Lichter").unwrap());
@@ -359,6 +393,27 @@ mod tests {
         assert_eq!(basic.highlight_neutralize, 0.0);
         // the groups renamed in 1.7 are found under their old names (stored camera defaults)
         assert_eq!(Groups::from_names(["Farbstiche", "Color Grading"]).0, Groups::from_names(["Ausgebrannte Lichter", "Farbtonung"]).0);
+    }
+
+    /// The presence switch of 1.7 covered clarity and texture too: pasted by group, each group takes only its part,
+    /// on the source and on the target.
+    #[test]
+    fn old_presence_switch_split_by_group() {
+        use develop::settings::Section;
+        let old = Settings { clarity: 0.4, vibrance: 0.3, bypass: develop::settings::Bypass { presence: true, ..Default::default() }, ..Settings::default() };
+        let on = Settings { clarity: 0.1, vibrance: 0.1, ..Settings::default() };
+        // source off by the old field: "Präsenz" takes vibrance off, clarity of the target keeps acting
+        let p = merge(&on, &old, &for_section("Präsenz").unwrap());
+        assert!(p.bypass.off(Section::Presence) && !p.bypass.off(Section::Sharpening));
+        assert_eq!((p.effective().clarity, p.effective().vibrance), (0.1, 0.0));
+        let d = merge(&on, &old, &for_section("Details").unwrap());
+        assert!(!d.bypass.off(Section::Presence) && d.bypass.off(Section::Sharpening));
+        assert_eq!((d.effective().clarity, d.effective().vibrance), (0.0, 0.1));
+        // target off by the old field: pasting "Präsenz" leaves its clarity off
+        let t = merge(&old, &on, &for_section("Präsenz").unwrap());
+        assert_eq!((t.effective().clarity, t.effective().vibrance), (0.0, 0.1));
+        // a group that does not touch presence leaves the old field as stored
+        assert!(merge(&old, &on, &for_section("Tonwert").unwrap()).bypass.presence);
     }
 }
 
@@ -381,10 +436,10 @@ pub fn group_choice(ui: &mut egui::Ui, id: &str, groups: &mut Groups) {
             }
         });
         ui.horizontal(|ui| {
-            if ui.small_button(crate::tr("Alle")).clicked() {
+            if crate::lr::secondary_button_sized(ui, None, "Alle", 0.0, 20.0).clicked() {
                 groups.0 = [true; N];
             }
-            if ui.small_button(crate::tr("Keine")).clicked() {
+            if crate::lr::secondary_button_sized(ui, None, "Keine", 0.0, 20.0).clicked() {
                 groups.0 = [false; N];
             }
         });

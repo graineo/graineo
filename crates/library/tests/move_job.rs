@@ -410,3 +410,33 @@ fn throughput() {
     eprintln!("{} files, {:.1} MB in {s:.1} s: {:.0} files/s, {:.0} MB/s, previews made {}", job.report.files_copied, job.report.bytes_copied as f64 / 1e6, job.report.files_copied as f64 / s, job.report.bytes_copied as f64 / 1e6 / s, job.report.previews_made);
     let _ = std::fs::remove_dir_all(&dest);
 }
+
+/// Adding the folder around the source root folder of a paused job (audit 03.12.2026): the merge of the nested root
+/// folder would pull the job's folders away under it (it finds them by root folder path). It waits until the job is
+/// over; the job then finishes on its stored paths, and the root folders are merged afterwards.
+#[test]
+fn paused_job_defers_merging_its_root_folder() {
+    let e = env(true);
+    let mut job = e.job(true);
+    job.status = "paused".into();
+    job.message = move_job::PAUSED_BY_USER.into();
+    job.save().unwrap();
+    let parent = e.mac.parent().unwrap().to_path_buf();
+    let pictures = format!("{}/", e.mac.display());
+    reconcile::add_folder(&e.db, &parent, &|_| {}).unwrap();
+    let paths = |e: &Env| e.db.roots().unwrap().into_iter().map(|r| r.path).collect::<Vec<_>>();
+    assert!(paths(&e).contains(&pictures), "kept while the job waits: {:?}", paths(&e));
+    // a full sync meanwhile does not merge either
+    reconcile::reconcile(&e.db, None, &|_| {}).unwrap();
+    assert!(paths(&e).contains(&pictures));
+    let stop = e.run(&mut job, &AtomicBool::new(false), &none);
+    assert_eq!(stop, Stop::Finished, "{}", job.message);
+    for f in ["A.jpg", "Tag/D.jpg"] {
+        assert!(e.nas.join("2019").join(f).is_file(), "{f}");
+    }
+    assert_eq!(e.count("A.jpg"), 1);
+    assert!(!paths(&e).contains(&pictures), "merged after the job: {:?}", paths(&e));
+    assert!(e.mac.join("2019/C.jpg").is_file(), "conflict stays at the old place");
+    let c: i64 = e.db.conn.query_row("SELECT count(*) FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root WHERE d.name = 'C.jpg' AND s.path || o.path = ?1", [format!("{}/2019/", e.mac.display())], |r| r.get(0)).unwrap();
+    assert_eq!(c, 1, "the conflict photo is in the library at its place, now below the outer root folder");
+}

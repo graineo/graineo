@@ -54,8 +54,6 @@ struct Local {
     texture: Option<(usize, egui::TextureHandle)>,
     /// reserved slots: layer, shape index, rectangle, corner radius
     slots: Vec<(egui::LayerId, egui::layers::ShapeIdx, Rect, f32, f32)>,
-    /// time of the last blur (ms) and of the last mesh (µs), for the measurement log
-    mesh_us: f32,
     /// surfaces painted right away this frame and their time (µs), for the measurement log
     paint_us: f32,
     paint_n: usize,
@@ -197,12 +195,7 @@ pub fn reserve(painter: &egui::Painter) -> (egui::LayerId, egui::layers::ShapeId
     (painter.layer_id(), painter.add(egui::Shape::Noop))
 }
 
-/// The surface of a reserved slot covers `rect` (rounded by `radius`).
-pub fn place(slot: (egui::LayerId, egui::layers::ShapeIdx), rect: Rect, radius: f32) {
-    place_faded(slot, rect, radius, 1.0);
-}
-
-/// [`place`] with an opacity (a surface fading out, e.g. a floating field while the lights go off).
+/// The surface of a reserved slot covers `rect` (rounded by `radius`) with an opacity (a surface fading out, e.g. a floating field while the lights go off).
 pub fn place_faded(slot: (egui::LayerId, egui::layers::ShapeIdx), rect: Rect, radius: f32, opacity: f32) {
     LOCAL.with(|l| l.borrow_mut().slots.push((slot.0, slot.1, rect, radius, opacity)));
 }
@@ -221,7 +214,6 @@ pub fn flush(ctx: &egui::Context) {
     let us = t.elapsed().as_secs_f32() * 1e6;
     let (paint_us, paint_n) = LOCAL.with(|l| {
         let mut l = l.borrow_mut();
-        l.mesh_us = us;
         (std::mem::take(&mut l.paint_us), std::mem::take(&mut l.paint_n))
     });
     let (us, n) = (us + paint_us, n + paint_n);
@@ -244,11 +236,6 @@ pub fn paint(painter: &egui::Painter, rect: Rect, radius: f32) {
         l.paint_us += us;
         l.paint_n += 1;
     });
-}
-
-/// Time of the last [`flush`] in µs (measurement).
-pub fn last_flush_us() -> f32 {
-    LOCAL.with(|l| l.borrow().mesh_us)
 }
 
 /// Blurred photo (when it lies under `rect`) and the surface over it.

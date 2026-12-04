@@ -5,14 +5,24 @@
 @group(0) @binding(4) var<storage,read> medium:array<f32>;
 @group(0) @binding(5) var<storage,read> wide:array<f32>;
 @group(0) @binding(6) var<storage,read_write> dst:array<f32>;
+@group(0) @binding(7) var<storage,read> gt:array<f32>;
 fn smooth1(v:f32)->f32 {let t=clamp(v,0.0,1.0);return t*t*(3.0-2.0*t);}
 fn lum(v:vec3<f32>)->f32{return dot(v,vec3(0.2126,0.7152,0.0722));}
 fn limit1(v:f32,t:f32)->f32{return v/(1.0+(v/t)*(v/t));}
 fn enc(v:f32)->f32{let a=abs(v);var e:f32;if a<=0.0031308{e=a*12.92;}else{e=1.055*pow(a,1.0/2.4)-0.055;}return select(e,-e,v<0.0);}
 fn dec(e:f32)->f32{let a=abs(e);var v:f32;if a<=0.04045{v=a/12.92;}else{v=pow((a+0.055)/1.055,2.4);}return select(v,-v,e<0.0);}
 fn sstep(a:f32,b:f32,x:f32)->f32{return smooth1((x-a)/(b-a));}
+// grading table (grade_table.rs, GradeTable::sample): trilinear over the encoded cube, values outside 0…1 keep their distance
+fn gt_at(i:vec3<u32>,n:u32)->vec3<f32>{let k=((i.x*n+i.y)*n+i.z)*3u;return vec3(gt[k],gt[k+1u],gt[k+2u]);}
+fn graded(e:vec3<f32>)->vec3<f32>{
+ let n=u32(p[1060]);let ec=clamp(e,vec3(0.0),vec3(1.0));let f=ec*f32(n-1u);let i=min(vec3<u32>(f),vec3(n-2u));let t=f-vec3<f32>(i);
+ var o=vec3(0.0);
+ for(var d=0u;d<8u;d++){let b=vec3((d>>2u)&1u,(d>>1u)&1u,d&1u);let w=select(1.0-t.x,t.x,b.x==1u)*select(1.0-t.y,t.y,b.y==1u)*select(1.0-t.z,t.z,b.z==1u);o+=w*gt_at(i+b,n);}
+ return o+(e-ec);
+}
+// p[1059] grading table on, p[1060] its points per axis
 // params of version 4: p[16] whites, flag p[15]: p[17] blacks, p[18] dehaze, p[19..28] grading offsets, p[28] grading on,
-// p[29] pivot, p[30] curve on, p[31..31+1024] curve table
+// p[29] pivot, p[30] curve on, p[31..31+1024] curve table, p[1055..1059] borders of the grading weights
 fn extra(q0:vec3<f32>,y:f32)->vec3<f32>{
  var q=q0;
  // blacks: the global curve (lib.rs blacks_ev), MID_GRAY 0.1845, BLACKS_OFFSET 0.12
@@ -20,8 +30,9 @@ fn extra(q0:vec3<f32>,y:f32)->vec3<f32>{
   var ev:f32;if p[17]<0.0{ev=-log2(1.0+r);}else{ev=log2(0.5*(1.0+sqrt(1.0+4.0*r)));} q=q*exp2(ev);}
  if p[18]>0.0{let h=p[18]*0.15;q=(q-vec3(h*0.35))/(1.0-h);}else if p[18]<0.0{let h=-p[18]*0.15;q=q*(1.0-h)+vec3(h*0.35);}
  if p[30]!=0.0{for(var c=0u;c<3u;c++){let e=enc(q[c]);let f=clamp(e,0.0,1.0)*1023.0;let i=min(u32(f),1022u);let t=f-f32(i);let v=p[31u+i]+(p[32u+i]-p[31u+i])*t;q[c]=dec(v+max(e-1.0,0.0));}}
- if p[28]!=0.0{let l=clamp(enc(max(lum(q),0.0)),0.0,1.0);let ws=1.0-sstep(0.0,p[29],l);let wh=sstep(p[29],1.0,l);let wm=max(1.0-ws-wh,0.0);
+ if p[28]!=0.0{let l=clamp(enc(max(lum(q),0.0)),0.0,1.0);let ws=1.0-sstep(p[1055],p[1056],l);let wh=sstep(p[1057],p[1058],l);let wm=max(1.0-ws-wh,0.0);
   for(var c=0u;c<3u;c++){q[c]=dec(enc(q[c])+ws*p[19u+c]+wm*p[22u+c]+wh*p[25u+c]);}}
+ if p[1059]!=0.0{let g=graded(vec3(enc(q.x),enc(q.y),enc(q.z)));q=vec3(dec(g.x),dec(g.y),dec(g.z));}
  return q;
 }
 @compute @workgroup_size(64) fn box_h(@builtin(global_invocation_id) id:vec3<u32>){

@@ -99,6 +99,20 @@ fn hsv_hue_of_ucs() -> &'static [f32; ucs::LUT_ELEM] {
     })
 }
 
+/// Table over the UCS hue of the eight range values with a width per range (1.8): with all widths neutral and linear weights exactly
+/// [`ranges`]; with `smooth` the soft weights of process 3; otherwise the deviations from `neutral` (0 for the hue, 1 for the gains) weighted by
+/// [`crate::look::hsl_weights_width`] (overlapping ranges add up, gaps stay neutral).
+fn ranges_width(values: [f32; NODES], neutral: f32, width: &[f32; NODES], smooth: bool) -> [f32; ucs::LUT_ELEM] {
+    if crate::look::hsl_widths_neutral(width) && !smooth {
+        return ranges(values);
+    }
+    let hh = hsv_hue_of_ucs();
+    std::array::from_fn(|i| {
+        let w = crate::look::mixer_weights(hh[i], width, smooth);
+        neutral + (0..NODES).map(|k| w[k] * (values[k] - neutral)).sum::<f32>()
+    })
+}
+
 /// Table over the UCS hue of the eight range values, weighted as the legacy mixer weights its ranges.
 fn ranges(values: [f32; NODES]) -> [f32; ucs::LUT_ELEM] {
     let hh = hsv_hue_of_ucs();
@@ -154,7 +168,7 @@ fn rbf(values: [f32; NODES], smoothing: f32, clip: bool) -> [f32; ucs::LUT_ELEM]
 
 impl ColorEq {
     /// Tables for the colour mixer values `hsl` ([hue, saturation, luminance] −1 … +1 per range); `None` when neutral.
-    pub fn new(hsl: &[[f32; 3]; 8]) -> Option<Self> {
+    pub fn new(hsl: &[[f32; 3]; 8], width: &[f32; 8], smooth: bool) -> Option<Self> {
         if hsl.iter().flatten().all(|v| *v == 0.0) {
             return None;
         }
@@ -168,7 +182,10 @@ impl ColorEq {
         });
         let sat = hsl.map(|v| 1.0 + v[1].clamp(-1.0, 1.0) * SAT_NODE);
         let bright = hsl.map(|v| 1.0 + v[2].clamp(-1.0, 1.0) * BRIGHT_NODE);
-        Some(Self { hue: ranges(hue), sat: ranges(sat), bright: ranges(bright), max_brightness: bright.iter().fold(1.0f32, |a, b| a.max(*b)) })
+        let (hue, sat_t, bright_t) = (ranges_width(hue, 0.0, width, smooth), ranges_width(sat, 1.0, width, smooth), ranges_width(bright, 1.0, width, smooth));
+        // overlapping wide ranges can add up beyond a single range's gain
+        let max_brightness = if crate::look::hsl_widths_neutral(width) && !smooth { bright.iter().fold(1.0f32, |a, b| a.max(*b)) } else { bright_t.iter().fold(1.0f32, |a, b| a.max(*b)) };
+        Some(Self { hue, sat: sat_t, bright: bright_t, max_brightness })
     }
 }
 
@@ -375,6 +392,11 @@ impl Radii {
         let r = |s: f32| (3.0 * s).ceil() as usize;
         r(self.sat) + 2 * r(self.hue) + 1 + r(self.scharr).max(2 * r(self.par)) + 2 * r(self.par) + 2
     }
+}
+
+/// Reach (full image pixels) of the colour mixer at full resolution: the overlap a band needs ([`Radii::margin`]).
+pub fn reach() -> usize {
+    Radii::at(1.0).margin()
 }
 
 /// darktable default saturation threshold (0.1) as the shift of the logistic weight.
@@ -707,8 +729,8 @@ fn hash(data: &[f32]) -> u32 {
 
 /// Applies the colour mixer to an encoded sRGB image (3 floats per pixel, 0 … 1 nominal), in place. `scale` = full image
 /// pixels per output pixel (the filter radii follow the image, so preview, crop and export agree).
-pub fn apply(data: &mut [f32], w: usize, h: usize, hsl: &[[f32; 3]; 8], scale: f32) {
-    let Some(eq) = ColorEq::new(hsl) else {
+pub fn apply(data: &mut [f32], w: usize, h: usize, hsl: &[[f32; 3]; 8], width: &[f32; 8], smooth: bool, scale: f32) {
+    let Some(eq) = ColorEq::new(hsl, width, smooth) else {
         return;
     };
     if w == 0 || h == 0 {
@@ -754,7 +776,7 @@ pub fn apply(data: &mut [f32], w: usize, h: usize, hsl: &[[f32; 3]; 8], scale: f
 /// Measurement helper (`graineo-dev look-kernels`): milliseconds of the analysis and of the slider-dependent part.
 #[doc(hidden)]
 pub fn timing(data: &[f32], w: usize, h: usize, hsl: &[[f32; 3]; 8], scale: f32) -> (f64, f64) {
-    let Some(eq) = ColorEq::new(hsl) else {
+    let Some(eq) = ColorEq::new(hsl, &[1.0; 8], false) else {
         return (0.0, 0.0);
     };
     let roi_scale = (1.0 / scale.max(1e-3)).min(1.0);
@@ -782,14 +804,14 @@ mod tests {
     fn patch(rgb_enc: [f32; 3], hsl: &[[f32; 3]; 8]) -> [f32; 3] {
         let (w, h) = (8, 8);
         let mut d: Vec<f32> = (0..w * h).flat_map(|_| rgb_enc).collect();
-        apply(&mut d, w, h, hsl, 1.0);
+        apply(&mut d, w, h, hsl, &[1.0; 8], false, 1.0);
         [d[3 * 27], d[3 * 27 + 1], d[3 * 27 + 2]]
     }
 
     #[test]
     fn neutral_is_untouched_and_grays_stay() {
         let zero = [[0.0f32; 3]; 8];
-        assert!(ColorEq::new(&zero).is_none());
+        assert!(ColorEq::new(&zero, &[1.0; 8], false).is_none());
         let mut hsl = zero;
         hsl[0] = [0.5, 0.5, 0.5];
         let g = patch([0.5, 0.5, 0.5], &hsl);
@@ -850,5 +872,32 @@ mod tests {
             assert!((0.8..1.25).contains(&ratio), "{report}");
         }
         eprintln!("{report}");
+    }
+
+    /// Neutral widths leave the mixer tables bit for bit as before (1.8 width per range).
+    #[test]
+    fn neutral_width_tables_unchanged() {
+        let mut hsl = [[0.0f32; 3]; 8];
+        hsl[0] = [0.4, -0.6, 0.3];
+        hsl[5] = [0.3, 0.5, -0.6];
+        let a = ColorEq::new(&hsl, &[1.0; 8], false).unwrap();
+        // the same tables as the 1.7 construction
+        let lw = ucs::y_to_l_star(1.0);
+        let hue: [f32; NODES] = std::array::from_fn(|i| {
+            let c = crate::look::HSL_CENTERS[i];
+            let to = ucs::srgb_to_jch(hsv(c + hsl[i][0] * HUE_DEGREES), lw)[2];
+            ucs::delta_h(to, ucs::srgb_to_jch(hsv(c), lw)[2])
+        });
+        let old_hue = ranges(hue);
+        let old_sat = ranges(hsl.map(|v| 1.0 + v[1] * SAT_NODE));
+        let old_bright = ranges(hsl.map(|v| 1.0 + v[2] * BRIGHT_NODE));
+        assert!(a.hue.iter().zip(&old_hue).all(|(x, y)| x.to_bits() == y.to_bits()));
+        assert!(a.sat.iter().zip(&old_sat).all(|(x, y)| x.to_bits() == y.to_bits()));
+        assert!(a.bright.iter().zip(&old_bright).all(|(x, y)| x.to_bits() == y.to_bits()));
+        // a narrower blue changes the tables only near blue
+        let mut w = [1.0f32; 8];
+        w[5] = 0.5;
+        let n = ColorEq::new(&hsl, &w, false).unwrap();
+        assert!(n.bright.iter().zip(&a.bright).any(|(x, y)| x != y));
     }
 }

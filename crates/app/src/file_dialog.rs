@@ -47,6 +47,17 @@ fn start(ctx: &egui::Context, id: &str, kind: Kind, configure: impl FnOnce(FileD
         s.done.remove(id);
     }
     let (ctx, id) = (ctx.clone(), id.to_string());
+    crate::log(&format!("file dialog {id}: opened"));
+    // test hook (own data folder only): `GRAINEO_FILE_DIALOG_RESULT=<path>` answers the next dialog with this path
+    // instead of showing the system dialog, so a window test runs the real path from the click to the result
+    if let Some(p) = test_result() {
+        let mut s = storage().lock().unwrap();
+        s.running.remove(&id);
+        s.done.insert(id, vec![p]);
+        drop(s);
+        ctx.request_repaint();
+        return;
+    }
     std::thread::Builder::new()
         .name("dateidialog".into())
         .spawn(move || {
@@ -59,6 +70,7 @@ fn start(ctx: &egui::Context, id: &str, kind: Kind, configure: impl FnOnce(FileD
             };
             // write targets: never inside an Apple Photos library or another program's package
             let refused = matches!(kind, Kind::TargetFolder | Kind::Save).then(|| choice.iter().find_map(|p| library::write_target::check(p).err().map(|e| (p.clone(), e)))).flatten();
+            crate::log(&format!("file dialog {id}: {}", if choice.is_empty() { "cancelled".to_string() } else { format!("chose {}", choice[0].display()) }));
             let mut s = storage().lock().unwrap();
             s.running.remove(&id);
             if let Some(r) = refused {
@@ -70,6 +82,20 @@ fn start(ctx: &egui::Context, id: &str, kind: Kind, configure: impl FnOnce(FileD
             ctx.request_repaint();
         })
         .expect("dialog thread");
+}
+
+/// Window tests: the answer of the next dialog (like `GRAINEO_FILE_DIALOG_RESULT`, once).
+#[cfg(test)]
+pub static TEST_ANSWER: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The path of the test hook `GRAINEO_FILE_DIALOG_RESULT` (only with `GRAINEO_DATA_DIR`).
+fn test_result() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(p) = TEST_ANSWER.lock().unwrap().take() {
+        return Some(p);
+    }
+    crate::env::var_os("GRAINEO_DATA_DIR")?;
+    crate::env::var_os("GRAINEO_FILE_DIALOG_RESULT").map(PathBuf::from)
 }
 
 /// Choose a folder. `configure` sets title, start folder etc.

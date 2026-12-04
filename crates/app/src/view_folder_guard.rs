@@ -64,7 +64,7 @@ mod tests {
     #[test]
     fn which_commands_need_the_library() {
         let need = [Menu::Quick, Menu::VirtualCopy, Menu::Similar, Menu::Time, Menu::Reread, Menu::Rename, Menu::Move, Menu::ShowFolder, Menu::RemoveFromLibrary, Menu::RemoveFromCollection];
-        let free = [Menu::Export, Menu::Print, Menu::Finder, Menu::Delete, Menu::CopySettings, Menu::PasteSettings, Menu::UpdateProcess];
+        let free = [Menu::Export, Menu::Print, Menu::Finder, Menu::Delete, Menu::CopySettings, Menu::PasteSettings, Menu::Auto(0), Menu::UpdateProcess];
         assert!(need.iter().all(|m| m.needs_library()));
         assert!(free.iter().all(|m| !m.needs_library()));
         assert!(needs_library(&[3, -2]) && !needs_library(&[3, 4]) && !needs_library(&[]));

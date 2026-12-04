@@ -981,6 +981,7 @@ impl crate::App {
 /// `current`: a step brings back what is stored, nothing else.
 fn with_unsaved(mut s: Settings, current: &Settings) -> Settings {
     s.tone_eq_mask = current.tone_eq_mask;
+    s.glow_preview = current.glow_preview;
     s.view_rescue = current.view_rescue;
     s.output_size = current.output_size;
     s.raw.upright_from_lr = current.raw.upright_from_lr;
@@ -1013,9 +1014,13 @@ const FIELDS: &[(&str, &str, bool)] = &[
     ("grain_amount", "Korn", false),
     ("grain_size", "Korngröße", false),
     ("grain_rough", "Korn", false),
+    ("glow", "Leuchten", false),
     ("sharpen", "Schärfen", false),
     ("sharpen_radius", "Schärfen", false),
     ("sharpen_mask", "Schärfen", false),
+    ("sharpen_method", "Schärfen", false),
+    ("sharpen_noise", "Rauschschwelle", false),
+    ("lens_deblur", "Objektiv-Unschärfe", true),
     ("sigma_sharpness", "Schärfen", true),
     ("nr_luma", "Rauschreduzierung", false),
     ("nr_chroma", "Rauschreduzierung", false),
@@ -1033,13 +1038,16 @@ const FIELDS: &[(&str, &str, bool)] = &[
     ("highlight_colour", "Lichter-Farbe", false),
     ("highlight_structure", "Lichter-Detail", false),
     ("hsl", "Farbmischer", false),
+    ("hsl_width", "Farbmischer", false),
     ("skin_hue", "Hautton", true),
     ("skin_sat", "Hautsättigung", true),
+    ("harmony", "Farbharmonie", false),
     ("tone_curve", "Gradationskurve", false),
     ("toneEqualizer", "Tonwert-Equalizer", false),
     ("grade_shadows", "Farbtonung", false),
     ("grade_midtones", "Farbtonung", false),
     ("grade_highlights", "Farbtonung", false),
+    ("gradeGlobal", "Farbtonung", false),
     ("grade_balance", "Farbtonung", true),
     ("gradeFine", "Farbtonung", false),
     ("process", "Bildberechnung", false),
@@ -1086,6 +1094,7 @@ const FIELDS: &[(&str, &str, bool)] = &[
     ("raw.false_color", "Rauschreduzierung", false),
     ("raw.aiDenoise", "KI-Entrauschen", false),
     ("raw.calibration", "Kalibrierung", false),
+    ("chartCorrection", "Farbtafel", false),
     ("raw.lens", "Objektivkorrekturen", false),
     ("raw.lens_distortion", "Objektivkorrekturen", false),
     ("raw.lens_vignette", "Objektivkorrekturen", false),
@@ -1307,7 +1316,8 @@ pub fn step_name(s: &Step) -> String {
             let inner = Step { label: l.get("of").map(|v| v.to_string()), ..s.clone() };
             crate::trf!("Rückgängig: {name}", name = step_name(&inner))
         }
-        "auto" if !str_of("what").is_empty() => crate::trf!("Auto: {name}", name = crate::tr(&str_of("what"))),
+        // several areas at once (library, "Auto anwenden ▸ Alle vier"): "Weißabgleich, Tonwerte", each part translated
+        "auto" if !str_of("what").is_empty() => crate::trf!("Auto: {name}", name = str_of("what").split(", ").map(crate::tr).collect::<Vec<_>>().join(", ")),
         "auto" => crate::tr("Auto").to_string(),
         "merge_tone" => {
             let pair = |k: &str| l.get(k).and_then(Value::as_array).filter(|a| a.len() == 2).cloned();
@@ -1320,7 +1330,7 @@ pub fn step_name(s: &Step) -> String {
         "reset" => crate::tr("Zurücksetzen").to_string(),
         "rotate" => crate::tr("Drehen").to_string(),
         "wb_picker" => crate::tr("Weißabgleich-Pipette").to_string(),
-        "process" => crate::tr("Bildberechnung aktualisiert").to_string(),
+        "process" => crate::trf!("Auf {name} umgestellt", name = crate::process_ui::display_name(develop::process::CURRENT)),
         "lightroom" => crate::tr("Aus Lightroom übernommen").to_string(),
         "remote" => crate::trf!("Im Browser: {name}", name = fields_name(&l)),
         _ => fields_name(&l),

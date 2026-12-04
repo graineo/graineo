@@ -182,7 +182,10 @@ impl CamfInspector {
             if slices > 1 {
                 ui.horizontal(|ui| {
                     ui.label(crate::tr("Ebene"));
-                    crate::lr::slider_add(ui, egui::Slider::new(&mut self.slice, 0..=slices - 1));
+                    let mut v = self.slice as f64;
+                    if crate::lr::settings_slider(ui, "camf-slice", &mut v, 0.0..=(slices - 1) as f64, 0.0, 1.0, 0, "") {
+                        self.slice = v.round() as usize;
+                    }
                 });
             }
             let slice = self.slice.min(slices - 1);

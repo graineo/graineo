@@ -37,6 +37,8 @@ pub struct Params {
     finished: Option<f32>,
     shadows: f32,
     highlights: f32,
+    /// Shadows/highlights zones of process 3 (1.8): narrower, leaving the midtones alone ([`tone_zones`])
+    narrow_zones: bool,
     whites: f32,
     blacks: f32,
     /// Highlight roll of a lowered Whites slider: reach in stops (0 = off) and the scene white of the curve
@@ -75,6 +77,25 @@ const GRAY_MIXER_FACTOR: f32 = 0.4;
 /// purity 0 desaturates everything, median 0.86), hue steps along the ramps stay as small as before (0.9°), and
 /// saturated colours reach white 1–1.3 EV earlier instead of tearing off at the gamut edge.
 pub const SIGMOID_PRIMARIES: raw::tone::Primaries = raw::tone::Primaries { inset: [0.1, 0.1, 0.15], rotation: [0.0; 3], purity: 1.0 };
+
+/// Shadows/highlights correction in EV for surroundings `u` (log2 relative to middle gray), sliders in −1…1.
+/// Processes 1 and 2: wide zones (shadows +1 lifts middle gray by 0.12 EV, highlights already act at middle gray).
+/// Process 3 (`narrow`): shadows fade out by −0.3 EV (middle gray untouched, −0.5 EV +0.04) and still lift −2 EV by 1.4 EV;
+/// highlights start above middle gray and lower bright surroundings by up to 2.5 EV (raising stays at 1.5 EV).
+/// The GPU kernel (`gpu_out.wgsl`, `equalizer`) mirrors this.
+#[inline]
+pub fn tone_zones(shadows: f32, highlights: f32, u: f32, narrow: bool) -> f32 {
+    if narrow {
+        let ws = smoothstep(-9.0, -5.0, u) * (1.0 - smoothstep(-2.5, -0.3, u));
+        let wh = smoothstep(-0.3, 2.0, u);
+        let gain_h = if highlights < 0.0 { 2.5 } else { 1.5 };
+        1.6 * shadows * ws + gain_h * highlights * wh
+    } else {
+        let ws = smoothstep(-9.0, -5.0, u) * (1.0 - smoothstep(-2.5, 0.5, u));
+        let wh = smoothstep(-0.8, 1.6, u);
+        1.6 * shadows * ws + 1.5 * highlights * wh
+    }
+}
 
 pub fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
@@ -121,6 +142,8 @@ impl Params {
         let m = color::mul(&cam_ws, &color::diag(scale_wb)).map(|row| row.map(|v| v * gain));
         // calibration (primaries) acts like a modified profile: in the working space after the camera matrix
         let m = crate::calibration::matrix(&r.calibration).map_or(m, |k| color::mul(&k, &m));
+        // colour chart correction (develop::color_checker): measured in the same linear Rec. 2020 working space
+        let m = s.chart.as_ref().map_or(m, |c| color::mul(&c.matrix, &m));
         let c = s.contrast.clamp(-1.0, 1.0) as f32;
         let mut look = if s.film.is_active() { None } else { doc.look_for(s) };
         // A bundled camera look (picture style) is a table fitted to the camera JPEG on the plain standard development:
@@ -160,6 +183,7 @@ impl Params {
             finished: (doc.finished || linear).then_some(c),
             shadows: s.shadow.clamp(-1.0, 1.0) as f32,
             highlights: s.highlight.clamp(-1.0, 1.0) as f32,
+            narrow_zones: develop::process::narrow_tone_zones(s),
             whites: r.whites.clamp(-1.0, 1.0),
             blacks: r.blacks.clamp(-1.0, 1.0),
             roll_reach,
@@ -200,6 +224,7 @@ impl Params {
             ev: self.ev,
             shadows: self.shadows,
             highlights: self.highlights,
+            narrow_zones: self.narrow_zones,
             whites: self.whites,
             blacks: self.blacks,
             roll_reach: self.roll_reach,
@@ -228,9 +253,7 @@ impl Params {
         if self.shadows != 0.0 || self.highlights != 0.0 {
             // surroundings relative to middle gray (exposure included)
             let u = m + self.ev - (raw::tone::MID_GRAY).log2();
-            let ws = smoothstep(-9.0, -5.0, u) * (1.0 - smoothstep(-2.5, 0.5, u));
-            let wh = smoothstep(-0.8, 1.6, u);
-            ev += 1.6 * self.shadows * ws + 1.5 * self.highlights * wh;
+            ev += tone_zones(self.shadows, self.highlights, u, self.narrow_zones);
         }
         if self.whites != 0.0 {
             ev += 1.1 * self.whites * smoothstep(0.3, 2.8, x);
@@ -692,6 +715,41 @@ pub use masks::{blacks_ev, BLACKS_OFFSET};
 
 #[cfg(test)]
 mod blacks_tests {
+    use super::{smoothstep, tone_zones};
+
+    #[test]
+    fn tone_zones_old_kernels_unchanged() {
+        // processes 1 and 2 keep the formula of 1.7 bit for bit
+        for i in 0..=2400 {
+            let u = -12.0 + i as f32 * 0.01;
+            for (sh, hl) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (0.37, -0.81)] {
+                let old = 1.6 * sh * (smoothstep(-9.0, -5.0, u) * (1.0 - smoothstep(-2.5, 0.5, u))) + 1.5 * hl * smoothstep(-0.8, 1.6, u);
+                assert_eq!(tone_zones(sh, hl, u, false).to_bits(), old.to_bits(), "u {u}");
+            }
+        }
+        for (process, narrow) in [(develop::process::LEGACY, false), (develop::process::MODERN, false), (develop::process::CURRENT, true)] {
+            let s = develop::Settings { process, ..Default::default() };
+            assert_eq!(develop::process::narrow_tone_zones(&s), narrow);
+        }
+    }
+
+    /// Process 3: midtones stay, dark and bright zones act more strongly. Prints the table old/new.
+    #[test]
+    fn tone_zones_narrow() {
+        println!("EV rel. 18 % | shadows +1 old/new | highlights -1 old/new");
+        for i in 0..=22 {
+            let u = -8.0 + i as f32 * 0.5;
+            println!("{u:+5.1} | {:+.2} / {:+.2} | {:+.2} / {:+.2}", tone_zones(1.0, 0.0, u, false), tone_zones(1.0, 0.0, u, true), tone_zones(0.0, -1.0, u, false), tone_zones(0.0, -1.0, u, true));
+        }
+        assert!(tone_zones(1.0, 0.0, 0.0, true).abs() < 1e-6);
+        assert!(tone_zones(1.0, 0.0, -0.5, true) < 0.06);
+        assert!(tone_zones(1.0, 0.0, -2.0, true) > 1.3);
+        assert!(tone_zones(1.0, 0.0, -3.0, true) > 1.4);
+        assert!(tone_zones(0.0, -1.0, 0.0, true) > -0.15);
+        assert!(tone_zones(0.0, -1.0, 2.5, true) < -2.4);
+        assert!((tone_zones(0.0, 1.0, 2.5, true) - 1.5).abs() < 1e-6);
+    }
+
     /// The masks crate has no `raw` dependency: its middle gray must stay the same.
     #[test]
     fn middle_gray_shared() {

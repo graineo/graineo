@@ -1985,7 +1985,6 @@ Verschieben	Move
 Siehe „Objektive“	See “Lenses”
 Wirkt in den Objektivkorrekturen; Aktualisieren folgt	Applied in lens corrections; update coming
 Farbmodus der Kamera bzw. Kamera-Look, Intensität	Camera color mode or camera look, intensity
-Farbmodus der Kamera bzw. Kamera-Look, Intensität, Kalibrierung	Camera color mode or camera look, intensity, calibration
 Vorgabe, Pipette, Temperatur, Tönung	Preset, eyedropper, temperature, tint
 Belichtung, Kontrast, Lichter, Tiefen, Weiß, Schwarz, Lichter neutral	Exposure, contrast, highlights, shadows, whites, blacks, neutral highlights
 Struktur, Klarheit, Dynamik, Sättigung	Texture, clarity, vibrance, saturation
@@ -3140,7 +3139,6 @@ Wie stark Rauschen beim Aufhellen mitwächst.	How much noise increases when brig
 Farbstiche	Color casts
 Fill Light, Rauschbremse	Fill Light, noise limiter
 Belichtung, Kontrast, Lichter, Tiefen, Weiß, Schwarz	Exposure, contrast, highlights, shadows, whites, blacks
-Struktur, Klarheit, Dunst entfernen, Himmel schützen, Dynamik, Sättigung	Texture, clarity, dehaze, protect sky, vibrance, saturation
 Klicken: Stufe wählen · Doppelklick: zurücksetzen · ↑/↓ über dem Regler	Click: choose a step · double-click: reset · ↑/↓ over the slider
 Nimmt Farbstiche aus ausgebrannten Lichtern.	Removes color casts from blown highlights.
 Aktuell	Current
@@ -3295,7 +3293,7 @@ Geladen wird nur eine kleine Datei mit der neuesten Versionsnummer; über dich, 
 Zeige graineo, wo der Ordner jetzt liegt. Verglichen werden Name, Größe und Änderungszeit der Fotos, auch in Unterordnern.\n• **Passt nicht alles** – der Dialog nennt die Zahl und fragt nach\n• **Passt nichts** – es wird nichts verknüpft\n\nDie Dateien bleiben unberührt; Bewertungen, Stichwörter, Entwicklung und Vorschauen bleiben erhalten.\n\n### Tipp\nIst nur das Laufwerk getrennt, genügt es, es zu verbinden.	Show graineo where the folder is now. The photos’ names, sizes and modification times are compared, including subfolders.\n• **Not everything matches** – the dialog shows the count and asks you\n• **Nothing matches** – nothing is relinked\n\nThe files aren’t touched; ratings, keywords, edits and previews are preserved.\n\n### Tip\nIf the drive is just disconnected, reconnecting it is enough.
 • **Kleine Vorschau** – für Raster, Filmstreifen und Suche; entsteht im Hintergrund für alle Fotos. 1024 px bleibt auch groß scharf, 512 px braucht ein Viertel des Platzes.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); zeigt das Foto auch getrennt und wird nie gelöscht.\n\nUnter 20 GB freiem Platz wird nichts mehr geschrieben. Vorschauen lassen sich jederzeit neu erzeugen.	• **Small preview** – for the grid, filmstrip and search; generated in the background for all photos. 1024 px stays sharp even at large sizes; 512 px takes a quarter of the space.\n• **Offline copy** – only for photos on other drives (NAS, external disks); shows the photo even when the drive is disconnected and is never deleted.\n\nBelow 20 GB of free space, nothing more is written. Previews can be regenerated at any time.
 Gelesen werden alle Grundregler, Weißabgleich, Kurve, Farbmischer, Schärfen, Rauschminderung, Objektivprofil, Freistellen und das Profil (z. B. „Camera Classic Chrome“ → Kamera-Look). Der Katalog wird nur gelesen.\n\nSehr ähnlich, aber nicht pixelgleich – die Rechenkette ist eine andere. „Zurücksetzen“ beginnt mit der eigenen Standardentwicklung.	All basic sliders, white balance, curve, color mixer, sharpening, noise reduction, lens profile, crop and the profile are read (e.g. “Camera Classic Chrome” → camera look). The catalog is opened read-only.\n\nVery similar but not pixel-identical – the processing pipeline is different. “Reset” starts from graineo’s own default rendering.
-Verstärkt oder glättet Details von wenigen Pixeln auf der Helligkeit – zwischen Schärfen und Klarheit.\n\n### Tipp\nBei 100 % beurteilen.	Enhances or smooths details just a few pixels in size, on luminance only – between sharpening and clarity.\n\n### Tip\nJudge it at 100 %.
+Verstärkt oder glättet mittlere Details auf der Helligkeit – Fell, Stoff, Laub, Rinde –, gröber als Schärfen und feiner als Klarheit. Pixelrauschen hebt Struktur kaum an.\n\nFotos mit Bildberechnung 1.7 behalten die bisherige Wirkung auf Details von wenigen Pixeln.\n\n### Tipp\nBei 100 % beurteilen.	Enhances or smooths medium-sized detail on luminance – fur, fabric, foliage, bark –, coarser than sharpening and finer than clarity. Texture barely lifts pixel noise.\n\nPhotos on processing 1.7 keep the previous effect on details just a few pixels in size.\n\n### Tip\nJudge it at 100 %.
 Korrigiert Verzeichnung, Farbquerfehler und Vignettierung. Quelle der Reihe nach:\n• eigenes Profil\n• Adobe-Profil aus dem DNG Converter (lokal gelesen)\n• Daten der Kamera in der Datei\n• lensfun\n\nDas Etikett nennt die verwendete Quelle.	Corrects distortion, lateral chromatic aberration and vignetting. Sources, in order of priority:\n• custom profile\n• Adobe profile from the DNG Converter (read locally)\n• camera data in the file\n• lensfun\n\nThe label names the source used.
 Die Vorschaubilder zeigen jede Vorgabe an diesem Foto; ein Klick wendet sie an. Eigene Vorgaben speichern alle Regler, aber nicht den Film (dafür gibt es Filmlooks).\n\n### Tasten\n↑ / ↓ – vorige / nächste Vorgabe	The thumbnails show each preset applied to this photo; click one to apply it. Your own presets store all sliders, but not the film (use film looks for that).\n\n### Keys\n↑ / ↓ – previous / next preset
 Zeigt, was der Sensor in jeder Schicht aufgenommen hat.	Shows what the sensor recorded in each layer.
@@ -3382,7 +3380,7 @@ Unbekannt	Unknown
 • **Untere Zeile** – Flaggen, Sterne, Farbetiketten, Art, RAW+JPEG als ein Foto; zweiter Klick nimmt den Filter weg\n• **Trichter** – Metadaten-Spalten (Kamera, Objektiv, Blende …) mit Trefferzahlen\n• **Chips** unter der Leiste – aktive Filter entfernen oder als Smart-Sammlung sichern\n\nDie Suche findet Wörter in Dateiname, Ordner, Stichwörtern, KI-Beschreibung, Sammlungen, Kamera und Objektiv – auch Teile („5436“ findet DP2M5436).\n\n### Suchsyntax\na | b – eines · -wort – ohne · "…" – genau so\nobjektiv: kamera: blende:<=2.8 brennweite:20-35 iso:>=1600 zeit:<=1/60 jahr: datum:>2020-05 stichwort: ordner: sterne:>=3 format: etikett:rot ki:gut	• **Bottom row** – flags, stars, color labels, type, RAW+JPEG as one photo; click again to remove the filter\n• **Funnel** – metadata columns (camera, lens, aperture…) with match counts\n• **Chips** below the bar – remove active filters or save them as a smart collection\n\nSearch looks for words in the file name, folder, keywords, AI description, collections, camera and lens – partial matches too (“5436” finds DP2M5436).\n\n### Search syntax\na | b – either · -word – without · "…" – exactly\nlens: camera: aperture:<=2.8 focal:20-35 iso:>=1600 time:<=1/60 year: date:>2020-05 keyword: folder: stars:>=3 format: label:red ai:good
 • **Ansicht** – Aktuell, Standardentwicklung | Aktuell (Y), Standardentwicklung allein (\\), Kamera-JPEG (⇧R); das linke Schild wählt, womit verglichen wird (Standardentwicklung, anderes Verfahren, Momentaufnahme, Kamera-JPEG, Version); „+“ daneben hält den jetzigen Stand als linke Seite fest, „↔“ tauscht links und rechts\n• **Sterne, Markieren, Ablehnen** – 1–5, P, X\n• **Freistellen** (R) · **Clipping** (J) · **Info** (I)\n• **HDR** – Fotos mit Gain-Map heller als Weiß (HDR-Bildschirm)\n• **Gesichter** – Rahmen mit Namen; Klick aufs Schild benennt\n• **Drehen** (⌘R / ⇧⌘R) · **Zoom** (− / Stufe / +)\n• **!** – Zustand des Fotos; ein Klick erklärt ihn\n\n### Tasten\nZ oder Leertaste: Einpassen ↔ 100 %	• **View** – Current, Default rendering | Current (Y), Default rendering only (\\), Camera JPEG (⇧R); the left label chooses what to compare against (default rendering, other method, snapshot, camera JPEG, version); “+” next to it pins the current state as the left side, “↔” swaps left and right\n• **Stars, flag, reject** – 1–5, P, X\n• **Crop** (R) · **Clipping** (J) · **Info** (I)\n• **HDR** – photos with a gain map brighter than white (HDR display)\n• **Faces** – frames with names; click the label to name someone\n• **Rotate** (⌘R / ⇧⌘R) · **Zoom** (− / step / +)\n• **!** – the photo’s status; click it for an explanation\n\n### Keys\nZ or Space: Fit ↔ 100 %
 Ordner für Ordner: Kopie mit Prüfsumme, Bibliothek umstellen, erst dann gehen die alten Dateien in den Papierkorb. Auf demselben Laufwerk wird nur umbenannt.\n• **Gleiche Datei am Ziel** – gilt als vorhanden\n• **Anderer Inhalt, gleicher Name** – nie überschrieben; bleibt liegen und steht im Bericht\n• **Inhalt direkt einsortieren** – Inhalt statt Ordner ins Ziel\n\n### Tipp\nAnhalten geht jederzeit, auch nach Absturz geht es weiter. Unter 20 GB frei hält es an: Papierkorb leeren, fortsetzen.	Folder by folder: copy with checksum, update the library, and only then move the old files to the Trash. On the same drive, folders are simply renamed.\n• **Same file at the destination** – counts as already there\n• **Different content, same name** – never overwritten; left in place and listed in the report\n• **Sort the contents directly into** – moves the contents instead of the folder into the destination\n\n### Tip\nYou can pause at any time, and it resumes even after a crash. Below 20 GB free it pauses: empty the Trash, then resume.
-• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht\n• **Perspektive** – stürzende Linien entzerren\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⌘ Linie im Freistellen · A Ausrichten · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **Crop** – choose an aspect ratio (the lock keeps it), drag the frame; drag outside it to rotate\n• **Straighten** – click two points on the horizon, or use Auto, Horizontal, Vertical\n• **Perspective** – correct converging lines\n\nCancel restores everything to how it was before opening.\n\n### Keys\n⇧ while dragging a corner: keep aspect ratio · ⌘ draw a line while cropping · A straighten · double-click inside the frame or Enter: apply · Esc discard the line
+• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht\n• **Perspektive** – stürzende Linien entzerren\n\n**Histogramm** – zählt nur den freigestellten Ausschnitt, auch während der Rahmen gezogen wird (angeheftet sichtbar); gedrehte Ecken außerhalb des Fotos zählen nicht.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⌘ Linie im Freistellen · A Ausrichten · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **Crop** – choose an aspect ratio (the lock keeps it), drag the frame; drag outside it to rotate\n• **Straighten** – click two points on the horizon, or use Auto, Horizontal, Vertical\n• **Perspective** – correct converging lines\n\n**Histogram** – counts only the cropped part, also while the frame is dragged (visible when pinned); rotated corners outside the photo do not count.\n\nCancel restores everything to how it was before opening.\n\n### Keys\n⇧ while dragging a corner: keep aspect ratio · ⌘ draw a line while cropping · A straighten · double-click inside the frame or Enter: apply · Esc discard the line
 Dateien prüfen …	Checking files…
 {a} · 1 Foto	{a} · 1 photo
 Foveon: Quattro	Foveon: Quattro
@@ -3819,16 +3817,16 @@ Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurüc
 Schalter im Kopf: Abschnitt vorübergehend abschalten (Werte bleiben), wieder einschalten · ↺: Abschnitt auf Standard zurücksetzen · Gruppenüberschrift: Doppelklick oder ⌥-Klick setzt die Gruppe zurück · Rechtsklick auf den Kopf: kopieren, einfügen, zurücksetzen	Header switch: temporarily turn the section off (values are kept) or back on · ↺: reset the section to default · group heading: double-click or ⌥-click resets the group · right-click the header: copy, paste, reset
 RGB-Parade	RGB parade
 Verteilung der Helligkeit im Bild, Rot, Grün und Blau getrennt.	Brightness distribution in the image, with red, green and blue shown separately.
-Links sind die Tiefen, rechts die Lichter. Die Dreiecke oben links und rechts leuchten hell, sobald Schatten oder Lichter abgeschnitten sind.\n• **Klick auf ein Dreieck** – zeigt das Clipping im Bild (J)\n• **Waagerecht ziehen** – verstellt Tiefen, Belichtung oder Lichter direkt; der Bereich unter dem Zeiger ist hell unterlegt	Shadows are on the left, highlights on the right. The triangles at the top left and right light up as soon as shadows or highlights are clipped.\n• **Click a triangle** – shows the clipping in the image (J)\n• **Drag horizontally** – adjusts shadows, exposure or highlights directly; the area under the pointer is highlighted
+Links sind die Tiefen, rechts die Lichter. Die Dreiecke oben links und rechts leuchten hell, sobald Schatten oder Lichter abgeschnitten sind.\n• **Klick auf ein Dreieck** – zeigt das Clipping im Bild (J)\n• **Waagerecht ziehen** – verstellt Tiefen, Belichtung oder Lichter direkt; der Bereich unter dem Zeiger ist hell unterlegt\n• **Zeiger auf dem Foto** – farbige Punkte zeigen, wo der Bildpunkt unter dem Zeiger liegt (⋮ oben: Punkte, Linien oder aus)	Shadows are on the left, highlights on the right. The triangles at the top left and right light up as soon as shadows or highlights are clipped.\n• **Click a triangle** – shows the clipping in the image (J)\n• **Drag horizontally** – adjusts shadows, exposure or highlights directly; the area under the pointer is highlighted\n• **Pointer on the photo** – coloured dots show where the pixel under the pointer lies (⋮ above: dots, lines or off)
 Helligkeit über die Bildbreite.	Brightness across the image width.
 Links im Bild ist links in der Anzeige. Oben ist hell, unten dunkel.\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt	The image’s left edge is on the left. Top is bright, bottom is dark.\n• **Drag vertically** – adjusts shadows (bottom), exposure (middle) or highlights (top) directly; the area under the pointer is highlighted
 Rot, Grün und Blau nebeneinander, jeweils über die Bildbreite.	Red, green and blue side by side, each across the image width.
-Oben ist hell, unten dunkel. Gleich hohe Spuren an einer Stelle bedeuten neutrales Grau; ein Farbstich zeigt sich als Spur, die höher oder tiefer liegt als die anderen.\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt	Top is bright, bottom is dark. Traces at the same height at any one point mean neutral gray; a color cast shows up as one trace sitting higher or lower than the others.\n• **Drag vertically** – adjusts shadows (bottom), exposure (middle) or highlights (top) directly; the area under the pointer is highlighted
+Oben ist hell, unten dunkel. Gleich hohe Spuren an einer Stelle bedeuten neutrales Grau; ein Farbstich zeigt sich als Spur, die höher oder tiefer liegt als die anderen.\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt\n• **Zeiger auf dem Foto** – farbige Punkte zeigen, wo der Bildpunkt unter dem Zeiger liegt (⋮ oben: Punkte, Linien oder aus)	Top is bright, bottom is dark. Traces at the same height at any one point mean neutral gray; a color cast shows up as one trace sitting higher or lower than the others.\n• **Drag vertically** – adjusts shadows (bottom), exposure (middle) or highlights (top) directly; the area under the pointer is highlighted\n• **Pointer on the photo** – coloured dots show where the pixel under the pointer lies (⋮ above: dots, lines or off)
 Rot, Grün und Blau übereinander, über die Bildbreite.	Red, green and blue overlaid, across the image width.
-Links im Bild ist links in der Anzeige. Oben ist hell, unten dunkel; wo sich alle drei Farben decken, wird die Spur weiß (neutral).\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt	The image’s left edge is on the left. Top is bright, bottom is dark; where all three colors overlap, the trace turns white (neutral).\n• **Drag vertically** – adjusts shadows (bottom), exposure (middle) or highlights (top) directly; the area under the pointer is highlighted
+Links im Bild ist links in der Anzeige. Oben ist hell, unten dunkel; wo sich alle drei Farben decken, wird die Spur weiß (neutral).\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt\n• **Zeiger auf dem Foto** – farbige Punkte zeigen, wo der Bildpunkt unter dem Zeiger liegt (⋮ oben: Punkte, Linien oder aus)	The image’s left edge is on the left. Top is bright, bottom is dark; where all three colors overlap, the trace turns white (neutral).\n• **Drag vertically** – adjusts shadows (bottom), exposure (middle) or highlights (top) directly; the area under the pointer is highlighted\n• **Pointer on the photo** – coloured dots show where the pixel under the pointer lies (⋮ above: dots, lines or off)
 Gruppe von Reglern zu einem Thema.	A group of related controls.
 Der Kopf lässt sich auf- und zuklappen. Sobald im Abschnitt etwas verstellt ist, erscheinen rechts im Kopf der Schalter und der Rücksetzknopf.	Click the header to expand or collapse the section. Once anything in the section is adjusted, a switch and a reset button appear at the right of the header.
-Jedes Rad legt einen Farbton (Richtung) und dessen Stärke (Abstand zur Mitte) fest; die Helligkeit bleibt gleich. Klassisch: kühle Schatten, warme Lichter – oder Sepia und Selen für Schwarzweiß.\n\n### Bedienung\nRad ziehen: Farbton und Stärke · ⇧ beim Ziehen: nur die Stärke · Doppelklick: neutral	Each wheel sets a hue (direction) and its strength (distance from the center); brightness stays the same. Classic looks: cool shadows, warm highlights – or sepia and selenium for black & white.\n\n### Controls\nDrag a wheel: hue and strength · ⇧ while dragging: strength only · double-click: neutral
+Ein Kreis trägt die Punkte Tiefen (dunkel), Mitten (grau), Lichter (hell) und Global (Ring, ab Bildberechnung 1.8): die Richtung ist der Farbton, der Abstand zur Mitte die Stärke. Die Helligkeit bleibt gleich. Eine Form (Einfarbig, Analog, Komplementär, Split, Dreiklang) hält die Punkte zusammen: Zieht man einen, drehen die anderen mit. Die Wahl einer Form rückt die Punkte auf die nächste passende Anordnung. Startpunkte setzen eine bewährte Tönung, danach frei nachziehen. Die drei einzelnen Räder gibt es im Menü ⋮.\n\n### Reihenfolge\nZuerst den Tonbereich tönen, der im Foto überwiegt, dann den Gegenpunkt, die Mitten zuletzt und schwach. Wirkt die Tönung ausgewaschen, mit der Luminanz des Bereichs gegensteuern (ab Bildberechnung 1.7).\n\n### Bedienung\nPunkt ziehen: Farbton und Stärke · ⇧ beim Ziehen: nur die Stärke · ⌘ beim Ziehen: nur der Farbton · ⌥-Klick oder Doppelklick: neutral · ⌘Z nimmt Formwahl und Startpunkt zurück	One circle holds the points Shadows (dark), Midtones (grey), Highlights (light) and Global (ring, Processing 1.8 and newer): the direction is the hue, the distance from the centre the strength. Brightness stays the same. A shape (Mono, Analogous, Complementary, Split, Triad) keeps the points together: drag one and the others turn along. Choosing a shape moves the points to the nearest fitting arrangement. Start points set a proven tint; adjust freely afterwards. The three separate wheels are in the menu ⋮.\n\n### Order\nFirst tint the tonal range that dominates the photo, then the counterpoint, the midtones last and weak. If the tint looks washed out, counter it with the luminance of that range (Processing 1.7 and newer).\n\n### Controls\nDrag a point: hue and strength · ⇧ while dragging: strength only · ⌘ while dragging: hue only · ⌥-click or double-click: neutral · ⌘Z undoes a shape choice or start point
 Daten	Data
 Voller Umfang	Full Gamut
 Farbproof beim Start	Soft proof at start
@@ -4330,7 +4328,6 @@ Rückgängig: Einstellungen ({n} Fotos)	Undone: settings ({n} photos)
 Wiederholt: Einstellungen ({n} Fotos)	Redone: settings ({n} photos)
 Ähnlich zu: {a}	Similar to: {a}
 Ordner zur Bibliothek hinzufügen	Add Folder to Library
-Es läuft schon eine Aufgabe der Bibliothek. Bitte danach den Ordner noch einmal hinzufügen.	A library task is already running. Please add the folder again when it’s done.
 In {n} Fotos eingefügt (⌘Z nimmt es zurück)	Pasted to {n} photos (⌘Z to undo)
 Übertragen …	Transfer…
 Zum Übertragen weitere Fotos auswählen (Haupt-Foto + Auswahl)	Select more photos to transfer to (main photo + selection)
@@ -4907,7 +4904,6 @@ Ausgleich	Balance
 + hellt Schatten auf, Lichter bleiben · − dunkelt Lichter ab, Schatten bleiben	+ brightens shadows, highlights unchanged · − darkens highlights, shadows unchanged
 Feineinstellung	Fine-Tuning
 Der Ordner ist nicht lesbar (keine Berechtigung oder Laufwerk nicht verbunden).	Can’t read the folder (no permission or drive not connected).
-Keine Fotos oder Videos. Gefunden: {a} andere Dateien in diesem Ordner und {b} Unterordnern, keine in einem Format, das graineo zeigt.	No photos or videos. Found {a} other files in this folder and {b} subfolders, none in a format graineo supports.
 Der Ordner ist leer.	The folder is empty.
 Keine Fotos in diesem Ordner	No photos in this folder
 Bibliothek wiederherstellen?	Restore library?
@@ -5529,7 +5525,7 @@ fokussiertes Foto als bestes wählen	choose the focused photo as best
 Rest ablehnen: alle Fotos der Serie außer den markierten (ein ⌘Z)	Reject the rest: all photos of the series except the picked ones (one ⌘Z)
 gekoppelter Zoom 1:1 an der schärfsten Stelle ↔ Einpassen	coupled zoom 1:1 at the sharpest spot ↔ fit
 Gesichterleiste ein/aus	faces bar on/off
-Serie als gesichtet abschließen, weiter zur nächsten ungesichteten	finish the series as reviewed, on to the next unreviewed one
+Serie als gesichtet abschließen (der Vorschlag wird Titelfoto, wenn du keins gewählt hast), weiter zur nächsten ungesichteten	finish the series as reviewed (the suggestion becomes the cover unless you chose one), on to the next unreviewed one
 nächste Serie (ohne Abschluss)	next series (without finishing)
 vorige Serie	previous series
 zurück ins Raster	back to the grid
@@ -5786,12 +5782,10 @@ OBJEKTE ENTFERNEN	REMOVE OBJECTS
 Alle entfernen	Remove all
 {n} entfernte Stellen	{n} removed spots
 Wirkung der gewählten Maske rot zeigen (im Werkzeug „Masken“)	Show the effect of the selected mask in red (in the “Masks” tool)
-Berechnung fehlgeschlagen: {e}	Computation failed: {e}
 Auswahl nicht gespeichert: {e}	Selection not saved: {e}
 Kein Motiv erkannt	No subject found
 Keine Person erkannt	No person found
 {n} gefunden · {t} s	{n} found · {t} s
-Auswahl fehlt – Modul „Klick-Auswahl“ nicht installiert	Selection missing – module “Click selection” not installed
 Auswahl steht aus	Selection pending
 Auswahl fehlt – auf diesem System nicht berechenbar	Selection missing – cannot be computed on this system
 Auswahl fehlt in der Bibliothek	Selection missing in the library
@@ -5818,7 +5812,6 @@ Auswahl mit der Bildanalyse neu berechnen (z. B. nach einer geänderten Objektiv
 Mit dem Pinsel zur Auswahl hinzufügen	Add to the selection with the brush
 Mit dem Pinsel aus der Auswahl entfernen	Remove from the selection with the brush
 Objekt im Bild anklicken; ⌥-Klick nimmt Bereiche heraus (rechnet auf dem Rechner)	Click an object in the image; ⌥-click excludes areas (runs on this computer)
-Braucht das Modul „Klick-Auswahl“ (Einstellungen → Module)	Needs the module “Click selection” (Settings → Modules)
 Wirkung der gewählten Maske rot im Bild zeigen	Show the effect of the selected mask in red
 Stelle anklicken: der Bereich wird mit erfundenem Inhalt aus der Umgebung gefüllt (rechnet auf dem Rechner)	Click a spot: the area is filled with content invented from the surroundings (runs on this computer)
 Braucht das Modul „Objekte entfernen“ (Einstellungen → Module)	Needs the module “Remove objects” (Settings → Modules)
@@ -6197,12 +6190,11 @@ Kein Gesicht erkannt	No face found
 Nicht gefunden	Not found
 Auswahl fehlt – nur auf dem Mac berechenbar	Selection missing – can only be computed on the Mac
 Zeigt, welche Farben im Bild stecken: Winkel = Farbton, Abstand von der Mitte = Sättigung.	Shows which colors are in the image: angle = hue, distance from the center = saturation.
-Jeder Bildpunkt landet an einer Stelle im Kreis. Die Richtung sagt, welche Farbe er hat (oben Rot, rechts Blau, unten Cyan, links Gelb), der Abstand von der Mitte, wie kräftig sie ist. Je heller ein Fleck, desto mehr Pixel haben diese Farbe.\n• **Mitte** – neutrales Grau, Weiß und Schwarz; ein Farbstich schiebt die ganze Wolke zur Seite\n• **Ringe** – Sättigung in Prozent (die Zahlen unten links)\n• **Kästchen** – Rot, Magenta, Blau, Cyan, Grün und Gelb bei 75 % Sättigung\n• **Haut** – die Hauttonlinie: Haut aller Menschen liegt nahe daran; weicht sie ab, hat die Haut einen Stich\n• **×1 · ×2 · ×4** – vergrößert die Mitte, denn die meisten Fotos sind nur wenig gesättigt\n• **S · M · L** – Größe der Anzeige im Kopf; ein Doppelklick auf die Anzeige wählt die nächste\n\nÜber der Anzeige steht oben links Farbton und Sättigung an der Zeigerposition.	Every pixel lands somewhere in the circle. Its direction tells which color it has (red at the top, blue on the right, cyan at the bottom, yellow on the left), its distance from the center how strong the color is. The brighter a spot, the more pixels have that color.\n• **Center** – neutral gray, white and black; a color cast pushes the whole cloud to one side\n• **Rings** – saturation in percent (the numbers at the lower left)\n• **Boxes** – red, magenta, blue, cyan, green and yellow at 75 % saturation\n• **Skin** – the skin tone line: everyone's skin lies close to it; if it strays, the skin has a cast\n• **×1 · ×2 · ×4** – enlarges the center, since most photos are only slightly saturated\n• **S · M · L** – size of the display in the header; a double click on the display picks the next one\n\nAt the top left of the display, hue and saturation at the pointer are shown.
+Jeder Bildpunkt landet an einer Stelle im Kreis. Die Richtung sagt, welche Farbe er hat (oben Rot, rechts Blau, unten Cyan, links Gelb), der Abstand von der Mitte, wie kräftig sie ist. Je heller ein Fleck, desto mehr Pixel haben diese Farbe.\n• **Mitte** – neutrales Grau, Weiß und Schwarz; ein Farbstich schiebt die ganze Wolke zur Seite\n• **Ringe** – Sättigung in Prozent (die Zahlen unten links)\n• **Kästchen** – Rot, Magenta, Blau, Cyan, Grün und Gelb bei 75 % Sättigung\n• **Haut** – die Hauttonlinie: Haut aller Menschen liegt nahe daran; weicht sie ab, hat die Haut einen Stich\n• **×1 · ×2 · ×4** – vergrößert die Mitte, denn die meisten Fotos sind nur wenig gesättigt\n• **S · M · L** – Größe der Anzeige im Kopf; ein Doppelklick auf die Anzeige wählt die nächste\n\nÜber der Anzeige steht oben links Farbton und Sättigung an der Zeigerposition.\n• **Zeiger auf dem Foto** – farbige Punkte zeigen, wo der Bildpunkt unter dem Zeiger liegt (⋮ oben: Punkte, Linien oder aus)	Every pixel lands somewhere in the circle. Its direction tells which color it has (red at the top, blue on the right, cyan at the bottom, yellow on the left), its distance from the center how strong the color is. The brighter a spot, the more pixels have that color.\n• **Center** – neutral gray, white and black; a color cast pushes the whole cloud to one side\n• **Rings** – saturation in percent (the numbers at the lower left)\n• **Boxes** – red, magenta, blue, cyan, green and yellow at 75 % saturation\n• **Skin** – the skin tone line: everyone's skin lies close to it; if it strays, the skin has a cast\n• **×1 · ×2 · ×4** – enlarges the center, since most photos are only slightly saturated\n• **S · M · L** – size of the display in the header; a double click on the display picks the next one\n\nAt the top left of the display, hue and saturation at the pointer are shown.\n• **Pointer on the photo** – coloured dots show where the pixel under the pointer lies (⋮ above: dots, lines or off)
 Winkel = Farbton	Angle = hue
 Abstand = Sättigung	Distance = saturation
 Mitte = neutral	Center = neutral
 Helligkeit = Anzahl Pixel	Brightness = number of pixels
-Größe der Anzeige: {s} (Doppelklick auf die Anzeige: nächste Größe)	Display size: {s} (double-click the display: next size)
 Gelbgrün	Yellow-green
 Türkisgrün	Spring green
 Cyan	Cyan
@@ -6222,17 +6214,13 @@ Tiefe	Depth
 Genauer	More accurate
 Tiefe wird geschätzt …	Estimating depth …
 Himmel wird gesucht …	Looking for the sky …
-Braucht das Modul „Tiefe“ (Einstellungen → Module)	Needs the module “Depth” (Settings → Modules)
-Braucht die Module „Klick-Auswahl“ und „Tiefe“ (Einstellungen → Module)	Needs the modules “Click selection” and “Depth” (Settings → Modules)
 Himmel automatisch auswählen (Tiefe und Klick-Auswahl, ändert keine Pixel)	Select the sky automatically (depth and click selection, changes no pixels)
 Tiefe (Modul): Depth Anything V2 Small, L. Yang et al. (Apache-2.0)	Depth (module): Depth Anything V2 Small, L. Yang et al. (Apache-2.0)
 Optional, nicht mitgeliefert, nur nicht-kommerziell: {a}	Optional, not shipped, non-commercial use only: {a}
-Kein Tiefenbild im Foto – Modul „Tiefe“ laden (Einstellungen → Module)	No depth map in the photo – load the module “Depth” (Settings → Modules)
 Himmel gefunden	Sky found
 Kein Himmel erkannt	No sky found
 Tiefe aus dem Foto gelesen	Depth read from the photo
 Tiefe geschätzt	Depth estimated
-Auswahl fehlt – {why}	Selection missing – {why}
 Tiefe aus dem Foto (gemessen)	Depth from the photo (measured)
 Tiefe berechnet	Depth computed
 Himmel berechnet	Sky computed
@@ -6431,6 +6419,8 @@ Radiert aus der Maske	Erases from the mask
 ⇧-Klick beim Malen	⇧-click while painting
 Gerade Linie vom letzten Punkt	Straight line from the last point
 Größe ({a} kleiner, {b} größer)	Size ({a} smaller, {b} larger)
+Größe ({a} kleiner, {b} größer, {c})	Size ({a} smaller, {b} larger, {c})
+Härte ({a} weicher, {b} härter, {c})	Hardness ({a} softer, {b} harder, {c})
 Härte ({a} weicher, {b} härter)	Hardness ({a} softer, {b} harder)
 Auto-Maske	Auto mask
 Wirkt nur auf ähnliche Farben wie am Strichanfang	Acts only on colours similar to the stroke start
@@ -6441,7 +6431,6 @@ Pinsel malt · ⌥ radiert · ⇧-Klick Linie	Brush paints · ⌥ erases · ⇧-
 Angesehen	Viewed
 Ordner neu einlesen	Read the folder again
 angesehenen Ordner neu einlesen	read the viewed folder again
-Keine Fotos direkt in diesem Ordner. „Unterordner einbeziehen“ zeigt auch die {a} Unterordner.	No photos directly in this folder. “Include subfolders” also shows the {a} subfolders.
 Keine Fotos oder Videos – auch nicht in den {a} Unterordnern.	No photos or videos – not in the {a} subfolders either.
 Nur die ersten {a} Fotos gezeigt	Only the first {a} photos shown
 Nur die ersten {a} Unterordner durchsucht	Only the first {a} subfolders searched
@@ -6644,7 +6633,6 @@ Mindestens zwei Aufnahmen.	At least two frames.
 Geister entfernen	Remove ghosts
 Bereich malen	Paint area
 Über einen Geist malen, dann die Aufnahme für den Bereich wählen	Paint over a ghost, then choose the frame for the area
-Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich (größer: ])	Brush size, stays the same on screen when zooming (larger: ])
 Neuer Bereich	New area
 Bereich löschen	Delete area
 Bereich {k} · aus {f}	Area {k} · from {f}
@@ -6664,7 +6652,7 @@ Aus Aufnahme	From frame
 Die Aufnahmen der Belichtungsreihe, nach Belichtung geordnet.	The frames of the bracket, in order of exposure.
 • **Haken** – Aufnahme benutzen; ohne Haken bleibt sie gedimmt an ihrem Platz\n• **Stern** – Referenz: ihre Lage, Farbe und Belichtung gelten für das Ergebnis\n• **Maustaste halten** – diese Aufnahme groß zeigen (loslassen = zurück zum HDR)\n• **Foto aus dem Filmstreifen hierher ziehen** – als Aufnahme hinzufügen	• **Tick** – use the frame; without a tick it stays dimmed in its place\n• **Star** – reference: its position, colour and exposure apply to the result\n• **Hold the mouse button** – show this frame large (let go = back to the HDR)\n• **Drag a photo from the filmstrip here** – add it as a frame
 Zurück zur vorigen Ansicht	Back to the previous view
-Gesichtet, nächste Serie	Reviewed, next series
+Gesichtet, nächste Serie; ohne eigene Wahl wird der Vorschlag Titelfoto	Reviewed, next series; without your own choice the suggestion becomes the cover
 Nächste Serie	Next series
 Vorige Serie	Previous series
 Vergleich: bis zu 4 Fotos groß	Compare: up to 4 photos large
@@ -6834,7 +6822,7 @@ Ausrichten: kein Feld ist einzeln verschoben (⇧-Ziehen)	Align: no field is mov
 Fokuspunkt: in diesen Dateien nicht gespeichert	Focus point: not stored in these files
 Messen vergleicht die Schärfe mehrerer Felder – erst zwei Fotos auswählen	Measuring compares the sharpness of several fields – select two photos first
 Gesichterleiste: in diesen Fotos keine Gesichter gefunden	Faces bar: no faces found in these photos
-Die Fotos kommen aus der Auswahl im Filmstreifen: ⌘-Klick nimmt eins hinzu oder heraus, Klick tauscht es gegen das fokussierte Feld.\n• **Vergleich** – bis zu 4 große Felder, mit der Anordnung „Alle“ bis zu 8 kleinere; Zoom und Verschieben wirken in allen Feldern gleich, ⇧-Ziehen verschiebt ein Feld einzeln; mehr Fotos blättern ‹ › oben rechts\n• **Turnier** – zwei Fotos je Duell bis Platz 1–3; danach steht die Rangliste in der Anordnung „Alle“ (Platz-Marken 1., 2., 3.), gesetzt wird erst mit „Übernehmen“: Platz 1 wird Auswahl und Titelfoto, alle anderen werden abgelehnt (ein ⌘Z)\n\nDie Hinweise sind relativ zur Auswahl: Schärfe als Anteil des schärfsten Fotos, Augen und Gesichter (Apple Vision, nur macOS), abgeschnittene Lichter, Bewegungsunschärfe. Der Vorschlag nennt seinen Grund und setzt nichts.\n\n### Tasten\n↩ bestes wählen · ⇧X Rest ablehnen · P/X/U/0–5 wirken auf das fokussierte Feld · Z Zoom · Leertaste halten 100 % an der Maus · L gekoppelt · H Gesichter · ⌘↩ gesichtet, weiter · Esc zurück	The photos come from the selection in the filmstrip: ⌘-click adds or removes one, a click swaps it into the focused field.\n• **Compare** – up to 4 large fields, up to 8 smaller ones with the arrangement “All”; zoom and pan act the same in all fields, ⇧-drag pans a single field; ‹ › at the top right pages through more photos\n• **Tournament** – two photos per duel down to places 1–3; then the ranking stands in the arrangement “All” (place marks 1., 2., 3.), nothing is set until “Apply”: place 1 becomes the pick and the cover, all others are rejected (one ⌘Z)\n\nThe hints are relative to the selection: sharpness as a share of the sharpest photo, eyes and faces (Apple Vision, macOS only), clipped highlights, motion blur. The suggestion gives its reason and sets nothing.\n\n### Keys\n↩ choose best · ⇧X reject rest · P/X/U/0–5 act on the focused field · Z zoom · hold space 100 % at the pointer · L linked · H faces · ⌘↩ reviewed, next · Esc back
+Die Fotos kommen aus der Auswahl im Filmstreifen: ⌘-Klick nimmt eins hinzu oder heraus, Klick tauscht es gegen das fokussierte Feld.\n• **Vergleich** – bis zu 4 große Felder, mit der Anordnung „Alle“ bis zu 8 kleinere; Zoom und Verschieben wirken in allen Feldern gleich, ⇧-Ziehen verschiebt ein Feld einzeln; mehr Fotos blättern ‹ › oben rechts\n• **Turnier** – zwei Fotos je Duell bis Platz 1–3; danach steht die Rangliste in der Anordnung „Alle“ (Platz-Marken 1., 2., 3.), gesetzt wird erst mit „Übernehmen“: Platz 1 wird Auswahl und Titelfoto, alle anderen werden abgelehnt (ein ⌘Z)\n\nDie Hinweise sind relativ zur Auswahl: Schärfe als Anteil des schärfsten Fotos, Augen und Gesichter (Apple Vision, nur macOS), abgeschnittene Lichter, Bewegungsunschärfe. Der Vorschlag nennt seinen Grund; ⌘↩ macht ihn zum Titelfoto, wenn du keins gewählt hast.\n\n### Tasten\n↩ bestes wählen · ⇧X Rest ablehnen · P/X/U/0–5 wirken auf das fokussierte Feld · Z Zoom · Leertaste halten 100 % an der Maus · L gekoppelt · H Gesichter · ⌘↩ gesichtet, weiter · Esc zurück	The photos come from the selection in the filmstrip: ⌘-click adds or removes one, a click swaps it into the focused field.\n• **Compare** – up to 4 large fields, up to 8 smaller ones with the arrangement “All”; zoom and pan act the same in all fields, ⇧-drag pans a single field; ‹ › at the top right pages through more photos\n• **Tournament** – two photos per duel down to places 1–3; then the ranking stands in the arrangement “All” (place marks 1., 2., 3.), nothing is set until “Apply”: place 1 becomes the pick and the cover, all others are rejected (one ⌘Z)\n\nThe hints are relative to the selection: sharpness as a share of the sharpest photo, eyes and faces (Apple Vision, macOS only), clipped highlights, motion blur. The suggestion gives its reason; ⌘↩ makes it the cover unless you chose one.\n\n### Keys\n↩ choose best · ⇧X reject rest · P/X/U/0–5 act on the focused field · Z zoom · hold space 100 % at the pointer · L linked · H faces · ⌘↩ reviewed, next · Esc back
 Mehr Fotos als Felder: die Pfeile blättern, ein Klick im Filmstreifen holt ein Foto ins gewählte Feld, die Anordnung „Alle“ zeigt bis zu 8	More photos than fields: the arrows page through, a click in the filmstrip brings a photo into the chosen field, the arrangement “All” shows up to 8
 Reihe aufklappen	Expand bracket
 Reihe zuklappen	Collapse bracket
@@ -7065,8 +7053,10 @@ Diese Gruppen gelten beim ersten Öffnen neuer, noch unbearbeiteter Fotos dieser
 Übernommen werden die aktuellen Werte des geöffneten Fotos.	The current values of the open photo are used.
 Festlegen	Set
 Eigene Standardwerte · {n} Kameras	Own defaults · {n} cameras
-Noch keine Kamera eingetragen. In Bearbeiten über „Zurücksetzen ▾“ → „Als Standard für … festlegen …“ die Werte des geöffneten Fotos als Standard seiner Kamera übernehmen.	No camera yet. In Edit, use “Reset ▾” → “Set as default for … …” to make the open photo's values the default for its camera.
-Gilt für neu geöffnete Fotos dieser Kamera und übersteuert für die enthaltenen Werte die Voreinstellungen unter „Entwickeln“. Bereits bearbeitete Fotos, Lightroom-Übernahmen und zusammengefügte Fotos bleiben, wie sie sind; JPEG, HEIC und TIFF hat die Kamera schon entwickelt.	Applies to newly opened photos from this camera and, for the values it contains, overrides the preferences under “Develop”. Photos already edited, Lightroom handovers and merged photos stay as they are; JPEG, HEIC and TIFF were already developed by the camera.
+Noch keine Kamera eingetragen. In Bearbeiten über „⋮“ → „Als Kamera-Standard festlegen …“ die Werte des geöffneten Fotos als Standard seiner Kamera übernehmen.	No camera yet. In Edit, use “⋮” → “Set as camera default …” to make the open photo's values the default for its camera.
+Gilt für neu geöffnete Fotos dieser Kamera und übersteuert für die enthaltenen Werte die Voreinstellungen unter „Entwickeln“. Bereits bearbeitete Fotos, Lightroom-Übernahmen und zusammengefügte Fotos bleiben, wie sie sind. JPEG, HEIC und TIFF (auch vom Handy) bekommen einen eigenen Standard je Kamera, getrennt von ihren RAWs.	Applies to newly opened photos from this camera and, for the values it contains, overrides the preferences under “Develop”. Photos already edited, Lightroom handovers and merged photos stay as they are. JPEG, HEIC and TIFF (also from phones) get a default of their own per camera, separate from its RAWs.
+Kamera unbekannt	Camera unknown
+{c} (JPEG/HEIC)	{c} (JPEG/HEIC)
 Kamera-Standard für {c}:	Camera default for {c}:
 Weitere Möglichkeiten zum Zurücksetzen	More ways to reset
 Auf Kamera-Standard zurücksetzen	Reset to camera default
@@ -7119,7 +7109,7 @@ Grafikkarte nicht mehr verfügbar – graineo rechnet bis zum Neustart auf dem P
 Farbe oder Schwarzweiß.	Color or black & white.
 **Schwarzweiß** entwickelt das Foto in Graustufen. Bei Sigma-Fotos mischt graineo dafür die Sensorschichten direkt (Abschnitt „S/W-Mischung“). Zurück auf **Farbe** stellt das farbige Bild wieder her.	**Black & white** develops the photo in grayscale. For Sigma photos graineo mixes the sensor layers directly (section “B&W Mix (Sensor Layers)”). Switching back to **Color** restores the color image.
 Welches Licht im Foto als neutral gilt.	Which light counts as neutral in the photo.
-**Wie Aufnahme** übernimmt die Einstellung der Kamera, **Automatisch** schätzt sie aus dem Bild, die Vorgaben (Tageslicht, Schatten, Bewölkt …) passen zu typischem Licht. Mit der Pipette eine Stelle anklicken, die weiß oder grau sein soll. Temperatur und Tönung darunter stimmen fein nach.	**As shot** takes the camera's setting, **Auto** estimates it from the image, the presets (Daylight, Shade, Cloudy …) suit typical light. With the eyedropper, click a spot that should be white or gray. Temperature and Tint below fine-tune it.
+**Wie Aufnahme** übernimmt die Einstellung der Kamera, **Automatisch** schätzt sie aus dem Bild, die Vorgaben (Tageslicht, Schatten, Bewölkt …) passen zu typischem Licht. Mit der Pipette eine Stelle anklicken, die weiß oder grau sein soll. Temperatur und Tönung darunter stimmen fein nach. Mit **W** ändern Mausrad oder senkrechtes Ziehen am Bild die Temperatur, nach einem zweiten W die Tönung (⇧ fein); das dritte W oder Esc beendet. Ein Klick setzt weiter neutral, der Modus bleibt danach an.	**As shot** takes the camera's setting, **Auto** estimates it from the image, the presets (Daylight, Shade, Cloudy …) suit typical light. With the eyedropper, click a spot that should be white or gray. Temperature and Tint below fine-tune it. With **W**, the mouse wheel or a vertical drag on the photo changes the temperature, after a second W the tint (⇧ fine); the third W or Esc ends it. A click still sets neutral, and the mode stays on afterwards.
 Profile werden gelesen …	Reading profiles …
 Keine Adobe-Profile installiert	No Adobe profiles installed
 Profil (eigenes, lensfun oder Adobe) für dieses Foto, die Auswahl oder alle Fotos dieses Objektivs wählen	Choose a profile (custom, lensfun or Adobe) for this photo, the selection or all photos of this lens
@@ -7274,7 +7264,7 @@ Linien löschen	Clear lines
 Linien widersprechen sich	Lines contradict each other
 Korrektur begrenzt	Correction limited
  · Linien	 · Lines
-• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht; in Entwickeln auch mit der rechten Maustaste eine Linie ziehen\n• **Perspektive** – stürzende Linien mit Reglern entzerren\n• **Linien** – bis zu vier Kanten nachziehen, die senkrecht oder waagerecht sein sollen. Die Rolle (V/H) folgt dem Winkel, ein Klick auf die Linie wechselt sie. Eine Linie dreht, zwei gleiche richten eine Achse, zwei und zwei entzerren ganz. **Viereck**: vier Ecken auf ein Rechteck im Motiv legen. **Stärke** unter 100 % lässt Türme leicht zusammenlaufen. **Ränder zeigen** zeigt das ganze entzerrte Bild; Ausschnitt **Ganz** füllt die Ränder grau. Solange Linien gesetzt sind, sind die Perspektive-Regler gesperrt.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⇧ beim Ziehen eines Linienendes: an erkannte Kante einrasten · ⌘ Linie im Freistellen · A Ausrichten · ⌥ beim Ziehen eines Reglers: Feinarbeit · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **Crop** – choose a format (the lock keeps the aspect ratio), drag the frame; dragging outside rotates\n• **Straighten** – click two points on the horizon, or Auto, Level, Vertical; in Develop also right-drag a line\n• **Perspective** – correct converging lines with sliders\n• **Lines** – trace up to four edges that should be vertical or horizontal. The role (V/H) follows the angle; a click on the line switches it. One line rotates, two of a kind straighten one axis, two and two rectify fully. **Rectangle**: place four corners on a rectangle in the scene. **Amount** below 100 % lets towers converge slightly. **Show margins** shows the whole rectified image; crop **Whole** fills the margins grey. While lines are set, the perspective sliders are locked.\n\nCancel restores everything as it was before opening.\n\n### Keys\n⇧ while dragging a corner: keep aspect ratio · ⇧ while dragging a line end: snap to a detected edge · ⌘ line in Crop · A Straighten · ⌥ while dragging a slider: fine control · double-click into the frame or Enter: apply · Esc discard line
+• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht; in Entwickeln auch mit der rechten Maustaste eine Linie ziehen\n• **Perspektive** – stürzende Linien mit Reglern entzerren\n• **Linien** – bis zu vier Kanten nachziehen, die senkrecht oder waagerecht sein sollen. Die Rolle (V/H) folgt dem Winkel, ein Klick auf die Linie wechselt sie. Eine Linie dreht, zwei gleiche richten eine Achse, zwei und zwei entzerren ganz. **Viereck**: vier Ecken auf ein Rechteck im Motiv legen. **Stärke** unter 100 % lässt Türme leicht zusammenlaufen. **Ränder zeigen** zeigt das ganze entzerrte Bild; Ausschnitt **Ganz** füllt die Ränder grau. Solange Linien gesetzt sind, sind die Perspektive-Regler gesperrt.\n\n**Histogramm** – zählt nur den freigestellten Ausschnitt, auch während der Rahmen gezogen wird (angeheftet sichtbar); gedrehte Ecken außerhalb des Fotos zählen nicht.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⇧ beim Ziehen eines Linienendes: an erkannte Kante einrasten · ⌘ Linie im Freistellen · A Ausrichten · ⌥ beim Ziehen eines Reglers: Feinarbeit · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **Crop** – choose a format (the lock keeps the aspect ratio), drag the frame; dragging outside rotates\n• **Straighten** – click two points on the horizon, or Auto, Level, Vertical; in Develop also right-drag a line\n• **Perspective** – correct converging lines with sliders\n• **Lines** – trace up to four edges that should be vertical or horizontal. The role (V/H) follows the angle; a click on the line switches it. One line rotates, two of a kind straighten one axis, two and two rectify fully. **Rectangle**: place four corners on a rectangle in the scene. **Amount** below 100 % lets towers converge slightly. **Show margins** shows the whole rectified image; crop **Whole** fills the margins grey. While lines are set, the perspective sliders are locked.\n\n**Histogram** – counts only the cropped part, also while the frame is dragged (visible when pinned); rotated corners outside the photo do not count.\n\nCancel restores everything as it was before opening.\n\n### Keys\n⇧ while dragging a corner: keep aspect ratio · ⇧ while dragging a line end: snap to a detected edge · ⌘ line in Crop · A Straighten · ⌥ while dragging a slider: fine control · double-click into the frame or Enter: apply · Esc discard line
 Diashow	Slideshow
 Keine Fotos für die Diashow	No photos for the slideshow
 Weiter abspielen	Resume
@@ -7321,7 +7311,6 @@ Tonwerte am Bild einstellen	Adjust tones on the photo
 Tonwerte am Bild einstellen ein/aus (Tonwert-Equalizer: Mausrad oder Ziehen ändert die Zone unter dem Zeiger)	Toggle adjusting tones on the photo (tone equalizer: mouse wheel or drag changes the zone under the pointer)
 Leiste einklappen	Collapse panel
 Filmstreifen einklappen	Collapse filmstrip
-Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich ({a} kleiner, {b} größer)	Brush size, stays the same on screen when zooming ({a} smaller, {b} larger)
 Offener Ordner · {a}	Open folder · {a}
 Offener Ordner	Open folder
 Zoomstufen	Zoom levels
@@ -7370,7 +7359,6 @@ Vorschauen im Raster größer (US-Tastatur)	Larger thumbnails in the grid (US ke
 Filter ein-/ausklappen	Show/hide filters
 Alle Filter zeigen	Show all filters
 Stichwort entfernen	Remove keyword
-Klicken: auf/zu · Ziehen: verschieben	Click: open/close · Drag: move
 Loslassen: als schwebendes Feld lösen	Release: detach as a floating panel
 Ziehen: Höhe ändern · Doppelklick: volle Höhe	Drag: change the height · double-click: full height
 Rekonstruktion	Reconstruction
@@ -7388,11 +7376,7 @@ Sättigung Lichter	Saturation highlights
 Helligkeit bunter Farben in diesem Tonbereich, Grautöne bleiben	Brightness of colourful tones in this tonal range; greys stay
 Sättigung in diesem Tonbereich, wahrnehmungsgleich und im Farbraum gehalten	Saturation in this tonal range, perceptually uniform and kept inside the gamut
 − weicher, + härterer Übergang zwischen Schatten, Mitte und Lichtern	− softer, + harder transition between shadows, midtones and highlights
-Bildberechnung aktualisieren	Update image processing
-Bildberechnung aktualisiert	Image processing updated
-Bildberechnung	Image processing
-Bildberechnung aktualisiert; {a} übersprungen: Original nicht erreichbar	Image processing updated; {a} skipped: original not reachable
-Bildberechnung von {n} Fotos aktualisiert (⌘Z nimmt es zurück)	Image processing of {n} photos updated (⌘Z undoes it)
+Bildberechnung	Processing
 Ziehen: Breite · Doppelklick: Standard	Drag: width · double-click: default
 Ziehen: Höhe · Doppelklick: Standard	Drag: height · double-click: default
 Zur Filmliste	To the film list
@@ -7514,9 +7498,6 @@ Ausgebrannte Lichter	Blown highlights
 S/W-Mischung	B&W mix
 Farbtonung	Color grading
 Zusätzlich zum Filmkorn – am besten in 100 % beurteilen	In addition to the film grain – best judged at 100 %
-Ältere Bildberechnung	Older image processing
-Bildberechnung aktualisiert (⌘Z nimmt es zurück)	Image processing updated (⌘Z undoes it)
-Dieses Foto nutzt die Berechnung früherer Versionen. Aktualisieren rechnet Farben, Klarheit und Kontrast mit den neuen Verfahren; das Bild kann sich leicht ändern. Mit ⌘Z rückgängig.	This photo uses the image processing of earlier versions. Update computes colours, clarity and contrast with the new methods; the picture may change slightly. ⌘Z to undo.
 Weitere Aktionen	More actions
 Lösen	Unpin
 Anheften	Pin
@@ -7524,7 +7505,6 @@ Als Feld herauslösen	Detach as field
 Hilfe zu diesem Abschnitt	Help for this section
 Look wählen	Choose look
 Tonwert automatisch	Auto tone
-Schalter im Kopf: Abschnitt vorübergehend abschalten (Werte bleiben), wieder einschalten · ⋯ im Kopf oder Rechtsklick: anheften, herauslösen, kopieren, einfügen, zurücksetzen · Doppelklick auf den Kopf setzt den Abschnitt zurück · Gruppenüberschrift: Doppelklick oder ⌥-Klick setzt die Gruppe zurück	Switch in the header: turn the section off for now (values stay), turn it back on · ⋯ in the header or right click: pin, detach, copy, paste, reset · Double-click on the header resets the section · Group heading: double-click or ⌥-click resets the group
 Keine Verbindung. Internet, DNS, Proxy oder Firewall prüfen.	No connection. Check the internet connection, DNS, proxy or firewall.
 Der Server antwortet nicht (Zeitüberschreitung).	The server does not answer (timeout).
 Keine sichere Verbindung zum Server (Zertifikat oder TLS).	No secure connection to the server (certificate or TLS).
@@ -7611,7 +7591,6 @@ wird gezählt …	counting…
 kein Zugriff	no access
 {a} schon da	{a} already in
 Die Originale liegen im Papierkorb; der Platz auf der Karte wird frei, wenn er geleert ist.	The originals are in the Trash; the space on the card is freed when it is emptied.
-Die Fotos konnten nicht in die Bibliothek eingetragen werden – bitte den Import wiederholen.	The photos could not be added to the library – please run the import again.
 {a} kopiert und hinzugefügt	{a} copied and added
 {a} verschoben und hinzugefügt	{a} moved and added
  · {a} waren schon da	 · {a} were already in
@@ -7660,3 +7639,352 @@ Körnungs-Lupe: Erklärung	Grain loupe: explanation
 keine Masken	no masks
 1 Maske	1 mask
 {n} Masken	{n} masks
+Helligkeitsrauschen, Verstärken und Glätten	Luminance noise, enhance and smooth
+Farbrauschen und Farb-Glättung	Colour noise and colour smoothing
+Rauschschwelle automatisch	Automatic noise threshold
+Schärft nur Details, die über dem Rauschen des Fotos liegen	Sharpens only detail above the photo's noise
+Verfahren	Method
+Klassisch	Classic
+Ohne Halos	Halo-free
+Unscharfe Maske: kräftig, kann an harten Kanten helle und dunkle Säume bilden	Unsharp mask: strong, can form light and dark rims at hard edges
+Schärft in kleinen Schritten und bleibt im Tonwertbereich der Nachbarn: keine Säume	Sharpens in small steps and stays within the tonal range of its neighbours: no rims
+Rauschschwelle	Noise threshold
+0 = aus, 100 = Rauschen des Fotos: nur Details darüber werden geschärft	0 = off, 100 = the photo's noise: only detail above it is sharpened
+Form	Shape
+Textur	Fine texture
+Farbrauschen	Colour noise
+Verstärken	Enhance
+Glätten	Smooth
+grob → fein	coarse → fine
+Rauschschwelle dämpft das Schärfen im Rauschen	Noise threshold holds back sharpening in the noise
+Verstärkt auch das Rauschen (markiert)	Also amplifies the noise (marked)
+Das Band zeigt die Farbtöne von links nach rechts, die Höhe ist der Wert. Die acht Punkte sind die Farbbereiche; die Kurve zeigt, wie weit jeder Wert weich in die Nachbartöne reicht. Grautöne bleiben unberührt. Der Streifen darunter zeigt, welche Farben im Foto vor dem Farbmischer vorkommen.\n\n### Bedienung\n• **Ziehen** im Band bewegt den nächsten Punkt, ⌥ fein\n• **Doppelklick** im Band setzt den Punkt zurück, auf den Wert darunter: Wert eintippen\n• **Wirkungsbreite** – beim gewählten Punkt zeigt eine Glocke, wie weit er wirkt; ihre zwei Griffe auseinander ziehen macht ihn breiter, zusammen schmaler (⌥ fein, Doppelklick: Standard)\n• **↑/↓** ändert den Wert, **←/→** wählt den Nachbarpunkt\n• **Pipette** – zeigt die Farbe unter dem Zeiger im Band, ein Klick ins Foto wählt den Punkt\n• **Am Bild** (Zielscheibe neben der Pipette, C) – Mausrad mit Rasten oder senkrechtes Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Sättigung, Luminanz, aus · zwei Finger auf dem Trackpad verschieben nur\n\nBeispiel: Blau-Luminanz senkt den Himmel ab, Wolken und Laub bleiben.	The band shows the hues from left to right; the height is the value. The eight points are the color ranges; the curve shows how far each value reaches softly into the neighboring hues. Grays are unaffected. The strip below shows which colors the photo contains before the color mixer.\n\n### Controls\n• **Drag** in the band to move the nearest point, ⌥ for fine control\n• **Double-click** in the band resets the point; on the value below it: type a value\n• **Range width** – the selected point shows a bell of how far it reaches; drag its two handles apart to widen it, together to narrow it (⌥ fine, double-click: default)\n• **↑/↓** changes the value, **←/→** selects the neighboring point\n• **Eyedropper** – marks the color under the pointer in the band; a click in the photo selects the point\n• **On the photo** (target next to the eyedropper, C) – a notched mouse wheel or a vertical drag changes the color range under the pointer, ⇧ fine; C again: saturation, luminance, off · two fingers on a trackpad only pan\n\nExample: lowering blue luminance darkens the sky while clouds and foliage stay the same.
+Farbe am Foto wählen	Pick a color in the photo
+Doppelklick: Wert eintippen	Double-click: type a value
+Farbmischer-Pipette: Farbe im Foto anklicken · Esc beendet	Color mixer eyedropper: click a color in the photo · Esc ends
+Wirkungsbreite ziehen (Doppelklick: Standard)	Drag the range width (double-click: default)
+Farbharmonie	Color Harmony
+Drehung {a}°	Rotation {a}°
+Drehung, die das Foto am wenigsten verbiegt	Rotation that bends the photo least
+Wie stark die Farbtöne zur Sektormitte gezogen werden	How strongly hues are pulled toward the sector center
+Wie breit jeder Sektor bei voller Stärke bleibt, in Grad	How wide each sector stays at full strength, in degrees
+Hauttöne behalten ihren Farbton	Skin tones keep their hue
+Ziehen dreht die Sektoren, Doppelklick setzt die Drehung zurück	Drag to rotate the sectors, double-click resets the rotation
+Zieht alle Farbtöne des Fotos sanft zur nächsten Sektormitte einer Farbharmonie.	Gently pulls all hues of the photo toward the nearest sector center of a color harmony.
+Kompl.	Compl.
+Analog	Analog
+Dreikl.	Triad
+Split	Split
+Komplementär: zwei gegenüberliegende Farbtöne	Complementary: two opposite hues
+Analog: drei benachbarte Farbtöne	Analogous: three neighboring hues
+Dreiklang: drei Farbtöne im gleichen Abstand	Triad: three evenly spaced hues
+Split-Komplementär: ein Farbton und die beiden Nachbarn seines Gegenübers	Split complementary: one hue and the two neighbors of its opposite
+Viereck: vier Farbtöne im gleichen Abstand	Square: four evenly spaced hues
+Harmonie, Drehung, Stärke, Breite, Haut schützen	Harmony, rotation, strength, width, protect skin
+Haut schützen	Protect skin
+• **Harmonie** – Komplementär, Analog, Dreiklang, Split-Komplementär oder Viereck\n• **Kreis ziehen** – dreht die Sektoren; Doppelklick setzt die Drehung zurück\n• **Automatisch** – die Drehung, die das Foto am wenigsten verbiegt\n• **Stärke** – wie weit die Farbtöne gezogen werden\n• **Breite** – wie weit um jede Sektormitte die Wirkung reicht\n• **Haut schützen** – Hauttöne behalten ihren Farbton\n\nDie Punkte zeigen die Farben des Fotos: Winkel = Farbton, Abstand zur Mitte = Sättigung, Größe = Anteil. Die Linie zeigt, wohin ein Farbton gezogen wird. Helligkeit und Sättigung bleiben, Grau bleibt Grau.	• **Harmony** – complementary, analogous, triad, split complementary or square\n• **Drag the wheel** – rotates the sectors; double-click resets the rotation\n• **Automatic** – the rotation that bends the photo least\n• **Strength** – how far hues are pulled\n• **Width** – how far around each sector center the effect reaches\n• **Protect skin** – skin tones keep their hue\n\nThe dots show the photo's colors: angle = hue, distance from the center = saturation, size = share. The line shows where a hue is pulled. Lightness and saturation stay, gray stays gray.
+Ausgebrannte Stellen bleiben wie aufgenommen	Blown spots stay as recorded
+Farbe ausgebrannter Stellen aus den Nachbarfarben und der Umgebung ergänzen	Rebuild the colour of blown spots from the neighbouring colours and the surroundings
+Schärft nur Details über dem Rauschen des Fotos. Auto (100) = gemessenes Rauschen, 0 = aus, höher = strenger	Sharpens only detail above the photo's noise. Auto (100) = measured noise, 0 = off, higher = stricter
+• **Harmonie** – Komplementär, Analog, Dreiklang, Split-Komplementär oder Viereck\n• **Kreis ziehen** – dreht die Sektoren; Doppelklick setzt die Drehung zurück\n• **Automatisch** – die Drehung, die das Foto am wenigsten verbiegt\n• **Stärke** – wie weit die Farbtöne gezogen werden\n• **Breite** – wie breit die Farben um jede Sektormitte bei voller Stärke bleiben\n• **Haut schützen** – Hauttöne behalten ihren Farbton\n\nDie Punkte zeigen die Farben des Fotos: Winkel = Farbton, Abstand zur Mitte = Sättigung, Größe = Anteil. Die Linie zeigt, wohin ein Farbton gezogen wird. Die Helligkeit bleibt, Farben zwischen den Sektoren werden etwas zurückgenommen, Grau bleibt Grau.	• **Harmony** – complementary, analogous, triad, split complementary or square\n• **Drag the wheel** – rotates the sectors; double-click resets the rotation\n• **Automatic** – the rotation that bends the photo least\n• **Strength** – how far hues are pulled\n• **Width** – how wide the colors around each sector center stay at full strength\n• **Protect skin** – skin tones keep their hue\n\nThe dots show the photo's colors: angle = hue, distance from the center = saturation, size = share. The line shows where a hue is pulled. Lightness stays, colors between the sectors are muted a little, gray stays gray.
+Haut glätten	Smooth Skin
+Poren erhalten	Keep Pores
+Gesichtshaut mit „Haut glätten“ (Details): glättet Unebenheiten, Poren bleiben	Facial skin with “Smooth Skin” (Details): smooths unevenness, pores stay
+Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich ({a} kleiner, {b} größer)	Brush size, stays the same on screen when zooming ({a} smaller, {b} larger)
+Messbild konnte nicht berechnet werden	The measuring image could not be computed
+Farbtafel einmessen	Measure color chart
+Farbtafel übernommen: ΔE00 Ø {a} → {b}	Color chart applied: ΔE00 avg {a} → {b}
+Die Ecken überkreuzen sich: im Uhrzeigersinn ziehen, „Dark Skin“ oben links.	The corners cross: drag them clockwise, “Dark Skin” top left.
+Das Raster ragt über das Bild hinaus.	The grid extends beyond the image.
+Die Graufelder sind zu dunkel: Raster auf die Tafel legen.	The gray patches are too dark: place the grid on the chart.
+Die Messung passt nicht zu einer ColorChecker-Tafel: Raster genau auf die 24 Felder legen.	The measurement does not match a ColorChecker chart: place the grid exactly on the 24 patches.
+Ziehe die vier Ecken des Rasters auf die äußeren Ecken der 24 Felder, „Dark Skin“ oben links. Gemessen wird die Mitte jedes Feldes.	Drag the four corners of the grid onto the outer corners of the 24 patches, “Dark Skin” top left. The center of each patch is measured.
+Messbild wird berechnet …	Computing the measuring image…
+ΔE00 je Feld erscheint, sobald das Messbild da ist.	ΔE00 per patch appears once the measuring image is ready.
+max {m}	max {m}
+Feld	Patch
+Die Graufelder haben einen Farbstich (Δab {c}). Weißabgleich mit der Pipette auf ein Graufeld setzen, dann erneut einmessen.	The gray patches have a color cast (Δab {c}). Set the white balance with the eyedropper on a gray patch, then measure again.
+Einige Felder sind ungleichmäßig: liegt das Raster genau auf der Tafel?	Some patches are uneven: is the grid exactly on the chart?
+Die Tafel liegt anders herum als das Raster; die Felder wurden passend zugeordnet.	The chart is oriented differently from the grid; the patches were matched accordingly.
+WebP (.webp): kleiner als JPEG, für Webseiten; 8 Bit, auch verlustfrei	WebP (.webp): smaller than JPEG, for websites; 8 bit, also lossless
+Verlustfrei	Lossless
+ · WebP ohne HDR-Gain-Map	 · WebP without HDR gain map
+ΔE00 Ø {a} → {b}	ΔE00 avg {a} → {b}
+Korrektur aus dem Foto einer ColorChecker-Tafel (24 Felder) messen	Measure a correction from a photo of a ColorChecker chart (24 patches)
+Farbtafel	Color chart
+Einmessen …	Measure…
+Als Kamera-Standard …	As camera default…
+Farbtafel-Korrektur entfernen	Remove color chart correction
+Farbmodus der Kamera bzw. Kamera-Look, Intensität, Kalibrierung, Farbtafel	Camera color mode or camera look, intensity, calibration, color chart
+ΔE00 Ø	ΔE00 avg
+Objektiv-Unschärfe	Lens Blur
+Weiches Leuchten um helle Bereiche, wie ein Diffusionsfilter	Soft glow around bright areas, like a diffusion filter
+Entfaltet die Unschärfe des Objektivs, ohne Säume; die Rauschschwelle gilt mit	Deconvolves the lens blur, without halos; the noise threshold applies too
+Wie weit das Leuchten reicht	How far the glow reaches
+Schwelle	Threshold
+Nur was heller ist, leuchtet	Only what is brighter glows
+Mit Film wirken Diffusionsfilter und Lichthof des Films (Film & Look)	With a film, the film’s diffusion filter and halation apply (Film & Look)
+Weiches Leuchten um helle Bereiche, wie ein Diffusionsfilter vor dem Objektiv.	Soft glow around bright areas, like a diffusion filter in front of the lens.
+Licht über der Schwelle wird weich gestreut und um die hellen Stellen verteilt. Lampen bekommen einen Hof; große helle Flächen werden nur wenig angehoben, das Foto wird nicht flau. Gerechnet in linearem Licht.\n\n• **Größe** – wie weit das Leuchten reicht, von einem engen Hof bis zu weitem Schimmer\n• **Schwelle** – nur was heller ist, leuchtet; niedriger lässt auch helle Flächen glühen\n\n### Gut zu wissen\nMit einer Filmsimulation wirken stattdessen Diffusionsfilter und Lichthof des Films (Film & Look). ⌥ beim Ziehen von **Größe** oder **Schwelle** zeigt die Ausbreitung bzw. die betroffenen Bereiche in Graustufen, nur solange gezogen wird.	Light above the threshold is softly scattered around the bright areas. Lamps get a halo; large bright surfaces are lifted only slightly, so the photo does not wash out. Computed in linear light.\n\n• **Size** – how far the glow reaches, from a tight halo to a wide shimmer\n• **Threshold** – only what is brighter glows; lower values let bright surfaces glow too\n\n### Good to know\nWith a film simulation, the film’s diffusion filter and halation apply instead (Film & Look). ⌥ while dragging **Size** or **Threshold** shows the spread or the affected areas in grey, only while dragging.
+Holt die leichte Unschärfe zurück, die jedes Objektiv und der Tiefpassfilter hinterlassen.	Recovers the slight blur that every lens and the low-pass filter leave behind.
+Statt nur den Kantenkontrast zu heben (wie Schärfen), rechnet graineo die Unschärfe in mehreren kleinen Schritten zurück (Entfaltung). Feine Strukturen werden dabei wirklich schärfer.\n\n• **Keine Säume** – kein Pixel verlässt den Tonwertbereich seiner Nachbarn\n• **Rauschen** – die Rauschschwelle des Abschnitts gilt mit (bei 0: automatisch); Rauschen wird nicht hochgezogen\n\n### Gut zu wissen\nWirkt ab etwa halber Auflösung; in der verkleinerten Vorschau kaum sichtbar, am besten in 100 % beurteilen. Für Bayer-Fotos und weiche Bildränder; bei Sigma-Fotos meist nur in kleinen Dosen.	Instead of only raising edge contrast (like sharpening), graineo reverses the blur in several small steps (deconvolution). Fine structures become genuinely sharper.\n\n• **No halos** – no pixel leaves the tonal range of its neighbours\n• **Noise** – the section’s noise threshold applies (at 0: automatic); noise is not pulled up\n\n### Good to know\nActs from about half resolution; barely visible in the reduced preview, best judged at 100 %. For Bayer photos and soft image corners; with Sigma photos usually only in small doses.
+WebP unterstützt Bildmaße bis 16.383 Pixel; für größere Bilder TIFF wählen	WebP supports image sizes up to 16,383 pixels; choose TIFF for larger images
+Klarheit & Struktur	Clarity & texture
+Klarheit, Struktur	Clarity, texture
+Dunst entfernen, Himmel schützen, Dynamik, Sättigung	Dehaze, protect sky, vibrance, saturation
+Ordner wird gelesen …	Reading folder…
+Ordner wird gelesen … {s} s	Reading folder… {s} s
+HDR: prüfe, ob die {n} Aufnahmen erreichbar sind …	HDR: checking whether the {n} frames are reachable…
+HDR: prüfe, ob die {n} Aufnahmen erreichbar sind … {s} s	HDR: checking whether the {n} frames are reachable… {s} s
+{a} antwortet nicht (Netzlaufwerk?). Später noch einmal versuchen.	{a} does not respond (network drive?). Try again later.
+· Einlesen gestoppt	· reading in stopped
+Fehler beim Einlesen neuer Fotos: {e}	Error while reading in new photos: {e}
+Bildberechnung {v}	Processing {v}
+Auf {name} umstellen	Switch to {name}
+Dieses Foto nutzt die {old}. Umstellen auf {new} rechnet Farben, Klarheit, Kontrast, Schatten und Lichter mit den neuen Verfahren; das Bild kann sich leicht ändern. Mit ⌘Z rückgängig.	This photo uses {old}. Switching to {new} computes colours, clarity, contrast, shadows and highlights with the new methods; the image may change slightly. ⌘Z undoes it.
+Auf {v} umstellen	Switch to {v}
+Auf {name} umgestellt (⌘Z nimmt es zurück)	Switched to {name} (⌘Z undoes it)
+Auf {name} umgestellt; {a} übersprungen: Original nicht erreichbar	Switched to {name}; {a} skipped: original not reachable
+{n} Fotos auf {name} umgestellt (⌘Z nimmt es zurück)	{n} photos switched to {name} (⌘Z undoes it)
+Auf {name} umgestellt	Switched to {name}
+Ordner hinzugefügt	Folder added
+Nichts Neues – {e} Fotos schon in der Bibliothek	Nothing new – {e} photos already in the library
+{n} neu, {e} schon vorhanden	{n} new, {e} already there
+{n} neu aus 1 Unterordner, {e} schon vorhanden	{n} new from 1 subfolder, {e} already there
+{n} neu aus {k} Unterordnern, {e} schon vorhanden	{n} new from {k} subfolders, {e} already there
+Unterordner mit Fotos: {n}	Subfolders with photos: {n}
+⇧ + Mausrad über dem Foto	⇧ + mouse wheel over the photo
+Pinselgröße (alle Pinsel; Trackpad stufenlos)	Brush size (all brushes; trackpad smoothly)
+⌃⇧ / ⌘⇧ + Mausrad über dem Foto	⌃⇧ / ⌘⇧ + mouse wheel over the photo
+Strg+⇧ + Mausrad über dem Foto	Ctrl+⇧ + mouse wheel over the photo
+Pinselhärte (Masken, Abwedeln/Nachbelichten)	Brush hardness (masks, dodge/burn)
+Größe {a} %	Size {a} %
+Härte {a} %	Hardness {a} %
+Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich ({a} kleiner, {b} größer, {c})	Brush size, stays the same on screen when zooming ({a} smaller, {b} larger, {c})
+Größe {a} pt	Size {a} pt
+Pinselgröße ({a})	Brush size ({a})
+Radius ({a})	Radius ({a})
+Weitere Optionen der Anzeige	More display options
+Zeiger im Diagramm	Pointer in the display
+Punkte (Standard)	Dots (default)
+Auto anwenden	Apply Auto
+Alle vier	All four
+{a} · auch im Abschnitt Rauschen	{a} · also in the Noise section
+{a} · Abschnitt Rauschen ist ausgeschaltet	{a} · the Noise section is switched off
+{a} · im Abschnitt Rauschen gesperrt	{a} · locked in the Noise section
+Rauschminderung (Luminanz)	Noise reduction (luminance)
+Rauschminderung (Farbe)	Noise reduction (color)
+{t} · 1 Foto geändert	{t} · 1 photo changed
+Farben am Bild einstellen	Adjust colors on the photo
+Neutral – keine Farbe	Neutral – no color
+Weißabgleich · Temperatur: Klick neutral · Rad/Ziehen ändert, ⇧ fein · W: Tönung · ⇧-Klick weitere Probe · −/+ Größe · Esc beendet	White balance · temperature: click neutral · wheel/drag changes, ⇧ fine · W: tint · ⇧-click another sample · −/+ size · Esc ends
+Weißabgleich · Tönung: Klick neutral · Rad/Ziehen ändert, ⇧ fein · W: aus · ⇧-Klick weitere Probe · −/+ Größe · Esc beendet	White balance · tint: click neutral · wheel/drag changes, ⇧ fine · W: off · ⇧-click another sample · −/+ size · Esc ends
+Farben am Bild einstellen (Farbmischer: Mausrad oder Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Farbton → Sättigung → Luminanz → aus)	Adjust colors on the photo (color mixer: mouse wheel or drag changes the color range under the pointer, ⇧ fine; C again: hue → saturation → luminance → off)
+Weißabgleich am Bild (Klick: neutral setzen; Mausrad oder Ziehen ändert, ⇧ fein; nochmal W: Temperatur → Tönung → aus)	White balance on the photo (click: set neutral; mouse wheel or drag changes it, ⇧ fine; W again: temperature → tint → off)
+{n} ungesichtet	{n} to review
+{n} Serien sind fertig erkannt und warten nur auf deine Sichtung (Foto → Serie sichten). Die Zahl sinkt mit jeder gesichteten Serie.	{n} series have been detected and are only waiting for you to review them (Photo → Review Series). The number goes down with every series you review.
+Offline-Kopien: noch {a}	Offline copies: {a} left
+Vorschauen: noch {a} · Offline-Kopien: noch {b}	Previews: {a} left · offline copies: {b} left
+Klick auf den Kopf: auf- oder zuklappen, ⌘-Klick: alle Abschnitte der Leiste · Kopf ziehen: Abschnitt an eine andere Stelle, in einen Bereich oder aufs Foto als Feld · Schalter im Kopf: Abschnitt vorübergehend abschalten (Werte bleiben), wieder einschalten · ⋯ im Kopf oder Rechtsklick: ganz nach oben, an den Standardplatz, alle zu- oder aufklappen, herauslösen, kopieren, einfügen, zurücksetzen · Doppelklick auf den Kopf setzt den Abschnitt zurück · Gruppenüberschrift: Doppelklick oder ⌥-Klick setzt die Gruppe zurück	Click the header: expand or collapse, ⌘-click: all sections of the panel · Drag the header: move the section elsewhere, into an area or onto the photo as a field · Header switch: temporarily turn the section off (values are kept), turn it back on · ⋯ in the header or right-click: to the top, to the default place, collapse or expand all, detach, copy, paste, reset · Double-click the header to reset the section · Group heading: double-click or ⌥-click resets the group
+Ganz nach oben	To the top
+An den Standardplatz	To the default place
+Alle zuklappen	Collapse all
+Alle aufklappen	Expand all
+Geändert: {names}	Changed: {names}
+Der Graph zeigt, wie das Bild von grob bis fein verändert wird.	The graph shows how the image is changed from coarse to fine.
+Abschnitte mit Pfeil	Section arrows
+Die Bibliothek war gerade belegt. Bitte den Ordner noch einmal hinzufügen.	The library was busy. Please add the folder again.
+Ordner nicht hinzugefügt: {e}	Folder not added: {e}
+Ordner nicht hinzugefügt	Folder not added
+Keine Änderung	No change
+1 Foto geändert	1 photo changed
+{n} Fotos geändert	{n} photos changed
+{a} · abgebrochen	{a} · cancelled
+läuft seit {a}	running for {a}
+Vorgabe oder Anzeige nach dem Import fehlgeschlagen	Preset or display after the import failed
+Nicht in die Bibliothek eingetragen: {x}	Not added to the library: {x}
+{a} kopiert, nicht in die Bibliothek eingetragen	{a} copied, not added to the library
+Nichts in die Bibliothek eingetragen	Nothing added to the library
+Doppelklick aufs Diagramm: Größe umschalten	Double-click the chart: switch size
+Waagrecht	Horizontal
+Übersichtlich	Overview
+Genau (Pixel)	Exact (pixels)
+Gestaucht	Compressed
+Regler zusätzlich zeigen	Also show sliders
+Schärfe-Optionen	Sharpening options
+Links große Formen – dort wirkt Klarheit. Dann mittlere Struktur – dort wirkt Struktur. Dann feine Details – dort wirkt das Schärfen. Ganz rechts feinstes Rauschen. Über der Nulllinie wird verstärkt, darunter geglättet. Der Graph ist die Bedienung: Punkte senkrecht ziehen, der Punkt bleibt unter dem Zeiger (⇧: feiner); Ziehen an der Kurve nimmt den nächsten Punkt mit. Ein Klick wählt einen Punkt: ↑/↓ (oder →/←) ändern ihn, ⇧ in großen, ⌥ in kleinen Schritten, Tab geht zum nächsten Punkt, Enter öffnet ein Feld für den genauen Wert, Esc beendet die Wahl. Doppelklick auf einen Punkt setzt ihn zurück, daneben schaltet er die Größe um. Die hohlen Ringe sind die Rauschminderung: dieselben Werte wie im Abschnitt Rauschen, still, solange er ausgeschaltet ist.\n• **Ansicht Helligkeit/Farbe** – Wirkung auf die Helligkeit oder auf die Farbe\n• **Menü ⋮** – Größe S/M/L; waagrecht „Genau (Pixel)“ (Detailgröße in Pixeln des ganzen Bildes, die Punkte stehen, wo die Bearbeitung wirklich wirkt) oder „Übersichtlich“ (fünf gleiche Zonen); senkrecht „Gestaucht“ (Werte nahe 0 gedehnt, große gestaucht; die Skala steht an echten, ungleichen Abständen) oder „Linear“; „Regler zusätzlich zeigen“ für Klarheit, Struktur und Schärfen\n• **Schärfe-Optionen** – Radius, Maskieren, Verfahren (Klassisch/Ohne Halos) und Rauschschwelle (nur Details über dem Rauschen des Fotos schärfen; 0 = aus)	Large forms on the left – clarity acts there. Then medium structure – texture acts there. Then fine detail – sharpening acts there. Finest noise on the far right. Above the zero line detail is enhanced, below it is smoothed. The graph is the control: drag points up and down, the point stays under the pointer (⇧: finer); dragging the curve takes the nearest point. A click selects a point: ↑/↓ (or →/←) change it, ⇧ in large, ⌥ in small steps, Tab goes to the next point, Enter opens a field for the exact value, Esc ends the selection. Double-clicking a point resets it, beside the points it switches the size. The hollow rings are the noise reduction: the same values as in the Noise section, locked while it is off.\n• **View Luminance/Colour** – effect on brightness or on colour\n• **Menu ⋮** – size S/M/L; horizontal “Exact (pixels)” (detail size in pixels of the whole image, the points stand where the processing really acts) or “Overview” (five equal zones); vertical “Compressed” (values near 0 stretched, large ones compressed; the scale sits at true, unequal spacing) or “Linear”; “Also show sliders” for clarity, texture and sharpening\n• **Sharpening options** – radius, masking, method (Classic/Halo-free) and noise threshold (only sharpen detail above the photo’s noise; 0 = off)
+Weißer Ring: Kanal in der Anzeige ausgebrannt (im RAW evtl. noch Zeichnung)	White ring: channel blown out in the display (the RAW may still hold detail)
+Roter Ring, RAW: Kanal im RAW übergelaufen, keine Zeichnung mehr	Red ring, RAW: channel overflowed in the RAW, no detail left
+{a} schon an anderer Stelle in der Bibliothek	{a} already elsewhere in the library
+Foto ist	photo is
+Fotos sind	photos are
+„{name}“ ganz aufnehmen?	Add all of “{name}”?
+weiteres Foto	more photo
+weitere Fotos	more photos
+Ordnern	folders
+{photos} in {folders} kommen dazu.	{photos} in {folders} will be added.
+Bisher sind nur ausgewählte Fotos dieses Ordners in der Bibliothek. Danach gehört der ganze Ordner dazu, auch neue Unterordner.	So far only selected photos of this folder are in the library. Afterwards the whole folder belongs to it, new subfolders too.
+neues Foto	new photo
+neue Fotos	new photos
+{photos} in „{name}“ nicht aufgenommen – nur ausgewählte Fotos (Kontextmenü: Ganzen Ordner aufnehmen)	{photos} in “{name}” not added – selected photos only (context menu: Add Whole Folder)
+{photos} in {n} Ordnern mit Auswahl nicht aufgenommen	{photos} in {n} folders with a selection not added
+Startvolume	Startup Disk
+{name} · nicht verbunden	{name} · not connected
+Ganzen Ordner aufnehmen …	Add Whole Folder…
+Zeigen	Show
+Nicht selbst in der Bibliothek – enthält Ordner der Bibliothek	Not in the library itself – contains folders of the library
+Nur ausgewählte Fotos – neue Dateien in diesem Ordner kommen nicht von selbst dazu	Selected photos only – new files in this folder are not added automatically
+Auswahl aufnehmen	Add selection
+Neue Ordner aufnehmen?	Add new folders?
+neuen Ordner	new folder
+neuen Ordnern	new folders
+In deinen Lightroom-Ordnern liegen {photos} in {folders}, die noch nicht in der Bibliothek sind. Welche aufnehmen?	Your Lightroom folders contain {photos} in {folders} that are not in the library yet. Which ones should be added?
+In deinen Ordnern sind {photos} in {folders} neu dazugekommen. Welche aufnehmen?	{photos} in {folders} have appeared in your folders. Which ones should be added?
+Nicht gewählte Ordner bleiben dauerhaft draußen. Gewählt: {n}	Folders not selected stay out for good. Selected: {n}
+Noch nicht aufgenommen: {a} in {b}	Not added yet: {a} in {b}
+{a} aufgenommen, {b} ausgelassen	{a} added, {b} left out
+Neue Ordner	New folders
+Solo-Modus	Solo mode
+Doppelklick	Double-click
+Doppelklick oder ⌥-Klick: zurücksetzen	Double-click or ⌥-click: reset
+Gruppe einschalten	Turn group on
+Gruppe vorübergehend ausschalten	Turn group off temporarily
+{tip} · verändert	{tip} · changed
+Aufklappen eines Abschnitts klappt die anderen derselben Leiste zu	Expanding a section collapses the others in the same panel
+F {h}° · S {s}	H {h}° · S {s}
+Automatisch: der Tonbereich, der im Foto überwiegt, wird der aktive Punkt; die Form dreht sich zu den Farben des Fotos	Auto: the tonal range that dominates the photo becomes the active point; the shape turns to the photo's colors
+⇧-Ziehen am Farbrad	⇧-drag on a color wheel
+Farbtonung: nur die Stärke ändern (Farbton bleibt)	Color grading: change the strength only (hue stays)
+⌘-Ziehen am Farbrad	⌘-drag on a color wheel
+Strg-Ziehen am Farbrad	Ctrl-drag on a color wheel
+Farbtonung: nur den Farbton ändern (Stärke bleibt)	Color grading: change the hue only (strength stays)
+Mono	Mono
+Frei: jeder Punkt für sich	Free: each point on its own
+Einfarbig: alle drei auf einem Farbton, Stärken frei	Mono: all three on one hue, strengths free
+Analog: drei benachbarte Farbtöne (±30°), Mitten in der Mitte	Analogous: three neighboring hues (±30°), midtones in the middle
+Komplementär: Schatten und Lichter gegenüber, Mitten auf einer Seite	Complementary: shadows and highlights opposite, midtones on one side
+Split-Komplementär: Schatten gegenüber, Mitten und Lichter als die beiden Arme des Y	Split complementary: shadows opposite, midtones and highlights as the two arms of the Y
+Dreiklang: drei Farbtöne im Abstand von 120°, Mitten oben	Triad: three hues 120° apart, midtones on top
+Global	Global
+Luminanz Schatten	Shadows luminance
+Luminanz Mitte	Midtones luminance
+Luminanz Lichter	Highlights luminance
+Luminanz Global	Global luminance
+Wie weit das Leuchten reicht; ⌥ beim Ziehen zeigt die Ausbreitung	How far the glow reaches; ⌥ while dragging shows the spread
+Nur was heller ist, leuchtet; ⌥ beim Ziehen zeigt die betroffenen Bereiche	Only what is brighter glows; ⌥ while dragging shows the affected areas
+Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⌥ fein) · Doppelklick: Standard · ein Klick ins Foto nimmt die Tiefe dort	Depth range: drag the middle to move it, the handles change core and soft transition (⌥ fine) · double-click: default · a click into the photo takes the depth there
+Nah	Near
+Fern	Far
+{a} – {b} %	{a} – {b} %
+Segmente	Segments
+Bereich	Range
+Umkehren	Invert
+Tiefenkarte wird berechnet …	Computing depth map…
+Tiefenkarte zeigen	Show depth map
+Tiefe im Foto als Graustufen (hell = nah), der gewählte Bereich farbig	Depth in the photo as greys (light = near), the chosen range in colour
+Tiefe: Klick wählt die Tiefe dort · Esc beendet	Depth: a click picks the depth there · Esc ends
+Zu Favoriten	Add to favorites
+Aus Favoriten entfernen	Remove from favorites
+Alle Favoriten entfernen	Remove all favorites
+LUT gespeichert	LUT saved
+Looks hinzufügen …	Add Looks …
+Looks hinzufügen	Add Looks
+Auch als Look in graineo verfügbar machen	Also make it available as a look in graineo
+Wird als Look hinzugefügt …	Adding as a look …
+Konnte nicht als Look hinzugefügt werden.	Could not be added as a look.
+3D-LUTs (.cube) oder Look-Profile (.xmp) wählen; ziehen aufs Fenster geht auch	Choose 3D LUTs (.cube) or look profiles (.xmp); dropping them on the window works too
+Punkt ziehen: Farbton und Stärke ({keys})	Drag a point: hue and strength ({keys})
+{name} {h}° · {s} %	{name} {h}° · {s} %
+Ein Kreis	One circle
+Drei Räder	Three wheels
+Alle Bereiche	All ranges
+Mitten	Midtones
+Tiefen wählen	Choose shadows
+Mitten wählen	Choose midtones
+Lichter wählen	Choose highlights
+Global wählen: tönt alle Bereiche (ab Bildberechnung 1.8)	Choose global: tints all ranges (Processing 1.8 and newer)
+Startpunkt Blaugrün/Orange: kühle Tiefen, warme Lichter (danach frei nachziehen, ⌘Z nimmt es zurück)	Start point teal/orange: cool shadows, warm highlights (adjust freely afterwards, ⌘Z undoes it)
+Startpunkt Warm/Kalt: blaue Tiefen, goldene Lichter	Start point warm/cold: blue shadows, golden highlights
+Startpunkt Sepia: alle Bereiche warm braun	Start point sepia: all ranges warm brown
+Startpunkt Kühl entsättigt: leicht blaue Tönung, Farben zurückgenommen	Start point cool muted: slight blue tint, colors held back
+Startpunkt Cross: Tiefen blaugrün, Mitten grün, Lichter gelb wie Crossentwicklung	Start point cross: teal shadows, green midtones, yellow highlights like cross-processing
+Farbton dieses Bereichs; mit einer Form drehen die anderen mit	Hue of this range; with a shape the others turn along
+Stärke der Tönung (Abstand zur Mitte des Kreises)	Strength of the tint (distance from the centre of the circle)
+− weicher, + härterer Übergang zwischen Schatten, Mitte und Lichtern (ab Bildberechnung 1.7)	− softer, + harder transition between shadows, midtones and highlights (Processing 1.7 and newer)
+Als Look verfügbar: bei RAW-Fotos in „Film & Look“ unter „Lookup-Tabellen“.	Available as a look: for RAW photos in “Film & Look” under “Lookup tables”.
+Dieselbe Tabelle ist schon als Look vorhanden: „{a}“ in „Film & Look“ unter „Lookup-Tabellen“.	The same table is already a look: “{a}” in “Film & Look” under “Lookup tables”.
+„{a}“ ist schon vorhanden als „{b}“.	“{a}” is already there as “{b}”.
+… und {a} weitere schon vorhandene.	… and {a} more already there.
+Hebt oder senkt die Helligkeit dieses Tonbereichs, gegen eine ausgewaschene Tönung (ab Bildberechnung 1.7)	Raises or lowers the brightness of this tonal range, against a washed-out tint (Processing 1.7 and newer)
+Hebt oder senkt die Helligkeit dieses Tonbereichs	Raises or lowers the brightness of this tonal range
+Skala	Scale
+Gestaucht (Standard)	Compressed (default)
+Nach Markieren weiter	Auto advance
+Nach Markieren weiter ein/aus	Auto advance on/off
+Alle Fotos markiert	All photos flagged
+Bis zum Ende alle markiert	All flagged to the end
+„{n}“	“{n}”
+{a} und {b}	{a} and {b}
+Schätzt, was im Foto nah und was fern ist.	Estimates what is near and what is far in the photo.
+Schätzt die Tiefe feiner, etwa viermal langsamer.	Estimates depth more finely, about four times slower.
+Findet das Objekt unter einem Klick im Bild.	Finds the object under a click in the image.
+Füllt markierte Bereiche mit passendem Inhalt.	Fills marked areas with matching content.
+Braucht das Modul {m} ({s}, einmal laden) – ein Klick bietet das Laden an	Needs the module {m} ({s}, one-time download) – a click offers to download it
+Braucht die Module {m} ({s}, einmal laden) – ein Klick bietet das Laden an	Needs the modules {m} ({s}, one-time download) – a click offers to download them
+Modul {m} laden?	Download module {m}?
+Module für „{t}“ laden?	Download modules for “{t}”?
+Lädt {m} · {p} %	Downloading {m} · {p} %
+Laden fehlgeschlagen. „Erneut versuchen“ setzt den Download fort.	Download failed. “Try again” resumes the download.
+Modul nach dem Laden nicht verwendbar	Module not usable after the download
+Auswahl fehlt – Modul {m} nicht geladen	Selection missing – module {m} not downloaded
+Die Testversion liest das Modul der installierten graineo-App nur; entfernen lässt es sich dort	The test version only reads this module from the installed graineo app; remove it there
+aus graineo · {a}	from graineo · {a}
+graineo lädt einmalig {s} für „{t}“. Danach arbeitet es ohne Internet.	graineo downloads {s} once for “{t}”. After that it works without the internet.
+graineo lädt einmalig die Module {m} ({s}) für „{t}“. Danach arbeiten sie ohne Internet.	graineo downloads the modules {m} ({s}) once for “{t}”. After that they work without the internet.
+„{t}“ konnte nicht berechnet werden	“{t}” could not be computed
+„Erneut versuchen“ startet die Berechnung noch einmal; die Maske bleibt dabei erhalten.	“Try again” starts the computation once more; the mask is kept.
+Serien gesucht · {n} ungesichtet	Series search done · {n} to review
+Serien gesucht · keine ungesichtet	Series search done · none to review
+Alle ungesichteten übernehmen …	Accept all unreviewed …
+{n} ungesichtete Serien dieser Ansicht übernehmen: das vorgeschlagene beste Foto wird Titelfoto, die Serie gilt als gesichtet (ein ⌘Z)	Accept {n} unreviewed series in this view: the suggested best photo becomes the cover, the series counts as reviewed (one ⌘Z)
+Keine ungesichteten Serien in dieser Ansicht	No unreviewed series in this view
+1 ungesichtete Serie übernehmen?	Accept 1 unreviewed series?
+{n} ungesichtete Serien übernehmen?	Accept {n} unreviewed series?
+Je Serie wird das vorgeschlagene beste Foto Titelfoto (ohne Vorschlag bleibt das bisherige), dann gilt sie als gesichtet und klappt zu.	In each series the suggested best photo becomes the cover (without a suggestion the current one stays); then it counts as reviewed and collapses.
+Nichts wird abgelehnt, gelöscht oder aus einer Serie genommen; Sterne und Markierungen bleiben. ⌘Z nimmt alles zurück.	Nothing is rejected, deleted or taken out of a series; stars and flags stay. ⌘Z takes it all back.
+1 Serie übernommen	1 series accepted
+{n} Serien übernommen	{n} series accepted
+Serien werden geprüft … {d} von {n} Fotos	Checking series … {d} of {n} photos
+Serien werden gesucht … {d} von {n} Fotos	Searching series … {d} of {n} photos
+Serien: warten auf Vorschauen · noch {n} Fotos	Series: waiting for previews · {n} photos left
+wartet auf Vorschauen	waiting for previews
+Fotos ohne Vorschau werden verglichen, sobald ihre Vorschau da ist.	Photos without a preview are compared as soon as their preview is there.
+{a} Unterordner – „Unterordner einbeziehen“ zeigt sie	{a} subfolders – “Include subfolders” shows them
+{a} andere Dateien in diesem Ordner und {b} Unterordnern, in keinem Format, das graineo zeigt	{a} other files in this folder and {b} subfolders, none in a format graineo supports
+Serien werden gesucht	Searching for series
+Serien werden vorbereitet	Preparing series
+Suchindex wird gebaut	Building the search index
+{d} von {n} Fotos{s}	{d} of {n} photos{s}
+{d} von {n} Tagen{s}	{d} of {n} days{s}
+Serien warten auf Vorschauen	Series waiting for previews
+noch {n} Fotos	{n} photos to go
+beginnt gleich	starting shortly
+Einstellungen → Bibliothek	Settings → Library
+Eigener Stapel: Foto → Als Stapel bündeln ({g}) · Sichten: Foto → Serie sichten ({r})	Own stack: Photo → Group as stack ({g}) · Review: Photo → Review series ({r})
+Die Erkennung läuft leise im Hintergrund und nutzt nur die Vorschauen. Zuerst wird der Suchindex gebaut (höchstens 5 Minuten); Fotos ohne Vorschau kommen dran, sobald ihre Vorschau da ist.\n\nAusschalten: Einstellungen → Bibliothek → Serien automatisch erkennen.	Detection runs quietly in the background and uses only the previews. The search index is built first (at most 5 minutes); photos without a preview follow once their preview is there.\n\nSwitch off: Settings → Library → Detect series automatically.
+Serien sind Fotos kurz nacheinander mit gleichem Motiv.	Series are photos taken shortly one after another with the same subject.
+Masken oben festhalten: Überlagerung und Liste bleiben stehen, darunter scrollt das Fach	Pin masks to the top: overlay and list stay in place, the rest of the panel scrolls below
+Beim Öffnen	When opened
+Vorher · {a}	Before · {a}
+Vorher: {a}	Before: {a}
+Gedrückt halten: Vorher zeigen	Hold to show before
+Gedrückt halten: Vorher zeigen (gewählte linke Seite, Entwickeln)	Hold to show before (chosen left side, Develop)
+^	`
+Höchste Qualität, bei der die Datei samt Metadaten unter die Grenze passt; reicht das nicht, wird das Foto verkleinert	Highest quality at which the file, metadata included, stays under the limit; if that is not enough, the photo is made smaller
+Nur für JPEG sowie JPEG XL und WebP mit Verlust	Only for JPEG and for lossy JPEG XL and WebP
+Mit begrenzter Dateigröße ohne HDR-Gain-Map	With a limited file size, without HDR gain map
+ · ohne HDR-Gain-Map (Dateigröße begrenzt)	 · without HDR gain map (file size limited)
+ · {a} über der Größengrenze	 · {a} above the size limit
+Grenze {a} nicht erreicht: {b} bei {c} px, Qualität {d}	Limit {a} not reached: {b} at {c} px, quality {d}
+{a} · Qualität {b}	{a} · quality {b}
+ · auf {a} px verkleinert	 · reduced to {a} px

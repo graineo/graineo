@@ -395,7 +395,7 @@ fn kamera_look(cc: vec3<f32>) -> vec3<f32> {
 // 33..41 ws_srgb, 42 unused, 43 dehaze on, 44..46 white normalisation, 47..49 haze colour, 50 black point,
 // 51 white point, 52 signed strength, 53 lower bound of the transmission, 84..86 white renormalisation, 87 exponent of the haze share,
 // 54 noise brake on, 55/56 exponents of luminance/colour detail, 57 exposure slider (EV), 58 factor of the base
-// layer (1 or 2), 59/60 its width/height, 61 offset of the camera look in d.
+// layer (1 or 2), 59/60 its width/height, 61 offset of the camera look in d, 88 narrow shadows/highlights zones (process 3).
 // a = RGB (camera), b = map (grid), c = tone curve, d = standard look + camera look, e = noise-brake base layer,
 // f = output
 
@@ -405,9 +405,17 @@ fn equalizer(xl: f32, mk: f32) -> f32 {
     var ev = 0.0;
     if (p[9] != 0.0 || p[10] != 0.0) {
         let u = mk + p[8] - log2(MITTELGRAU);
-        let ws = sm(-9.0, -5.0, u) * (1.0 - sm(-2.5, 0.5, u));
-        let wh = sm(-0.8, 1.6, u);
-        ev += 1.6 * p[9] * ws + 1.5 * p[10] * wh;
+        if (p[88] != 0.0) {
+            // process 3: narrow zones (render.rs tone_zones)
+            let ws = sm(-9.0, -5.0, u) * (1.0 - sm(-2.5, -0.3, u));
+            let wh = sm(-0.3, 2.0, u);
+            let gh = select(1.5, 2.5, p[10] < 0.0);
+            ev += 1.6 * p[9] * ws + gh * p[10] * wh;
+        } else {
+            let ws = sm(-9.0, -5.0, u) * (1.0 - sm(-2.5, 0.5, u));
+            let wh = sm(-0.8, 1.6, u);
+            ev += 1.6 * p[9] * ws + 1.5 * p[10] * wh;
+        }
     }
     if (p[11] != 0.0) { ev += 1.1 * p[11] * sm(0.3, 2.8, xl); }
     if (p[12] != 0.0) {

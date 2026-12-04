@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs the experimental Linux build for the current user (no root needed):
+# Installs the Linux build for the current user (no root needed):
 #   program, graineo-dev, film data and licences -> ~/.local/share/graineo/app/
 #   symlink ~/.local/bin/graineo, desktop entry and icon for the application menu.
 # ./install.sh --uninstall removes exactly these files; photos, library, settings and caches are never touched.

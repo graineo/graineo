@@ -19,12 +19,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
-name = "accelerate-src"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "415ed64958754dbe991900f3940677e6a7eefb4d7367afd70d642677b0c7d19d"
-
-[[package]]
 name = "accesskit"
 version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -258,7 +252,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -647,16 +641,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blas-src"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b95e83dc868db96e69795c0213143095f03de9dd3252f205d4ac716e4076a7e0"
-dependencies = [
- "accelerate-src",
- "openblas-src",
-]
-
-[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -856,26 +840,6 @@ dependencies = [
  "rustix 1.1.6",
  "wayland-backend",
  "wayland-client",
-]
-
-[[package]]
-name = "cblas"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3de46dff748ed7e891bc46faae117f48d2a7911041c6630aed3c61a3fe12326f"
-dependencies = [
- "cblas-sys",
- "libc",
- "num-complex",
-]
-
-[[package]]
-name = "cblas-sys"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6feecd82cce51b0204cf063f0041d69f24ce83f680d87514b004248e7b0fa65"
-dependencies = [
- "libc",
 ]
 
 [[package]]
@@ -1245,13 +1209,14 @@ dependencies = [
 
 [[package]]
 name = "develop"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "bytemuck",
  "crc32fast",
  "flate2",
  "graineo-color",
  "image",
+ "image-webp",
  "jixel",
  "jpeg-decoder",
  "jpeg-encoder",
@@ -1259,6 +1224,7 @@ dependencies = [
  "legacy_names",
  "lensprof",
  "libc",
+ "libwebp-sys",
  "masks",
  "naga",
  "pollster 0.4.0",
@@ -1300,27 +1266,6 @@ dependencies = [
  "block-buffer 0.12.1",
  "const-oid 0.10.2",
  "crypto-common 0.2.2",
-]
-
-[[package]]
-name = "dirs"
-version = "6.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3e8aa94d75141228480295a7d0e7feb620b1a5ad9f12bc40be62411e38cce4e"
-dependencies = [
- "dirs-sys",
-]
-
-[[package]]
-name = "dirs-sys"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e01a3366d27ee9890022452ee61b2b63a67e6f13f58900b651ff5665f0bb1fab"
-dependencies = [
- "libc",
- "option-ext",
- "redox_users",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1672,7 +1617,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1712,7 +1657,7 @@ dependencies = [
 
 [[package]]
 name = "faces"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "fuzzkit",
  "image",
@@ -2007,11 +1952,11 @@ dependencies = [
 
 [[package]]
 name = "fuzzkit"
-version = "1.7.0"
+version = "1.8.0"
 
 [[package]]
 name = "gainmap"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "jpeg-decoder",
  "jpeg-encoder",
@@ -2354,7 +2299,7 @@ dependencies = [
 
 [[package]]
 name = "graineo"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "block2 0.6.2",
  "bytemuck",
@@ -2400,7 +2345,7 @@ dependencies = [
 
 [[package]]
 name = "graineo-color"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "moxcms",
  "rayon",
@@ -2409,7 +2354,7 @@ dependencies = [
 
 [[package]]
 name = "graineo-dev"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "anyhow",
  "develop",
@@ -2565,7 +2510,7 @@ dependencies = [
 
 [[package]]
 name = "hdr"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "flate2",
  "half",
@@ -2627,22 +2572,6 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
-
-[[package]]
-name = "http"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "918d3568bebf352712bc2ef3d46a8bcf1a75b373be6539de198e9105cbbf9ce0"
-dependencies = [
- "bytes",
- "itoa",
-]
-
-[[package]]
-name = "httparse"
-version = "1.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "httpdate"
@@ -2801,6 +2730,16 @@ dependencies = [
  "tiff 0.11.3",
  "zune-core 0.5.3",
  "zune-jpeg 0.5.15",
+]
+
+[[package]]
+name = "image-webp"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "525e9ff3e1a4be2fbea1fdf0e98686a6d98b4d8f937e1bf7402245af1909e8c3"
+dependencies = [
+ "byteorder-lite",
+ "quick-error",
 ]
 
 [[package]]
@@ -3204,7 +3143,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "legacy_names"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -3213,7 +3152,7 @@ dependencies = [
 
 [[package]]
 name = "lensprof"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "legacy_names",
  "serde",
@@ -3269,7 +3208,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "library"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "base64",
  "block2 0.6.2",
@@ -3283,6 +3222,7 @@ dependencies = [
  "half",
  "heifer",
  "image",
+ "image-webp",
  "jixel",
  "jpeg-decoder",
  "jxl-oxide",
@@ -3329,6 +3269,17 @@ dependencies = [
  "cc",
  "pkg-config",
  "vcpkg",
+]
+
+[[package]]
+name = "libwebp-sys"
+version = "0.14.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9f5fb44f18054c7f3ceaab5c75ee33077edc79a25de3420eb8d7efda7b3de0e"
+dependencies = [
+ "cc",
+ "glob",
+ "pkg-config",
 ]
 
 [[package]]
@@ -3403,7 +3354,7 @@ checksum = "3e2e65a1a2e43cfcb47a895c4c8b10d1f4a61097f9f254f183aee60cad9c651d"
 
 [[package]]
 name = "masks"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "bytemuck",
  "image",
@@ -4146,38 +4097,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
-name = "openblas-build"
-version = "0.10.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb9c85e9e7dd5acdc67b9f3f0c99656b550df716bc63540c6a224a920754a5c2"
-dependencies = [
- "anyhow",
- "cc",
- "flate2",
- "tar",
- "thiserror 2.0.21",
- "ureq",
-]
-
-[[package]]
-name = "openblas-src"
-version = "0.10.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1a81a5e467f1861ad6ac32d5ec1690ad097d19854753b7424250fe27da46b98"
-dependencies = [
- "dirs",
- "openblas-build",
- "pkg-config",
- "vcpkg",
-]
-
-[[package]]
-name = "option-ext"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
-
-[[package]]
 name = "orbclient"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4213,7 +4132,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4506,7 +4425,7 @@ dependencies = [
 
 [[package]]
 name = "pools"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "libc",
  "rayon",
@@ -4580,7 +4499,7 @@ dependencies = [
 
 [[package]]
 name = "print"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "ab_glyph",
  "flate2",
@@ -4831,7 +4750,7 @@ dependencies = [
 
 [[package]]
 name = "raw"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "faces",
  "flate2",
@@ -4873,7 +4792,7 @@ dependencies = [
 
 [[package]]
 name = "rawdev"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "bytemuck",
  "develop",
@@ -5010,16 +4929,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "redox_users"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
-dependencies = [
- "libredox",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "regex"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5050,7 +4959,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "remote"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "develop",
  "getrandom 0.3.4",
@@ -5078,7 +4987,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "retouch"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "image",
  "rayon",
@@ -5237,7 +5146,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5317,7 +5226,7 @@ dependencies = [
 
 [[package]]
 name = "segment"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "image",
  "masks",
@@ -5347,7 +5256,7 @@ checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
 
 [[package]]
 name = "sensor_view"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "ab_glyph",
  "image",
@@ -5607,8 +5516,6 @@ dependencies = [
 name = "spektrafilm-core"
 version = "0.1.2"
 dependencies = [
- "blas-src",
- "cblas",
  "image",
  "libm",
  "rayon",
@@ -5625,11 +5532,7 @@ dependencies = [
 name = "spektrafilm-gpu"
 version = "0.1.2"
 dependencies = [
- "accelerate-src",
- "blas-src",
  "bytemuck",
- "cblas",
- "openblas-src",
  "pollster 0.4.0",
  "rayon",
  "spektrafilm-math",
@@ -5801,7 +5704,7 @@ dependencies = [
 
 [[package]]
 name = "sysdirs"
-version = "1.7.0"
+version = "1.8.0"
 
 [[package]]
 name = "system-deps"
@@ -5849,7 +5752,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6384,7 +6287,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6457,34 +6360,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
-name = "ureq"
-version = "3.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cde93ff05758a36a851a398a772b0b79a82fbe3c186a46f2696baaeaf84c966b"
-dependencies = [
- "base64",
- "log",
- "percent-encoding",
- "rustls",
- "rustls-pki-types",
- "ureq-proto",
- "utf8-zero",
- "webpki-roots",
-]
-
-[[package]]
-name = "ureq-proto"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "841583fc36089d7d59419568ae157f43a5a03a2e5a81ba87c77d1596ef46e922"
-dependencies = [
- "base64",
- "http",
- "httparse",
- "log",
-]
-
-[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6501,12 +6376,6 @@ name = "urlencoding"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
-
-[[package]]
-name = "utf8-zero"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"
@@ -6826,15 +6695,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "webpki-roots"
-version = "1.0.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5f280bbb2b287bc8e7de7e3852945a0ff50d1bbcb5ed42b6c7a568c546df171"
-dependencies = [
- "rustls-pki-types",
-]
-
-[[package]]
 name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7045,7 +6905,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7473,7 +7333,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 
 [[package]]
 name = "x3f"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "fuzzkit",
  "rayon",

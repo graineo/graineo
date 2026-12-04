@@ -165,12 +165,10 @@ impl Choice {
             Self::Look(n) => {
                 t.film.active = false;
                 t.raw.look = n.clone();
-                // linear scene rendering: start values without white balancing (D65 keeps the light of the scene),
-                // without noise reduction and extra sharpening; every slider stays free afterwards
+                // linear scene rendering: start values without noise reduction and extra sharpening; every slider
+                // stays free afterwards. A look never touches the white balance (it is a separate decision: a fixed
+                // D65 rendered daylight scenes clearly too warm and switched the mode to "custom").
                 if n == rawdev::learn::LINEAR_LOOK {
-                    t.raw.wb_mode = "custom".into();
-                    t.raw.temperature = 6504.0;
-                    t.raw.tint = 0.0;
                     t.raw.nr_luma = 0.0;
                     t.raw.nr_color = 0.0;
                     t.sharpen = 0.0;
@@ -180,13 +178,9 @@ impl Choice {
                 t.film.active = false;
                 t.color_mode = if m.is_empty() { None } else { Some(m.clone()) };
                 t.monochrome = false;
-                // linear scene rendering: daylight white balance (keeps the light of the scene), noise sliders off,
-                // Foveon sharpening at its minimum (unsharpened), no extra sharpening
+                // linear scene rendering: noise sliders off, Foveon sharpening at its minimum (unsharpened), no extra
+                // sharpening; the white balance stays as it is (a look never changes it)
                 if m == develop::settings::LINEAR_MODE {
-                    t.white_balance = Some("Sunlight".into());
-                    t.wb_mult = [1.0; 3];
-                    t.wb_temp = 0.0;
-                    t.wb_tint = 0.0;
                     t.nr_luma = develop::settings::NR_OFF;
                     t.nr_chroma = develop::settings::NR_OFF;
                     t.sigma_sharpness = -2.0;
@@ -715,10 +709,10 @@ impl App {
         let spacing = ui.spacing().item_spacing.y;
         ui.add_space((8. - spacing).max(0.));
         self.profile_amount_ui(ui);
-        // 1.7: the calibration of other cameras (primaries of the profile) below the intensity, collapsed
-        if foreign.is_some() {
-            let s = &mut self.entries[index].settings;
-            crate::raw_app::calibration(ui, s);
+        // 1.7: the calibration of other cameras (primaries of the profile) below the intensity, collapsed; 1.8: with
+        // the colour chart correction, for every photo
+        if crate::raw_app::calibration(ui, &mut self.entries[index].settings, foreign.is_some()) {
+            self.open_chart_dialog(ui.ctx());
         }
         ui.add_space((12. - spacing).max(0.));
         let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.), egui::Sense::hover());
@@ -825,6 +819,16 @@ impl App {
             })
         }) {
             ui.label(crate::tr("Keine Treffer"));
+        }
+        // own looks (.cube, look profiles) only apply to RAW photos: a visible way in besides dropping them on the
+        // window; the chosen files go through the same question and result as a drop (look_drop.rs)
+        if foreign.is_some() {
+            ui.add_space(8.);
+            let r = crate::lr::secondary_button(ui, None, "Looks hinzufügen …");
+            crate::lr::hover_tip(ui, &r, crate::tr("3D-LUTs (.cube) oder Look-Profile (.xmp) wählen; ziehen aufs Fenster geht auch"));
+            if r.clicked() {
+                film_profiles_ui::add_look_files(ui.ctx());
+            }
         }
         self.profile_thumbs(ui, &requested);
         if state_changed {

@@ -12,11 +12,20 @@
 //! - 2: colour mixer in a perceptual space with guided-filter smoothing ([`crate::color_eq`]), colour grading with
 //!   luminance masks and lift/gain/power ([`crate::color_balance`]), clarity and texture as a multi-scale edge-aware
 //!   decomposition in log space ([`crate::local_contrast`]), sigmoid with inset primaries (non-Sigma RAWs).
+//! - 3 (1.8): as 2, plus the colour mixer weights its ranges softly (raised cosine instead of linear crossfades,
+//!   [`crate::look::mixer_weights`]) and Shadows/Highlights of non-Sigma RAWs act on narrower zones (midtones stay,
+//!   `rawdev::render::tone_zones`), and texture acts on medium detail (a band between sharpening and clarity) instead
+//!   of the finest one ([`crate::local_contrast`]), and the colour noise reduction of non-Sigma RAWs keeps the
+//!   luminance per pixel (`raw::noise::apply`: small saturated blue details no longer get brighter, green ones darker).
+//!   A process-2 edit whose mixer is touched in 1.8 moves to 3 when neither slider is set and texture is 0 (then
+//!   nothing else differs; for a non-Sigma photo also only without colour noise reduction).
 
 /// Kernels up to graineo 1.6.
 pub const LEGACY: u8 = 1;
-/// Current kernels (since 1.7).
-pub const CURRENT: u8 = 2;
+/// Kernels of 1.7 (perceptual colour mixer, new grading, clarity and texture).
+pub const MODERN: u8 = 2;
+/// Current kernels (since 1.8: soft colour mixer ranges, narrower Shadows/Highlights zones).
+pub const CURRENT: u8 = 3;
 
 /// Value of a stored edit without the field (serde default).
 pub fn legacy() -> u8 {
@@ -28,13 +37,98 @@ pub fn is_legacy(v: &u8) -> bool {
     *v <= LEGACY
 }
 
-/// Does this edit use the current kernels (version 2 or later)?
+/// Does this edit use the kernels of 1.7 or later (version 2 or later)?
 #[inline]
 pub fn modern(s: &crate::Settings) -> bool {
+    s.process >= MODERN
+}
+
+/// Does the colour mixer of this edit weight its ranges softly (version 3 or later)?
+#[inline]
+pub fn smooth_mixer(s: &crate::Settings) -> bool {
     s.process >= CURRENT
+}
+
+/// Do Shadows/Highlights of this edit act on the narrower zones of 1.8 (version 3 or later; non-Sigma RAWs)?
+#[inline]
+pub fn narrow_tone_zones(s: &crate::Settings) -> bool {
+    s.process >= CURRENT
+}
+
+/// Does texture of this edit act on medium detail (fur, cloth, foliage) instead of the finest one (version 3 or later,
+/// [`crate::local_contrast`])?
+#[inline]
+pub fn mid_texture(s: &crate::Settings) -> bool {
+    s.process >= CURRENT
+}
+
+/// Does the colour noise reduction of non-Sigma RAWs keep the luminance per pixel (version 3 or later,
+/// `raw::noise::apply`)?
+#[inline]
+pub fn color_nr_keeps_luminance(s: &crate::Settings) -> bool {
+    s.process >= CURRENT
+}
+
+/// Would the colour noise reduction render differently under version 3 (`foreign`: a non-Sigma photo, whose colour
+/// step keeps the luminance there, [`color_nr_keeps_luminance`])? The slider in effect counts: a switched-off noise
+/// section renders with its default.
+fn color_nr_differs(s: &crate::Settings, foreign: bool) -> bool {
+    let color = if s.bypass.noise { crate::settings::RawAdjust::default().nr_color } else { s.raw.nr_color };
+    foreign && color > 0.0
+}
+
+/// The edit's colour mixer was changed in this version: a version-2 edit moves to 3 only when the soft ranges are the
+/// only difference – Shadows, Highlights and texture at 0 and, for a non-Sigma photo (`foreign`), no colour noise
+/// reduction – so nothing else of the photo changes; otherwise, and for older edits, the kernels stay until "Update"
+/// is used. `foreign` unknown (e.g. pasting settings without the photo): pass `true`, the safe side.
+pub fn mixer_touched(s: &mut crate::Settings, foreign: bool) {
+    if s.process == MODERN && s.shadow == 0.0 && s.highlight == 0.0 && s.raw.texture == 0.0 && !color_nr_differs(s, foreign) {
+        s.process = CURRENT;
+    }
 }
 
 /// Is there something to update ("Update to current process" only acts then)?
 pub fn outdated(s: &crate::Settings) -> bool {
     s.process < CURRENT
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p2(nr_color: f32) -> crate::Settings {
+        let mut s = crate::Settings { process: MODERN, ..Default::default() };
+        s.raw.nr_color = nr_color;
+        s
+    }
+
+    /// Touching the mixer lifts a version-2 edit only when nothing else of the photo changes.
+    #[test]
+    fn mixer_lifts_only_without_other_changes() {
+        // non-Sigma photo with colour noise reduction (default 25): the luminance-keeping colour step would differ
+        let mut s = p2(25.0);
+        mixer_touched(&mut s, true);
+        assert_eq!(s.process, MODERN);
+        // Sigma photo: the slider does not act, lifted as before
+        let mut s = p2(25.0);
+        mixer_touched(&mut s, false);
+        assert_eq!(s.process, CURRENT);
+        // non-Sigma photo without colour noise reduction: lifted
+        let mut s = p2(0.0);
+        mixer_touched(&mut s, true);
+        assert_eq!(s.process, CURRENT);
+        // switched-off noise section renders with the default (25): not lifted
+        let mut s = p2(0.0);
+        s.bypass.noise = true;
+        mixer_touched(&mut s, true);
+        assert_eq!(s.process, MODERN);
+        // shadows set: never lifted; version 1 stays
+        let mut s = p2(0.0);
+        s.shadow = 0.2;
+        mixer_touched(&mut s, false);
+        assert_eq!(s.process, MODERN);
+        let mut s = crate::Settings { process: LEGACY, ..Default::default() };
+        mixer_touched(&mut s, false);
+        assert_eq!(s.process, LEGACY);
+    }
 }

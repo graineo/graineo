@@ -39,17 +39,26 @@ pub enum RasterSource {
     PersonPart { part: PersonPart },
     /// raster without a rule (cannot be computed again)
     Painted,
-    /// whole segments of the photo chosen by their depth: the raster is a 16-bit segment map ([`DepthData`], see
-    /// [`segment_label`]: depth class and number of each segment); a segment belongs to the mask when its class is in
-    /// `classes`, the segments in `toggled` are flipped (clicked in or out). Never a range of depths with a gradual
-    /// transition: a segment is in or out, the soft edge is spatial only. `model`: where the depth came from
-    /// ("embedded" = depth map stored in the photo, otherwise the id of the depth module). Needs document version 4.
+    /// parts of the photo chosen by their depth. Without `band`: whole segments; the raster is a 16-bit segment map
+    /// ([`DepthData`], see [`segment_label`]: depth class and number of each segment); a segment belongs to the mask
+    /// when its class is in `classes`, the segments in `toggled` are flipped (clicked in or out), the soft edge is
+    /// spatial only. With `band`: a continuous range of depths per pixel ([`DepthBand`]) over the nearness map
+    /// `ranks` (a second 16-bit raster of the same computation, one nearness rank per pixel); classes and clicked
+    /// segments then do not act. `model`: where the depth came from ("embedded" = depth map stored in the photo,
+    /// otherwise the id of the depth module). Needs document version 4.
     Depth {
         model: String,
         #[serde(default)]
         classes: Vec<DepthClass>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         toggled: Vec<u16>,
+        /// content name of the nearness map (16 bit, rank 0 = nearest … 65535 = farthest per pixel); empty: not
+        /// computed (leaves made before the depth range, pending leaves)
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        ranks: String,
+        /// continuous depth range instead of classes and segments
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        band: Option<DepthBand>,
     },
     /// a part of the scene found automatically ("sky"); needs document version 4
     Scene { part: String },
@@ -77,6 +86,54 @@ impl DepthClass {
     }
     fn index(self) -> u16 {
         self as u16
+    }
+}
+
+/// A continuous range of depths: positions are nearness ranks of the photo, 0 = nearest … 1 = farthest (the ranks are
+/// spread evenly over the pixels, so 0.5 is the median depth of the photo). Full weight from `near` to `far`, a smooth
+/// transition of width `soft_near` below and `soft_far` above (0: a hard border); `invert` takes the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DepthBand {
+    pub near: f32,
+    pub far: f32,
+    pub soft_near: f32,
+    pub soft_far: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invert: bool,
+}
+
+impl Default for DepthBand {
+    fn default() -> Self {
+        Self { near: 0.0, far: 0.33, soft_near: 0.0, soft_far: 0.1, invert: false }
+    }
+}
+
+impl DepthBand {
+    /// Half width of the core and width of the transitions of a range set by a click ([`DepthBand::around`]).
+    pub const PICK_HALF: f32 = 0.08;
+    pub const PICK_SOFT: f32 = 0.08;
+
+    /// Weight of a pixel with nearness rank `d` (0…1).
+    pub fn weight(&self, d: f32) -> f32 {
+        let w = if d < self.near {
+            crate::falloff(self.near - d, 0.0, self.soft_near)
+        } else if d > self.far {
+            crate::falloff(d - self.far, 0.0, self.soft_far)
+        } else {
+            1.0
+        };
+        if self.invert { 1.0 - w } else { w }
+    }
+    /// The range around the depth `d` (a click into the photo): a core of ±[`Self::PICK_HALF`], transitions of
+    /// [`Self::PICK_SOFT`]; `invert` is kept from `self`.
+    pub fn around(&self, d: f32) -> Self {
+        let d = d.clamp(0.0, 1.0);
+        Self { near: (d - Self::PICK_HALF).max(0.0), far: (d + Self::PICK_HALF).min(1.0), soft_near: Self::PICK_SOFT, soft_far: Self::PICK_SOFT, invert: self.invert }
+    }
+    pub fn valid(&self) -> bool {
+        let unit = |v: f32| v.is_finite() && (0.0..=1.0).contains(&v);
+        unit(self.near) && unit(self.far) && unit(self.soft_near) && unit(self.soft_far) && self.near <= self.far
     }
 }
 
@@ -158,8 +215,10 @@ impl RasterSource {
                     && points.iter().all(|p| (0.0..=1.0).contains(&p[0]) && (0.0..=1.0).contains(&p[1]) && (p[2] == 1.0 || p[2] == -1.0))
             }
             Self::PersonPart { .. } | Self::Painted => true,
-            Self::Depth { model, classes, toggled } => {
-                !model.is_empty()
+            Self::Depth { model, classes, toggled, ranks, band } => {
+                valid_id(ranks)
+                    && band.is_none_or(|b| b.valid())
+                    && !model.is_empty()
                     && model.len() <= 32
                     && model.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
                     && classes.len() <= DepthClass::ALL.len()
@@ -253,8 +312,20 @@ pub fn resolve_depth(id: &str) -> Option<Arc<DepthData>> {
 }
 
 /// Is the raster of a leaf with this rule there (8 or 16 bit)?
+/// A depth leaf with a range needs its nearness map as well.
 pub fn present(id: &str, source: &RasterSource) -> bool {
-    if source.wide() { resolve_depth(id).is_some() } else { resolve(id).is_some() }
+    match source {
+        RasterSource::Depth { ranks, band, .. } => resolve_depth(id).is_some() && (band.is_none() || resolve_depth(ranks).is_some()),
+        _ => resolve(id).is_some(),
+    }
+}
+
+/// Nearness rank (0 = nearest … 1 = farthest) of the nearness map `ranks` at the normalised point `q` (mask space).
+pub fn rank_at(ranks: &str, q: [f32; 2]) -> Option<f32> {
+    let map = resolve_depth(ranks)?;
+    let x = ((q[0].clamp(0.0, 1.0) * map.width as f32) as u32).min(map.width - 1);
+    let y = ((q[1].clamp(0.0, 1.0) * map.height as f32) as u32).min(map.height - 1);
+    Some(map.data[(y * map.width + x) as usize] as f32 / 65535.0)
 }
 
 /// The data of one raster: 8-bit weights, row-major, `width × height`.
@@ -360,6 +431,13 @@ pub fn resolve(id: &str) -> Option<Arc<RasterData>> {
     Some(found)
 }
 
+/// What a 16-bit raster gives as weights: selected segments of a segment map, or a depth range over a nearness map.
+#[derive(Clone, Copy)]
+enum Pick<'a> {
+    Segments(&'a [DepthClass], &'a [u16]),
+    Band(DepthBand),
+}
+
 /// Prepared raster for sampling: weights 0..1 as f32, softened by `feather` (share of the short side).
 pub(crate) struct Sampler {
     width: usize,
@@ -382,12 +460,23 @@ impl Sampler {
     /// A segment map ([`DepthData`]): weight 1 for the selected segments, 0 for the others (then edge and feather as
     /// for any raster: the soft edge is spatial only).
     pub(crate) fn new_segments(id: &str, classes: &[DepthClass], toggled: &[u16], feather: f32, edge: f32, full: [usize; 2]) -> Option<Arc<Self>> {
-        Self::make(id, feather, edge, full, Some((classes, toggled)))
+        Self::make(id, feather, edge, full, Some(Pick::Segments(classes, toggled)))
     }
 
-    fn make(id: &str, feather: f32, edge: f32, full: [usize; 2], pick: Option<(&[DepthClass], &[u16])>) -> Option<Arc<Self>> {
+    /// A nearness map ([`DepthData`], one rank per pixel): the weight of the range `band` per pixel (then edge and
+    /// feather as for any raster).
+    pub(crate) fn new_band(ranks: &str, band: DepthBand, feather: f32, edge: f32, full: [usize; 2]) -> Option<Arc<Self>> {
+        Self::make(ranks, feather, edge, full, Some(Pick::Band(band)))
+    }
+
+    fn make(id: &str, feather: f32, edge: f32, full: [usize; 2], pick: Option<Pick<'_>>) -> Option<Arc<Self>> {
         let (w, h, values): (usize, usize, Box<dyn Fn() -> Vec<f32>>) = match pick {
-            Some((classes, toggled)) => {
+            Some(Pick::Band(band)) => {
+                let r = resolve_depth(id)?;
+                let table: Vec<f32> = (0..1u32 << 16).map(|v| band.weight(v as f32 / 65535.0)).collect();
+                (r.width as usize, r.height as usize, Box::new(move || r.data.iter().map(|&v| table[v as usize]).collect()))
+            }
+            Some(Pick::Segments(classes, toggled)) => {
                 let r = resolve_depth(id)?;
                 let (classes, toggled) = (classes.to_vec(), toggled.to_vec());
                 // one look-up per label instead of a search per pixel
@@ -407,10 +496,13 @@ impl Sampler {
         if ((a - b) / b).abs() > 0.02 {
             return None;
         }
-        let fingerprint = pick.map_or(0, |(c, t)| {
+        let fingerprint = pick.map_or(0, |p| {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (c, t).hash(&mut h);
+            match p {
+                Pick::Segments(c, t) => (c, t).hash(&mut h),
+                Pick::Band(b) => (b.near.to_bits(), b.far.to_bits(), b.soft_near.to_bits(), b.soft_far.to_bits(), b.invert).hash(&mut h),
+            }
             h.finish() | 1
         });
         let key = (id.to_string(), (feather * 10000.0).round() as u32, (edge * 10000.0).round() as i32, fingerprint);
@@ -621,7 +713,31 @@ mod tests {
     }
 
     fn depth(model: &str, classes: &[DepthClass], toggled: &[u16]) -> RasterSource {
-        RasterSource::Depth { model: model.into(), classes: classes.to_vec(), toggled: toggled.to_vec() }
+        RasterSource::Depth { model: model.into(), classes: classes.to_vec(), toggled: toggled.to_vec(), ranks: String::new(), band: None }
+    }
+
+    #[test]
+    fn a_depth_band_weighs_each_pixel_by_its_depth() {
+        let b = DepthBand { near: 0.4, far: 0.6, soft_near: 0.2, soft_far: 0.0, invert: false };
+        assert_eq!((b.weight(0.5), b.weight(0.4), b.weight(0.6)), (1.0, 1.0, 1.0));
+        assert_eq!((b.weight(0.2), b.weight(0.61)), (0.0, 0.0), "outside the transition / hard border");
+        assert!((b.weight(0.3) - 0.5).abs() < 1e-6, "half way through the soft transition");
+        let inv = DepthBand { invert: true, ..b };
+        assert_eq!((inv.weight(0.5), inv.weight(0.9)), (0.0, 1.0));
+        let a = b.around(0.95);
+        assert!(a.valid() && a.near < 0.95 && a.far == 1.0);
+        assert!(!DepthBand { near: 0.7, far: 0.6, ..b }.valid());
+        // a nearness map: rank per pixel, sampled through the range
+        let ranks = remember_depth(Arc::new(DepthData { width: 4, height: 1, data: vec![0, 21845, 43690, 65535] }));
+        let s = Sampler::new_band(&ranks, DepthBand { near: 0.3, far: 0.7, soft_near: 0.0, soft_far: 0.0, invert: false }, 0.0, 0.0, [400, 100]).unwrap();
+        let at = |x: f32| s.sample([x, 0.5]);
+        assert_eq!((at(0.125), at(0.375), at(0.625), at(0.875)), (0.0, 1.0, 1.0, 0.0));
+        assert_eq!(rank_at(&ranks, [0.9, 0.5]), Some(1.0));
+        let segs = remember_depth(Arc::new(DepthData { width: 4, height: 1, data: vec![segment_label(DepthClass::Near, 0); 4] }));
+        let banded = RasterSource::Depth { model: "depth".into(), classes: vec![], toggled: vec![], ranks: String::new(), band: Some(b) };
+        assert!(!present(&segs, &banded), "a range needs its nearness map");
+        let banded = RasterSource::Depth { model: "depth".into(), classes: vec![], toggled: vec![], ranks: ranks.clone(), band: Some(b) };
+        assert!(present(&segs, &banded) && banded.valid());
     }
 
     #[test]

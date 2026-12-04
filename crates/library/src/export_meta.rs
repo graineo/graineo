@@ -1,4 +1,4 @@
-//! Metadata of exported images (JPEG, JPEG XL, TIFF, PNG): what goes into the file and a small writer that
+//! Metadata of exported images (JPEG, JPEG XL, WebP, TIFF, PNG): what goes into the file and a small writer that
 //! works on every platform.
 //!
 //! - [`Shot`]: shooting data in neutral form (camera, lens, exposure, date). Sources: the X3F
@@ -6,10 +6,12 @@
 //! - On macOS ImageIO writes the metadata ([`crate::imageio::write_metadata`]): it reads the
 //!   original's EXIF (RAW, HEIC, JPEG …) and takes over only the fields allowed by [`allowed_tag`];
 //!   [`Shot`] fills what ImageIO does not know.
-//! - Without macOS [`write_own`] writes EXIF (camera block) and XMP (copyright, personal fields)
-//!   itself: JPEG APP1, PNG `eXIf`/`iTXt`, TIFF IFD0 + EXIF IFD appended to the file.
+//! - Without macOS [`write_own`] writes EXIF (camera block, location with the option "GPS") and XMP (copyright,
+//!   personal fields) itself: JPEG APP1, PNG `eXIf`/`iTXt`, TIFF IFD0 + EXIF/GPS IFD appended to the file. The
+//!   shooting data come from the original's header first ([`from_original`]), as ImageIO reads them on macOS.
 //! - JPEG XL (all platforms): `Exif` and `xml ` boxes of the container ([`jxl_with`]). On macOS their content is
 //!   what ImageIO writes for a JPEG (so exactly the fields of the JPEG export), elsewhere the own writer's.
+//! - WebP (all platforms): `EXIF` and `XMP ` chunks of the extended format ([`webp_with`]), filled like JPEG XL.
 //!
 //! Never written: serial numbers of camera and lens, owner names, names of people.
 
@@ -155,7 +157,10 @@ impl Shot {
     /// From the file header of any format the own reader knows (for platforms without ImageIO; see
     /// [`crate::exif_header`]).
     pub fn from_header(path: &Path) -> Option<Shot> {
-        let h = crate::exif_header::read(path)?;
+        Self::from_header_data(crate::exif_header::read(path)?)
+    }
+
+    fn from_header_data(h: crate::exif_header::Header) -> Option<Shot> {
         let p = h.props;
         let s = Shot {
             make: text(p.maker.as_deref()),
@@ -169,7 +174,7 @@ impl Shot {
             focal_length: p.focal,
             focal_length_35mm: h.focal_length_35mm,
             exposure_bias: h.exposure_bias,
-            ..Default::default()
+            exposure_program: h.exposure_program,
         };
         (!s.is_empty()).then_some(s)
     }
@@ -261,14 +266,21 @@ fn has_extension(p: &Path, exts: &[&str]) -> bool {
 /// shooting data of `original` and copyright always; personal fields and location as `fields` says.
 /// X3F: shooting data from the X3F properties. Returns: short report.
 pub fn write(target: &Path, original: &Path, fields: &ExportFields) -> Result<String, String> {
+    // never touch the original, whatever the caller passes (hard links and different spellings included)
+    if same_file(target, original) {
+        return Err("export target is the original photo".into());
+    }
     let mut f = fields.clone();
     if has_extension(original, &["x3f", "x3i"]) {
         f.shot = Shot::from_x3f(original).or(f.shot);
-    } else if f.shot.is_none() && cfg!(not(target_os = "macos")) {
-        f.shot = Shot::from_header(original);
+    } else if cfg!(not(target_os = "macos")) {
+        from_original(original, &mut f);
     }
     if has_extension(target, &["jxl"]) {
         return write_jxl(target, original, &f);
+    }
+    if has_extension(target, &["webp"]) {
+        return write_webp(target, original, &f);
     }
     let (w, h) = crate::imageio::properties(target).map(|e| (e.width.unwrap_or(0), e.height.unwrap_or(0))).unwrap_or((0, 0));
     let report = crate::imageio::write_metadata(target, original, w, h, &f)?;
@@ -300,6 +312,38 @@ pub fn write(target: &Path, original: &Path, fields: &ExportFields) -> Result<St
         }
     }
     Ok(report)
+}
+
+/// Without ImageIO: what the original's own header holds (read with [`crate::exif_header`]) comes first, as ImageIO's
+/// reading of the original on macOS; the shooting data the caller knows (RAW decoder: lens from the makernote or the
+/// lens database, e.g. ORF/PEF/RW2) fill the gaps. Before, the caller's data replaced the header entirely, so a
+/// developed JPEG or RAW lost lens maker, 35 mm focal length, exposure bias and program. The location only with `gps`.
+pub fn from_original(original: &Path, f: &mut ExportFields) {
+    let Some(h) = crate::exif_header::read(original) else { return };
+    let position = h.gps;
+    let header = Shot::from_header_data(h);
+    f.shot = match header {
+        Some(s) => Some(s.or(f.shot.take())),
+        None => f.shot.take(),
+    };
+    if f.gps {
+        f.position = position;
+    }
+}
+
+/// Are `a` and `b` the same file on disk (same path after resolving, or the same inode)?
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            return x.dev() == y.dev() && x.ino() == y.ino();
+        }
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
 }
 
 /// Replaces `target` by `data` via a side file.
@@ -404,6 +448,8 @@ enum Val {
     Rational((u32, u32)),
     SRational((i32, i32)),
     Undefined(Vec<u8>),
+    Bytes(Vec<u8>),
+    Rationals(Vec<(u32, u32)>),
     /// an entry taken over unchanged from an existing TIFF (type, count, 4 value bytes)
     Keep(u16, u32, [u8; 4]),
 }
@@ -433,6 +479,8 @@ impl Enc {
             Val::Rational((n, d)) => (5, 1, [self.u32(*n), self.u32(*d)].concat()),
             Val::SRational((n, d)) => (10, 1, [self.u32(*n as u32), self.u32(*d as u32)].concat()),
             Val::Undefined(b) => (7, b.len() as u32, b.clone()),
+            Val::Bytes(b) => (1, b.len() as u32, b.clone()),
+            Val::Rationals(v) => (5, v.len() as u32, v.iter().flat_map(|(n, d)| [self.u32(*n), self.u32(*d)]).flatten().collect()),
             Val::Keep(t, c, b) => (*t, *c, b.to_vec()),
         }
     }
@@ -529,19 +577,55 @@ fn ifd0_and_exif(f: &OwnFields) -> (Vec<(u16, Val)>, Vec<(u16, Val)>) {
     (ifd0, exif)
 }
 
-/// TIFF block (little endian) with IFD0 and EXIF IFD, as in JPEG APP1 / PNG eXIf.
+/// GPS IFD of the location (only with the option "GPS" on and a location in the original): version 2.3, latitude and
+/// longitude as degrees, minutes, seconds (1/10000 s). None: nothing to write.
+fn gps_ifd(f: &OwnFields) -> Option<Vec<(u16, Val)>> {
+    let (lat, lon) = f.fields.position.filter(|_| f.fields.gps)?;
+    if !(lat.is_finite() && lon.is_finite() && lat.abs() <= 90.0 && lon.abs() <= 180.0) {
+        return None;
+    }
+    let dms = |v: f64| {
+        let v = v.abs();
+        let d = v.floor();
+        let m = ((v - d) * 60.0).floor();
+        let s = ((v - d) * 60.0 - m) * 60.0;
+        vec![(d as u32, 1), (m as u32, 1), ((s * 10_000.0).round() as u32, 10_000)]
+    };
+    Some(vec![
+        (0x0000, Val::Bytes(vec![2, 3, 0, 0])),
+        (0x0001, Val::Ascii(if lat < 0.0 { "S" } else { "N" }.into())),
+        (0x0002, Val::Rationals(dms(lat))),
+        (0x0003, Val::Ascii(if lon < 0.0 { "W" } else { "E" }.into())),
+        (0x0004, Val::Rationals(dms(lon))),
+    ])
+}
+
+/// TIFF block (little endian) with IFD0, EXIF IFD and (location chosen) GPS IFD, as in JPEG APP1 / PNG eXIf.
 fn exif_block(f: &OwnFields) -> Vec<u8> {
     let e = Enc { le: true };
     let (mut ifd0, exif) = ifd0_and_exif(f);
+    let gps = gps_ifd(f);
+    // pointers as placeholders first: the size of an IFD does not depend on their values
     ifd0.push((0x8769, Val::Long(0)));
+    if gps.is_some() {
+        ifd0.push((0x8825, Val::Long(0)));
+    }
     let len0 = e.ifd(ifd0_clone(&ifd0), 8, 0).len() as u32;
     let exif_at = 8 + len0;
-    ifd0.retain(|(t, _)| *t != 0x8769);
+    let exif_bytes = e.ifd(exif, exif_at, 0);
+    let gps_at = exif_at + exif_bytes.len() as u32;
+    ifd0.retain(|(t, _)| !matches!(*t, 0x8769 | 0x8825));
     ifd0.push((0x8769, Val::Long(exif_at)));
+    if gps.is_some() {
+        ifd0.push((0x8825, Val::Long(gps_at)));
+    }
     let mut out = b"II*\0".to_vec();
     out.extend_from_slice(&e.u32(8));
     out.extend_from_slice(&e.ifd(ifd0, 8, 0));
-    out.extend_from_slice(&e.ifd(exif, exif_at, 0));
+    out.extend_from_slice(&exif_bytes);
+    if let Some(g) = gps {
+        out.extend_from_slice(&e.ifd(g, gps_at, 0));
+    }
     out
 }
 
@@ -557,6 +641,8 @@ fn ifd0_clone(v: &[(u16, Val)]) -> Vec<(u16, Val)> {
                     Val::Rational(x) => Val::Rational(*x),
                     Val::SRational(x) => Val::SRational(*x),
                     Val::Undefined(b) => Val::Undefined(b.clone()),
+                    Val::Bytes(b) => Val::Bytes(b.clone()),
+                    Val::Rationals(v) => Val::Rationals(v.clone()),
                     Val::Keep(a, b, c) => Val::Keep(*a, *b, *c),
                 },
             )
@@ -867,20 +953,142 @@ pub fn jxl_with(data: &[u8], exif: Option<&[u8]>, xmp: Option<&str>) -> Result<V
     Ok(out)
 }
 
+/// Is `data` a WebP file (RIFF container)?
+pub fn is_webp(data: &[u8]) -> bool {
+    data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP"
+}
+
+/// Chunks of a WebP file: FourCC, body, whole chunk with header and padding.
+fn webp_chunks(data: &[u8]) -> Result<Vec<([u8; 4], &[u8], &[u8])>, String> {
+    if !is_webp(data) {
+        return Err("not a WebP file".into());
+    }
+    let mut out = Vec::new();
+    let mut at = 12;
+    while at + 8 <= data.len() {
+        let kind: [u8; 4] = data[at..at + 4].try_into().unwrap();
+        let len = u32::from_le_bytes(data[at + 4..at + 8].try_into().unwrap()) as usize;
+        let end = at + 8 + len;
+        let body = data.get(at + 8..end).ok_or("damaged WebP chunk")?;
+        let whole_end = (end + (len & 1)).min(data.len());
+        out.push((kind, body, &data[at..whole_end]));
+        at = whole_end;
+    }
+    Ok(out)
+}
+
+fn webp_chunk(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut out = kind.to_vec();
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(body);
+    if body.len() % 2 == 1 {
+        out.push(0);
+    }
+    out
+}
+
+/// Image size of a WebP file: from `VP8X`, else from the `VP8 `/`VP8L` bitstream header.
+pub fn webp_size(data: &[u8]) -> Option<(u32, u32)> {
+    // a damaged `VP8 ` header can claim 0 × 0; `webp_with` subtracts 1 from both sides
+    webp_size_raw(data).filter(|&(w, h)| w > 0 && h > 0)
+}
+
+fn webp_size_raw(data: &[u8]) -> Option<(u32, u32)> {
+    let le24 = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], 0]);
+    for (kind, body, _) in webp_chunks(data).ok()? {
+        match &kind {
+            b"VP8X" if body.len() >= 10 => return Some((le24(&body[4..7]) + 1, le24(&body[7..10]) + 1)),
+            b"VP8 " if body.len() >= 10 && body[3..6] == [0x9d, 0x01, 0x2a] => {
+                let w = u16::from_le_bytes([body[6], body[7]]) & 0x3fff;
+                let h = u16::from_le_bytes([body[8], body[9]]) & 0x3fff;
+                return Some((w as u32, h as u32));
+            }
+            b"VP8L" if body.len() >= 5 && body[0] == 0x2f => {
+                let bits = u32::from_le_bytes(body[1..5].try_into().ok()?);
+                return Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// WebP with new `EXIF` and `XMP ` chunks at the end (old ones of the same kind removed) and the `VP8X` flags set.
+/// A file in the simple format (no `VP8X`) gets the header first. The image chunks stay byte for byte.
+pub fn webp_with(data: &[u8], exif: Option<&[u8]>, xmp: Option<&str>) -> Result<Vec<u8>, String> {
+    const ICC: u8 = 0x20;
+    const EXIF: u8 = 0x08;
+    const XMP: u8 = 0x04;
+    let chunks = webp_chunks(data)?;
+    let (width, height) = webp_size(data).ok_or("damaged WebP")?;
+    let old_flags = chunks.iter().find(|(k, ..)| k == b"VP8X").map(|(_, b, _)| b.first().copied().unwrap_or(0)).unwrap_or(0);
+    let has = |k: &[u8; 4]| chunks.iter().any(|(c, ..)| c == k);
+    let mut flags = old_flags & !(EXIF | XMP);
+    if has(b"ICCP") {
+        flags |= ICC;
+    }
+    if exif.is_some() || (has(b"EXIF") && old_flags & EXIF != 0) {
+        flags |= EXIF;
+    }
+    if xmp.is_some() || (has(b"XMP ") && old_flags & XMP != 0) {
+        flags |= XMP;
+    }
+    let mut vp8x = vec![flags, 0, 0, 0];
+    vp8x.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
+    vp8x.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
+    let mut body = b"WEBP".to_vec();
+    body.extend(webp_chunk(b"VP8X", &vp8x));
+    // the spec's order: VP8X, ICCP, (animation/alpha/image), EXIF, XMP
+    for (_, _, whole) in chunks.iter().filter(|(k, ..)| k == b"ICCP") {
+        body.extend_from_slice(whole);
+    }
+    for (kind, _, whole) in &chunks {
+        let keep = match kind {
+            b"VP8X" | b"ICCP" => false,
+            b"EXIF" => exif.is_none(),
+            b"XMP " => xmp.is_none(),
+            _ => true,
+        };
+        if keep {
+            body.extend_from_slice(whole);
+        }
+    }
+    if let Some(e) = exif {
+        body.extend(webp_chunk(b"EXIF", e));
+    }
+    if let Some(x) = xmp {
+        body.extend(webp_chunk(b"XMP ", x.as_bytes()));
+    }
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&u32::try_from(body.len()).map_err(|_| "WebP too large")?.to_le_bytes());
+    out.extend(body);
+    Ok(out)
+}
+
+/// Metadata of an exported WebP: EXIF and XMP as chunks, without touching the image data.
+fn write_webp(target: &Path, original: &Path, f: &ExportFields) -> Result<String, String> {
+    let data = std::fs::read(target).map_err(|e| e.to_string())?;
+    let (width, height) = webp_size(&data).ok_or("damaged WebP")?;
+    let (exif, xmp, report) = container_metadata(target, original, f, width, height)?;
+    let out = webp_with(&data, Some(&exif), xmp.as_deref())?;
+    replace_file(target, &out)?;
+    Ok(report)
+}
+
 /// Metadata of an exported JPEG XL: EXIF and XMP as boxes of the container, without touching the codestream.
 fn write_jxl(target: &Path, original: &Path, f: &ExportFields) -> Result<String, String> {
     let data = std::fs::read(target).map_err(|e| e.to_string())?;
     let (width, height) = jxl_size(&data).ok_or("damaged JPEG XL")?;
-    let (exif, xmp, report) = jxl_metadata(target, original, f, width, height)?;
+    let (exif, xmp, report) = container_metadata(target, original, f, width, height)?;
     let out = jxl_with(&data, Some(&exif), xmp.as_deref())?;
     replace_file(target, &out)?;
     Ok(report)
 }
 
-/// EXIF block and XMP packet for a JPEG XL: on macOS ImageIO writes them into a small JPEG next to the
+/// EXIF block and XMP packet for a JPEG XL or WebP: on macOS ImageIO writes them into a small JPEG next to the
 /// target (the same function and fields as for the JPEG export), they are taken from there.
 #[cfg(target_os = "macos")]
-fn jxl_metadata(target: &Path, original: &Path, f: &ExportFields, width: u32, height: u32) -> Result<(Vec<u8>, Option<String>, String), String> {
+fn container_metadata(target: &Path, original: &Path, f: &ExportFields, width: u32, height: u32) -> Result<(Vec<u8>, Option<String>, String), String> {
     let carrier = target.with_file_name(format!(".{}.metadata.jpg", target.file_name().unwrap_or_default().to_string_lossy()));
     let result = (|| {
         let mut jpeg = Vec::new();
@@ -895,7 +1103,7 @@ fn jxl_metadata(target: &Path, original: &Path, f: &ExportFields, width: u32, he
 }
 
 #[cfg(not(target_os = "macos"))]
-fn jxl_metadata(_target: &Path, _original: &Path, f: &ExportFields, width: u32, height: u32) -> Result<(Vec<u8>, Option<String>, String), String> {
+fn container_metadata(_target: &Path, _original: &Path, f: &ExportFields, width: u32, height: u32) -> Result<(Vec<u8>, Option<String>, String), String> {
     let own = OwnFields { fields: f.clone(), width, height };
     Ok((exif_block(&own), xmp_packet(&own), own_report(&own)))
 }
@@ -1007,11 +1215,19 @@ fn tiff_with(data: &[u8], f: &OwnFields, xmp: Option<&str>) -> Result<Vec<u8>, S
     }
     let exif_at = out.len() as u32;
     let exif_bytes = e.ifd(exif, exif_at, 0);
-    let ifd0_at = exif_at + exif_bytes.len() as u32 + (exif_bytes.len() as u32 % 2);
     out.extend_from_slice(&exif_bytes);
     if out.len() % 2 == 1 {
         out.push(0);
     }
+    if let Some(g) = gps_ifd(f) {
+        let gps_at = out.len() as u32;
+        out.extend_from_slice(&e.ifd(g, gps_at, 0));
+        if out.len() % 2 == 1 {
+            out.push(0);
+        }
+        ifd0.push((0x8825, Val::Long(gps_at)));
+    }
+    let ifd0_at = out.len() as u32;
     ifd0.push((0x8769, Val::Long(exif_at)));
     out.extend_from_slice(&e.ifd(ifd0, ifd0_at, next));
     out[4..8].copy_from_slice(&e.u32(ifd0_at));
@@ -1030,6 +1246,8 @@ pub fn write_own(target: &Path, f: &OwnFields) -> Result<String, String> {
         png_with(&data, Some(&exif), xmp.as_deref())?
     } else if is_jxl(&data) {
         jxl_with(&data, Some(&exif), xmp.as_deref())?
+    } else if is_webp(&data) {
+        webp_with(&data, Some(&exif), xmp.as_deref())?
     } else {
         tiff_with(&data, f, xmp.as_deref())?
     };
@@ -1042,6 +1260,9 @@ fn own_report(f: &OwnFields) -> String {
     let mut parts = vec![if f.fields.shot.as_ref().is_some_and(|s| !s.is_empty()) { "shooting data" } else { "software" }.to_string()];
     if f.fields.copyright.is_some() {
         parts.push("copyright".into());
+    }
+    if gps_ifd(f).is_some() {
+        parts.push("location".into());
     }
     if f.fields.personal {
         parts.push("stars/keywords".into());
@@ -1391,6 +1612,159 @@ mod tests {
         assert!(jxl_with(&jpeg_bytes(), None, None).is_err());
     }
 
+    /// A WebP file of `w` × `h` (lossless, simple format without `VP8X`) and its pixels.
+    fn webp_bytes(w: u32, h: u32) -> (Vec<u8>, Vec<u8>) {
+        let px: Vec<u8> = (0..w * h * 3).map(|i| (i * 37 % 251) as u8).collect();
+        let mut out = Vec::new();
+        image_webp::WebPEncoder::new(&mut out).encode(&px, w, h, image_webp::ColorType::Rgb8).unwrap();
+        (out, px)
+    }
+
+    fn webp_pixels(b: &[u8]) -> (Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>) {
+        let mut d = image_webp::WebPDecoder::new(std::io::Cursor::new(b)).unwrap();
+        let icc = d.icc_profile().unwrap();
+        let exif = d.exif_metadata().unwrap();
+        let xmp = d.xmp_metadata().unwrap();
+        let mut buf = vec![0u8; d.output_buffer_size().unwrap()];
+        d.read_image(&mut buf).unwrap();
+        (buf, icc, exif, xmp)
+    }
+
+    /// Writing metadata with the original as target is refused and leaves the file byte for byte (also via a hard
+    /// link or a path with `..`).
+    #[test]
+    fn write_refuses_the_original_as_target() {
+        let dir = std::env::temp_dir().join(format!("graineo-meta-same-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let orig = dir.join("photo.jpg");
+        std::fs::write(&orig, b"original bytes").unwrap();
+        let link = dir.join("link.jpg");
+        let _ = std::fs::remove_file(&link);
+        std::fs::hard_link(&orig, &link).unwrap();
+        let f = ExportFields::default();
+        for target in [orig.clone(), dir.join("sub/../photo.jpg"), link.clone()] {
+            assert!(write(&target, &orig, &f).is_err(), "{}", target.display());
+        }
+        assert_eq!(std::fs::read(&orig).unwrap(), b"original bytes");
+        assert!(!same_file(&orig, &dir.join("other.jpg")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Fuzz-style: truncated and bit-flipped WebP files never panic in size reading or metadata writing; what comes
+    /// out is again a readable RIFF/WEBP container.
+    #[test]
+    fn damaged_webp_never_panics() {
+        let (good, _) = webp_bytes(23, 17);
+        let with = webp_with(&good, Some(b"Exif\0\0MM"), Some("<x/>")).unwrap();
+        let mut state = 0x2545_f491_u32;
+        let mut rnd = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        for base in [&good, &with] {
+            for cut in 0..base.len() {
+                let d = &base[..cut];
+                let _ = webp_size(d);
+                let _ = webp_with(d, Some(b"Exif"), None);
+            }
+            for _ in 0..3000 {
+                let mut d = base.clone();
+                for _ in 0..1 + rnd() % 4 {
+                    let i = rnd() as usize % d.len();
+                    d[i] ^= 1 << (rnd() % 8);
+                }
+                let _ = webp_size(&d);
+                if let Ok(out) = webp_with(&d, Some(b"Exif"), Some("<x/>")) {
+                    assert!(is_webp(&out));
+                    assert_eq!(u32::from_le_bytes(out[4..8].try_into().unwrap()) as usize + 8, out.len());
+                }
+            }
+        }
+    }
+
+    /// A `VP8 ` chunk with a 0 × 0 frame header is damaged: no size, and adding metadata fails instead of writing a
+    /// canvas of 2^24 × 2^24 (underflow of `width - 1`).
+    #[test]
+    fn webp_zero_size_is_damaged() {
+        let mut body = vec![0u8; 10];
+        body[3..6].copy_from_slice(&[0x9d, 0x01, 0x2a]);
+        let mut data = b"RIFF".to_vec();
+        data.extend_from_slice(&(4 + 8 + 10u32).to_le_bytes());
+        data.extend_from_slice(b"WEBP");
+        data.extend(webp_chunk(b"VP8 ", &body));
+        assert_eq!(webp_size(&data), None);
+        assert!(webp_with(&data, Some(b"Exif"), None).is_err());
+    }
+
+    /// EXIF and XMP as chunks of the extended format, the image unchanged; written twice: still one of each; an ICC
+    /// chunk stays in front of the image.
+    #[test]
+    fn webp_gets_exif_and_xmp_chunks() {
+        let fields = ExportFields { personal: true, stars: 4, keywords: vec!["Meer & Sand".into()], shot: Some(shot()), copyright: Some("© 2026 Test".into()), ..Default::default() };
+        let f = OwnFields { fields, width: 41, height: 29 };
+        let (simple, px) = webp_bytes(41, 29);
+        assert_eq!(webp_size(&simple), Some((41, 29)));
+        // with an ICC chunk (as the export writes it): VP8X + ICCP + image
+        let image = webp_chunks(&simple).unwrap().into_iter().find(|(k, ..)| k == b"VP8L").unwrap().2.to_vec();
+        let mut body = b"WEBP".to_vec();
+        body.extend(webp_chunk(b"VP8X", &[0x20, 0, 0, 0, 40, 0, 0, 28, 0, 0]));
+        body.extend(webp_chunk(b"ICCP", b"fake icc profile"));
+        body.extend(image);
+        let mut extended = b"RIFF".to_vec();
+        extended.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        extended.extend(body);
+        for (data, icc) in [(simple, None), (extended, Some(b"fake icc profile".to_vec()))] {
+            let out = webp_with(&data, Some(&exif_block(&f)), xmp_packet(&f).as_deref()).unwrap();
+            let out = webp_with(&out, Some(&exif_block(&f)), xmp_packet(&f).as_deref()).unwrap();
+            let kinds: Vec<[u8; 4]> = webp_chunks(&out).unwrap().iter().map(|(k, ..)| *k).collect();
+            assert_eq!(kinds.iter().filter(|k| *k == b"EXIF").count(), 1, "{kinds:?}");
+            assert_eq!(kinds.iter().filter(|k| *k == b"XMP ").count(), 1);
+            assert_eq!(kinds[0], *b"VP8X");
+            assert_eq!(u32::from_le_bytes(out[4..8].try_into().unwrap()) as usize + 8, out.len());
+            let (pixels, read_icc, exif, xmp) = webp_pixels(&out);
+            assert_eq!(pixels, px);
+            assert_eq!(read_icc, icc);
+            let t = read_tags(&exif.expect("EXIF chunk"));
+            assert_eq!(tag(&t, 0x0110).as_deref(), Some("SIGMA DP2 Merrill"));
+            assert_eq!(tag(&t, 0x9003).as_deref(), Some("2014:07:16 14:02:02"));
+            assert_eq!(tag(&t, 0x8298).as_deref(), Some("© 2026 Test"));
+            let xmp = String::from_utf8(xmp.expect("XMP chunk")).unwrap();
+            assert!(xmp.contains("xmp:Rating=\"4\"") && xmp.contains("Meer &amp; Sand"));
+            // without personal fields: the XMP chunk stays only if not replaced; EXIF replaced
+            let shooting = OwnFields { fields: ExportFields { shot: Some(shot()), ..Default::default() }, width: 41, height: 29 };
+            let again = webp_with(&out, Some(&exif_block(&shooting)), None).unwrap();
+            assert_eq!(webp_chunks(&again).unwrap().iter().filter(|(k, ..)| k == b"EXIF").count(), 1);
+            assert_eq!(webp_pixels(&again).0, px);
+        }
+        assert!(webp_with(&jpeg_bytes(), None, None).is_err());
+    }
+
+    /// The export entry point on a .webp: shooting data of the original in the EXIF chunk.
+    #[test]
+    fn write_puts_the_shooting_data_into_a_webp() {
+        let dir = std::env::temp_dir().join(format!("graineo-webp-meta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("camera.jpg");
+        let shot = Shot { make: Some("FUJIFILM".into()), model: Some("X-T5".into()), date: Some("2025:06:01 10:20:30".into()), f_number: Some(1.4), ..Default::default() };
+        std::fs::write(&original, jpeg_bytes()).unwrap();
+        write_own(&original, &OwnFields { fields: ExportFields { shot: Some(shot.clone()), ..Default::default() }, width: 16, height: 8 }).unwrap();
+        let target = dir.join("export.webp");
+        std::fs::write(&target, webp_bytes(64, 48).0).unwrap();
+        let fields = ExportFields { personal: true, stars: 3, shot: Some(shot), copyright: Some("C".into()), ..Default::default() };
+        write(&target, &original, &fields).unwrap();
+        let (_, _, exif, xmp) = webp_pixels(&std::fs::read(&target).unwrap());
+        let t = read_tags(&exif.expect("EXIF chunk"));
+        assert_eq!(tag(&t, 0x010F).as_deref(), Some("FUJIFILM"));
+        assert_eq!(tag(&t, 0x0110).as_deref(), Some("X-T5"));
+        assert_eq!(tag(&t, 0x9003).as_deref(), Some("2025:06:01 10:20:30"));
+        assert_eq!(tag(&t, 0xA002).as_deref(), Some("64"));
+        let xmp = String::from_utf8(xmp.expect("XMP chunk")).unwrap();
+        assert!(xmp.contains("Rating") && xmp.contains('3'), "{xmp}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The export entry point on a .jxl: metadata of the original in the boxes, on macOS through ImageIO (as for the
     /// JPEG export), elsewhere through the own writer.
     #[test]
@@ -1422,6 +1796,86 @@ mod tests {
         // nothing left next to the file (carrier JPEG, side file)
         let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names.len(), 2, "{names:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn tiny_jpeg(path: &Path) {
+        let mut jpeg = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(16, 8, image::Rgb([90, 120, 150]))).write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+        std::fs::write(path, jpeg).unwrap();
+    }
+
+    /// The way of the platforms without ImageIO (Windows, Linux), run on every platform: a developed photo whose
+    /// decoder knows only part of the shooting data (as rawdev for a JPEG or a RAW) keeps everything the original's
+    /// header holds, the decoder fills the gaps (lens of ORF/PEF/RW2 from the makernote), and the location is written
+    /// only with the option on. Before, the decoder's data replaced the header: lens maker, 35 mm focal length, exposure
+    /// bias and program were lost, and the location never came along.
+    #[test]
+    fn own_way_takes_the_original_header_first() {
+        let dir = std::env::temp_dir().join(format!("graineo-meta-original-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("camera.jpg");
+        tiny_jpeg(&original);
+        let at_camera = OwnFields { fields: ExportFields { shot: Some(Shot { lens: None, ..shot() }), gps: true, position: Some((48.1, -11.5)), ..Default::default() }, width: 16, height: 8 };
+        write_own(&original, &at_camera).unwrap();
+        // what the RAW decoder reports: camera and exposure, no lens maker/35 mm/bias/program, but a lens name
+        let decoder = Shot { make: Some("SIGMA".into()), model: Some("SIGMA DP2 Merrill".into()), lens: Some("30mm F2.8 (makernote)".into()), f_number: Some(7.1), ..Default::default() };
+        for gps in [true, false] {
+            let mut f = ExportFields { shot: Some(decoder.clone()), gps, ..Default::default() };
+            from_original(&original, &mut f);
+            let s = f.shot.clone().unwrap();
+            assert_eq!(s.lens_make.as_deref(), Some("SIGMA"));
+            assert_eq!(s.focal_length_35mm, Some(45));
+            assert_eq!(s.exposure_bias, Some(-0.3));
+            assert_eq!(s.exposure_program, Some(2));
+            assert_eq!(s.date.as_deref(), Some("2014:07:16 14:02:02"));
+            // the header has no lens name: the decoder's
+            assert_eq!(s.lens.as_deref(), Some("30mm F2.8 (makernote)"));
+            let target = dir.join(format!("export-{gps}.jpg"));
+            tiny_jpeg(&target);
+            write_own(&target, &OwnFields { fields: f, width: 16, height: 8 }).unwrap();
+            let h = crate::exif_header::read(&target).unwrap();
+            assert_eq!(h.lens_make.as_deref(), Some("SIGMA"));
+            assert_eq!(h.focal_length_35mm, Some(45));
+            assert_eq!(h.exposure_bias, Some(-0.3));
+            assert_eq!(h.exposure_program, Some(2));
+            assert_eq!(h.props.lens.as_deref(), Some("30mm F2.8 (makernote)"));
+            match h.gps {
+                Some((lat, lon)) => {
+                    assert!(gps);
+                    assert!((lat - 48.1).abs() < 1e-6 && (lon + 11.5).abs() < 1e-6, "{lat} {lon}");
+                }
+                None => assert!(!gps),
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The location also goes into an exported TIFF (own GPS IFD next to the EXIF IFD), readable again.
+    #[test]
+    fn tiff_and_png_carry_the_location() {
+        let dir = std::env::temp_dir().join(format!("graineo-meta-gps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = OwnFields { fields: ExportFields { shot: Some(shot()), gps: true, position: Some((-33.856, 151.215)), ..Default::default() }, width: 4, height: 3 };
+        // little TIFF by hand (4×3 RGB 8 bit, one strip) and a PNG
+        let e = Enc { le: true };
+        let entries = vec![(256, Val::Short(4)), (257, Val::Short(3)), (262, Val::Short(2)), (273, Val::Long(8)), (277, Val::Short(3)), (278, Val::Short(3)), (279, Val::Long(36))];
+        let mut tiff = b"II*\0".to_vec();
+        tiff.extend_from_slice(&e.u32(44));
+        tiff.extend_from_slice(&[7u8; 36]);
+        tiff.extend_from_slice(&e.ifd(entries, 44, 0));
+        std::fs::write(dir.join("a.tif"), &tiff).unwrap();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 3, image::Rgb([10, 20, 30]))).save_with_format(dir.join("a.png"), image::ImageFormat::Png).unwrap();
+        for name in ["a.tif", "a.png"] {
+            let p = dir.join(name);
+            write_own(&p, &f).unwrap();
+            let h = crate::exif_header::read(&p).unwrap_or_else(|| panic!("{name}"));
+            let (lat, lon) = h.gps.unwrap_or_else(|| panic!("{name}: no location"));
+            assert!((lat + 33.856).abs() < 1e-6 && (lon - 151.215).abs() < 1e-6, "{name}: {lat} {lon}");
+            assert_eq!(h.props.camera.as_deref(), Some("SIGMA DP2 Merrill"), "{name}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

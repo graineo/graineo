@@ -67,6 +67,8 @@ impl Preset {
                     // objects removed and bitmap masks belong to the photo they were made on (as pasting): the photo
                     // keeps its own removals, masks come along only where their rule computes them anew
                     removals: cur.removals.clone(),
+                    // the colour checker correction calibrates camera and light of one photo, not a look
+                    chart: cur.chart.clone(),
                     local: p.local.as_ref().and_then(|d| d.for_other_photo().0),
                     // the field of view of the wide-angle correction belongs to the photo (as pasting)
                     wide_angle: develop::wide_angle::WideAngle { focal35: cur.wide_angle.focal35, ..p.wide_angle.clone() },
@@ -106,7 +108,8 @@ impl Preset {
 /// The settings of a new own preset made from a photo: without what belongs only to that photo (objects removed,
 /// bitmap masks that cannot be computed again on another photo), as pasting does.
 pub fn own_preset_settings(s: Settings) -> Settings {
-    Settings { removals: Vec::new(), local: s.local.as_ref().and_then(|d| d.for_other_photo().0), ..s }
+    // the colour checker correction belongs to the camera and light of this photo
+    Settings { removals: Vec::new(), chart: None, local: s.local.as_ref().and_then(|d| d.for_other_photo().0), ..s }
 }
 
 /// New user recipe from the current film settings (scope film).
@@ -169,6 +172,19 @@ mod recipe_tests {
         assert_eq!((s.detail_fine * 100.0).round(), 30.0);
         assert_eq!((s.detail_structure * 100.0).round(), 120.0);
         assert_eq!(s.exposure, 0.4);
+    }
+
+    /// The colour checker correction stays with the photo it was measured on: a look preset neither carries it to
+    /// another photo nor removes the other photo's own; a new own preset leaves it out.
+    #[test]
+    fn look_preset_never_carries_the_colour_checker() {
+        let chart = |v: f32| develop::color_checker::ChartCorrection { matrix: [[v, 1.0 - v, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], delta_e: [3.0, 1.0] };
+        let p = Preset { name: "x".into(), settings: Settings { exposure: 0.5, chart: Some(chart(0.9)), ..Settings::default() }, scope: Scope::Look, hint: String::new() };
+        let none = p.apply(&Settings::default());
+        assert_eq!((none.exposure, none.chart.is_none()), (0.5, true));
+        let own = p.apply(&Settings { chart: Some(chart(0.8)), ..Settings::default() });
+        assert_eq!(own.chart.map(|c| c.matrix[0][0]), Some(0.8));
+        assert!(own_preset_settings(p.settings.clone()).chart.is_none());
     }
 
     #[test]

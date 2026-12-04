@@ -462,7 +462,7 @@ pub fn ui(ctx: &egui::Context) {
                 }
                 Phase::What => {
                     ui.horizontal(|ui| {
-                        if ui.button(crate::tr("Zurück")).clicked() {
+                        if crate::lr::secondary_button(ui, None, "Zurück").clicked() {
                             back = true;
                         }
                         ui.label(egui::RichText::new(s.name.trim().to_string()).small().color(lr::TEXT_DIM()));
@@ -481,7 +481,7 @@ pub fn ui(ctx: &egui::Context) {
                             ui.label(egui::RichText::new(crate::tr("Gitter-Vorlage")).small().color(lr::TEXT_DIM()));
                             lr::segmented(ui, &mut s.paper, &[(crate::lens_grid_pdf::Paper::A4, "A4"), (crate::lens_grid_pdf::Paper::A3, "A3")]);
                             lr::segmented(ui, &mut s.orientation, &[(crate::lens_grid_pdf::Orientation::Portrait, crate::tr("Hoch")), (crate::lens_grid_pdf::Orientation::Landscape, crate::tr("Quer"))]);
-                            let b = ui.button(crate::tr("Vorlage drucken (PDF)"));
+                            let b = crate::lr::secondary_button(ui, None, "Vorlage drucken (PDF)");
                             lr::hover_tip(ui, &b, crate::tr("Öffnet ein Schachbrett zum Drucken; in Originalgröße (100 %) drucken und die 100-mm-Strecke nachmessen"));
                             if b.clicked() {
                                 print = true;
@@ -495,19 +495,19 @@ pub fn ui(ctx: &egui::Context) {
                 }
                 Phase::Shots => {
                     ui.horizontal(|ui| {
-                        if ui.button(crate::tr("Zurück")).clicked() {
+                        if crate::lr::secondary_button(ui, None, "Zurück").clicked() {
                             back = true;
                         }
                         ui.label(egui::RichText::new(s.name.trim().to_string()).small().color(lr::TEXT_DIM()));
                     });
                     ui.horizontal(|ui| {
-                        if goal.grid() && ui.button(crate::tr("Gitteraufnahmen …")).clicked() {
+                        if goal.grid() && crate::lr::secondary_button(ui, None, "Gitteraufnahmen …").clicked() {
                             pick_grid = true;
                         }
-                        if goal.flat() && ui.button(crate::tr("Weißfelder …")).clicked() {
+                        if goal.flat() && crate::lr::secondary_button(ui, None, "Weißfelder …").clicked() {
                             pick_flat = true;
                         }
-                        let f = ui.button(crate::tr("Ordner …"));
+                        let f = crate::lr::secondary_button(ui, None, "Ordner …");
                         lr::hover_tip(ui, &f, crate::tr("Alle Aufnahmen eines Ordners; Gitter und Weißfeld werden am Inhalt erkannt"));
                         if f.clicked() {
                             pick_folder = true;

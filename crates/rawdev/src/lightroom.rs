@@ -625,22 +625,32 @@ pub fn to_settings(w: &Values, b: &ImageContext, base: &Settings) -> Settings {
             s.raw.calibration[i] = (z(k).unwrap_or(0.0) / 100.0).clamp(-1.0, 1.0) as f32;
         }
     }
-    // color grading or split toning
+    // Color grading (Lightroom 10 and later) or split toning (older catalogs). Lightroom keeps the shadow and highlight
+    // wheels under the split toning keys (`SplitToningShadowHue/Saturation`, `SplitToningHighlightHue/Saturation`,
+    // `SplitToningBalance`); only midtones, global, the luminance sliders and blending have `ColorGrade…` keys.
+    // Conventions: hue 0 … 360° with 0° = red (as ours), saturation 0 … 100 → 0 … 1, balance −100 … +100 → −1 … +1,
+    // luminance −100 … +100 → brilliance −1 … +1, blending 0 (hard) … 100 (soft, default 50) → transition
+    // (50 − blending) / 50. Brilliance and transition only act from process 2 on ([`develop::color_balance`]); the
+    // handover renders with process 1, so they are kept for "Update to current process" and for the way back
+    // ([`develop::xmp::lightroom_color_grade`]). The global wheel is taken into `grade_global` (it acts from process 3
+    // on, the handover renders with process 1: kept for the update and the way back); global luminance has no field.
     if on("EnableSplitToning") {
-        let sat = |k: &str| (z(k).unwrap_or(0.0) / 100.0) as f32;
-        let hue = |k: &str, d: f32| z(k).map(|v| v as f32).unwrap_or(d);
-        if w.contains_key("ColorGradeShadowSat") || w.contains_key("ColorGradeMidtoneSat") || w.contains_key("ColorGradeHighlightSat") {
-            s.grade_shadows = [hue("ColorGradeShadowHue", 220.0), sat("ColorGradeShadowSat")];
+        let sat = |k: &str| (z(k).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0) as f32;
+        let hue = |k: &str, d: f32| z(k).map(|v| v.rem_euclid(360.0) as f32).unwrap_or(d);
+        let lum = |k: &str| (z(k).unwrap_or(0.0) / 100.0).clamp(-1.0, 1.0) as f32;
+        if z("SplitToningShadowSaturation").is_some() || z("SplitToningHighlightSaturation").is_some() {
+            s.grade_shadows = [hue("SplitToningShadowHue", 220.0), sat("SplitToningShadowSaturation")];
+            s.grade_highlights = [hue("SplitToningHighlightHue", 45.0), sat("SplitToningHighlightSaturation")];
+        }
+        if z("ColorGradeMidtoneSat").is_some() {
             s.grade_midtones = [hue("ColorGradeMidtoneHue", 40.0), sat("ColorGradeMidtoneSat")];
-            s.grade_highlights = [hue("ColorGradeHighlightHue", 45.0), sat("ColorGradeHighlightSat")];
         }
-        if sat("ColorGradeShadowSat") == 0.0 && sat("ColorGradeHighlightSat") == 0.0 {
-            if let (Some(_), Some(_)) = (z("SplitToningShadowSaturation"), z("SplitToningHighlightSaturation")) {
-                s.grade_shadows = [hue("SplitToningShadowHue", 220.0), sat("SplitToningShadowSaturation")];
-                s.grade_highlights = [hue("SplitToningHighlightHue", 45.0), sat("SplitToningHighlightSaturation")];
-            }
+        if z("ColorGradeGlobalSat").is_some_and(|v| v > 0.0) {
+            s.grade_global = [hue("ColorGradeGlobalHue", 40.0), sat("ColorGradeGlobalSat")];
         }
-        s.grade_balance = (z("SplitToningBalance").or(z("ColorGradeBalance")).unwrap_or(0.0) / 100.0) as f32;
+        s.grade_balance = (z("SplitToningBalance").unwrap_or(0.0) / 100.0).clamp(-1.0, 1.0) as f32;
+        s.grade_fine.brilliance = [lum("ColorGradeShadowLum"), lum("ColorGradeMidtoneLum"), lum("ColorGradeHighlightLum")];
+        s.grade_fine.transition = ((50.0 - z("ColorGradeBlending").unwrap_or(50.0)) / 50.0).clamp(-1.0, 1.0) as f32;
     }
     // details: sharpening and noise reduction
     if on("EnableDetail") {
@@ -648,6 +658,8 @@ pub fn to_settings(w: &Values, b: &ImageContext, base: &Settings) -> Settings {
         s.sharpen = (((sh - 40.0) / 100.0).max(0.0) * 1.5) as f32;
         s.sharpen_radius = z("SharpenRadius").unwrap_or(1.0).clamp(0.5, 3.0) as f32;
         s.sharpen_mask = (z("SharpenEdgeMasking").unwrap_or(0.0) / 100.0) as f32;
+        // Lightroom's sharpening has no noise threshold: the handover stays as before
+        s.sharpen_noise = 0.0;
         s.raw.nr_luma = z("LuminanceSmoothing").unwrap_or(0.0) as f32;
         s.raw.nr_luma_detail = z("LuminanceNoiseReductionDetail").unwrap_or(50.0) as f32;
         s.raw.nr_color = z("ColorNoiseReduction").unwrap_or(25.0) as f32;

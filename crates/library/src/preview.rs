@@ -425,7 +425,8 @@ impl Cache {
         state.clock = state.files.len() as u64;
         Cache {
             dir: dir.to_path_buf(),
-            min_free: env_gb("GRAINEO_PREVIEW_MIN_FREE_GB").unwrap_or(MIN_FREE),
+            // unit tests write a few tiny previews: they must not fail on a machine with less than 20 GB free
+            min_free: env_gb("GRAINEO_PREVIEW_MIN_FREE_GB").unwrap_or(if cfg!(test) { 0 } else { MIN_FREE }),
             state: Mutex::new(state),
             paused: AtomicBool::new(false),
         }
@@ -1223,12 +1224,28 @@ pub fn load(path: &Path, format: &str, max: u32) -> Result<(RgbImage, Meta), Str
             }
             #[cfg(not(target_os = "macos"))]
             {
-                let img = image::open(path).map_err(|e| e.to_string())?.to_rgb8();
-                let m = crate::imageio::properties(path).map(|e| Meta { width: e.width, height: e.height, capture: e.capture, camera: e.camera }).unwrap_or_default();
-                Ok((downscale(img, max), m))
+                load_image_own(path, format, max)
             }
         }
     }
+}
+
+/// Preview of an image file without ImageIO (Windows, Linux; compiled everywhere for the tests).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn load_image_own(path: &Path, format: &str, max: u32) -> Result<(RgbImage, Meta), String> {
+    // JPEG: decode at the DCT scale nearest above the level (1/2 … 1/8) instead of all pixels – a 24 MP
+    // JPEG took the full decode for every grid preview (tester feedback 1.7.0: about 0.7 s per photo)
+    let scaled = (format == "JPG").then(|| std::fs::read(path).ok().and_then(|b| jpeg_downscaled(&b, max))).flatten();
+    let img = match scaled {
+        Some(img) => img,
+        None => image::open(path).map_err(|e| e.to_string())?.to_rgb8(),
+    };
+    let e = crate::imageio::properties(path);
+    // upright by the file's EXIF orientation, as ImageIO's thumbnail on macOS (before, a JPEG/PNG/TIFF taken
+    // in portrait showed lying on its side in the grid and the info panel)
+    let o = e.as_ref().and_then(|e| e.orientation).and_then(|o| u16::try_from(o).ok()).unwrap_or(1);
+    let m = e.map(|e| Meta { width: e.width, height: e.height, capture: e.capture, camera: e.camera }).unwrap_or_default();
+    Ok((orient(downscale(img, max), o), m))
 }
 
 // ───────────────────────────────────────────── Developed previews (after editing, batch "Alle Vorschauen neu rechnen")
@@ -1426,10 +1443,20 @@ struct Inner {
     /// keys whose development failed in this run (not tried again until the next start)
     failed: Mutex<HashSet<u64>>,
     running: Mutex<HashSet<(u64, u32)>>,
+    /// shown jobs whose last attempt failed: attempts so far, when to try again (`None`: given up until the next
+    /// start) and the job ([`RETRY_DELAYS`]; a short NAS outage recovers by itself)
+    retry: Mutex<HashMap<(u64, u32), (usize, Option<std::time::Instant>, Job)>>,
+    /// shown jobs reading their original right now (not a cache hit): at most workers − 1, so a cache hit never
+    /// waits behind slow reads (NAS, large RAWs)
+    reading_shown: AtomicUsize,
+    /// keep a worker for cache hits (tests; see [`shown_order`])
+    keep_reader: AtomicBool,
     /// of those: run for the background (they hand back no image)
     running_back: Mutex<HashSet<(u64, u32)>>,
     /// number of workers (0 in tests without threads)
     workers: AtomicUsize,
+    /// worker threads still running; with no handle left ([`Generator`] and its clones dropped) an idle worker ends
+    workers_alive: AtomicUsize,
     signal: Condvar,
     wait_for: Mutex<()>,
     outcomes: Mutex<Vec<Outcome>>,
@@ -1441,6 +1468,8 @@ struct Inner {
     heavy_running: AtomicUsize,
     /// how many background jobs of a large level may run at the same time (1; the app allows 2 while it is idle)
     heavy_limit: AtomicUsize,
+    /// catch-up mode for many missing previews ([`Generator::set_bulk`])
+    bulk: AtomicBool,
     /// total generation compute time (µs) – for measurement
     time_us: AtomicU64,
 }
@@ -1462,8 +1491,12 @@ impl Inner {
             back: Mutex::new(VecDeque::new()),
             failed: Mutex::new(HashSet::new()),
             running: Mutex::new(HashSet::new()),
+            retry: Mutex::new(HashMap::new()),
+            reading_shown: AtomicUsize::new(0),
+            keep_reader: AtomicBool::new(false),
             running_back: Mutex::new(HashSet::new()),
             workers: AtomicUsize::new(0),
+            workers_alive: AtomicUsize::new(0),
             signal: Condvar::new(),
             wait_for: Mutex::new(()),
             outcomes: Mutex::new(Vec::new()),
@@ -1473,6 +1506,7 @@ impl Inner {
             error: AtomicUsize::new(0),
             heavy_running: AtomicUsize::new(0),
             heavy_limit: AtomicUsize::new(1),
+            bulk: AtomicBool::new(false),
             time_us: AtomicU64::new(0),
         }
     }
@@ -1482,11 +1516,15 @@ impl Generator {
     /// `threads`: number of workers; `wake` is called after each result (e.g. redraw), with `true` for a visible
     /// tile (wanted at once) and `false` for background work (a redraw within a second is enough).
     pub fn new(cache: Arc<Cache>, threads: usize, wake: Box<dyn Fn(bool) + Send + Sync>) -> Generator {
+        GENERATOR_START.get_or_init(std::time::Instant::now);
         let inner = Arc::new(Inner::new(cache, wake));
         inner.workers.store(threads.max(1), Ordering::Relaxed);
         for i in 0..threads.max(1) {
             let inn = inner.clone();
-            std::thread::Builder::new().name(format!("vorschau-{i}")).spawn(move || workers(inn, i)).ok();
+            inner.workers_alive.fetch_add(1, Ordering::SeqCst);
+            if std::thread::Builder::new().name(format!("vorschau-{i}")).spawn(move || workers(inn, i)).is_err() {
+                inner.workers_alive.fetch_sub(1, Ordering::SeqCst);
+            }
         }
         Generator { inner }
     }
@@ -1550,6 +1588,20 @@ impl Generator {
         }
     }
 
+    /// Catch-up mode: background jobs run at utility priority without the pause between photos (many previews
+    /// missing and nobody working; switched off again as soon as the user works or the backlog is small).
+    pub fn set_bulk(&self, on: bool) {
+        self.inner.bulk.store(on, Ordering::Relaxed);
+    }
+
+    /// Background jobs still open, split into grid previews (small levels) and offline copies (large level, a
+    /// development each for a RAW): `(previews, offline copies)`.
+    pub fn open_split(&self) -> (usize, usize) {
+        let back = self.inner.back.lock().unwrap();
+        let heavy = back.iter().filter(|a| is_heavy(a.level)).count();
+        (back.len() - heavy, heavy)
+    }
+
     /// Background jobs still open.
     pub fn open_set(&self) -> usize {
         self.inner.back.lock().unwrap().len()
@@ -1588,7 +1640,48 @@ enum Origin {
     Back,
 }
 
+/// Waits before a failed shown preview is tried again; after the last one it stays failed until the next start.
+const RETRY_DELAYS: [std::time::Duration; 4] =
+    [std::time::Duration::from_secs(2), std::time::Duration::from_secs(5), std::time::Duration::from_secs(15), std::time::Duration::from_secs(30)];
+
+/// After a shown job: success forgets earlier failures, a failure plans the next attempt (or gives up).
+fn note_shown_result(inn: &Inner, a: &Job, ok: bool) {
+    let mut retry = inn.retry.lock().unwrap_or_else(|e| e.into_inner());
+    if ok {
+        retry.remove(&(a.key, a.level));
+        return;
+    }
+    let attempts = retry.get(&(a.key, a.level)).map_or(0, |e| e.0) + 1;
+    let due = RETRY_DELAYS.get(attempts - 1).map(|d| std::time::Instant::now() + *d);
+    retry.insert((a.key, a.level), (attempts, due, a.clone()));
+}
+
+/// Test aid for measurements (only with `GRAINEO_DATA_DIR`): `GRAINEO_TEST_SHOWN_ORDER=fifo` takes shown jobs strictly
+/// in the order of the queue (before 1.8), `reserve` prefers cache hits and keeps a worker for them; default: hits
+/// first, reads may use every worker. Returns (prefer hits, keep a worker).
+///
+/// Measured (grid_bench, 1200 photos, half of them cached, reads slowed to 300 ms): placeholders while scrolling
+/// 41 % (fifo) → 25 % (hits) / 23 % (reserve); but keeping a worker made complete screens after jumps 29 % slower
+/// (hits: 7 %), so the default does not keep one.
+fn shown_order() -> (bool, bool) {
+    static ORDER: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+    *ORDER.get_or_init(|| {
+        let v = std::env::var_os("GRAINEO_DATA_DIR").and_then(|_| std::env::var("GRAINEO_TEST_SHOWN_ORDER").ok());
+        match v.as_deref() {
+            Some("fifo") => (false, false),
+            Some("reserve") => (true, true),
+            _ => (true, false),
+        }
+    })
+}
+
 fn nearest(inn: &Inner) -> Option<(Job, Origin)> {
+    let workers = inn.workers.load(Ordering::Relaxed);
+    // shown jobs reading their original leave one worker for cache hits (512 px JPEG, milliseconds)
+    let (hits_first, reserve) = shown_order();
+    let reserve = reserve || inn.keep_reader.load(Ordering::Relaxed);
+    let reads_full = reserve && workers >= 2 && inn.reading_shown.load(Ordering::SeqCst) >= workers - 1;
+    let mut retry = inn.retry.lock().unwrap();
     let running = inn.running.lock().unwrap();
     // A shown job waits while the same preview is being made for another shown job (that one hands the image back).
     // One being made for the background hands back no image and runs at the lowest priority: the shown job is made
@@ -1604,19 +1697,33 @@ fn nearest(inn: &Inner) -> Option<(Job, Origin)> {
             return urgent.take().map(|a| (a, Origin::Urgent));
         }
     }
+    // a failed shown job is due again (the queues skip it while it waits or after giving up)
+    if !reads_full {
+        let now = std::time::Instant::now();
+        if let Some(e) = retry.values_mut().find(|e| e.1.is_some_and(|t| t <= now) && !blocked(&e.2)) {
+            // the outcome plans the next attempt; until then it is not picked again
+            e.1 = Some(now + std::time::Duration::from_secs(3600));
+            return Some((e.2.clone(), Origin::Shown));
+        }
+    }
+    let waiting = |a: &Job| retry.contains_key(&(a.key, a.level));
     for queue in [&inn.front, &inn.ahead] {
         let mut v = queue.lock().unwrap();
-        if let Some(n) = v.iter().position(|a| !blocked(a)) {
+        // cache hits first, in the order of the queue (the leading edge of the scroll stays first among them); a
+        // job reading its original only while a worker stays free for them
+        let hit = if !hits_first { None } else { v.iter().position(|a| !blocked(a) && !waiting(a) && inn.cache.has(a.key, a.level)) };
+        let pick = hit.or_else(|| if reads_full { None } else { v.iter().position(|a| !blocked(a) && !waiting(a)) });
+        if let Some(n) = pick {
             return v.remove(n).map(|a| (a, Origin::Shown));
         }
     }
     drop(blocked);
+    drop(retry);
     let running = inn.running.lock().unwrap();
     if inn.cache.paused() {
         return None;
     }
     // one worker always stays free for shown jobs (background jobs of a RAW can take seconds each)
-    let workers = inn.workers.load(Ordering::Relaxed);
     if workers >= 2 && running.len() >= workers - 1 {
         return None;
     }
@@ -1704,7 +1811,7 @@ fn produce(cache: &Cache, a: &Job, develop: bool) -> Result<(RgbImage, Option<Me
     }
     // the file is made upright according to its own orientation; a rotation from the library is added on top
     // (developed previews already contain it)
-    let loaded = || load(&a.path, &a.format, a.level).map(|(img, m)| (rotate(img, extra_rotation(&a.path, &a.format, a.orientation)), m, false));
+    let loaded = || test_read_hook(&a.path).and_then(|_| load(&a.path, &a.format, a.level)).map(|(img, m)| (rotate(img, extra_rotation(&a.path, &a.format, a.orientation)), m, false));
     // a larger level already in the store serves as well and is much faster than decoding the original
     // (e.g. the small level after changing it, from the large one)
     let from_store = || {
@@ -1763,6 +1870,13 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
     low_priority();
     loop {
         let Some((a, origin)) = nearest(&inn) else {
+            // idle and nobody holds the generator any more (library view closed, test app dropped): nothing can queue
+            // work again, the thread ends. Only the workers' own handles are left when the count of handles is not
+            // above the count of running workers (each worker leaves the count before it drops its handle).
+            if Arc::strong_count(&inn) <= inn.workers_alive.load(Ordering::SeqCst) {
+                inn.workers_alive.fetch_sub(1, Ordering::SeqCst);
+                return;
+            }
             let g = inn.wait_for.lock().unwrap();
             let _ = inn.signal.wait_timeout(g, std::time::Duration::from_millis(500)).unwrap();
             continue;
@@ -1779,6 +1893,12 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
         if visible {
             low_priority();
             pools::set_intent(pools::Intent::Soon);
+        } else if inn.bulk.load(Ordering::Relaxed) {
+            // many previews missing (new library, large import) and the user idle: utility instead of background –
+            // background QoS throttles disk access and keeps the work on the efficiency cores (tester feedback 1.7.0:
+            // 5000 photos took an hour)
+            low_priority();
+            pools::set_intent(pools::Intent::Idle);
         } else {
             background_priority_thread();
             pools::set_intent(pools::Intent::Idle);
@@ -1794,6 +1914,7 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
             result.image = Some(img);
         } else {
             let t = std::time::Instant::now();
+            let _reading = visible.then(|| ReadingMark::new(&inn));
             // a damaged photo may make a reader (image crate, X3F, ImageIO) panic: that photo fails, the worker lives on
             let produced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| produce(&inn.cache, &a, !visible))).unwrap_or_else(|p| {
                 let why = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
@@ -1815,7 +1936,10 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
                     result.error = Some(e);
                 }
             }
-            if !visible {
+            if visible {
+                note_shown_result(&inn, &a, result.error.is_none());
+            }
+            if !visible && !inn.bulk.load(Ordering::Relaxed) {
                 // throttled: leave the system some air
                 std::thread::sleep(std::time::Duration::from_millis(15));
             }
@@ -1847,6 +1971,53 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
     }
 }
 
+/// Counts a shown job reading its original (see [`Inner::reading_shown`]); also when unwinding.
+struct ReadingMark<'a>(&'a Inner);
+
+impl<'a> ReadingMark<'a> {
+    fn new(inn: &'a Inner) -> Self {
+        inn.reading_shown.fetch_add(1, Ordering::SeqCst);
+        ReadingMark(inn)
+    }
+}
+
+impl Drop for ReadingMark<'_> {
+    fn drop(&mut self) {
+        self.0.reading_shown.fetch_sub(1, Ordering::SeqCst);
+        self.0.signal.notify_all();
+    }
+}
+
+/// Test aids (only with `GRAINEO_DATA_DIR`): `GRAINEO_TEST_READ_DELAY_MS=<ms>` slows every read of an original (a NAS
+/// or a large RAW); `GRAINEO_TEST_READ_FAIL="<part of the path>@<s>"` lets reads of matching files fail during the
+/// first s seconds after the generator started (a short NAS outage).
+fn test_read_hook(path: &Path) -> Result<(), String> {
+    static HOOK: std::sync::OnceLock<(u64, Option<(String, f32)>)> = std::sync::OnceLock::new();
+    let (delay, fail) = HOOK.get_or_init(|| {
+        if std::env::var_os("GRAINEO_DATA_DIR").is_none() {
+            return (0, None);
+        }
+        let delay = std::env::var("GRAINEO_TEST_READ_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let fail = std::env::var("GRAINEO_TEST_READ_FAIL").ok().and_then(|v| {
+            let (part, s) = v.rsplit_once('@')?;
+            Some((part.to_string(), s.parse().ok()?))
+        });
+        (delay, fail)
+    });
+    if *delay > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(*delay));
+    }
+    if let Some((part, s)) = fail {
+        let since = GENERATOR_START.get().map_or(0.0, |t| t.elapsed().as_secs_f32());
+        if since < *s && path.to_string_lossy().contains(part.as_str()) {
+            return Err(format!("test: read fails for {s} s"));
+        }
+    }
+    Ok(())
+}
+
+static GENERATOR_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
 /// Marks a preview as being produced; on drop (also when unwinding) removes the mark and gives back the heavy slot.
 struct RunningMark<'a> {
     inn: &'a Inner,
@@ -1868,8 +2039,53 @@ impl Drop for RunningMark<'_> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The preview of an image file without ImageIO (Windows, Linux) stands upright by the file's EXIF orientation:
+    /// a JPEG taken in portrait (orientation 6, 64×40 pixels stored) gives a 40×64 preview. Before, it lay on its side.
+    #[test]
+    fn own_image_preview_follows_exif_orientation() {
+        let dir = std::env::temp_dir().join(format!("graineo-preview-orient-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("portrait.jpg");
+        // left half dark, right half bright: after turning 90° clockwise the top half is dark
+        let img = RgbImage::from_fn(64, 40, |x, _| if x < 32 { image::Rgb([20, 20, 20]) } else { image::Rgb([230, 230, 230]) });
+        let mut jpeg = Vec::new();
+        image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+        std::fs::write(&p, &jpeg).unwrap();
+        // EXIF with orientation 6 through the own writer, then the orientation tag set to 6
+        crate::export_meta::write_own(&p, &crate::export_meta::OwnFields::default()).unwrap();
+        let mut b = std::fs::read(&p).unwrap();
+        let at = b.windows(4).position(|w| w == [0x12, 0x01, 0x03, 0x00]).expect("orientation tag");
+        b[at + 8] = 6;
+        std::fs::write(&p, &b).unwrap();
+        assert_eq!(crate::exif_header::properties(&p).and_then(|e| e.orientation), Some(6));
+        let (prev, _) = load_image_own(&p, "JPG", 320).unwrap();
+        assert_eq!(prev.dimensions(), (40, 64));
+        assert!(prev.get_pixel(20, 5).0[0] < 100 && prev.get_pixel(20, 58).0[0] > 150);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     use super::*;
     use serde_json::json;
+
+    /// The grid preview of a large JPEG is decoded at a DCT scale (Windows/Linux path of [`load`]), not in full: at
+    /// least as large as the level, at most twice. Prints the time of both ways (24 MP).
+    #[test]
+    fn jpeg_preview_decodes_scaled() {
+        let (w, h) = (6000u32, 4000u32);
+        let img = RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x ^ y) % 239) as u8]));
+        let mut b = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut b, 90).encode_image(&img).unwrap();
+        let t = std::time::Instant::now();
+        let full = image::load_from_memory_with_format(&b, image::ImageFormat::Jpeg).unwrap().to_rgb8();
+        let t_full = t.elapsed();
+        let t = std::time::Instant::now();
+        let scaled = jpeg_downscaled(&b, 512).unwrap();
+        let t_scaled = t.elapsed();
+        eprintln!("24 MP JPEG: full decode {t_full:?}, scaled decode {t_scaled:?} ({}×{})", scaled.width(), scaled.height());
+        assert_eq!((full.width(), full.height()), (w, h));
+        let long = scaled.width().max(scaled.height());
+        assert!((512..=1024).contains(&long), "scaled long side {long}");
+    }
 
     /// Sizes from a damaged IIQ directory never reserve memory: empty, overflowing, larger than the file.
     #[test]
@@ -1944,6 +2160,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The worker threads end once no handle to the generator is left (library view closed, test app dropped);
+    /// while one is left they keep running.
+    #[test]
+    fn workers_end_when_the_generator_is_dropped() {
+        let d = tmp("workers-end");
+        let g = Generator::new(Arc::new(Cache::open(&d)), 3, Box::new(|_| {}));
+        let weak = Arc::downgrade(&g.inner);
+        let copy = g.clone();
+        drop(g);
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert_eq!(copy.inner.workers_alive.load(Ordering::SeqCst), 3, "a clone keeps them running");
+        drop(copy);
+        let t = std::time::Instant::now();
+        // they look every 500 ms while idle
+        while weak.strong_count() > 0 && t.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(weak.strong_count(), 0, "all workers ended (after {} ms)", t.elapsed().as_millis());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// With several workers one always stays free for shown jobs: the background does not take the last one.
     #[test]
     fn the_background_leaves_a_worker_for_shown_jobs() {
@@ -1958,6 +2195,62 @@ mod tests {
         assert_eq!(nearest(&inn).map(|(a, _)| a.file), Some(7));
         inn.running.lock().unwrap().remove(&(3, 320));
         assert_eq!(nearest(&inn).map(|(a, o)| (a.file, o)), Some((5, Origin::Back)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Cache hits of shown jobs come before jobs reading their original (in the queue's order), and reads of shown
+    /// jobs can leave one worker for the hits.
+    #[test]
+    fn shown_cache_hits_first_and_reads_leave_a_worker() {
+        let d = tmp("hits");
+        let inn = Inner::new(Arc::new(Cache::open(&d)), Box::new(|_| {}));
+        inn.workers.store(3, Ordering::Relaxed);
+        let job = |file: i64| Job { file, path: PathBuf::from(format!("/nowhere/{file}.CR2")), format: "CR2".into(), key: file as u64, level: 320, orientation: None };
+        let img = RgbImage::from_pixel(8, 8, image::Rgb([9, 9, 9]));
+        inn.cache.write_with(3, 320, &img, false);
+        inn.cache.write_with(4, 320, &img, false);
+        inn.front.lock().unwrap().extend([job(1), job(2), job(3), job(4)]);
+        assert_eq!(nearest(&inn).map(|(a, _)| a.file), Some(3));
+        assert_eq!(nearest(&inn).map(|(a, _)| a.file), Some(4));
+        inn.reading_shown.store(3, Ordering::SeqCst);
+        assert_eq!(nearest(&inn).map(|(a, _)| a.file), Some(1), "by default reads may take every worker");
+        inn.front.lock().unwrap().push_front(job(1));
+        inn.keep_reader.store(true, Ordering::Relaxed);
+        inn.reading_shown.store(2, Ordering::SeqCst);
+        assert!(nearest(&inn).is_none(), "two of three workers read originals: the last one waits for hits");
+        inn.reading_shown.store(1, Ordering::SeqCst);
+        assert_eq!(nearest(&inn).map(|(a, _)| a.file), Some(1), "then the leading edge first");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A failed shown job waits 2 s, 5 s, 15 s, 30 s before the next attempts, then gives up until the next start;
+    /// success forgets the failures.
+    #[test]
+    fn failed_shown_jobs_retry_with_growing_waits() {
+        let d = tmp("retry");
+        let inn = Inner::new(Arc::new(Cache::open(&d)), Box::new(|_| {}));
+        let a = Job { file: 1, path: PathBuf::from("/nowhere/1.JPG"), format: "JPG".into(), key: 1, level: 320, orientation: None };
+        note_shown_result(&inn, &a, false);
+        inn.front.lock().unwrap().push_back(a.clone());
+        assert!(nearest(&inn).is_none(), "waits, also when shown again");
+        let due = |inn: &Inner| inn.retry.lock().unwrap().get(&(1, 320)).map(|e| (e.0, e.1));
+        let (n, t) = due(&inn).unwrap();
+        assert_eq!(n, 1);
+        assert!(t.unwrap() > std::time::Instant::now() + std::time::Duration::from_millis(1500));
+        // make it due
+        inn.retry.lock().unwrap().get_mut(&(1, 320)).unwrap().1 = Some(std::time::Instant::now());
+        assert_eq!(nearest(&inn).map(|(a, o)| (a.file, o)), Some((1, Origin::Shown)));
+        for k in 2..=4 {
+            note_shown_result(&inn, &a, false);
+            assert_eq!(due(&inn).unwrap().0, k);
+            assert!(due(&inn).unwrap().1.is_some());
+        }
+        note_shown_result(&inn, &a, false);
+        assert_eq!(due(&inn).unwrap(), (5, None), "given up");
+        assert!(nearest(&inn).is_none());
+        note_shown_result(&inn, &a, true);
+        assert!(due(&inn).is_none());
+        assert_eq!(nearest(&inn).map(|(a, _)| a.file), Some(1));
         let _ = std::fs::remove_dir_all(&d);
     }
 

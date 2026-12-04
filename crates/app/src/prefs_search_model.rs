@@ -258,7 +258,7 @@ fn state_row(ui: &mut egui::Ui, ctx: &egui::Context, s: Stage, installed: Option
     if let Some((done, total, false, _, cancel)) = &download {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(crate::tr("Abbrechen")).clicked() {
+                if crate::lr::secondary_button(ui, None, "Abbrechen").clicked() {
                     cancel.store(true, Ordering::Relaxed);
                 }
                 ui.vertical(|ui| crate::dialog::progress(ui, Some(*done as f32 / (*total).max(1) as f32), &crate::trf!("{a} von {b}", a = crate::dialog::size(*done), b = crate::dialog::size(*total))));
@@ -271,7 +271,7 @@ fn state_row(ui: &mut egui::Ui, ctx: &egui::Context, s: Stage, installed: Option
         let p = sm::progress().filter(|p| p.stage == s);
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(crate::tr("Abbrechen")).clicked() {
+                if crate::lr::secondary_button(ui, None, "Abbrechen").clicked() {
                     sm::cancel_target();
                     refresh(true);
                 }
@@ -298,6 +298,11 @@ fn state_row(ui: &mut egui::Ui, ctx: &egui::Context, s: Stage, installed: Option
                 ui.label(egui::RichText::new("●").color(crate::lr::STATE_OK()));
                 let more = vectors.filter(|(d, t)| d < t).map(|(d, t)| crate::trf!(" · {n} neue Fotos folgen", n = crate::dialog::number((t - d) as usize))).unwrap_or_default();
                 ui.label(egui::RichText::new(format!("{}{more}", crate::tr("Aktiv"))).color(lr::TEXT()));
+                // the background job failed: say so instead of a count that stands still
+                if let Some(e) = sm::last_error().filter(|_| !more.is_empty()) {
+                    let l = ui.label(egui::RichText::new(crate::tr("· Einlesen gestoppt")).color(crate::lr::STATE_WARN()));
+                    lr::hover_tip(ui, &l, &crate::trf!("Fehler beim Einlesen neuer Fotos: {e}", e = e));
+                }
             }
             (Some(Status::Installed), false) => {
                 let have = vectors.map_or(0, |v| v.0);
@@ -321,7 +326,7 @@ fn state_row(ui: &mut egui::Ui, ctx: &egui::Context, s: Stage, installed: Option
                 _ => None,
             };
             if let Some(label) = label {
-                let resp = if gold { lr::main_button(ui, &label, free) } else { ui.add_enabled(free, egui::Button::new(label.as_str())) };
+                let resp = if gold { lr::main_button(ui, &label, free) } else { ui.add_enabled_ui(free, |ui| crate::lr::secondary_button(ui, None, label.as_str())).inner };
                 if !free {
                     // locked: say why
                     let why = if busy() { crate::tr("Ein anderes Suchmodell wird gerade installiert") } else { crate::tr("Ein anderes Suchmodell wird gerade eingelesen") };
@@ -335,7 +340,7 @@ fn state_row(ui: &mut egui::Ui, ctx: &egui::Context, s: Stage, installed: Option
                     }
                 }
             }
-            if s != Stage::Fast && installed.as_ref().is_some_and(|x| *x != Status::Missing) && !is_active && ui.add_enabled(!busy() && target.is_none(), egui::Button::new(crate::tr("Entfernen …"))).clicked() {
+            if s != Stage::Fast && installed.as_ref().is_some_and(|x| *x != Status::Missing) && !is_active && ui.add_enabled_ui(!busy() && target.is_none(), |ui| crate::lr::secondary_button(ui, None, "Entfernen …")).inner.clicked() {
                 *REMOVE.lock().unwrap() = Some(s);
             }
         });

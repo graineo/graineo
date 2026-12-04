@@ -499,8 +499,49 @@ fn mirror_base() -> Option<String> {
     None
 }
 
+/// Folder the module's files are read from: its own folder, or – in a test build only – the folder of the installed
+/// app when the module is installed there and not here ([`shared_folder`]).
 pub fn folder(d: &Definition) -> PathBuf {
+    match shared_folder(d) {
+        Some(s) if status_in(d, &own_folder(d)).0 != Status::Installed => s,
+        _ => own_folder(d),
+    }
+}
+
+/// The module's own folder in this app's data folder: the only place it is installed to or removed from.
+pub fn own_folder(d: &Definition) -> PathBuf {
     crate::semantic::modules_folder().join(d.id)
+}
+
+/// Environment variable of a test build (set by `scripts/bundle-macos.sh` with `CHANNEL=performance`): the modules
+/// folder of the installed app. Modules installed there are only read (never written, verified or removed); the test
+/// build loads its own copy only where it wants to change one.
+pub const SHARED_ENV: &str = "GRAINEO_SHARED_MODULES";
+
+/// The module installed in the shared modules folder of the installed app ([`SHARED_ENV`]); only for a build with its
+/// own data folder (`GRAINEO_DATA_DIR`), never the own folder itself. `None`: not shared or not installed there.
+pub fn shared_folder(d: &Definition) -> Option<PathBuf> {
+    std::env::var_os("GRAINEO_DATA_DIR")?;
+    let base = PathBuf::from(std::env::var_os(SHARED_ENV)?);
+    shared_in(d, &base, &crate::semantic::modules_folder())
+}
+
+/// [`shared_folder`] with the shared and the own modules folder given (tests).
+fn shared_in(d: &Definition, base: &Path, own: &Path) -> Option<PathBuf> {
+    if base.as_os_str().is_empty() || !base.is_absolute() {
+        return None;
+    }
+    let same = match (std::fs::canonicalize(base), std::fs::canonicalize(own)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => base == own,
+    };
+    let dir = base.join(d.id);
+    (!same && status_in(d, &dir).0 == Status::Installed).then_some(dir)
+}
+
+/// Is the module used read-only from the installed app (installed there, not here)?
+pub fn shared(d: &Definition) -> bool {
+    shared_folder(d).is_some() && status_in(d, &own_folder(d)).0 != Status::Installed
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -510,8 +551,18 @@ pub enum Status {
     Installed,
 }
 
+/// State of the module where it is read from ([`folder`]): own or, in a test build, shared.
 pub fn status(d: &Definition) -> (Status, u64) {
-    let o = folder(d);
+    let own = status_in(d, &own_folder(d));
+    if own.0 != Status::Installed {
+        if let Some(s) = shared_folder(d) {
+            return status_in(d, &s);
+        }
+    }
+    own
+}
+
+fn status_in(d: &Definition, o: &Path) -> (Status, u64) {
     let mut da = 0;
     let mut size = 0;
     let mut count = 0;
@@ -572,7 +623,8 @@ pub fn install(d: &Definition, progress: &dyn Fn(u64, u64, &str), cancel: &Atomi
     if non_commercial(d).is_some() && confirmation(d).is_none() {
         return Err("Nur nach Bestätigung der nicht-kommerziellen Nutzung".into());
     }
-    let o = folder(d);
+    // always into the own folder (a shared one of the installed app is never written)
+    let o = own_folder(d);
     std::fs::create_dir_all(&o).map_err(|e| e.to_string())?;
     let local = std::env::var_os("GRAINEO_MODULE_SOURCE").map(PathBuf::from);
     let total: u64 = d.files.iter().map(|x| x.size).sum();
@@ -701,7 +753,8 @@ pub fn install(d: &Definition, progress: &dyn Fn(u64, u64, &str), cancel: &Atomi
 }
 
 pub fn remove(d: &Definition) -> Result<(), String> {
-    let o = folder(d);
+    // only the own folder (a shared one of the installed app is never touched)
+    let o = own_folder(d);
     if o.exists() {
         std::fs::remove_dir_all(&o).map_err(|e| e.to_string())?;
     }
@@ -911,4 +964,46 @@ mod integrity_tests {
 pub fn adobe_lcp() -> Option<PathBuf> {
     let p = sysdirs::system_data_dir()?.join("Adobe/CameraRaw/LensProfiles/1.0");
     p.is_dir().then_some(p)
+}
+
+#[cfg(test)]
+mod shared_tests {
+    use super::*;
+
+    const TINY: Definition = Definition {
+        id: "tiny",
+        name: "Tiny",
+        repo: "test/tiny",
+        revision: "0",
+        files: &[ModuleFile { path: "m.onnx", target: "m.onnx", size: 4, sha256: "" }],
+        license: "MIT",
+        purpose: "",
+        derived: None,
+        info: None,
+        class: LicenseClass::Open,
+    };
+
+    fn install_fake(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("m.onnx"), b"good").unwrap();
+        std::fs::write(dir.join("module.json"), b"{}").unwrap();
+    }
+
+    /// A test build reads a module of the installed app only where it has none of its own, never its own folder as
+    /// "shared", and only a complete installation.
+    #[test]
+    fn a_shared_module_is_used_only_when_installed_there_and_not_here() {
+        let root = std::env::temp_dir().join(format!("graineo-module-shared-{}", std::process::id()));
+        let (real, own) = (root.join("real"), root.join("own"));
+        std::fs::create_dir_all(&own).unwrap();
+        assert_eq!(shared_in(&TINY, &real, &own), None, "nothing installed in the real app");
+        std::fs::create_dir_all(real.join("tiny")).unwrap();
+        std::fs::write(real.join("tiny").join("m.onnx"), b"go").unwrap();
+        assert_eq!(shared_in(&TINY, &real, &own), None, "partial there: not used");
+        install_fake(&real.join("tiny"));
+        assert_eq!(shared_in(&TINY, &real, &own), Some(real.join("tiny")));
+        assert_eq!(shared_in(&TINY, &own, &own), None, "the own folder is never shared");
+        assert_eq!(shared_in(&TINY, Path::new("relative"), &own), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

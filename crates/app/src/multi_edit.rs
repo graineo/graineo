@@ -70,6 +70,8 @@ struct Job {
     changes: Vec<Change>,
     /// the develop history of the command (photos held in memory are recorded here when their block arrives)
     history: Option<crate::multi_apply::HistoryJob>,
+    /// no result line at the end (the caller writes its own, `multi_quiet_last`)
+    quiet: bool,
 }
 
 /// State of "Apply to the selection" (one per app).
@@ -82,7 +84,7 @@ pub struct Multi {
     confirm: bool,
     /// ⌘Z while applying: cancel, then take back what was saved
     undo_after: bool,
-    ctx: Option<egui::Context>,
+    pub(crate) ctx: Option<egui::Context>,
 }
 
 impl Multi {
@@ -206,7 +208,6 @@ impl App {
     pub(crate) fn multi_follow(&mut self, ctx: &egui::Context) {
         self.multi.ctx = Some(ctx.clone());
         self.multi_messages();
-        self.auto_selection_follow(ctx.input(|i| i.time));
         self.multi_test_hook(ctx);
         // while the active photo is (re)loaded there is no `current`: the base stays (a colour mode switch reloads it)
         let Some(cur) = self.current.as_ref().map(|c| c.index) else { return };
@@ -283,7 +284,7 @@ impl App {
         let targets: Vec<Target> = self
             .multi_targets(cur)
             .into_iter()
-            .map(|i| Target { image: self.entries[i].image, copy: self.entries[i].copy.clone(), path: self.entries[i].path.clone(), set: None })
+            .map(|i| Target { image: self.entries[i].image, copy: self.entries[i].copy.clone(), path: self.entries[i].path.clone(), set: None, patch: None })
             .collect();
         if targets.is_empty() {
             return;
@@ -308,7 +309,14 @@ impl App {
         });
         let id = self.multi.runner.submit_with(ctx.as_ref(), steps, targets, record, history.clone());
         if !self.multi.jobs.iter().any(|j| j.id == id) {
-            self.multi.jobs.push(Job { id, total, done: 0, record, changes: Vec::new(), history });
+            self.multi.jobs.push(Job { id, total, done: 0, record, changes: Vec::new(), history, quiet: false });
+        }
+    }
+
+    /// The job just submitted reports no result line of its own (its caller does, auto_multi.rs); errors still do.
+    pub(crate) fn multi_quiet_last(&mut self) {
+        if let Some(j) = self.multi.jobs.last_mut() {
+            j.quiet = true;
         }
     }
 
@@ -329,7 +337,7 @@ impl App {
         self.status = crate::tr("Wird abgebrochen …").to_string();
     }
 
-    fn multi_messages(&mut self) {
+    pub(crate) fn multi_messages(&mut self) {
         for m in self.multi.runner.take() {
             match m {
                 Msg::Block { id, changes, done, total } => {
@@ -361,6 +369,7 @@ impl App {
                     }
                     if errors > 0 {
                         self.status = crate::trf!("{n} Fotos nicht gespeichert: {e}", n = errors, e = error.unwrap_or_default());
+                    } else if j.quiet {
                     } else if cancelled && j.record {
                         self.status = crate::trf!("Abgebrochen: {k} von {n} Fotos geändert (⌘Z nimmt es zurück)", k = crate::library_ui::thousands(j.done), n = crate::library_ui::thousands(j.total));
                     } else if j.record {

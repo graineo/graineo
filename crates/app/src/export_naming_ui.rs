@@ -440,11 +440,11 @@ impl crate::App {
         ui.horizontal(|ui| {
             if let Some(name) = self.export_names_ui.replacing.clone() {
                 ui.label(egui::RichText::new(crate::trf!("„{a}“ gibt es schon.", a = name)).color(lr::TEXT()));
-                if ui.button(crate::tr("Ersetzen")).clicked() {
+                if crate::lr::secondary_button(ui, None, "Ersetzen").clicked() {
                     self.export_names_ui.replacing = None;
                     save = Some((name, true));
                 }
-                if ui.button(crate::tr("Abbrechen")).clicked() {
+                if crate::lr::secondary_button(ui, None, "Abbrechen").clicked() {
                     self.export_names_ui.replacing = None;
                 }
                 return;
@@ -455,8 +455,8 @@ impl crate::App {
                     r.request_focus();
                 }
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let ok = ui.add_enabled(!name.trim().is_empty(), egui::Button::new(crate::tr("Sichern"))).clicked() || (enter && !name.trim().is_empty());
-                let cancel = ui.button(crate::tr("Abbrechen")).clicked();
+                let ok = ui.add_enabled_ui(!name.trim().is_empty(), |ui| crate::lr::secondary_button(ui, None, "Sichern")).inner.clicked() || (enter && !name.trim().is_empty());
+                let cancel = crate::lr::secondary_button(ui, None, "Abbrechen").clicked();
                 if ok {
                     self.export_names_ui.typing = None;
                     save = Some((name.trim().to_string(), false));

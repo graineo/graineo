@@ -351,7 +351,7 @@ fn person_parts_are_version_4_and_travel_to_other_photos() {
 fn depth_leaf_with_a_range_is_repaired_on_reading() {
     let depth = Mask::Raster {
         raster: format!("sha256:{}", "a".repeat(64)),
-        source: RasterSource::Depth { model: "depth".into(), classes: vec![DepthClass::Near], toggled: vec![3] },
+        source: RasterSource::Depth { model: "depth".into(), classes: vec![DepthClass::Near], toggled: vec![3], ranks: String::new(), band: None },
         feather: 0.002,
         range: None,
         edge: 0.0,
@@ -372,4 +372,64 @@ fn depth_leaf_with_a_range_is_repaired_on_reading() {
     assert_eq!(read.layers[0].adjustments.exposure, -0.5);
     // a range on an 8-bit leaf is a valid part of the document and stays
     assert_eq!(read.layers[1].mask, other);
+}
+
+/// Colour grading of a mask as the global one: luminance per wheel, a global wheel and "Übergang" (transition). Each is
+/// version 4, written only when used; documents without them render exactly as before.
+#[test]
+fn grading_luminance_global_wheel_and_transition() {
+    let (w, h) = (48, 32);
+    let data = picture(w, h);
+    let image = Image::new(w, h, &data).unwrap();
+    let full = Mask::Luminance { low: -10.0, high: 10.0, feather: 0.0 };
+    let run = |a: Adjustments| {
+        let mut d = Document { version: 2, layers: vec![Layer::new(full.clone(), a)] };
+        d.settle_version();
+        assert_eq!(d.version, 4);
+        assert_eq!(Document::from_json(&d.to_json().unwrap()).unwrap(), d);
+        apply(image, &d).unwrap()
+    };
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+    // luminance of the shadow wheel brightens, of the highlight wheel darkens
+    assert!(mean(&run(Adjustments { grade_luminance: [0.5, 0.0, 0.0, 0.0], ..Default::default() })) > mean(&data));
+    assert!(mean(&run(Adjustments { grade_luminance: [0.0, 0.0, -0.5, 0.0], ..Default::default() })) < mean(&data));
+    // the global wheel tints all tones: blue up everywhere
+    let blue = run(Adjustments { grade_global: [240.0, 0.6], ..Default::default() });
+    assert!(blue.chunks(3).zip(data.chunks(3)).all(|(o, i)| o[2] - o[0] > i[2] - i[0]));
+    // the transition changes a wheel's reach, alone it does nothing
+    assert_eq!(run(Adjustments { grade_blending: 0.7, ..Default::default() }), data);
+    let soft = run(Adjustments { grade_shadows: [220.0, 0.6], grade_blending: -1.0, ..Default::default() });
+    let hard = run(Adjustments { grade_shadows: [220.0, 0.6], grade_blending: 1.0, ..Default::default() });
+    let std = run(Adjustments { grade_shadows: [220.0, 0.6], ..Default::default() });
+    assert!(soft != std && hard != std && soft != hard);
+    // written only when used; older documents read unchanged (no new keys)
+    let json = serde_json::to_string(&Adjustments { grade_shadows: [220.0, 0.6], ..Default::default() }).unwrap();
+    for k in ["grade_global", "grade_luminance", "grade_blending"] {
+        assert!(!json.contains(k), "{k}");
+    }
+    let old: Adjustments = serde_json::from_str(r#"{"exposure":0.0,"contrast":0.0,"highlights":0.0,"shadows":0.0,"temperature":0.0,"tint":0.0,"saturation":0.0,"clarity":0.0,"texture":0.0,"sharpness":0.0,"noise_reduction":0.0,"grade_midtones":[40.0,0.3]}"#).unwrap();
+    assert_eq!((old.grade_global, old.grade_luminance, old.grade_blending), ([0.0; 2], [0.0; 4], 0.0));
+    assert!(Adjustments { grade_luminance: [0.0, 1.5, 0.0, 0.0], ..Default::default() }.validate().is_err());
+}
+
+#[test]
+#[ignore = "Explicit GPU check"]
+fn gpu_matches_cpu_with_the_grading_of_masks() {
+    let (w, h) = (128, 96);
+    let data = picture(w, h);
+    let image = Image::new(w, h, &data).unwrap();
+    let a = Adjustments {
+        grade_shadows: [220.0, 0.5],
+        grade_highlights: [45.0, 0.4],
+        grade_global: [300.0, 0.3],
+        grade_luminance: [0.3, -0.2, 0.1, 0.05],
+        grade_blending: 0.6,
+        ..Default::default()
+    };
+    let d = Document { version: 4, layers: vec![Layer::new(Mask::Radial { center: [0.5, 0.5], radii: [0.6, 0.4], angle: 0.2, feather: 0.5 }, a)] };
+    let cpu = apply(image, &d).unwrap();
+    let gpu = gpu::apply(image, &d).unwrap().expect("GPU must be available for this explicit check");
+    let max = cpu.iter().zip(&gpu).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    println!("GPU/CPU with the grading of masks: max {max:.7}");
+    assert!(max < 2e-4, "{max}");
 }

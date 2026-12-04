@@ -35,18 +35,8 @@ pub fn sliders(ui: &mut egui::Ui, s: &mut Settings) -> bool {
         return false;
     }
     let row = ui.add_enabled_ui(!s.monochrome, |ui| {
-        let mut fine = f64::from(s.detail_fine) * 100.0;
-        let mut structure = f64::from(s.detail_structure) * 100.0;
-        let mut changed = false;
-        if lr::slider_hint(ui, fine_label(), &mut fine, 0.0..=200.0, 100.0, 5.0, FINE_TIP) {
-            s.detail_fine = (fine / 100.0) as f32;
-            changed = true;
-        }
-        if lr::slider_hint(ui, structure_label(), &mut structure, 0.0..=200.0, 100.0, 5.0, STRUCTURE_TIP) {
-            s.detail_structure = (structure / 100.0) as f32;
-            changed = true;
-        }
-        changed
+        let fine = crate::slider_registry::draw(ui, "noise.detail_fine", s, None);
+        crate::slider_registry::draw(ui, "noise.detail_structure", s, None) || fine
     });
     if s.monochrome {
         let r = ui.interact(row.response.rect, ui.id().with("detail-mono"), egui::Sense::hover());

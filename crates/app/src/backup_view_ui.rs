@@ -75,12 +75,12 @@ pub fn band(ui: &mut egui::Ui) {
                 ui.label(egui::RichText::new(crate::trf!("{n} Fotos daraus gibt es in der Bibliothek nicht mehr", n = n)).color(BAND_TEXT));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = ui.button(crate::tr("Diese Sicherung wiederherstellen …"));
+                let r = crate::lr::secondary_button(ui, None, "Diese Sicherung wiederherstellen …");
                 lr::hover_tip(ui, &r, "Bibliothek durch diese Sicherung ersetzen (die jetzige bleibt daneben erhalten)");
                 if r.clicked() {
                     *RESTORE_ASK.lock().unwrap_or_else(|e| e.into_inner()) = true;
                 }
-                let r = ui.button(crate::tr("Zurück zur Bibliothek"));
+                let r = crate::lr::secondary_button(ui, None, "Zurück zur Bibliothek");
                 lr::hover_tip(ui, &r, "Ansicht schließen – graineo startet neu mit deiner Bibliothek");
                 if r.clicked() {
                     if let Err(e) = restart(&ctx, None) {
@@ -180,7 +180,7 @@ pub fn info_section(ui: &mut egui::Ui, photo: &Path, copy: Option<&str>) {
                 if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_DIALOG").as_deref() == Ok("backup-take-over") && !HOOK.swap(true, std::sync::atomic::Ordering::Relaxed) {
                     open_take_over(ui.ctx(), photo, copy);
                 }
-                let r = ui.button(crate::tr("Bearbeitung von hier übernehmen …"));
+                let r = crate::lr::secondary_button(ui, None, "Bearbeitung von hier übernehmen …");
                 lr::hover_tip(ui, &r, "Entwicklung dieses Fotos aus der Sicherung in die Bibliothek schreiben");
                 if r.clicked() {
                     open_take_over(ui.ctx(), photo, copy);
@@ -191,7 +191,7 @@ pub fn info_section(ui: &mut egui::Ui, photo: &Path, copy: Option<&str>) {
         if !m.is_empty() {
             crate::dialog::hint(ui, &m);
             if LAST.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
-                let r = ui.button(crate::tr("Rückgängig"));
+                let r = crate::lr::secondary_button(ui, None, "Rückgängig");
                 lr::hover_tip(ui, &r, "Die Bibliothek bekommt den Stand vor dem Übernehmen zurück");
                 if r.clicked() {
                     undo_last();

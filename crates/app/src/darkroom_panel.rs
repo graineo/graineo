@@ -4,11 +4,12 @@
 //!   `film_groups`); sections dragged out of a tool's tray can open a second zone below it (`panel_zones`).
 //! - **Right**: the tray of the active darkroom tool beside a tool rail (the same rail buttons, hairline, collapse
 //!   chevron and header as Develop, `tool_rail`). Each tray holds sections one below the other – header, switch, menu ⋮ –
-//!   that are pinned, re-sorted, moved under the films or detached as floating fields (`section_dock`).
+//!   that are re-sorted freely, moved under the films or detached as floating fields (`section_dock`).
 //!
 //! The tools ([`Tool`]) split what the darkroom offers by the step of the work: the negative (film development and
 //! grain), the print (paper, grade, print exposure with test strip, border), and dodge and burn (the border of the print is the last section of the print).
 
+use crate::sections::Section;
 use std::collections::HashMap;
 
 use develop::film::{self, FilmSettings};
@@ -117,7 +118,8 @@ impl App {
                 let full = ui.available_rect_before_wrap();
                 ui.allocate_rect(full, egui::Sense::hover());
                 let rail = Rect::from_min_max(egui::pos2(full.right() - rail_w, full.top()), full.max);
-                let panel = Rect::from_min_max(full.min, egui::pos2(rail.left(), full.bottom()));
+                // 1.8: the tray has no ground, its sections are cards one card gap left of the rail (sections/card.rs)
+                let panel = Rect::from_min_max(full.min, egui::pos2(rail.left() - crate::sections::card::gap(), full.bottom()));
                 ui.painter().rect_filled(rail, lr::RADIUS_SURFACE, lr::PANEL());
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rail).layout(egui::Layout::top_down(egui::Align::Min)), |ui| self.darkroom_rail(ui));
                 if t > 0.001 {
@@ -128,17 +130,10 @@ impl App {
                     let bounds = Rect::from_min_max(egui::pos2(left, panel.top()), egui::pos2((panel.left() - lr::GAP).max(left + w), panel.bottom()));
                     crate::section_dock::set_geometry(crate::section_dock::Geometry { anchors: crate::section_dock::Anchors { stack_x: panel.left() - lr::GAP - w, top: panel.top(), photo_left: left - lr::GAP, w }, bounds });
                     let parts = zones::layout(ui.ctx(), Side::Right, panel);
-                    let split = zones::split_shown(Side::Right);
-                    for (i, z) in parts.iter().enumerate() {
-                        if i == 0 || split {
-                            ui.painter().rect_filled(*z, lr::RADIUS_SURFACE, lr::PANEL());
-                        }
-                        if i > 0 {
-                            zones::zone_surface(ui, Side::Right, i, *z, 8.0);
-                        }
+                    for (i, z) in parts.iter().enumerate().skip(1) {
+                        zones::zone_surface(ui, Side::Right, i, *z);
                     }
-                    lr::rail_seam(ui.painter(), rail);
-                    let inner = parts[0].shrink2(egui::vec2(8.0, 6.0));
+                    let inner = parts[0];
                     zones::register(Side::Right, 0, parts[0], inner, ui.layer_id());
                     if t >= 0.999 {
                         ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)), |ui| self.darkroom_tray(ui));
@@ -168,13 +163,10 @@ impl App {
                     let full = ui.available_rect_before_wrap();
                     ui.allocate_rect(full, egui::Sense::hover());
                     let parts = zones::layout(ui.ctx(), Side::Left, full);
-                    for (i, z) in parts.iter().enumerate() {
-                        if i == 0 || zones::split_shown(Side::Left) {
-                            ui.painter().rect_filled(*z, lr::RADIUS_SURFACE, lr::PANEL());
-                        }
-                        if i > 0 {
-                            zones::zone_surface(ui, Side::Left, i, *z, 8.0);
-                        }
+                    // the film list keeps its surface; a second zone below it holds cards (sections/card.rs)
+                    ui.painter().rect_filled(parts[0], lr::RADIUS_SURFACE, lr::PANEL());
+                    for (i, z) in parts.iter().enumerate().skip(1) {
+                        zones::zone_surface(ui, Side::Left, i, *z);
                     }
                     let inner = parts[0].shrink2(egui::vec2(8.0, 6.0));
                     zones::register(Side::Left, 0, parts[0], inner, ui.layer_id());
@@ -193,19 +185,19 @@ impl App {
         }
         // the trays not shown: their sections moved under the films or detached stay on screen
         let rect = ui.max_rect();
+        let trays = Tool::ALL.map(|t| t.tray());
+        let away = crate::sections::host::away_trays(&trays, |t| drawn.contains(&t));
         for tool in Tool::ALL {
             let tray = tool.tray();
-            if drawn.contains(&tray) {
+            if drawn.contains(&tray) || !away.iter().any(|t| t == tray) {
                 continue;
             }
-            if crate::section_dock::has_fields(tray) || zones::trays_to_pass().iter().any(|t| t == tray) {
-                let active = self.darkroom.tool;
-                self.darkroom.tool = tool;
-                crate::section_dock::fields_only(ui, |ui| {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| self.darkroom_tray(ui));
-                });
-                self.darkroom.tool = active;
-            }
+            let active = self.darkroom.tool;
+            self.darkroom.tool = tool;
+            crate::sections::host::hidden(ui, |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| self.darkroom_tray(ui));
+            });
+            self.darkroom.tool = active;
         }
     }
 
@@ -256,57 +248,60 @@ impl App {
         r.clicked()
     }
 
-    /// The tray of the active tool: its header, then its sections (the user's pinned ones first, `section_dock`).
+    /// The tray of the active tool: its header, then its sections (in the user's order, `section_dock`).
     pub(crate) fn darkroom_tray(&mut self, ui: &mut egui::Ui) {
         let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
         let tool = self.darkroom.tool;
+        // the tray's header on the window's ground, flush with the titles of its cards
+        ui.add_space(6.0);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), egui::Sense::hover());
         let g = lr::caps(ui.painter(), crate::tr(tool.title()), lr::semibold(lr::UI_SIZE), lr::TEXT_STRONG());
-        ui.painter().galley(egui::pos2(rect.left(), rect.center().y - g.size().y / 2.0), g, lr::TEXT_STRONG());
+        ui.painter().galley(egui::pos2(rect.left() + crate::sections::card::PAD, rect.center().y - g.size().y / 2.0), g, lr::TEXT_STRONG());
         ui.add_space(crate::tool_rail::HEAD_SKIP - 6.0 - 28.0);
         let active = self.entries[index].settings.film.is_active();
-        let mut area = egui::ScrollArea::vertical().id_salt(("dk-tray", tool.tray())).auto_shrink([false, false]);
         // Test hook: GRAINEO_SIDEBAR_SCROLL=<points> scrolls the tray as the edit panel
-        if let Some(px) = crate::scroll_hold::first_offset(ui, "darkroom", active) {
-            area = area.vertical_scroll_offset(px);
-        }
+        let mut tray = crate::sections::host::TrayHost::new(ui).id_salt(("dk-tray", tool.tray())).test_scroll(ui, "darkroom", active).hold("darkroom").home(Side::Right, 0.0);
         // test hook (GRAINEO_TAB=darkroom-border): the tray scrolled to its end, where the border is, once the film is set
         if tool == Tool::Print && active && std::mem::take(&mut self.darkroom.test_scroll_border) {
-            area = area.vertical_scroll_offset(100_000.0);
+            tray = tray.offset(Some(100_000.0));
         }
-        let out = area.show(ui, |ui| {
-            crate::scroll_hold::scope(ui, "darkroom", |ui| {
+        // the tray's scroll area as every tray's (sections::host)
+        tray.show(ui, |ui| {
                 (
-                    crate::sticky::scope(ui, |ui| {
+                    {
                         crate::section_dock::scope(ui, tool.tray(), |ui| {
                             if !self.entries[index].settings.film.is_active() && tool != Tool::Dodge {
                                 ui.add_space(4.0);
                                 ui.label(egui::RichText::new(crate::tr("Kein Film gewählt.")).color(lr::TEXT_DIM()));
                                 ui.add_space(6.0);
                             }
+                            // the sections in the order they are shown (sections::dispatch)
+                            let mut tray = crate::sections::dispatch::Tray::<App>::new();
                             match tool {
                                 Tool::Negative => {
-                                    self.darkroom_film_sliders(ui, index);
+                                    self.darkroom_film_sections(&mut tray, index);
                                     if self.entries[index].settings.film.is_active() {
-                                        self.darkroom_extended_panel(ui, index);
+                                        tray.add("Erweitert", move |ui, this: &mut App| this.darkroom_extended_panel(ui, index));
                                     }
                                 }
                                 Tool::Print => {
-                                    self.darkroom_paper_sections(ui, index);
-                                    self.darkroom_print_section(ui, index);
-                                    self.darkroom_border_sliders(ui, index);
+                                    tray.add("Papier", move |ui, this: &mut App| this.darkroom_paper_section(ui, index));
+                                    tray.add("Grad und Papierton", move |ui, this: &mut App| this.darkroom_grade_section(ui, index));
+                                    tray.add("Abzug", move |ui, this: &mut App| this.darkroom_print_section(ui, index));
+                                    tray.add("Rand & Rahmen", move |ui, this: &mut App| this.darkroom_border_sliders(ui, index));
                                 }
-                                Tool::Dodge => lr::section(ui, "Abwedeln / Nachbelichten", true, |ui| self.darkroom_dodge_panel(ui, index)),
+                                Tool::Dodge => {
+                                    tray.add("Abwedeln / Nachbelichten", move |ui, this: &mut App| {
+                                        Section::new("Abwedeln / Nachbelichten").show(ui, |ui| this.darkroom_dodge_panel(ui, index));
+                                    });
+                                }
                             }
+                            tray.run(ui, self);
                         });
-                        ui.add_space(12.0);
-                    }),
+                    },
                     false,
                 )
-            })
         });
-        zones::note_home(Side::Right, out.inner_rect.top(), out.content_size.y);
-        crate::lr::panel_scroll_fades(ui, &out);
     }
 
     /// Test hooks applied on the first draw (film, border, dodge mask).
@@ -445,14 +440,16 @@ impl App {
     }
 
     /// Sections "Papier" (paper list with curves, paper comparison, contact sheet) and "Grad und Papierton".
-    fn darkroom_paper_sections(&mut self, ui: &mut egui::Ui, index: usize) {
+    /// Section "Papier": the papers for the film (or why there is none). Its sliders are the section "Grad und
+    /// Papierton" ([`Self::darkroom_grade_section`]).
+    fn darkroom_paper_section(&mut self, ui: &mut egui::Ui, index: usize) {
         let s = self.entries[index].settings.clone();
         if !s.film.is_active() {
             return;
         }
         let film_info = film::stock(&s.film.stock).cloned();
         let Some(fi) = film_info.as_ref().filter(|fi| !fi.positive && !s.film.negative) else {
-            lr::section(ui, "Papier", true, |ui| {
+            Section::new("Papier").show(ui, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(crate::darkroom::no_paper_text(&s.film)).color(lr::TEXT_DIM())).wrap());
             });
             return;
@@ -460,7 +457,7 @@ impl App {
         let mut pick: Option<Option<String>> = None;
         let mut info: Option<String> = None;
         let effective = s.film.paper.clone().or_else(|| fi.default_paper.clone());
-        lr::section(ui, "Papier", true, |ui| {
+        Section::new("Papier").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let r = lr::secondary_button(ui, None, "Papiervergleich");
                 lr::tip_key(ui, &r, "Alle Papiere und Gradationen nebeneinander", "dk_contact");
@@ -494,7 +491,6 @@ impl App {
                 }
             }
         });
-        self.darkroom_paper_sliders(ui, index, fi);
         if let Some(w) = pick {
             let f = &mut self.entries[index].settings.film;
             f.paper = w;
@@ -505,13 +501,25 @@ impl App {
         }
     }
 
+    /// Section "Grad und Papierton" of a negative film's paper (`darkroom_paper_sliders`).
+    fn darkroom_grade_section(&mut self, ui: &mut egui::Ui, index: usize) {
+        let s = &self.entries[index].settings;
+        if !s.film.is_active() {
+            return;
+        }
+        let Some(fi) = film::stock(&s.film.stock).cloned().filter(|fi| !fi.positive && !s.film.negative) else {
+            return;
+        };
+        self.darkroom_paper_sliders(ui, index, &fi);
+    }
+
     /// Section "Abzug": brightness, warmth, test strip.
     fn darkroom_print_section(&mut self, ui: &mut egui::Ui, index: usize) {
         let d = FilmSettings::default();
         let color = self.entries[index].settings.film.is_active() && film::stock(&self.entries[index].settings.film.stock).is_some_and(|f| !f.monochrome && !f.positive);
         let f = &self.entries[index].settings.film;
         let changed = f.print_exposure != d.print_exposure || (color && f.print_warmth != d.print_warmth);
-        if lr::section_reset(ui, "Abzug", true, changed, |ui| {
+        if Section::new("Abzug").changed(changed).show(ui, |ui| {
             let f = &mut self.entries[index].settings.film;
             let active = f.is_active();
             ui.add_enabled_ui(active, |ui| {
@@ -522,7 +530,7 @@ impl App {
             });
             ui.add_space(6.0);
             self.darkroom_strip_draw(ui, index);
-        }) {
+        }).reset {
             let f = &mut self.entries[index].settings.film;
             f.print_exposure = d.print_exposure;
             if color {

@@ -178,19 +178,32 @@ pub fn default_set_name(catalog: &std::path::Path) -> String {
     catalog.file_stem().map(|n| n.to_string_lossy().trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Lightroom".to_string())
 }
 
-/// Folder in which Lightroom keeps its catalogs by default (`~/Pictures/Lightroom`); for test runs
-/// `GRAINEO_LR_SEARCH_DIR` (only with `GRAINEO_DATA_DIR`).
+/// Folder in which Lightroom keeps its catalogs by default (`~/Pictures/Lightroom`). Test runs (`GRAINEO_DATA_DIR`)
+/// never look there, only at `GRAINEO_LR_SEARCH_DIR` if given: a test run must never suggest (and one click then
+/// import) the user's real catalog with its real root folders.
 pub fn search_dir() -> Option<PathBuf> {
-    if let Some(d) = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var_os("GRAINEO_LR_SEARCH_DIR")) {
-        return Some(PathBuf::from(d));
+    search_dir_from(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), crate::env::var_os("GRAINEO_LR_SEARCH_DIR").map(PathBuf::from), sysdirs::home())
+}
+
+fn search_dir_from(test_run: bool, test_dir: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    if test_run {
+        return test_dir;
     }
-    Some(sysdirs::home()?.join("Pictures").join("Lightroom"))
+    Some(home?.join("Pictures").join("Lightroom"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn test_runs_never_search_the_real_lightroom_folder() {
+        let home = Some(PathBuf::from("/Users/x"));
+        assert_eq!(search_dir_from(true, None, home.clone()), None);
+        assert_eq!(search_dir_from(true, Some(PathBuf::from("/t/lr")), home.clone()), Some(PathBuf::from("/t/lr")));
+        assert_eq!(search_dir_from(false, Some(PathBuf::from("/t/lr")), home), Some(PathBuf::from("/Users/x/Pictures/Lightroom")));
+    }
 
     fn state(found: bool, import: Option<i64>, handover: Option<(i64, bool)>) -> LrState {
         LrState {

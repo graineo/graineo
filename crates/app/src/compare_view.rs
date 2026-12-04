@@ -1,10 +1,12 @@
 //! Comparison views of the single image, drawn by one pane renderer:
 //!
-//! - **Default development | Current** (Y) and the single "Default development" view (\): the left side is selectable –
-//!   graineo's base development (default settings), the Lightroom start values, the camera JPEG, a version (virtual
-//!   copy) of the same file, the current state with the other binning (Quattro at high ISO) or a
-//!   snapshot (the state held on a click; kept in memory per photo for the session, never written anywhere). The
-//!   choice is remembered for the session.
+//! - **Default development | Current** (Y) and the single "Default development" view (⇧V): the left side is selectable –
+//!   graineo's base development (default settings), the state when the photo was opened in this session, the Lightroom
+//!   start values, the camera JPEG, a version (virtual copy) of the same file, the current state with the other binning
+//!   (Quattro at high ISO) or a snapshot (the state held on a click; kept in memory per photo for the session, never
+//!   written anywhere). The choice is remembered for the session.
+//! - **Peek** (hold the eye in the header of "Edit", or hold the key left of 1, "^"): the single "before" view only while held, with the
+//!   same chosen source ([`Peek`]); its preview stays cached after letting go, so the next peek shows it at once.
 //! - **Look comparison** (switch "Compare" in "Film & Look", or ⌘-click on a look tile): the current state plus up to
 //!   three looks in 2–4 equal fields. A click on a field adopts its look, Esc ends without a change.
 //!
@@ -28,6 +30,8 @@ pub enum BeforeSource {
     /// graineo's base development (default settings)
     #[default]
     Unedited,
+    /// the state of the photo when it was first shown in this session ([`BeforeChoice::opened`])
+    Opened,
     /// the start values from Lightroom (non-Sigma RAWs from a Lightroom catalog)
     LightroomStart,
     /// the JPEG embedded by the camera
@@ -58,6 +62,88 @@ impl Snapshots {
     pub fn get(&self, key: &SnapKey) -> Option<(&Settings, i64)> {
         self.0.iter().find(|(k, ..)| k == key).map(|(_, s, t)| (s, *t))
     }
+    /// Hold `settings` for `key` only if nothing is held for it yet (the state when the photo was opened first). `true`:
+    /// taken.
+    pub fn set_first(&mut self, key: &SnapKey, settings: &Settings, at: i64) -> bool {
+        if self.0.iter().any(|(k, ..)| k == key) {
+            return false;
+        }
+        self.0.push((key.clone(), settings.clone(), at));
+        true
+    }
+}
+
+/// Peeking at the "before" view while the eye in the header of "Edit" or the key left of 1 ("^" on German keyboards) is held. Held by the mouse or by
+/// the key (either keeps it); letting go of the mouse button anywhere, letting go of the key, losing the window focus
+/// or leaving the develop view of a photo ends it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Peek {
+    mouse: bool,
+    key: bool,
+}
+
+/// One frame of input for [`Peek::frame`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PeekInput {
+    /// last event of the peek key this frame: `Some(true)` pressed, `Some(false)` released
+    pub key: Option<bool>,
+    /// the primary mouse button is down
+    pub primary_down: bool,
+    /// the window has the focus
+    pub focused: bool,
+    /// a photo is shown in Develop (peeking possible)
+    pub allowed: bool,
+}
+
+impl Peek {
+    pub fn active(&self) -> bool {
+        self.mouse || self.key
+    }
+    /// The mouse button went down on the eye.
+    pub fn press_mouse(&mut self) {
+        self.mouse = true;
+    }
+    pub fn end(&mut self) {
+        *self = Self::default();
+    }
+    /// Apply one frame of input (before the panels are drawn).
+    pub fn frame(&mut self, i: PeekInput) {
+        if !i.allowed || !i.focused {
+            self.end();
+            return;
+        }
+        if !i.primary_down {
+            self.mouse = false;
+        }
+        if let Some(down) = i.key {
+            self.key = down;
+        }
+    }
+}
+
+/// The last event of the peek key in `events`: `Some(true)` pressed (with exactly the modifiers `mods`, not while
+/// typing), `Some(false)` released. Matched by the physical key as well: on German keyboards the key left of 1 is the
+/// dead key "^", which egui reports with its physical key only (no logical key, no text), on press and on release.
+pub fn peek_key_event(events: &[egui::Event], peek_key: egui::Key, mods: crate::shortcuts::Mods, typing: bool) -> Option<bool> {
+    let mut key = None;
+    for e in events {
+        if let egui::Event::Key { key: k, physical_key, pressed, modifiers, .. } = e {
+            if *k != peek_key && *physical_key != Some(peek_key) {
+                continue;
+            }
+            if !*pressed {
+                key = Some(false);
+            } else if !typing && modifiers.command == mods.cmd && modifiers.alt == mods.alt && modifiers.shift == mods.shift && !modifiers.ctrl {
+                key = Some(true);
+            }
+        }
+    }
+    key
+}
+
+/// Text of the name tag while peeking ("Vorher · Standardentwicklung").
+pub fn peek_label(source: &str) -> String {
+    crate::trf!("Vorher · {a}", a = source)
 }
 
 /// Does a pane with settings `ps` need a session of its own (the one on screen has another binning or another base
@@ -93,6 +179,12 @@ pub struct BeforeChoice {
     /// second session in the other binning size for [`BeforeSource::Binning`]
     pub binning_alt: crate::binning_ui::Old,
     pub snapshots: Snapshots,
+    /// state of each photo (and version) when it was first shown in this session ([`BeforeSource::Opened`])
+    pub opened: Snapshots,
+    pub peek: Peek,
+    /// settings of the left side last shown: its preview stays cached while no comparison is on screen, so that the
+    /// next peek (or ⇧V) shows it at once instead of computing it again
+    keep_left: Option<Settings>,
 }
 
 /// One look in the look comparison.
@@ -379,7 +471,7 @@ pub fn pick_mark(painter: &egui::Painter, corner: Pos2, n: usize) {
 pub enum Kind {
     /// left side and "Current" side by side (Y)
     BeforeAfter,
-    /// only the left side (\)
+    /// only the left side (⇧V, and while peeking)
     Before,
     /// current state and the picked looks
     Looks,
@@ -387,22 +479,74 @@ pub enum Kind {
     Pipeline,
 }
 
+/// What [`choose_kind`] decides from.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KindFlags {
+    /// cropping, or no photo
+    pub blocked: bool,
+    pub peek: bool,
+    pub pipeline: bool,
+    pub looks: bool,
+    pub compare: bool,
+    pub before: bool,
+}
+
+/// The comparison to draw. Peeking shows the left side alone over every other comparison (the same pane as ⇧V, with
+/// the same chosen source).
+pub fn choose_kind(f: KindFlags) -> Option<Kind> {
+    if f.blocked {
+        None
+    } else if f.peek || (f.before && !f.pipeline && !f.looks && !f.compare) {
+        Some(Kind::Before)
+    } else if f.pipeline {
+        Some(Kind::Pipeline)
+    } else if f.looks {
+        Some(Kind::Looks)
+    } else if f.compare {
+        Some(Kind::BeforeAfter)
+    } else {
+        None
+    }
+}
+
 impl App {
     /// Kind of comparison to draw instead of the single image (none while cropping).
     pub(crate) fn compare_kind(&self) -> Option<Kind> {
-        if self.crop_mode.is_some() || self.current.is_none() {
-            None
-        } else if self.apple_showing() {
-            Some(Kind::Pipeline)
-        } else if self.look_compare.showing() {
-            Some(Kind::Looks)
-        } else if self.compare {
-            Some(Kind::BeforeAfter)
-        } else if self.show_before {
-            Some(Kind::Before)
-        } else {
-            None
+        choose_kind(KindFlags {
+            blocked: self.crop_mode.is_some() || self.current.is_none(),
+            peek: self.before.peek.active(),
+            pipeline: self.apple_showing(),
+            looks: self.look_compare.showing(),
+            compare: self.compare,
+            before: self.show_before,
+        })
+    }
+
+    /// Peek input of this frame (before the panels): the key left of 1 held, the mouse button let go, the window focus.
+    /// Runs every frame, also while a text field has the focus (only a press is ignored then).
+    pub(crate) fn peek_update(&mut self, ctx: &egui::Context, allowed: bool) {
+        let typing = ctx.egui_wants_keyboard_input();
+        let Some((mods, peek_key)) = crate::shortcuts::key_of(crate::shortcuts::PEEK) else { return };
+        let (key, primary_down, focused) = ctx.input(|i| (peek_key_event(&i.events, peek_key, mods, typing), i.pointer.primary_down(), i.focused));
+        let was = self.before.peek.active();
+        self.before.peek.frame(PeekInput { key, primary_down, focused, allowed });
+        let now = self.before.peek.active();
+        if was != now {
+            crate::log(if now { "peek: before shown" } else { "peek: ended" });
+            self.before.menu_open = false;
+            ctx.request_repaint();
         }
+    }
+
+    /// Remember the state of the photo shown now as its state "when opened" (only the first time in this session).
+    pub(crate) fn remember_opened(&mut self, index: usize) {
+        let key = self.snap_key(index);
+        self.before.opened.set_first(&key, &self.entries[index].settings, now_secs());
+    }
+
+    /// Label of the left side for the tooltip of the eye ("Standardentwicklung").
+    pub(crate) fn before_label(&mut self) -> String {
+        self.before_pane().1.label
     }
 
     /// Start "Unedited | Current" or the single "Unedited" view: ends the look comparison.
@@ -484,6 +628,9 @@ impl App {
         let Some(c) = self.current.as_ref() else { return Vec::new() };
         let (index, has_lr, has_jpeg) = (c.index, c.loaded.lr_start.is_some(), c.camera_jpeg.is_some());
         let mut v = vec![(BeforeSource::Unedited, crate::tr("Standardentwicklung").to_string())];
+        if self.before.opened.get(&self.snap_key(index)).is_some() {
+            v.push((BeforeSource::Opened, crate::tr("Beim Öffnen").to_string()));
+        }
         if has_lr {
             v.push((BeforeSource::LightroomStart, crate::tr("Lightroom-Start").to_string()));
         }
@@ -518,6 +665,10 @@ impl App {
         let label = options.iter().find(|(s, _)| *s == source).map(|(_, l)| l.clone()).unwrap_or_default();
         let image = match &source {
             BeforeSource::Unedited => PaneImage::Settings(Settings::default()),
+            BeforeSource::Opened => {
+                let key = self.current.as_ref().map(|c| self.snap_key(c.index));
+                key.and_then(|k| self.before.opened.get(&k).map(|(s, _)| s.clone())).map_or(PaneImage::Settings(Settings::default()), PaneImage::Settings)
+            }
             BeforeSource::LightroomStart => self.lr_start_settings().map_or(PaneImage::Settings(Settings::default()), PaneImage::Settings),
             BeforeSource::CameraJpeg => PaneImage::CameraJpeg,
             BeforeSource::Snapshot => {
@@ -588,6 +739,7 @@ impl App {
                         "lr" => BeforeSource::LightroomStart,
                         "jpeg" => BeforeSource::CameraJpeg,
                         "unedited" => BeforeSource::Unedited,
+                        "opened" => BeforeSource::Opened,
                         "original" => BeforeSource::Version(None),
                         "binning" => BeforeSource::Binning,
                         "snapshot" => BeforeSource::Snapshot,
@@ -628,11 +780,28 @@ impl App {
             self.before.menu_open = false;
             self.before.binning_alt.clear();
             if !self.look_compare.on {
-                self.panes.keep(&[]);
+                // the preview of the left side stays for the next peek (one picture, of this photo only: `show` resets)
+                let keep: Vec<Settings> = self.before.keep_left.iter().cloned().collect();
+                self.panes.keep(&keep);
             }
             return false;
         };
-        let panes = self.compare_panes(kind);
+        let peeking = kind == Kind::Before && self.before.peek.active();
+        if peeking {
+            self.before.menu_open = false;
+        }
+        let mut panes = self.compare_panes(kind);
+        if peeking {
+            if let Some(p) = panes.first_mut() {
+                p.label = peek_label(&p.label);
+            }
+        }
+        if matches!(kind, Kind::BeforeAfter | Kind::Before) {
+            self.before.keep_left = match panes.first().map(|p| &p.image) {
+                Some(PaneImage::Settings(s)) => Some(s.clone()),
+                _ => None,
+            };
+        }
         if panes.is_empty() {
             return false;
         }
@@ -907,7 +1076,7 @@ impl App {
             if kind == Kind::Looks && hovered_pane == Some(k) {
                 painter.rect_stroke(r.intersect(rect), 0.0, egui::Stroke::new(2.0, crate::lr::overlay(200)), egui::StrokeKind::Inside);
             }
-            let menu = matches!(kind, Kind::BeforeAfter | Kind::Before) && k == 0;
+            let menu = matches!(kind, Kind::BeforeAfter | Kind::Before) && k == 0 && !peeking;
             let at = r.intersect(rect).left_top() + Vec2::new(10.0, 10.0);
             let hot = menu && (self.before.menu_open || ui.rect_contains_pointer(Rect::from_min_size(at, Vec2::new(10.0, 10.0))));
             // as wide as the pane (a long name ends in "…", the full name is the tooltip)
@@ -959,8 +1128,8 @@ impl App {
         if loading || self.detail_pending {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
-        // the name tag of the left side opens the list of sources
-        if matches!(kind, Kind::BeforeAfter | Kind::Before) {
+        // the name tag of the left side opens the list of sources (not while peeking: only the tag shows the source)
+        if matches!(kind, Kind::BeforeAfter | Kind::Before) && !peeking {
             let tag_resp = ui.interact(tag_rects[0], egui::Id::new("compare-before-tag"), egui::Sense::click());
             if tag_resp.clicked() {
                 self.before.menu_open = !self.before.menu_open;
@@ -998,7 +1167,9 @@ impl App {
             Kind::Looks => crate::tr("Klick auf ein Feld übernimmt den Look · Esc beendet").to_string(),
             Kind::Pipeline => crate::tr("Nur zum Vergleichen – ändert die Entwicklung nicht").to_string(),
         };
-        crate::badge(painter, avail, &hint, None);
+        if !peeking {
+            crate::badge(painter, avail, &hint, None);
+        }
         if let Some(k) = adopt.or_else(|| self.look_compare_test_end(kind)) {
             self.adopt_pane(k);
         }
@@ -1145,6 +1316,136 @@ mod tests {
         // holding again replaces it
         snaps.set(a.clone(), s.clone(), 200);
         assert_eq!((snaps.get(&a).unwrap().0.exposure, snaps.get(&a).unwrap().1), (1.5, 200));
+    }
+
+    fn input(key: Option<bool>, primary_down: bool) -> PeekInput {
+        PeekInput { key, primary_down, focused: true, allowed: true }
+    }
+
+    #[test]
+    fn peek_holds_while_the_mouse_is_down_and_ends_on_release_anywhere() {
+        let mut p = Peek::default();
+        p.frame(input(None, true));
+        assert!(!p.active(), "a mouse button down elsewhere does not peek");
+        p.press_mouse();
+        assert!(p.active());
+        // held across frames (the pointer may leave the eye)
+        for _ in 0..5 {
+            p.frame(input(None, true));
+            assert!(p.active());
+        }
+        // let go anywhere: ends
+        p.frame(input(None, false));
+        assert!(!p.active());
+    }
+
+    #[test]
+    fn peek_holds_while_the_key_is_down() {
+        let mut p = Peek::default();
+        p.frame(input(Some(true), false));
+        assert!(p.active());
+        // key repeat / frames without key events keep it
+        p.frame(input(None, false));
+        p.frame(input(Some(true), false));
+        assert!(p.active());
+        p.frame(input(Some(false), false));
+        assert!(!p.active());
+        // mouse and key together: letting go of one keeps the other
+        p.press_mouse();
+        p.frame(input(Some(true), true));
+        p.frame(input(Some(false), true));
+        assert!(p.active(), "the mouse still holds");
+        p.frame(input(None, false));
+        assert!(!p.active());
+    }
+
+    #[test]
+    fn peek_ends_when_the_window_loses_the_focus_or_develop_is_left() {
+        let mut p = Peek::default();
+        p.frame(input(Some(true), false));
+        p.press_mouse();
+        p.frame(PeekInput { focused: false, ..input(None, true) });
+        assert!(!p.active(), "focus lost: no release will come");
+        // the key still physically down, no new press: stays off
+        p.frame(input(None, true));
+        assert!(!p.active());
+        p.frame(input(Some(true), false));
+        p.frame(PeekInput { allowed: false, ..input(None, false) });
+        assert!(!p.active(), "left Develop / no photo");
+        // a press while not allowed does nothing
+        p.frame(PeekInput { allowed: false, ..input(Some(true), false) });
+        assert!(!p.active());
+    }
+
+    #[test]
+    fn peek_shows_the_same_before_pane_as_the_before_view() {
+        let f = KindFlags::default();
+        assert_eq!(choose_kind(f), None);
+        assert_eq!(choose_kind(KindFlags { before: true, ..f }), Some(Kind::Before));
+        // peek: the same kind (the same pane, the same chosen source), also over the other comparisons
+        assert_eq!(choose_kind(KindFlags { peek: true, ..f }), Some(Kind::Before));
+        assert_eq!(choose_kind(KindFlags { peek: true, compare: true, ..f }), Some(Kind::Before));
+        assert_eq!(choose_kind(KindFlags { peek: true, looks: true, ..f }), Some(Kind::Before));
+        // without peek the order stays as before
+        assert_eq!(choose_kind(KindFlags { compare: true, before: true, ..f }), Some(Kind::BeforeAfter));
+        assert_eq!(choose_kind(KindFlags { looks: true, compare: true, ..f }), Some(Kind::Looks));
+        assert_eq!(choose_kind(KindFlags { pipeline: true, looks: true, ..f }), Some(Kind::Pipeline));
+        // never while cropping
+        assert_eq!(choose_kind(KindFlags { blocked: true, peek: true, ..f }), None);
+    }
+
+    #[test]
+    fn opened_state_is_the_first_one_and_stays_after_changes_and_photo_switches() {
+        let mut opened = Snapshots::default();
+        let a: SnapKey = ("/a.X3F".into(), None);
+        let b: SnapKey = ("/b.RAF".into(), None);
+        let a_copy: SnapKey = ("/a.X3F".into(), Some("Kopie 1".into()));
+        let mut sa = Settings { exposure: 0.3, ..Settings::default() };
+        assert!(opened.set_first(&a, &sa, 10));
+        // edits on a, then b opened, then a shown again (photo switch): a keeps its first state
+        sa.exposure = 1.2;
+        sa.contrast = 40.0;
+        let sb = Settings { exposure: -0.5, ..Settings::default() };
+        assert!(opened.set_first(&b, &sb, 20));
+        assert!(!opened.set_first(&a, &sa, 30));
+        assert!(!opened.set_first(&b, &Settings::default(), 40));
+        assert_eq!(opened.get(&a).map(|(s, t)| (s.exposure, s.contrast, t)), Some((0.3, Settings::default().contrast, 10)));
+        assert_eq!(opened.get(&b).map(|(s, _)| s.exposure), Some(-0.5));
+        // a version of the same file has a state of its own
+        assert!(opened.get(&a_copy).is_none());
+        assert!(opened.set_first(&a_copy, &sa, 50));
+    }
+
+    #[test]
+    fn the_key_left_of_1_holds_also_as_a_dead_key() {
+        use egui::{Event, Key, Modifiers};
+        let (mods, key) = crate::shortcuts::key_of(crate::shortcuts::PEEK).expect("peek shortcut");
+        assert_eq!(key, Key::Backtick, "the key left of 1 (left hand)");
+        let ev = |k: Key, physical: Option<Key>, pressed: bool, modifiers: Modifiers| Event::Key { key: k, physical_key: physical, pressed, repeat: false, modifiers };
+        // US layout: logical and physical key are the backtick
+        assert_eq!(peek_key_event(&[ev(Key::Backtick, Some(Key::Backtick), true, Modifiers::NONE)], key, mods, false), Some(true));
+        // German "^" is a dead key: no logical key, egui falls back to the physical one – press and release alike;
+        // a dead key gives no text event, nothing else is needed
+        assert_eq!(peek_key_event(&[ev(Key::Backtick, Some(Key::Backtick), true, Modifiers::NONE)], key, mods, false), Some(true));
+        assert_eq!(peek_key_event(&[ev(Key::Backtick, Some(Key::Backtick), false, Modifiers::NONE)], key, mods, false), Some(false));
+        // a layout whose logical key there is another one (e.g. a letter): the physical key still counts
+        assert_eq!(peek_key_event(&[ev(Key::A, Some(Key::Backtick), true, Modifiers::NONE)], key, mods, false), Some(true));
+        // with modifiers (⇧ gives "°", ⌘` switches windows) or while typing: no press, but a release always ends
+        assert_eq!(peek_key_event(&[ev(Key::Backtick, Some(Key::Backtick), true, Modifiers::SHIFT)], key, mods, false), None);
+        assert_eq!(peek_key_event(&[ev(Key::Backtick, Some(Key::Backtick), true, Modifiers::COMMAND)], key, mods, false), None);
+        assert_eq!(peek_key_event(&[ev(Key::Backtick, Some(Key::Backtick), true, Modifiers::NONE)], key, mods, true), None);
+        assert_eq!(peek_key_event(&[ev(Key::Backtick, Some(Key::Backtick), false, Modifiers::SHIFT)], key, mods, true), Some(false));
+        // other keys do nothing; the last event of the frame counts
+        assert_eq!(peek_key_event(&[ev(Key::Num1, Some(Key::Num1), true, Modifiers::NONE)], key, mods, false), None);
+        let both = [ev(Key::Backtick, Some(Key::Backtick), true, Modifiers::NONE), ev(Key::Backtick, Some(Key::Backtick), false, Modifiers::NONE)];
+        assert_eq!(peek_key_event(&both, key, mods, false), Some(false));
+        // shown as on a German keyboard (German UI in tests)
+        assert_eq!(crate::shortcuts::display(crate::shortcuts::PEEK), "^");
+    }
+
+    #[test]
+    fn peek_label_names_the_source() {
+        assert_eq!(peek_label("Beim Öffnen"), "Vorher · Beim Öffnen");
     }
 
     #[test]

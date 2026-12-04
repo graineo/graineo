@@ -70,7 +70,8 @@ impl App {
         };
         let width_of = |g: Group| match g {
             Group::View => lr::bar_cells_width(n_view, lr::BAR_CELL),
-            Group::Flag => lr::bar_cells_width(2, lr::BAR_CELL),
+            // pick, reject and the switch "advance after flagging"
+            Group::Flag => lr::bar_cells_width(3, lr::BAR_CELL),
             Group::Stars => lr::bar_cells_width(5, STAR_CELL),
             Group::Labels => lr::bar_cells_width(5, SMALL_CELL),
             Group::Rotate => lr::bar_cells_width(2, lr::BAR_CELL),
@@ -221,10 +222,17 @@ impl App {
         let flag = self.entries[i].meta.flag;
         let (t_pick, t_rej) = (lr::with_shortcut("Als Auswahl markieren", "pick"), lr::with_shortcut("Als abgelehnt markieren", "reject"));
         let cells = [(Cell::Flag(1), flag == crate::sidecar::Flag::Pick, t_pick.as_str()), (Cell::Flag(-1), flag == crate::sidecar::Flag::Reject, t_rej.as_str())];
+        ui.spacing_mut().item_spacing.x = lr::BAR_CELL_GAP;
         match lr::bar_cells(ui, "markierung", &cells, &[], lr::BAR_CELL, CellOn::Fill).0 {
             Some(0) => self.toolbar_flag(flag, crate::sidecar::Flag::Pick),
             Some(_) => self.toolbar_flag(flag, crate::sidecar::Flag::Reject),
             None => {}
+        }
+        // a switch, not a choice: marked like the overlays (auto_advance.rs)
+        let t_auto = lr::with_shortcut("Nach Markieren weiter", crate::auto_advance::SHORTCUT);
+        let auto = [(Cell::Symbol(lr::Icon::CaretRight, lr::TEXT()), crate::auto_advance::enabled(), t_auto.as_str())];
+        if lr::bar_cells(ui, "weiter", &auto, &[], lr::BAR_CELL, CellOn::Mark).0.is_some() {
+            crate::auto_advance::toggle();
         }
     }
 

@@ -302,7 +302,7 @@ pub fn panel(ui: &mut Ui, removals: &mut Vec<Removal>, path: &Path, index: usize
             }
             // the selected removal or all of them (same place)
             let label = if s.editing.is_some() { "Gewählte wiederherstellen" } else { "Alle wiederherstellen" };
-            let r = ui.add_enabled(!removals.is_empty() && !busy(), egui::Button::new(crate::tr(label)));
+            let r = ui.add_enabled_ui(!removals.is_empty() && !busy(), |ui| crate::lr::secondary_button(ui, None, crate::tr(label))).inner;
             lr::hover_tip(ui, &r, if busy() { "Erst möglich, wenn die laufende Berechnung fertig ist" } else if s.editing.is_some() { "Gewählte Stelle wiederherstellen (⌫)" } else { "Alle entfernten Stellen wiederherstellen" });
             if r.clicked() {
                 match s.editing {
@@ -315,7 +315,10 @@ pub fn panel(ui: &mut Ui, removals: &mut Vec<Removal>, path: &Path, index: usize
             }
         });
         let mut pct = s.radius * 100.0;
-        if lr::slider_plain_f32(ui, "Pinselgröße (%)", &mut pct, RADIUS_RANGE.0 * 100.0..=RADIUS_RANGE.1 * 100.0, RADIUS_DEFAULT * 100.0, 0.1) {
+        let r = ui.scope(|ui| lr::slider_plain_f32(ui, "Pinselgröße (%)", &mut pct, RADIUS_RANGE.0 * 100.0..=RADIUS_RANGE.1 * 100.0, RADIUS_DEFAULT * 100.0, 0.1));
+        let probe = ui.interact(r.response.rect, ui.scope_id().with("brush_size_tip"), egui::Sense::hover());
+        lr::hover_tip(ui, &probe, &crate::trf!("Pinselgröße ({a})", a = crate::shortcuts::display("brush_wheel_size")));
+        if r.inner {
             s.radius = (pct / 100.0).clamp(RADIUS_RANGE.0, RADIUS_RANGE.1);
         }
         // start or discard the marking (always in the same place; locked without a marking or while computing)
@@ -604,10 +607,16 @@ pub fn overlay(ui: &Ui, resp: &egui::Response, painter: &egui::Painter, rect: eg
     if tool && free {
         if let Some(pos) = hover {
             ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+            // ⇧ + wheel: size (brush_wheel.rs; this brush has no hardness)
+            let c = crate::brush_wheel::arm(&ctx);
+            if c.size != 1.0 {
+                s.radius = (s.radius * c.size).clamp(RADIUS_RANGE.0, RADIUS_RANGE.1);
+            }
             let rad = (s.radius * ppw).max(2.0);
             let erase = ui.input(|i| i.modifiers.alt);
             painter.circle_stroke(pos, rad + 1.0, egui::Stroke::new(3.0, Color32::from_black_alpha(110)));
             painter.circle_stroke(pos, rad, egui::Stroke::new(1.0, if erase { Color32::from_rgb(255, 170, 170) } else { crate::lr::TEXT_STRONG() }));
+            crate::brush_wheel::hint(painter, pos, rad, &crate::brush_wheel::size_pct(s.radius), None);
         }
     }
     save(&ctx, s);

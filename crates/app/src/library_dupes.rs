@@ -96,6 +96,8 @@ pub(super) struct DupesState {
     /// carry ratings, keywords … over to the staying photo (default on)
     transfer: bool,
     test_done: bool,
+    /// only the groups holding one of these photos ("Zeigen" after taking in photos already elsewhere in the library)
+    pub(super) only: Option<HashSet<i64>>,
 }
 
 impl Default for DupesState {
@@ -115,6 +117,7 @@ impl Default for DupesState {
             cancel: Default::default(),
             transfer: true,
             test_done: false,
+            only: None,
         }
     }
 }
@@ -243,6 +246,11 @@ impl LibraryView {
         v
     }
 
+    /// Show only the groups of these photos (`None`: all groups).
+    pub(super) fn dupes_only(&mut self, only: Option<HashSet<i64>>) {
+        self.dupes.only = only;
+    }
+
     /// Search again (after removing or on request).
     fn dupes_research(&mut self) {
         *self.dup.lock().unwrap() = None;
@@ -262,7 +270,8 @@ impl LibraryView {
                 };
                 let place_ok = self.dupes.place == Place::All || p.members.iter().any(|m| place_of(m) == self.dupes.place);
                 let year_ok = self.dupes.year.as_ref().is_none_or(|y| year_of(p) == *y);
-                kind_ok && place_ok && year_ok && (!self.dupes.consequences || p.with_consequences())
+                let only_ok = self.dupes.only.as_ref().is_none_or(|o| p.members.iter().any(|m| o.contains(&m.image)));
+                kind_ok && place_ok && year_ok && only_ok && (!self.dupes.consequences || p.with_consequences())
             })
             .collect();
         // space: what the marks free, then what the group could free at most
@@ -302,7 +311,7 @@ impl LibraryView {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(crate::tr("Duplikate als Raster: die Fotos einer Gruppe stehen nebeneinander.")).color(lr::TEXT()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(crate::tr("Gruppen zeigen")).clicked() {
+                    if crate::lr::secondary_button(ui, None, "Gruppen zeigen").clicked() {
                         self.dupes.grid = false;
                     }
                 });
@@ -418,7 +427,7 @@ impl LibraryView {
                     self.dupes.ask = Some(Ask::Confirm);
                 }
                 ui.add_space(8.0);
-                let r = ui.add_enabled(!visible.is_empty(), egui::Button::new(crate::tr("Vorschlag")));
+                let r = ui.add_enabled_ui(!visible.is_empty(), |ui| crate::lr::secondary_button(ui, None, "Vorschlag")).inner;
                 lr::hover_tip(ui, &r, crate::tr("Markierungen der sichtbaren Gruppen auf den Vorschlag zurücksetzen"));
                 if r.clicked() {
                     for &i in &visible {
@@ -431,7 +440,7 @@ impl LibraryView {
                         }
                     }
                 }
-                let r = ui.add_enabled(!removals.is_empty(), egui::Button::new(crate::tr("Keine")));
+                let r = ui.add_enabled_ui(!removals.is_empty(), |ui| crate::lr::secondary_button(ui, None, "Keine")).inner;
                 lr::hover_tip(ui, &r, crate::tr("In den sichtbaren Gruppen nichts zum Entfernen markieren"));
                 if r.clicked() {
                     for &i in &visible {
@@ -441,11 +450,11 @@ impl LibraryView {
                     }
                 }
                 ui.add_space(8.0);
-                if ui.button(crate::tr("Als Raster")).clicked() {
+                if crate::lr::secondary_button(ui, None, "Als Raster").clicked() {
                     self.dupes.grid = true;
                     self.refilter = true;
                 }
-                if ui.add_enabled(!searching && !loading && !busy, egui::Button::new(crate::tr("Neu suchen"))).clicked() {
+                if ui.add_enabled_ui(!searching && !loading && !busy, |ui| crate::lr::secondary_button(ui, None, "Neu suchen")).inner.clicked() {
                     self.dupes_research();
                 }
             });

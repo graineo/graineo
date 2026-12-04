@@ -61,3 +61,5 @@ prefs_search.rs:lüfter lüftung leise laut fan quiet noise akku battery strom e
 prefs_search.rs:trash löschen delete nas netzwerk network smb
 prefs.rs:modell model stufe stage clip siglip semantisch semantic bedeutung meaning ki ai 
 prefs_search.rs:kamera kameras camera cameras standard standards default defaults startwerte start values vorgabe vorgaben preset presets objektiv lens rauschen noise schärfen sharpen profil profile
+grading_ui.rs:Blaugrün/Orange
+grading_ui.rs:Kühl entsättigt

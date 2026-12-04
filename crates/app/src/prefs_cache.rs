@@ -241,7 +241,7 @@ pub(super) fn group_ui(ui: &mut egui::Ui) {
                 row(ui, name, None, |ui| {
                     // the computed merges can be emptied by hand: they are made again from the sources when a photo opens
                     if merged {
-                        let r = ui.add_enabled(bytes > 0 && !rawdev::merged::other_library(), egui::Button::new(crate::tr("Leeren")));
+                        let r = ui.add_enabled_ui(bytes > 0 && !rawdev::merged::other_library(), |ui| crate::lr::secondary_button(ui, None, "Leeren")).inner;
                         if r.clicked() {
                             std::thread::spawn(|| {
                                 let freed = rawdev::merged::clear_cache();
@@ -260,11 +260,11 @@ pub(super) fn group_ui(ui: &mut egui::Ui) {
         if CONFIRM.load(Ordering::SeqCst) && have_limit {
             let plan = m.as_ref().map_or(0, |m| m.plan_manual);
             row(ui, crate::tr("Vorschau-Cache bereinigen"), None, |ui| {
-                if ui.add_enabled(plan > 0 && running.is_none(), egui::Button::new(crate::tr("Bereinigen"))).clicked() {
+                if ui.add_enabled_ui(plan > 0 && running.is_none(), |ui| crate::lr::secondary_button(ui, None, "Bereinigen")).inner.clicked() {
                     CONFIRM.store(false, Ordering::SeqCst);
                     run(cache.clone(), true);
                 }
-                if ui.button(crate::tr("Abbrechen")).clicked() {
+                if crate::lr::secondary_button(ui, None, "Abbrechen").clicked() {
                     CONFIRM.store(false, Ordering::SeqCst);
                 }
             });
@@ -280,7 +280,7 @@ pub(super) fn group_ui(ui: &mut egui::Ui) {
         } else {
             row(ui, crate::tr("Vorschau-Cache bereinigen"), None, |ui| {
                 let can = have_limit && running.is_none() && m.as_ref().is_some_and(|m| m.plan_manual > 0);
-                let r = ui.add_enabled(can, egui::Button::new(crate::tr("Jetzt bereinigen …")));
+                let r = ui.add_enabled_ui(can, |ui| crate::lr::secondary_button(ui, None, "Jetzt bereinigen …")).inner;
                 if r.clicked() {
                     CONFIRM.store(true, Ordering::SeqCst);
                 }

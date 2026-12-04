@@ -36,6 +36,8 @@ pub struct Loaded {
     folder_paths: HashMap<i64, String>,
     roots: Vec<Root>,
     folder: Vec<Folder>,
+    /// selection folders (root, relative path), `library::folder_model`
+    selections: HashSet<(i64, String)>,
     collections: Vec<Collection>,
     keywords: Vec<Keyword>,
     last_run: Option<i64>,
@@ -134,6 +136,7 @@ impl Ticket {
         let folder_paths = db.folder_paths().map_err(e)?;
         let roots = db.roots().map_err(e)?;
         let folder = db.folder().map_err(e)?;
+        let selections = library::folder_model::selection_folders(db);
         let collections = db.collections().map_err(e)?;
         let keywords = db.keywords().map_err(e)?;
         let last_run = db.last_import();
@@ -153,6 +156,7 @@ impl Ticket {
             folder_paths,
             roots,
             folder,
+            selections,
             collections,
             keywords,
             last_run,
@@ -374,6 +378,7 @@ impl LibraryView {
         self.remap_visible(before);
         self.roots = l.roots;
         self.folder = l.folder;
+        self.selections = l.selections;
         self.set_collections(l.collections);
         self.keywords = l.keywords;
         self.last_run = l.last_run;

@@ -5,7 +5,6 @@ use develop::Settings;
 use eframe::egui;
 use std::path::Path;
 
-use crate::lr;
 
 /// Setting key of the former single switch "Lichter rekonstruieren (neu)" (until 1.5.0, default off); only read to
 /// carry an explicit "on" over to both new switches.
@@ -93,14 +92,8 @@ pub fn sliders(ui: &mut egui::Ui, s: &mut Settings, path: &Path) {
     };
     ui.add_space(4.0);
     ui.add_enabled_ui(reason.is_none(), |ui| {
-        let mut c = s.highlight_colour as f64 * 100.0;
-        if lr::slider_hint(ui, "Lichter-Farbe", &mut c, 0.0..=100.0, 50.0, 1.0, "Farbe der rekonstruierten Lichter: 0 neutral, 50 wie rekonstruiert, 100 kräftiger (nur deutliche Farben)") {
-            s.highlight_colour = (c / 100.0) as f32;
-        }
-        let mut t = s.highlight_structure as f64 * 100.0;
-        if lr::slider_hint(ui, "Lichter-Detail", &mut t, 0.0..=100.0, 50.0, 1.0, "Zeichnung in den rekonstruierten Lichtern: 0 glatt, 50 wie rekonstruiert, 100 dreifach") {
-            s.highlight_structure = (t / 100.0) as f32;
-        }
+        crate::slider_registry::draw(ui, "highlights.colour", s, None);
+        crate::slider_registry::draw(ui, "highlights.detail", s, None);
     });
     if let Some(r) = reason {
         ui.label(egui::RichText::new(r).small().weak());

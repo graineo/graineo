@@ -57,6 +57,7 @@ pub fn geometry(full: [usize; 2], origin: [usize; 2], camera: u8, factor: usize)
         off_y: origin[1],
         scale: 1.0 / factor.max(1) as f32,
         camera,
+        detail: None,
     }
 }
 #[cfg(test)]

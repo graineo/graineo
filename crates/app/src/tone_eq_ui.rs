@@ -31,13 +31,14 @@
 //! category, the rail is for tools). For the same reason a click into the photo does not pick a zone: clicks in the
 //! photo already belong to zoom, the colour picker and the tools of the rail.
 
+use crate::sections::Section;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use develop::tone_eq::{balance_ev, Curve, ToneEq, ZoneMap, HIST_BINS, HIST_MIN_EV, HIST_PER_EV, MAX_EV, ZONES, ZONE_EV};
 use develop::Settings;
-use eframe::egui::{self, Color32, Stroke};
+use eframe::egui::{self, Stroke};
 
 use crate::lr;
 
@@ -62,16 +63,13 @@ pub fn section(ui: &mut egui::Ui, s: &mut Settings, index: usize, off: &mut bool
     test_preset(s);
     let changed = s.tone_eq != d || s.tone_eq_mask;
     let open = crate::env::var_os("GRAINEO_TONE_EQ_OPEN").is_some();
-    let reset = lr::section_switch(ui, TITLE, open, changed, off, |ui| {
-        let mut a = s.tone_eq.amount as f64;
-        if lr::slider_hint(ui, "Ausgleich", &mut a, -2.0..=2.0, 0.0, 0.05, BALANCE_HINT) {
-            s.tone_eq.amount = a as f32;
-        }
+    let reset = Section::new(TITLE).default_open(open).changed(changed).switch(off).show(ui, |ui| {
+        crate::slider_registry::draw(ui, "tone_equalizer.amount", s, None);
         ui.add_space(4.0);
         graph(ui, s, index);
         ui.add_space(4.0);
         mask_rows(ui, s, &d, index);
-    });
+    }).reset;
     if reset {
         s.tone_eq = d;
         s.tone_eq_mask = false;
@@ -214,9 +212,14 @@ struct GraphState {
     full_visible: bool,
     /// zone brightness under the pointer over the photo: photo index, EV and the pass that set it
     pointer: Option<(usize, f32, u64)>,
+    /// the line in the graph glides towards that brightness (scope_pointer.rs: spring, dead zone, fades)
+    glide: crate::scope_pointer::Glide<1>,
 }
 
-static STATE: Mutex<GraphState> = Mutex::new(GraphState { drawn: None, hist: None, requested: None, map: None, graph_pass: 0, visible: false, full_visible: false, pointer: None });
+static STATE: Mutex<GraphState> = Mutex::new(GraphState { drawn: None, hist: None, requested: None, map: None, graph_pass: 0, visible: false, full_visible: false, pointer: None, glide: crate::scope_pointer::Glide::new(GLIDE_DEAD_EV) });
+
+/// Dead zone of the glided pointer line in EV (about the 0.75 of 255 of the scope marks over the shown range).
+const GLIDE_DEAD_EV: f32 = 0.025;
 
 fn state() -> std::sync::MutexGuard<'static, GraphState> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -258,13 +261,15 @@ pub fn store_hist(index: usize, hist: Option<Vec<u32>>, map: Option<ZoneMap>) {
 }
 
 /// The pointer over photo `index`: `at` is its position in the whole uncropped image as fractions of width and height
-/// (`None`: not over the photo, or the photo shows something else, e.g. a comparison or the crop tool). Looks up the
-/// zone brightness there while the graph is on screen; called every frame the photo is drawn.
-pub fn photo_pointer(ctx: &egui::Context, index: usize, at: Option<[f32; 2]>) {
+/// (`None`: not over the photo, or the photo shows something else, e.g. a comparison or the crop tool), `span` the
+/// size of [`crate::scope_pointer::SPAN_PT`] screen points in the same fractions. Looks up the zone brightness there
+/// (mean of that neighbourhood, so texture and noise do not make it jump) while the graph is on screen or the photo
+/// mode is on; called every frame the photo is drawn.
+pub fn photo_pointer(ctx: &egui::Context, index: usize, at: Option<[f32; 2]>, span: [f32; 2]) {
     let at = test_pointer().or(at);
     let mut st = state();
     let shown = graph_seen(ctx, &st, false) || adjust_on();
-    let ev = at.filter(|_| shown).and_then(|[u, v]| st.map.as_ref().filter(|(i, _)| *i == index).and_then(|(_, m)| m.at(u, v)));
+    let ev = at.filter(|_| shown).and_then(|[u, v]| st.map.as_ref().filter(|(i, _)| *i == index).and_then(|(_, m)| map_mean(m, u, v, span)));
     let before = st.pointer.map(|(i, e, _)| (i, e));
     st.pointer = ev.map(|e| (index, e, ctx.cumulative_pass_nr()));
     // the panel is drawn before the photo: show a change in the next frame
@@ -277,6 +282,22 @@ pub fn photo_pointer(ctx: &egui::Context, index: usize, at: Option<[f32; 2]>) {
 fn pointer_ev(ctx: &egui::Context, index: usize) -> Option<f32> {
     let pass = ctx.cumulative_pass_nr();
     state().pointer.filter(|(i, _, p)| *i == index && pass.saturating_sub(*p) <= 1).map(|(_, e, _)| e)
+}
+
+/// Mean zone brightness of the neighbourhood `span` (fractions of the image) around u,v: 5×5 samples of the map
+/// (the map is finer than a screen point at fit, so this is the mean of the cells under the span).
+fn map_mean(m: &ZoneMap, u: f32, v: f32, span: [f32; 2]) -> Option<f32> {
+    m.at(u, v)?;
+    let (mut sum, mut n) = (0.0f32, 0u32);
+    for j in -2..=2 {
+        for i in -2..=2 {
+            if let Some(e) = m.at((u + span[0] * i as f32 / 4.0).clamp(0.0, 1.0), (v + span[1] * j as f32 / 4.0).clamp(0.0, 1.0)) {
+                sum += e;
+                n += 1;
+            }
+        }
+    }
+    (n > 0).then(|| sum / n as f32)
 }
 
 /// Exact brightness for the marker ("−3,42 EV"); the unit is the same in every language, as on the scale.
@@ -403,6 +424,16 @@ fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
     }
     // the pixel under the pointer over the photo (zone brightness as the equalizer sees it)
     let photo_ev = pointer_ev(ui.ctx(), index);
+    // the line, the lit zone and the ring glide calmly towards it (shared with the scope marks); the value text stays
+    // exact (spatial mean, no lag), as the readout box of the scopes does
+    let glided = {
+        let now = ui.input(|i| i.time);
+        let mut st = state();
+        if st.glide.step(photo_ev.map(|e| [e]), now) {
+            ui.ctx().request_repaint();
+        }
+        st.glide.value().map(|([e], a)| (e, photo_ev.or(st.glide.target().map(|[t]| t)).unwrap_or(e), a))
+    };
     // a point held with the button down stays selected from the press to the release
     let held = resp.dragged() || resp.drag_stopped() || resp.is_pointer_button_down_on();
     let mut sel: Option<usize> = prev.and_then(|p| p.keep(index, seen, held));
@@ -429,10 +460,10 @@ fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
         }
     }
     // the zone of the pixel under the pointer over the photo, lit behind grid and curve
-    if let Some(ev) = photo_ev {
+    if let Some((ev, _, a)) = glided {
         let z = zone_at(ev.clamp(ZONE_EV[0], 0.0));
         let band = egui::Rect::from_x_y_ranges(x_of(ZONE_EV[z] - 0.5)..=x_of(ZONE_EV[z] + 0.5), rect.y_range());
-        painter.rect_filled(band, 0.0, crate::lr::overlay(16));
+        painter.rect_filled(band, 0.0, crate::lr::overlay(16).gamma_multiply(a));
     }
     let grid = Stroke::new(1.0, crate::lr::gray(0x2c));
     for ev in ZONE_EV {
@@ -503,14 +534,7 @@ fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
         let mut moved = 0i32;
         let mut esc = false;
         ui.input_mut(|i| {
-            for (m, k) in [(egui::Modifiers::NONE, KEY_STEP), (egui::Modifiers::SHIFT, BIG_STEP), (egui::Modifiers::ALT, FINE_STEP)] {
-                while i.consume_key(m, egui::Key::ArrowUp) {
-                    step += k;
-                }
-                while i.consume_key(m, egui::Key::ArrowDown) {
-                    step -= k;
-                }
-            }
+            step += crate::color_band::vertical_arrow_steps(i, KEY_STEP, BIG_STEP, FINE_STEP);
             // ⌘: only this point, the neighbours stay
             while i.consume_key(egui::Modifiers::COMMAND, egui::Key::ArrowUp) {
                 step += KEY_STEP;
@@ -570,18 +594,18 @@ fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
         })
         .collect();
     // the exact zone brightness under the pointer over the photo: a line and its value (below the curve)
-    if let Some(ev) = photo_ev {
+    if let Some((ev, exact, a)) = glided {
         let x = x_of(ev.clamp(SHOW_MIN, SHOW_MAX));
-        painter.vline(x, rect.y_range(), Stroke::new(1.0, crate::lr::gray(0xc8)));
+        painter.vline(x, rect.y_range(), Stroke::new(1.0, crate::lr::gray(0xc8).gamma_multiply(a)));
         let (at, align) = if x > rect.center().x { (egui::pos2(x - 4.0, rect.top() + 3.0), egui::Align2::RIGHT_TOP) } else { (egui::pos2(x + 4.0, rect.top() + 3.0), egui::Align2::LEFT_TOP) };
-        painter.text(at, align, ev_text(ev), small.clone(), lr::TEXT());
+        painter.text(at, align, ev_text(exact), small.clone(), lr::TEXT().gamma_multiply(a));
     }
     painter.add(egui::Shape::line(line, Stroke::new(1.5, lr::GOLD())));
-    if let Some(ev) = photo_ev {
+    if let Some((ev, _, a)) = glided {
         // where the pixel sits on the correction
         let e = ev.clamp(ZONE_EV[0], 0.0);
         let c = egui::pos2(x_of(ev.clamp(SHOW_MIN, SHOW_MAX)), y_of(base(e) + curve.ev(e)));
-        painter.circle_stroke(c, 4.0, Stroke::new(1.5, crate::lr::gray(0xf0)));
+        painter.circle_stroke(c, 4.0, Stroke::new(1.5, crate::lr::gray(0xf0).gamma_multiply(a)));
     }
     // the points (base shape plus zone value); the selected one gold, a hovered one lighter (display only)
     let hovered = if resp.hovered() && !resp.dragged() { pointer.and_then(|q| near(q, &s.tone_eq.zones)) } else { None };
@@ -777,8 +801,6 @@ const WHEEL_STEP: f32 = 0.05;
 const WHEEL_FINE: f32 = 0.01;
 /// Dragging in the mode: points of vertical movement per EV (⇧ or ⌥: a fifth as fast).
 const DRAG_PER_EV: f32 = 150.0;
-/// A wheel swing ends this long after its last notch (one history step per swing).
-const SWING_END: Duration = Duration::from_millis(450);
 /// Radius of the pointer ring in the mode.
 const RING: f32 = 12.0;
 /// Size of the mini equalizer on the photo and its distance from the edge.
@@ -792,30 +814,28 @@ struct Gesture {
     zone: usize,
     start: [f32; ZONES],
     total: f32,
-    last: Instant,
 }
 
 impl Gesture {
     fn new(zone: usize, zones: &[f32; ZONES]) -> Self {
-        Self { zone, start: *zones, total: 0.0, last: Instant::now() }
+        Self { zone, start: *zones, total: 0.0 }
     }
 
     /// Move by `d` EV (the zone stays within ±2 EV) and give the zones (neighbours follow by half, as in the graph).
     fn moved(&mut self, d: f32) -> [f32; ZONES] {
         let z = self.zone;
         self.total = (self.total + d).clamp(-MAX_EV - self.start[z], MAX_EV - self.start[z]);
-        self.last = Instant::now();
         with_neighbours(&self.start, z, self.total, true)
     }
 }
 
-/// The photo mode: photo, the pass in which the photo last saw it, the running wheel swing and drag.
+/// The photo mode: photo, the pass in which the photo last saw it, the running wheel swing and drag
+/// (shared input of the photo modes, on_image.rs).
 #[derive(Debug)]
 struct Adjust {
     index: usize,
     pass: u64,
-    swing: Option<Gesture>,
-    drag: Option<Gesture>,
+    gestures: crate::on_image::Gestures<Gesture>,
 }
 
 static ADJUST: Mutex<Option<Adjust>> = Mutex::new(None);
@@ -834,10 +854,20 @@ pub fn toggle_adjust(ctx: &egui::Context, index: usize) {
     let mut a = adjust();
     *a = match a.take() {
         Some(_) => None,
-        None => Some(Adjust { index, pass: ctx.cumulative_pass_nr(), swing: None, drag: None }),
+        None => Some(Adjust { index, pass: ctx.cumulative_pass_nr(), gestures: Default::default() }),
     };
-    crate::log(&format!("tone equalizer photo mode {}", if a.is_some() { "on" } else { "off" }));
+    let on = a.is_some();
+    drop(a);
+    crate::log(&format!("tone equalizer photo mode {}", if on { "on" } else { "off" }));
+    if on {
+        crate::photo_modes::activated(crate::photo_modes::Mode::ToneEq);
+    }
     ctx.request_repaint();
+}
+
+/// End the photo mode because another one was switched on (photo_modes.rs); returns whether it was on.
+pub fn end_quiet() -> bool {
+    adjust().take().is_some()
 }
 
 /// End the photo mode from the mini equalizer's menu.
@@ -859,25 +889,7 @@ pub fn end_adjust() -> bool {
 /// Is a change of the mode still running (a drag, or a wheel swing that may go on)? The history waits for its end,
 /// so one swing is one step.
 pub fn gesture_running() -> bool {
-    adjust().as_ref().is_some_and(|a| a.drag.is_some() || a.swing.is_some_and(|g| g.last.elapsed() < SWING_END))
-}
-
-/// Notches of a real mouse wheel in this frame (`MouseWheelUnit::Line` or `Page`; winit reports a wheel without
-/// precise deltas so on macOS, while trackpads and the Magic Mouse report points) and whether ⇧ was held. ⌘ + wheel
-/// is left to the zoom.
-fn wheel_notches(i: &egui::InputState) -> (f32, bool) {
-    let mut n = 0.0;
-    let mut fine = false;
-    for e in &i.raw.events {
-        if let egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page, delta, modifiers, .. } = e {
-            if !modifiers.command {
-                // with ⇧ macOS turns the wheel into a horizontal one
-                n += delta.y + delta.x;
-                fine |= modifiers.shift;
-            }
-        }
-    }
-    (n, fine)
+    adjust().as_ref().is_some_and(|a| a.gestures.running())
 }
 
 /// The photo mode on the photo shown (called every frame the photo is drawn, after [`photo_pointer`]). `alive`: the
@@ -897,47 +909,30 @@ pub fn photo_mode(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter,
         return;
     }
     a.pass = ctx.cumulative_pass_nr();
-    let at = test_pointer().or(at);
-    let ev = at.and_then(|[u, v]| state().map.as_ref().filter(|(i, _)| *i == index).and_then(|(_, m)| m.at(u, v)));
+    // the spatial mean of photo_pointer (called just before): the lit zone is exactly the zone a wheel notch or a
+    // drag changes, so it does not glide; the mean keeps it from flickering on texture
+    let ev = at.or(test_pointer()).and_then(|_| pointer_ev(ctx, index));
     let zone = ev.map(|e| zone_at(e.clamp(ZONE_EV[0], 0.0)));
-    // click and drag vertically: the zone is fixed when the button goes down
-    if resp.drag_started_by(egui::PointerButton::Primary) {
-        a.drag = zone.filter(|_| pointer.is_some()).map(|z| Gesture::new(z, &s.tone_eq.zones));
+    // click and drag vertically or a notched wheel (on_image.rs): the zone is fixed when the gesture starts
+    let f = crate::on_image::Frame::read(ui, resp, pointer.is_some());
+    let zones = s.tone_eq.zones;
+    let mut changed = None;
+    let swung = a.gestures.step(f, DRAG_PER_EV * WHEEL_STEP, || zone.map(|z| Gesture::new(z, &zones)), |g, i| {
+        let step = if i.wheel { if i.shift { WHEEL_FINE } else { WHEEL_STEP } } else { WHEEL_STEP * if i.shift || i.alt { FINE_FACTOR } else { 1.0 } };
+        changed = Some(g.moved(i.amount * step));
+    });
+    if let Some(z) = changed {
+        s.tone_eq.zones = z;
     }
-    if let Some(g) = a.drag.as_mut() {
-        if resp.dragged_by(egui::PointerButton::Primary) {
-            let fine = ui.input(|i| i.modifiers.shift || i.modifiers.alt);
-            let d = -resp.drag_delta().y / DRAG_PER_EV * if fine { FINE_FACTOR } else { 1.0 };
-            if d != 0.0 {
-                s.tone_eq.zones = g.moved(d);
-            }
-        }
+    if swung {
+        // the history records the swing once it ends
+        ctx.request_repaint_after(crate::on_image::SWING_END + Duration::from_millis(50));
     }
-    if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
-        a.drag = None;
-    }
-    // notched wheel over the photo: one swing acts on the zone it started on
-    if a.swing.is_some_and(|g| g.last.elapsed() >= SWING_END) {
-        a.swing = None;
-    }
-    let (notches, fine) = if pointer.is_some() { ui.input(wheel_notches) } else { (0.0, false) };
-    if notches != 0.0 && a.drag.is_none() {
-        if a.swing.is_none() {
-            a.swing = zone.map(|z| Gesture::new(z, &s.tone_eq.zones));
-        }
-        if let Some(g) = a.swing.as_mut() {
-            s.tone_eq.zones = g.moved(notches * if fine { WHEEL_FINE } else { WHEEL_STEP });
-            // the history records the swing once it ends
-            ctx.request_repaint_after(SWING_END + Duration::from_millis(50));
-        }
-    }
-    let active = a.drag.or(a.swing).map(|g| g.zone);
+    let active = a.gestures.active().map(|g| g.zone);
     drop(guard);
     // pointer: crosshair with a ring (never the panning hand)
     if let Some(p) = pointer {
-        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
-        painter.circle_stroke(p, RING + 1.0, Stroke::new(1.0, Color32::from_black_alpha(140)));
-        painter.circle_stroke(p, RING, Stroke::new(1.5, Color32::from_white_alpha(220)));
+        crate::on_image::ring(ctx, painter, p, RING);
     }
     let full = graph_seen(ctx, &state(), true);
     // pinned (1.7): it stays on the photo also while the graph in the panel is visible
@@ -1181,7 +1176,7 @@ mod tests {
             vec![wheel(egui::MouseWheelUnit::Line, egui::vec2(-1.0, 0.0), true)],
         ] {
             let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-                got.push(ui.input(wheel_notches));
+                got.push(ui.input(crate::on_image::wheel_notches));
             });
         }
         assert_eq!(got, vec![(2.0, false), (0.0, false), (-1.0, true)]);

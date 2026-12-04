@@ -12,6 +12,8 @@
 //! writing only goes to the own database and the preview cache.
 
 pub mod reconcile;
+pub mod folder_model;
+pub mod held_folders;
 pub mod metadata_reread;
 pub mod pairs;
 pub mod apple_photos;
@@ -276,6 +278,20 @@ pub fn path_key(s: &str) -> String {
 /// when the root was stored with Windows separators (`D:\X\Rep/`).
 pub fn slash_path(s: &str) -> String {
     nfc(s).replace('\\', "/")
+}
+
+/// Folder `inner` relative to folder `outer` (both absolute, any separators), in the stored form of `inner` (case kept,
+/// ending in '/', '' when equal); `None` when `inner` does not lie at or below `outer`. Compares whole components
+/// ([`path_key`]: case-insensitive on Windows), never cuts by byte length (a folded name may differ in length).
+pub fn rel_below(outer: &str, inner: &str) -> Option<String> {
+    let o = slash_path(outer);
+    let i = slash_path(inner);
+    let oc: Vec<&str> = o.split('/').filter(|c| !c.is_empty()).collect();
+    let ic: Vec<&str> = i.split('/').filter(|c| !c.is_empty()).collect();
+    if ic.len() < oc.len() || oc.iter().zip(&ic).any(|(a, b)| path_key(a) != path_key(b)) {
+        return None;
+    }
+    Some(ic[oc.len()..].iter().map(|c| format!("{c}/")).collect())
 }
 
 /// Unicode NFC: Lightroom stores paths composed; depending on the source, macOS returns

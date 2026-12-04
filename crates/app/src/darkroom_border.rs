@@ -6,6 +6,7 @@
 //! - **On paper**: shows the photo with paper white (slightly tinted, never pure white, warm or cool
 //!   with paper tone) in darker surroundings. Display only: settings and export stay untouched.
 
+use crate::sections::Section;
 use develop::film::{self, FilmSettings, BorderFractions};
 use eframe::egui;
 use egui::{Color32, Rect, Vec2};
@@ -253,7 +254,7 @@ impl App {
             return;
         }
         let changed = f.print_border != d.print_border || f.print_border_bottom != d.print_border_bottom || f.film_border != d.film_border || f.film_strip != d.film_strip || f.paper_white != d.paper_white;
-        if lr::section_reset(ui, "Rand & Rahmen", true, changed, |ui| {
+        if Section::new("Rand & Rahmen").changed(changed).show(ui, |ui| {
             let mut t = f.print_border as f64;
             if lr::slider(ui, "Papierrand", &mut t, 0.0..=15.0, 0.0, 0.1) {
                 f.print_border = t as f32;
@@ -262,19 +263,13 @@ impl App {
             if lr::slider_hint(ui, "Unten zusätzlich", &mut u, 0.0..=10.0, 0.0, 0.1, "Wird zum Papierrand addiert: unten etwas breiter wirkt ausgewogener (klassisch 10–25 % mehr).") {
                 f.print_border_bottom = u as f32;
             }
-            ui.vertical(|ui| {
-                lr::field_label(ui, crate::tr("Filmrand"));
-                let mut style = if f.film_strip { 2u8 } else if f.film_border { 1 } else { 0 };
-                if lr::segmented(ui, &mut style, &[(0, "Aus"), (1, "Rand"), (2, "Streifen")]) {
-                    f.film_border = style == 1;
-                    f.film_strip = style == 2;
-                }
-            });
-            ui.vertical(|ui| {
-                lr::field_label(ui, crate::tr("Papierweiß"));
-                lr::segmented(ui, &mut f.paper_white, &[(0, "Warm"), (1, "Neutral"), (2, "Creme")]);
-            });
-        }) {
+            let mut style = if f.film_strip { 2u8 } else if f.film_border { 1 } else { 0 };
+            if lr::labeled_segmented(ui, "Filmrand", &mut style, &[(0, "Aus"), (1, "Rand"), (2, "Streifen")], lr::SegRow::DEFAULT) {
+                f.film_border = style == 1;
+                f.film_strip = style == 2;
+            }
+            lr::labeled_segmented(ui, "Papierweiß", &mut f.paper_white, &[(0, "Warm"), (1, "Neutral"), (2, "Creme")], lr::SegRow::DEFAULT);
+        }).reset {
             f.print_border = d.print_border;
             f.print_border_bottom = d.print_border_bottom;
             f.film_border = d.film_border;

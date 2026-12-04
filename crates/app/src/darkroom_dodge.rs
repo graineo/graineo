@@ -73,7 +73,7 @@ impl App {
                 if ui.add(egui::Button::new(crate::tr("KONTUR")).selected(k)).clicked() {
                     b.contours = !k;
                 }
-                if ui.button(crate::tr("ENTFERNEN")).clicked() {
+                if crate::lr::secondary_button(ui, None, "ENTFERNEN").clicked() {
                     remove = true;
                 }
             });

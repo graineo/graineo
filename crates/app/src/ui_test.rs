@@ -15,9 +15,19 @@ pub fn run(
 /// Tests that build a whole `App` share process-wide state (worker pools and their priority gates,
 /// settings, the data folder of the test run). Run in parallel they wait for each other's background
 /// work and miss their time limits; each takes this lock while its app lives, so they run one at a time.
+///
+/// The background job of the app before (sync at startup and its post-processing) stops once that app is dropped,
+/// at its next step; the lock waits for it, so it never competes with this test for the library's write lock.
 pub fn app_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = std::time::Instant::now();
+    while crate::library_ui::jobs_orphaned() > 0 && t.elapsed() < WAIT {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let left = crate::library_ui::jobs_orphaned();
+    eprintln!("app_lock: waited {} ms for library jobs of earlier apps, {left} still running", t.elapsed().as_millis());
+    guard
 }
 
 /// Upper bound for waiting on background work in the window tests (loading, developing, previews). It only

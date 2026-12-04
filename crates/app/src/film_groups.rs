@@ -48,11 +48,10 @@ pub fn paint_head(p: &egui::Painter, rect: egui::Rect, text: &str, open: bool, a
     } else {
         lr::SUBHEAD_LABEL()
     };
-    let caret = egui::Rect::from_center_size(egui::pos2(rect.left() + lr::SUBHEAD_HEIGHT / 2.0, rect.center().y), egui::vec2(lr::SUBHEAD_HEIGHT, lr::SUBHEAD_HEIGHT));
-    lr::paint_icon(p, caret.shrink(3.0), if open { lr::Icon::CaretDown } else { lr::Icon::CaretRight }, color);
+    let title_x = lr::paint_fold_caret(p, rect.left(), rect.center().y, lr::FOLD_CARET_SIZE, open, color);
     let clip = p.with_clip_rect(rect.intersect(p.clip_rect()));
     let g = lr::caps_spaced(&clip, text, egui::FontId::proportional(lr::SUBHEAD_SIZE), color, 1.5);
-    clip.galley(egui::pos2(rect.left() + lr::FOLD_INDENT, rect.center().y - g.size().y / 2.0), g, color);
+    clip.galley(egui::pos2(title_x, rect.center().y - g.size().y / 2.0), g, color);
 }
 
 /// A group head across the width; returns whether it was clicked. `sticky`: the head sticks to the top of the

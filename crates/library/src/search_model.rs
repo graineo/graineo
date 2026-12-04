@@ -432,6 +432,22 @@ static PROGRESS: Mutex<Option<Progress>> = Mutex::new(None);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
+/// Error of the last run of the job (`None` after a run that ended well); shown in the settings instead of a
+/// count that silently stands still.
+static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn last_error() -> Option<String> {
+    LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn record_result(stage: Stage, r: &Result<bool, String>) {
+    let e = r.as_ref().err().map(|e| e.to_string());
+    if let Some(e) = &e {
+        eprintln!("search model {}: {e}", stage.key());
+    }
+    *LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = e;
+}
+
 pub fn progress() -> Option<Progress> {
     PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
@@ -475,6 +491,7 @@ pub fn start(on_change: impl Fn() + Send + 'static) -> bool {
         let r = Db::standard().map_err(|e| e.to_string()).and_then(|db| run(&db, stage, &CANCEL, &|p| *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some(p)));
         *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
         RUNNING.store(false, Ordering::SeqCst);
+        record_result(stage, &r);
         match r {
             Ok(true) => {
                 if target() == Some(stage) {
@@ -482,8 +499,7 @@ pub fn start(on_change: impl Fn() + Send + 'static) -> bool {
                     on_change();
                 }
             }
-            Ok(false) => {}
-            Err(e) => eprintln!("search model {}: {e}", stage.key()),
+            Ok(false) | Err(_) => {}
         }
     });
     true

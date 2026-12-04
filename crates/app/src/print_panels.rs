@@ -2,6 +2,7 @@
 //! (the same sections as in Develop: header with switch and menu ⋯, pinning and re-sorting, `section_dock`) and, fixed
 //! at the bottom, "Als PDF sichern" and the main button "Drucken …".
 
+use crate::sections::Section;
 use std::path::PathBuf;
 
 use eframe::egui;
@@ -9,7 +10,7 @@ use egui::{Color32, Pos2, Rect, Vec2};
 use print::layout::{Layout, Note};
 use print::template::{self as tpl, Background, ColorMode, InfoMode, Ink, Intent, Media, Orientation, Output, PageSpace, Paper, SharpenAmount, Template};
 
-use super::{PAPER_BLACK, PAPER_WHITE, fmt1, mm_field, row, switch_row, LEFT_W, RIGHT_W};
+use super::{PAPER_BLACK, PAPER_WHITE, fmt1, mm_field, row, switch_row, LEFT_W};
 use crate::{lr, App};
 
 /// Panel names of the module (`section_dock`: pinned order and open sections per panel).
@@ -22,22 +23,34 @@ const SEC_IMAGE: &str = "Bild";
 const SEC_OUTPUT: &str = "Ausgabe";
 const SEC_TEXT: &str = "Text";
 
+/// What the sections of the right print tray share while they are drawn (`App::print_settings`,
+/// `sections::dispatch`): the app, and what their menus asked for (save as a file, the system's page setup).
+struct PrintPass<'a> {
+    app: &'a mut App,
+    file: Option<Output>,
+    setup: bool,
+}
+
 impl App {
     /// Left panel: the sections Vorlagen and Seiten.
     pub(super) fn print_left(&mut self, ui: &mut egui::Ui, l: &Layout) {
-        let out = egui::ScrollArea::vertical().id_salt("print-left").auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_width(LEFT_W - 20.0);
+        // 1.8: sections as cards (sections/card.rs), the tray's scroll area as every tray's (sections::host)
+        crate::sections::host::TrayHost::new(ui).id_salt("print-left").plain_column().home(crate::panel_zones::Side::Left, 0.0).show(ui, |ui| {
             crate::section_dock::scope(ui, PANEL_LEFT, |ui| {
-                lr::head_menu_extra(SEC_TEMPLATES, &["Als Vorlage sichern …"]);
-                lr::section(ui, SEC_TEMPLATES, true, |ui| self.print_templates(ui));
-                if lr::head_menu_extra_clicked(SEC_TEMPLATES) == Some(0) {
-                    self.print_room.naming = Some(String::new());
-                }
-                lr::section(ui, SEC_PAGES, true, |ui| self.print_pages(ui, l));
+                // the sections in the order they are shown (sections::dispatch)
+                let mut tray = crate::sections::dispatch::Tray::<App>::new();
+                tray.add(SEC_TEMPLATES, |ui, this: &mut App| {
+                    if Section::new(SEC_TEMPLATES).menu_entries(&["Als Vorlage sichern …"]).show(ui, |ui| this.print_templates(ui)).menu_entry == Some(0) {
+                        this.print_room.naming = Some(String::new());
+                    }
+                });
+                tray.add(SEC_PAGES, |ui, this: &mut App| {
+                    Section::new(SEC_PAGES).show(ui, |ui| this.print_pages(ui, l));
+                });
+                tray.run(ui, self);
             });
+            ((), false)
         });
-        crate::panel_zones::note_home(crate::panel_zones::Side::Left, out.inner_rect.top(), out.content_size.y);
-        crate::lr::panel_scroll_fades(ui, &out);
     }
 
     /// The built-in and the own templates; naming a new one.
@@ -211,7 +224,8 @@ impl App {
     }
 
     pub(super) fn print_right(&mut self, ui: &mut egui::Ui, l: &Layout) {
-        let footer_h = 78.0;
+        // the footer is a card of its own below the sections' cards (one card gap above it)
+        let footer_h = 92.0;
         let avail = ui.available_rect_before_wrap();
         let top = Rect::from_min_max(avail.min, Pos2::new(avail.max.x, avail.max.y - footer_h));
         let foot = Rect::from_min_max(Pos2::new(avail.min.x, avail.max.y - footer_h), avail.max);
@@ -220,21 +234,17 @@ impl App {
         // Test hook (own data folder): GRAINEO_SIDEBAR_SCROLL=<pt> scrolls the settings, as in Develop
         let scroll = crate::env::var_os("GRAINEO_DATA_DIR").and(crate::env::var("GRAINEO_SIDEBAR_SCROLL").ok()).and_then(|v| v.parse::<f32>().ok()).filter(|_| ui.input(|i| i.time) < 8.0);
         let out = settings_ui.add_enabled_ui(!busy, |ui| {
-            let mut area = egui::ScrollArea::vertical().id_salt("print-settings").auto_shrink([false, false]);
-            if let Some(v) = scroll {
-                area = area.vertical_scroll_offset(v);
-            }
-            area.show(ui, |ui| {
-                ui.set_width(RIGHT_W - 28.0);
-                crate::section_dock::scope(ui, PANEL_RIGHT, |ui| self.print_settings(ui, l));
-            })
+            // the tray's scroll area as every tray's (sections::host); its fades and need below (the footer counts)
+            crate::sections::host::TrayHost::new(ui).id_salt("print-settings").offset(scroll).no_sticky().bare().show(ui, |ui| (crate::section_dock::scope(ui, PANEL_RIGHT, |ui| self.print_settings(ui, l)), false))
         });
         // the home zone's need: the sections and the fixed footer below them
         crate::panel_zones::note_home(crate::panel_zones::Side::Right, out.inner.inner_rect.top(), out.inner.content_size.y + footer_h);
-        crate::lr::panel_scroll_fades(ui, &out.inner);
-        let mut f = ui.new_child(egui::UiBuilder::new().max_rect(foot.shrink2(Vec2::new(0.0, 6.0))).layout(egui::Layout::top_down(egui::Align::Min)));
-        f.painter().hline(foot.x_range(), foot.top(), egui::Stroke::new(1.0, lr::RULE()));
-        self.print_footer(&mut f, l);
+        crate::lr::card_scroll_fades(ui, &out.inner);
+        // as wide as the cards above it (they leave the band of a shown scroll bar free)
+        let bar = out.inner.content_size.y > out.inner.inner_rect.height() + 0.5;
+        let foot = Rect::from_min_max(Pos2::new(foot.left(), foot.top() + crate::sections::card::gap()), Pos2::new(foot.right() - if bar { lr::SCROLL_BAND } else { 0.0 }, foot.bottom()));
+        let mut f = ui.new_child(egui::UiBuilder::new().max_rect(foot).layout(egui::Layout::top_down(egui::Align::Min)));
+        crate::sections::card::card(&mut f, |ui| self.print_footer(ui, l));
         ui.allocate_rect(avail, egui::Sense::hover());
     }
 
@@ -248,89 +258,102 @@ impl App {
     fn print_settings(&mut self, ui: &mut egui::Ui, l: &Layout) {
         let base = self.print_baseline();
         let unprintable = self.print_room.unprintable;
-        let t = &mut self.print_room.t;
-        let before = t.clone();
-        let mut file = None;
-        let mut setup = false;
-
-        // ── SEITE ──
-        let page_changed = t.paper != base.paper || t.margins_mm != base.margins_mm || t.grid != base.grid || t.page.background != base.page.background || t.page.guides != base.page.guides || t.page.crop_marks != base.page.crop_marks || t.page.page_info != base.page.page_info;
-        // the page setup of the system (macOS); elsewhere printing goes through the PDF
-        if crate::print_dialog::page_setup_available() {
-            lr::head_menu_extra(SEC_PAGE, &["Drucker …"]);
-        }
-        if lr::section_reset(ui, SEC_PAGE, true, page_changed, |ui| page_section(ui, t, l, unprintable)) {
-            t.paper = base.paper.clone();
-            t.margins_mm = base.margins_mm;
-            t.grid = base.grid;
-            t.page.background = base.page.background;
-            t.page.guides = base.page.guides;
-            t.page.crop_marks = base.page.crop_marks;
-            t.page.page_info = base.page.page_info;
-        }
-        if lr::head_menu_extra_clicked(SEC_PAGE) == Some(0) {
-            setup = true;
-        }
-        if t.paper.orientation != before.paper.orientation {
-            // switched by hand: the cells are divided anew for the other sheet (rows × columns swap)
-            t.swap_grid_axes();
-            self.print_room.orientation_manual = true;
-        }
-        // rows, columns, margins, gaps or paper changed: cells as large as possible again
-        if t.grid.rows != before.grid.rows || t.grid.columns != before.grid.columns || t.margins_mm != before.margins_mm || t.grid.gap_mm != before.grid.gap_mm || t.paper != before.paper {
-            t.grid.cell_mm = [0.0, 0.0];
-        }
-
-        // ── BILD ──
-        let image_changed = t.image != base.image || t.page.darkroom_border != base.page.darkroom_border;
-        if lr::section_reset(ui, SEC_IMAGE, true, image_changed, |ui| image_section(ui, t)) {
-            t.image = base.image;
-            t.page.darkroom_border = base.page.darkroom_border;
-        }
-
-        // ── AUSGABE ──
-        let job_changed = t.job.draft != base.job.draft || t.job.ppi != base.job.ppi || t.job.sharpen != base.job.sharpen || t.job.bits16 != base.job.bits16 || t.job.color != base.job.color || t.job.jpeg_quality != base.job.jpeg_quality;
-        lr::head_menu_extra(SEC_OUTPUT, &["Als JPEG sichern …", "Als TIFF sichern …"]);
+        let before = self.print_room.t.clone();
         let listed = self.print_room.proof.listed.clone();
         let installed = self.print_room.proof.installed.clone();
-        let mut pick_icc = false;
         // asked for from the soft proof switch: the section open, the colour choice in view and highlighted
         let now = ui.input(|i| i.time);
         let reveal = REVEAL_COLOR.with(|c| c.get()).filter(|_| now - REVEAL_START.with(|c| c.get()) < REVEAL_TIME);
         if reveal.is_none() {
             REVEAL_COLOR.with(|c| c.set(None));
         }
-        if reveal.is_some() {
-            let id = ui.make_persistent_id(("lr-section", SEC_OUTPUT));
-            let mut st = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
-            st.set_open(true);
-            st.store(ui.ctx());
+        if reveal.is_some() && crate::sections::api::open_now(SEC_OUTPUT) != Some(true) {
+            crate::sections::api::reveal(SEC_OUTPUT);
         }
-        if lr::section_reset(ui, SEC_OUTPUT, true, job_changed, |ui| output_section(ui, t, listed.as_deref(), &installed, &mut pick_icc, reveal)) {
-            let output = t.job.output;
-            t.job = base.job;
-            t.job.output = output;
-        }
-        if pick_icc {
-            crate::file_dialog::file(ui.ctx(), "print-icc", |d| d.set_title(crate::tr("Druckerprofil wählen")).add_filter(crate::tr("ICC-Profil"), &["icc", "icm"]));
-        }
-        match lr::head_menu_extra_clicked(SEC_OUTPUT) {
-            Some(0) => file = Some(Output::Jpeg),
-            Some(1) => file = Some(Output::Tiff),
-            _ => {}
-        }
+        // the sections in the order they are shown (sections::dispatch)
+        let mut tray = crate::sections::dispatch::Tray::<PrintPass>::new();
+
+        // ── SEITE ──
+        tray.add(SEC_PAGE, |ui, cx: &mut PrintPass| {
+            let PrintPass { app: this, setup, .. } = cx;
+            let t = &mut this.print_room.t;
+            let page_changed = t.paper != base.paper || t.margins_mm != base.margins_mm || t.grid != base.grid || t.page.background != base.page.background || t.page.guides != base.page.guides || t.page.crop_marks != base.page.crop_marks || t.page.page_info != base.page.page_info;
+            // the page setup of the system (macOS); elsewhere printing goes through the PDF
+            let page_entries: &[&str] = if crate::print_dialog::page_setup_available() { &["Drucker …"] } else { &[] };
+            let page = Section::new(SEC_PAGE).changed(page_changed).menu_entries(page_entries).show(ui, |ui| page_section(ui, t, l, unprintable));
+            if page.reset {
+                t.paper = base.paper.clone();
+                t.margins_mm = base.margins_mm;
+                t.grid = base.grid;
+                t.page.background = base.page.background;
+                t.page.guides = base.page.guides;
+                t.page.crop_marks = base.page.crop_marks;
+                t.page.page_info = base.page.page_info;
+            }
+            if page.menu_entry == Some(0) {
+                *setup = true;
+            }
+            if t.paper.orientation != before.paper.orientation {
+                // switched by hand: the cells are divided anew for the other sheet (rows × columns swap)
+                t.swap_grid_axes();
+                this.print_room.orientation_manual = true;
+            }
+            let t = &mut this.print_room.t;
+            // rows, columns, margins, gaps or paper changed: cells as large as possible again
+            if t.grid.rows != before.grid.rows || t.grid.columns != before.grid.columns || t.margins_mm != before.margins_mm || t.grid.gap_mm != before.grid.gap_mm || t.paper != before.paper {
+                t.grid.cell_mm = [0.0, 0.0];
+            }
+        });
+
+        // ── BILD ──
+        tray.add(SEC_IMAGE, |ui, cx: &mut PrintPass| {
+            let t = &mut cx.app.print_room.t;
+            let image_changed = t.image != base.image || t.page.darkroom_border != base.page.darkroom_border;
+            if Section::new(SEC_IMAGE).changed(image_changed).show(ui, |ui| image_section(ui, t)).reset {
+                t.image = base.image;
+                t.page.darkroom_border = base.page.darkroom_border;
+            }
+        });
+
+        // ── AUSGABE ──
+        tray.add(SEC_OUTPUT, |ui, cx: &mut PrintPass| {
+            let PrintPass { app: this, file, .. } = cx;
+            let t = &mut this.print_room.t;
+            let job_changed = t.job.draft != base.job.draft || t.job.ppi != base.job.ppi || t.job.sharpen != base.job.sharpen || t.job.bits16 != base.job.bits16 || t.job.color != base.job.color || t.job.jpeg_quality != base.job.jpeg_quality;
+            let mut pick_icc = false;
+            let job = Section::new(SEC_OUTPUT).changed(job_changed).menu_entries(&["Als JPEG sichern …", "Als TIFF sichern …"]).show(ui, |ui| output_section(ui, t, listed.as_deref(), &installed, &mut pick_icc, reveal));
+            if job.reset {
+                let output = t.job.output;
+                t.job = base.job;
+                t.job.output = output;
+            }
+            if pick_icc {
+                crate::file_dialog::file(ui.ctx(), "print-icc", |d| d.set_title(crate::tr("Druckerprofil wählen")).add_filter(crate::tr("ICC-Profil"), &["icc", "icm"]));
+            }
+            match job.menu_entry {
+                Some(0) => *file = Some(Output::Jpeg),
+                Some(1) => *file = Some(Output::Tiff),
+                _ => {}
+            }
+        });
 
         // ── TEXT ──
-        let text_changed = t.page.photo_info != base.page.photo_info || t.page.page_numbers != base.page.page_numbers || t.page.text_off != base.page.text_off;
-        let mut off = t.page.text_off;
-        if lr::section_switch(ui, SEC_TEXT, true, text_changed, &mut off, |ui| text_section(ui, t)) {
-            t.page.photo_info = base.page.photo_info.clone();
-            t.page.page_numbers = base.page.page_numbers;
-            off = base.page.text_off;
-        }
-        t.page.text_off = off;
+        tray.add(SEC_TEXT, |ui, cx: &mut PrintPass| {
+            let t = &mut cx.app.print_room.t;
+            let text_changed = t.page.photo_info != base.page.photo_info || t.page.page_numbers != base.page.page_numbers || t.page.text_off != base.page.text_off;
+            let mut off = t.page.text_off;
+            if Section::new(SEC_TEXT).changed(text_changed).switch(&mut off).show(ui, |ui| text_section(ui, t)).reset {
+                t.page.photo_info = base.page.photo_info.clone();
+                t.page.page_numbers = base.page.page_numbers;
+                off = base.page.text_off;
+            }
+            t.page.text_off = off;
+        });
+        let mut cx = PrintPass { app: self, file: None, setup: false };
+        tray.run(ui, &mut cx);
+        let (file, setup) = (cx.file, cx.setup);
         ui.add_space(8.0);
-        if *t != before {
+        if self.print_room.t != before {
             // the chosen template stays marked until another is chosen; the settings are now its variant
             self.print_room.page = self.print_room.page.min(l.pages.len().saturating_sub(1));
         }
@@ -369,8 +392,6 @@ impl App {
         let mut go = None;
         let mut cancel = false;
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // same right edge as the fields above (they leave room for the scroll bar)
-            ui.add_space(7.0);
             if busy {
                 lr::main_button(ui, crate::tr("Rechnet …"), false);
                 cancel = lr::secondary_button(ui, None, "Abbrechen").clicked();
@@ -688,7 +709,9 @@ fn text_section(ui: &mut egui::Ui, t: &mut Template) {
     let modes = [(InfoMode::Off, "Aus"), (InfoMode::Filename, "Dateiname"), (InfoMode::Title, "Titel"), (InfoMode::Date, "Datum"), (InfoMode::Exposure, "Aufnahmedaten"), (InfoMode::Custom, "Eigener Text")];
     row(ui, crate::tr("Bildunterschrift"), |ui| {
         let shown = modes.iter().find(|m| m.0 == t.page.photo_info.mode).map(|m| crate::tr(m.1)).unwrap_or_default();
-        crate::lr::combo("print-info").selected_text(shown).width(130.0).show_ui(ui, |ui| {
+        // narrower in a narrow place (e.g. this section in a zone under the left column): never over the name
+        let w = (ui.available_width() - crate::lr::ITEM_GAP).clamp(60.0, 130.0);
+        crate::lr::combo("print-info").selected_text(shown).width(w).show_ui(ui, |ui| {
             for (m, n) in modes {
                 ui.selectable_value(&mut t.page.photo_info.mode, m, crate::tr(n));
             }
@@ -717,6 +740,24 @@ fn text_section(ui: &mut egui::Ui, t: &mut Template) {
 #[cfg(test)]
 mod reveal_tests {
     use super::*;
+
+    /// "Text" in a narrow place (a zone under the left column, about 210 pt): the caption's choice never lies over
+    /// its name (1.8.0 QA: the combo kept 130 pt and covered "Bildunterschrift").
+    #[test]
+    fn text_rows_fit_a_narrow_zone() {
+        let mut t = print::template::builtin().into_iter().next().unwrap();
+        let ctx = egui::Context::default();
+        for width in [210.0, 260.0] {
+            let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, 900.0));
+            for _ in 0..2 {
+                let _ = crate::ui_test::run(&ctx, egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0))), ..Default::default() }, |ui| {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| text_section(ui, &mut t));
+                });
+            }
+            let pairs = crate::ui_overlap::hit_pairs(&ctx, area);
+            assert!(pairs.is_empty(), "{width} pt: overlapping controls {pairs:?}");
+        }
+    }
 
     #[test]
     fn soft_proof_without_profile_asks_for_the_colour_choice() {

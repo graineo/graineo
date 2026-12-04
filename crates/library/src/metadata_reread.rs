@@ -541,7 +541,7 @@ mod tests {
         let l = lib("sync");
         let path = l.dir.join("photos/a.jpg");
         std::fs::write(&path, jpeg_with(None)).unwrap();
-        let o = crate::reconcile::Options { depth: crate::reconcile::Depth::Full, write_now: Some(false), progress: &|_| {}, count: &|_, _| {}, pause: &|| {} };
+        let o = crate::reconcile::Options { depth: crate::reconcile::Depth::Full, write_now: Some(false), progress: &|_| {}, count: &|_, _| {}, pause: &|| {}, ask_large: false, stop: None };
         crate::reconcile::run(&l.db, None, &o).unwrap();
         crate::exif::backfill(&l.db, 100, &never()).unwrap();
         let file: i64 = l.db.conn.query_row("SELECT id FROM file WHERE name='a.jpg'", [], |r| r.get(0)).unwrap();

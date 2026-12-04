@@ -141,6 +141,8 @@ impl App {
             && !egui::Popup::is_any_open(ctx)
             && !crate::help::card_open(ctx)
             && !crate::tone_eq_ui::adjust_on()
+            && !crate::color_adjust::on()
+            && !crate::color_band::picking(ctx)
     }
     /// Module tabs in the middle of the top bar, in the same place in every state: Library · Develop · Darkroom
     /// (in workflow order), centred on `centre_x` within `bar`. The active area is highlighted. Returns the rectangle

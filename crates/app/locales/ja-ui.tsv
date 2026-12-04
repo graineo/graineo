@@ -1973,7 +1973,6 @@ Verschieben	移動
 Siehe „Objektive“	「レンズ」を参照
 Wirkt in den Objektivkorrekturen; Aktualisieren folgt	レンズ補正に作用します。更新は今後対応
 Farbmodus der Kamera bzw. Kamera-Look, Intensität	カメラのカラーモードまたはカメラルック、強さ
-Farbmodus der Kamera bzw. Kamera-Look, Intensität, Kalibrierung	カメラのカラーモードまたはカメラルック、強さ、キャリブレーション
 Vorgabe, Pipette, Temperatur, Tönung	プリセット、スポイト、色温度、色かぶり補正
 Belichtung, Kontrast, Lichter, Tiefen, Weiß, Schwarz, Lichter neutral	露光量、コントラスト、ハイライト、シャドウ、白レベル、黒レベル、ニュートラルハイライト
 Struktur, Klarheit, Dynamik, Sättigung	テクスチャ、明瞭度、自然な彩度、彩度
@@ -3127,7 +3126,6 @@ Wie stark Rauschen beim Aufhellen mitwächst.	明るくしたときのノイズ�
 Farbstiche	色かぶり
 Fill Light, Rauschbremse	Fill Light、ノイズリミッター
 Belichtung, Kontrast, Lichter, Tiefen, Weiß, Schwarz	露光量、コントラスト、ハイライト、シャドウ、白レベル、黒レベル
-Struktur, Klarheit, Dunst entfernen, Himmel schützen, Dynamik, Sättigung	テクスチャ、明瞭度、かすみの除去、空を保護、自然な彩度、彩度
 Klicken: Stufe wählen · Doppelklick: zurücksetzen · ↑/↓ über dem Regler	クリック：段階を選択 · ダブルクリック：リセット · スライダー上で ↑/↓
 Nimmt Farbstiche aus ausgebrannten Lichtern.	白飛びに近い明るい部分の色かぶりを取り除きます。
 Aktuell	現在
@@ -3281,7 +3279,7 @@ Geladen wird nur eine kleine Datei mit der neuesten Versionsnummer; über dich, 
 Zeige graineo, wo der Ordner jetzt liegt. Verglichen werden Name, Größe und Änderungszeit der Fotos, auch in Unterordnern.\n• **Passt nicht alles** – der Dialog nennt die Zahl und fragt nach\n• **Passt nichts** – es wird nichts verknüpft\n\nDie Dateien bleiben unberührt; Bewertungen, Stichwörter, Entwicklung und Vorschauen bleiben erhalten.\n\n### Tipp\nIst nur das Laufwerk getrennt, genügt es, es zu verbinden.	フォルダの現在の場所を graineo に指定してください。写真の名前、サイズ、更新日時を（サブフォルダも含めて）照合します。\n• **一部が一致しない** – ダイアログに件数が表示され、確認を求められます\n• **何も一致しない** – 何もリンクされません\n\nファイルには手を加えません。評価、キーワード、現像設定、プレビューは保持されます。\n\n### ヒント\nドライブが外れているだけなら、接続し直せば十分です。
 • **Kleine Vorschau** – für Raster, Filmstreifen und Suche; entsteht im Hintergrund für alle Fotos. 1024 px bleibt auch groß scharf, 512 px braucht ein Viertel des Platzes.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); zeigt das Foto auch getrennt und wird nie gelöscht.\n\nUnter 20 GB freiem Platz wird nichts mehr geschrieben. Vorschauen lassen sich jederzeit neu erzeugen.	• **小プレビュー** – グリッド、フィルムストリップ、検索用。すべての写真についてバックグラウンドで作成されます。1024 px なら大きくても鮮明で、512 px なら容量は 4 分の 1 です。\n• **オフラインコピー** – 他のドライブ（NAS、外付けディスク）にある写真のみ。切断中も写真を表示でき、削除されません。\n\n空き容量が 20 GB を下回ると、それ以上書き込まれません。プレビューはいつでも再生成できます。
 Gelesen werden alle Grundregler, Weißabgleich, Kurve, Farbmischer, Schärfen, Rauschminderung, Objektivprofil, Freistellen und das Profil (z. B. „Camera Classic Chrome“ → Kamera-Look). Der Katalog wird nur gelesen.\n\nSehr ähnlich, aber nicht pixelgleich – die Rechenkette ist eine andere. „Zurücksetzen“ beginnt mit der eigenen Standardentwicklung.	すべての基本スライダー、ホワイトバランス、カーブ、カラーミキサー、シャープ、ノイズ低減、レンズプロファイル、切り抜き、プロファイル（例: 「Camera Classic Chrome」→ カメラルック）が読み込まれます。カタログは読み取りのみです。\n\n非常に近い仕上がりですが、ピクセル単位では一致しません。処理の流れが異なるためです。「リセット」は独自の標準現像から始まります。
-Verstärkt oder glättet Details von wenigen Pixeln auf der Helligkeit – zwischen Schärfen und Klarheit.\n\n### Tipp\nBei 100 % beurteilen.	輝度に対して、数ピクセル程度のディテールを強調または平滑化します。シャープと明瞭度の中間です。\n\n### ヒント\n100 % で確認してください。
+Verstärkt oder glättet mittlere Details auf der Helligkeit – Fell, Stoff, Laub, Rinde –, gröber als Schärfen und feiner als Klarheit. Pixelrauschen hebt Struktur kaum an.\n\nFotos mit Bildberechnung 1.7 behalten die bisherige Wirkung auf Details von wenigen Pixeln.\n\n### Tipp\nBei 100 % beurteilen.	輝度に対して、毛並み・布・葉・樹皮などの中程度のディテールを強調または平滑化します。シャープより粗く、明瞭度より細かい範囲です。ピクセルノイズはほとんど強調しません。\n\n処理バージョン 1.7 の写真は、数ピクセル程度のディテールに効く従来の効果のままです。\n\n### ヒント\n100 % で確認してください。
 Korrigiert Verzeichnung, Farbquerfehler und Vignettierung. Quelle der Reihe nach:\n• eigenes Profil\n• Adobe-Profil aus dem DNG Converter (lokal gelesen)\n• Daten der Kamera in der Datei\n• lensfun\n\nDas Etikett nennt die verwendete Quelle.	歪曲、倍率色収差、周辺光量を補正します。ソースは次の順です。\n• 独自プロファイル\n• DNG Converter の Adobe プロファイル（ローカルで読み取り）\n• ファイル内のカメラデータ\n• lensfun\n\nラベルに使用したソースが表示されます。
 Die Vorschaubilder zeigen jede Vorgabe an diesem Foto; ein Klick wendet sie an. Eigene Vorgaben speichern alle Regler, aber nicht den Film (dafür gibt es Filmlooks).\n\n### Tasten\n↑ / ↓ – vorige / nächste Vorgabe	サムネイルは、この写真に各プリセットを適用した状態を表示します。クリックで適用します。独自のプリセットはすべてのスライダーを保存しますが、フィルムは含みません（フィルムはフィルムルックが担います）。\n\n### キー\n↑ / ↓ – 前 / 次のプリセット
 Zeigt, was der Sensor in jeder Schicht aufgenommen hat.	センサーが各レイヤーで記録した内容を表示します。
@@ -3368,7 +3366,7 @@ Unbekannt	不明
 • **Untere Zeile** – Flaggen, Sterne, Farbetiketten, Art, RAW+JPEG als ein Foto; zweiter Klick nimmt den Filter weg\n• **Trichter** – Metadaten-Spalten (Kamera, Objektiv, Blende …) mit Trefferzahlen\n• **Chips** unter der Leiste – aktive Filter entfernen oder als Smart-Sammlung sichern\n\nDie Suche findet Wörter in Dateiname, Ordner, Stichwörtern, KI-Beschreibung, Sammlungen, Kamera und Objektiv – auch Teile („5436“ findet DP2M5436).\n\n### Suchsyntax\na | b – eines · -wort – ohne · "…" – genau so\nobjektiv: kamera: blende:<=2.8 brennweite:20-35 iso:>=1600 zeit:<=1/60 jahr: datum:>2020-05 stichwort: ordner: sterne:>=3 format: etikett:rot ki:gut	• **下の行** – フラグ、星、カラーラベル、種類、RAW+JPEG を 1 枚として扱う。もう一度クリックするとフィルターを解除\n• **ファンネル** – メタデータの列（カメラ、レンズ、絞り …）とヒット数\n• **チップ**（バーの下）– 有効なフィルターを削除、またはスマートコレクションとして保存\n\n検索対象は、ファイル名、フォルダ、キーワード、AI の説明、コレクション、カメラ、レンズです。語の一部でも見つかります（「5436」で DP2M5436 が見つかる）。\n\n### 検索構文\na | b – いずれか · -語 – 除外 · "…" – 完全一致\nobjektiv: kamera: blende:<=2.8 brennweite:20-35 iso:>=1600 zeit:<=1/60 jahr: datum:>2020-05 stichwort: ordner: sterne:>=3 format: etikett:rot ki:gut
 • **Ansicht** – Aktuell, Standardentwicklung | Aktuell (Y), Standardentwicklung allein (\\), Kamera-JPEG (⇧R); das linke Schild wählt, womit verglichen wird (Standardentwicklung, anderes Verfahren, Momentaufnahme, Kamera-JPEG, Version); „+“ daneben hält den jetzigen Stand als linke Seite fest, „↔“ tauscht links und rechts\n• **Sterne, Markieren, Ablehnen** – 1–5, P, X\n• **Freistellen** (R) · **Clipping** (J) · **Info** (I)\n• **HDR** – Fotos mit Gain-Map heller als Weiß (HDR-Bildschirm)\n• **Gesichter** – Rahmen mit Namen; Klick aufs Schild benennt\n• **Drehen** (⌘R / ⇧⌘R) · **Zoom** (− / Stufe / +)\n• **!** – Zustand des Fotos; ein Klick erklärt ihn\n\n### Tasten\nZ oder Leertaste: Einpassen ↔ 100 %	• **表示** – 現在、標準現像 | 現在（Y）、標準現像のみ（\\）、カメラ JPEG（⇧R）。左のタグで比較対象を選択（標準現像、別の方式、スナップショット、カメラ JPEG、バージョン）。隣の「+」で現在の状態を左側として保持、「↔」で左右を入れ替え\n• **星、フラグ、除外** – 1–5、P、X\n• **切り抜き**（R）· **クリッピング**（J）· **情報**（I）\n• **HDR** – ゲインマップ付きで白より明るい写真（HDR ディスプレイ）\n• **顔** – 名前付きの枠。タグをクリックして名前を付ける\n• **回転**（⌘R / ⇧⌘R）· **ズーム**（− / 段階 / +）\n• **!** – 写真の状態。クリックすると説明を表示\n\n### キー\nZ またはスペース: 全体表示 ↔ 100 %
 Ordner für Ordner: Kopie mit Prüfsumme, Bibliothek umstellen, erst dann gehen die alten Dateien in den Papierkorb. Auf demselben Laufwerk wird nur umbenannt.\n• **Gleiche Datei am Ziel** – gilt als vorhanden\n• **Anderer Inhalt, gleicher Name** – nie überschrieben; bleibt liegen und steht im Bericht\n• **Inhalt direkt einsortieren** – Inhalt statt Ordner ins Ziel\n\n### Tipp\nAnhalten geht jederzeit, auch nach Absturz geht es weiter. Unter 20 GB frei hält es an: Papierkorb leeren, fortsetzen.	フォルダごとに、チェックサムを確認しながらコピーし、ライブラリの参照先を切り替えてから、古いファイルをゴミ箱に移します。同じドライブ上では名前を変更するだけです。\n• **保存先に同じファイルがある** – 既存として扱う\n• **名前が同じで内容が異なる** – 上書きせずにそのまま残し、レポートに記載\n• **内容を直接振り分け** – フォルダではなく中身を保存先へ\n\n### ヒント\nいつでも一時停止でき、クラッシュしても続きから再開します。空きが 20 GB を下回ると停止します。ゴミ箱を空にしてから再開してください。
-• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht\n• **Perspektive** – stürzende Linien entzerren\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⌘ Linie im Freistellen · A Ausrichten · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **切り抜き** – 比率を選び（ロックで縦横比を維持）、枠をドラッグ。枠の外をドラッグすると回転\n• **角度補正** – 水平線上の 2 点をクリック、または自動、水平、垂直\n• **遠近補正** – すぼまった線をまっすぐにする\n\nキャンセルすると、開く前の状態にすべて戻ります。\n\n### キー\n⇧ 角をドラッグ中: 縦横比を維持 · ⌘ 切り抜き中に線を引く · A 角度補正 · 枠内をダブルクリックまたは Enter: 適用 · Esc 線を破棄
+• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht\n• **Perspektive** – stürzende Linien entzerren\n\n**Histogramm** – zählt nur den freigestellten Ausschnitt, auch während der Rahmen gezogen wird (angeheftet sichtbar); gedrehte Ecken außerhalb des Fotos zählen nicht.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⌘ Linie im Freistellen · A Ausrichten · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **切り抜き** – 比率を選び（ロックで縦横比を維持）、枠をドラッグ。枠の外をドラッグすると回転\n• **角度補正** – 水平線上の 2 点をクリック、または自動、水平、垂直\n• **遠近補正** – すぼまった線をまっすぐにする\n\n**ヒストグラム** – 切り抜いた部分だけを数えます。枠をドラッグしている間も同じです（固定すると表示）。回転で写真の外に出た角は数えません。\n\nキャンセルすると、開く前の状態にすべて戻ります。\n\n### キー\n⇧ 角をドラッグ中: 縦横比を維持 · ⌘ 切り抜き中に線を引く · A 角度補正 · 枠内をダブルクリックまたは Enter: 適用 · Esc 線を破棄
 Dateien prüfen …	ファイルを確認中…
 {a} · 1 Foto	{a} · 1 枚
 Foveon: Quattro	Foveon: Quattro
@@ -3819,16 +3817,16 @@ Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurüc
 Schalter im Kopf: Abschnitt vorübergehend abschalten (Werte bleiben), wieder einschalten · ↺: Abschnitt auf Standard zurücksetzen · Gruppenüberschrift: Doppelklick oder ⌥-Klick setzt die Gruppe zurück · Rechtsklick auf den Kopf: kopieren, einfügen, zurücksetzen	ヘッダーのスイッチ: セクションを一時的にオフ（値は保持）、再びオン · ↺: セクションを初期値に戻す · グループ見出し: ダブルクリックまたは ⌥クリックでグループをリセット · ヘッダーを右クリック: コピー、ペースト、リセット
 RGB-Parade	RGB パレード
 Verteilung der Helligkeit im Bild, Rot, Grün und Blau getrennt.	画像内の明るさの分布。赤、緑、青を別々に表示します。
-Links sind die Tiefen, rechts die Lichter. Die Dreiecke oben links und rechts leuchten hell, sobald Schatten oder Lichter abgeschnitten sind.\n• **Klick auf ein Dreieck** – zeigt das Clipping im Bild (J)\n• **Waagerecht ziehen** – verstellt Tiefen, Belichtung oder Lichter direkt; der Bereich unter dem Zeiger ist hell unterlegt	左がシャドウ、右がハイライトです。シャドウやハイライトがクリップされると、左上と右上の三角が明るく点灯します。\n• **三角をクリック** – 画像にクリッピングを表示（J）\n• **横にドラッグ** – シャドウ・露光量・ハイライトを直接調整。ポインター下の範囲が明るく強調されます
+Links sind die Tiefen, rechts die Lichter. Die Dreiecke oben links und rechts leuchten hell, sobald Schatten oder Lichter abgeschnitten sind.\n• **Klick auf ein Dreieck** – zeigt das Clipping im Bild (J)\n• **Waagerecht ziehen** – verstellt Tiefen, Belichtung oder Lichter direkt; der Bereich unter dem Zeiger ist hell unterlegt\n• **Zeiger auf dem Foto** – farbige Punkte zeigen, wo der Bildpunkt unter dem Zeiger liegt (⋮ oben: Punkte, Linien oder aus)	左がシャドウ、右がハイライトです。シャドウやハイライトがクリップされると、左上と右上の三角が明るく点灯します。\n• **三角をクリック** – 画像にクリッピングを表示（J）\n• **横にドラッグ** – シャドウ・露光量・ハイライトを直接調整。ポインター下の範囲が明るく強調されます\n• **写真上のポインター** – ポインター下のピクセルの位置を色付きの点で表示（上部の ⋮：点、線、オフ）
 Helligkeit über die Bildbreite.	画像の横方向に沿った明るさの分布。
 Links im Bild ist links in der Anzeige. Oben ist hell, unten dunkel.\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt	画像の左は表示でも左です。上が明るく、下が暗くなります。\n• **縦にドラッグ** – シャドウ（下）・露光量（中央）・ハイライト（上）を直接調整。ポインター下の範囲が明るく強調されます
 Rot, Grün und Blau nebeneinander, jeweils über die Bildbreite.	赤、緑、青を横に並べ、それぞれ画像幅いっぱいに表示します。
-Oben ist hell, unten dunkel. Gleich hohe Spuren an einer Stelle bedeuten neutrales Grau; ein Farbstich zeigt sich als Spur, die höher oder tiefer liegt als die anderen.\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt	上が明るく、下が暗くなります。同じ位置で同じ高さのトレースはニュートラルグレーを意味します。色かぶりは、ほかより高いまたは低いトレースとして現れます。\n• **縦にドラッグ** – シャドウ（下）・露光量（中央）・ハイライト（上）を直接調整。ポインター下の範囲が明るく強調されます
+Oben ist hell, unten dunkel. Gleich hohe Spuren an einer Stelle bedeuten neutrales Grau; ein Farbstich zeigt sich als Spur, die höher oder tiefer liegt als die anderen.\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt\n• **Zeiger auf dem Foto** – farbige Punkte zeigen, wo der Bildpunkt unter dem Zeiger liegt (⋮ oben: Punkte, Linien oder aus)	上が明るく、下が暗くなります。同じ位置で同じ高さのトレースはニュートラルグレーを意味します。色かぶりは、ほかより高いまたは低いトレースとして現れます。\n• **縦にドラッグ** – シャドウ（下）・露光量（中央）・ハイライト（上）を直接調整。ポインター下の範囲が明るく強調されます\n• **写真上のポインター** – ポインター下のピクセルの位置を色付きの点で表示（上部の ⋮：点、線、オフ）
 Rot, Grün und Blau übereinander, über die Bildbreite.	赤、緑、青を重ねて、画像幅いっぱいに表示します。
-Links im Bild ist links in der Anzeige. Oben ist hell, unten dunkel; wo sich alle drei Farben decken, wird die Spur weiß (neutral).\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt	画像の左は表示でも左です。上が明るく、下が暗くなります。3 色が重なる箇所はトレースが白（ニュートラル）になります。\n• **縦にドラッグ** – シャドウ（下）・露光量（中央）・ハイライト（上）を直接調整。ポインター下の範囲が明るく強調されます
+Links im Bild ist links in der Anzeige. Oben ist hell, unten dunkel; wo sich alle drei Farben decken, wird die Spur weiß (neutral).\n• **Senkrecht ziehen** – verstellt Tiefen (unten), Belichtung (Mitte) oder Lichter (oben) direkt; der Bereich unter dem Zeiger ist hell unterlegt\n• **Zeiger auf dem Foto** – farbige Punkte zeigen, wo der Bildpunkt unter dem Zeiger liegt (⋮ oben: Punkte, Linien oder aus)	画像の左は表示でも左です。上が明るく、下が暗くなります。3 色が重なる箇所はトレースが白（ニュートラル）になります。\n• **縦にドラッグ** – シャドウ（下）・露光量（中央）・ハイライト（上）を直接調整。ポインター下の範囲が明るく強調されます\n• **写真上のポインター** – ポインター下のピクセルの位置を色付きの点で表示（上部の ⋮：点、線、オフ）
 Gruppe von Reglern zu einem Thema.	1 つのテーマに関するスライダーのグループ。
 Der Kopf lässt sich auf- und zuklappen. Sobald im Abschnitt etwas verstellt ist, erscheinen rechts im Kopf der Schalter und der Rücksetzknopf.	ヘッダーで開閉できます。セクション内で何かを調整すると、ヘッダー右側にスイッチとリセットボタンが表示されます。
-Jedes Rad legt einen Farbton (Richtung) und dessen Stärke (Abstand zur Mitte) fest; die Helligkeit bleibt gleich. Klassisch: kühle Schatten, warme Lichter – oder Sepia und Selen für Schwarzweiß.\n\n### Bedienung\nRad ziehen: Farbton und Stärke · ⇧ beim Ziehen: nur die Stärke · Doppelklick: neutral	各ホイールで色相（方向）とその強さ（中心からの距離）を設定します。明るさは変わりません。定番: 冷たいシャドウ、暖かいハイライト、または白黒のセピアやセレン。\n\n### 操作\nホイールをドラッグ: 色相と強さ · ドラッグ中に ⇧: 強さのみ · ダブルクリック: ニュートラル
+Ein Kreis trägt die Punkte Tiefen (dunkel), Mitten (grau), Lichter (hell) und Global (Ring, ab Bildberechnung 1.8): die Richtung ist der Farbton, der Abstand zur Mitte die Stärke. Die Helligkeit bleibt gleich. Eine Form (Einfarbig, Analog, Komplementär, Split, Dreiklang) hält die Punkte zusammen: Zieht man einen, drehen die anderen mit. Die Wahl einer Form rückt die Punkte auf die nächste passende Anordnung. Startpunkte setzen eine bewährte Tönung, danach frei nachziehen. Die drei einzelnen Räder gibt es im Menü ⋮.\n\n### Reihenfolge\nZuerst den Tonbereich tönen, der im Foto überwiegt, dann den Gegenpunkt, die Mitten zuletzt und schwach. Wirkt die Tönung ausgewaschen, mit der Luminanz des Bereichs gegensteuern (ab Bildberechnung 1.7).\n\n### Bedienung\nPunkt ziehen: Farbton und Stärke · ⇧ beim Ziehen: nur die Stärke · ⌘ beim Ziehen: nur der Farbton · ⌥-Klick oder Doppelklick: neutral · ⌘Z nimmt Formwahl und Startpunkt zurück	1つの円にシャドウ（暗）・中間調（グレー）・ハイライト（明）・グローバル（リング、画像処理 1.8 以降）の点があります。方向が色相、中心からの距離が強さです。明るさは変わりません。形（モノ、類似、補色、スプリット、トライアド）を選ぶと点がまとまり、1つをドラッグすると他も一緒に回ります。形を選ぶと点が最も近い配置に移動します。スタートポイントで定番の色調を設定し、その後自由に調整できます。3つの個別ホイールは ⋮ メニューにあります。\n\n### 順序\nまず写真で優勢な階調域、次に反対側の点、中間調は最後に弱めに。色が褪せて見えるときは、その範囲の輝度で補います（画像処理 1.7 以降）。\n\n### 操作\n点をドラッグ：色相と強さ · ⇧+ドラッグ：強さのみ · ⌘+ドラッグ：色相のみ · ⌥クリックまたはダブルクリック：ニュートラル · ⌘Zで形やスタートポイントを元に戻す
 Entwickeln zeigt die Farben ohne Beschneiden auf sRGB, wenn der Bildschirm mehr kann (MacBook Pro, EIZO): eingepasst, vergrößert, Lupe und Vergleich. Gilt für Foveon und alle anderen Formate, nicht für Film, Schwarzweiß und ältere Foveon-Kameras (DP1, DP2, SD15 …)	ディスプレイがより広い色域を表示できる場合（MacBook Pro、EIZO）、現像では色を sRGB に切り詰めずに表示します：全体表示、拡大、ルーペ、比較。Foveon とその他すべての形式に適用されます。フィルム、白黒、旧型の Foveon カメラ（DP1、DP2、SD15 …）には適用されません
 • **Farbproof** – Ansicht → Farbproof: Voller Umfang, sRGB, Display P3, Adobe RGB oder ProPhoto. Farben außerhalb des gewählten Raums werden auf seinen Rand gesetzt. ⌘Y wechselt zwischen vollem Umfang und dem zuletzt gewählten Raum.\n• **Farbumfang-Warnung** – ⇧⌘Y färbt Bildpunkte magenta, die außerhalb des Proof-Raums liegen.\n\nGilt überall, wo Entwickeln das Foto zeigt: eingepasst, vergrößert, in der Lupe, im Navigator und beim Vergleichen, auch in der Dunkelkammer. Miniaturen (Bibliothek, Filmstreifen) sowie Film und Schwarzweiß sind sRGB-Bilder; sie liegen in jedem Proof-Raum, dort ändert der Proof nichts. Die Wahl gilt bis zum Beenden; hier stellst du ein, womit graineo startet.	• **ソフト校正** – 表示 → ソフト校正：全色域、sRGB、Display P3、Adobe RGB、ProPhoto。選んだ色空間の外にある色は、その境界に合わせられます。⌘Y で全色域と最後に選んだ色空間を切り替えます。\n• **色域外警告** – ⇧⌘Y で、校正用の色空間の外にあるピクセルをマゼンタで表示します。\n\n現像で写真を表示するすべての場所に適用されます：全体表示、拡大、ルーペ、ナビゲーター、比較、暗室でも。サムネイル（ライブラリ、フィルムストリップ）とフィルム・白黒は sRGB 画像で、どの校正用色空間にも収まるため、校正による変化はありません。選択は終了するまで有効です。ここでは graineo の起動時の設定を選びます。
 Voller Umfang	全色域
@@ -4905,7 +4903,6 @@ Ausgleich	バランス
 Feineinstellung	詳細設定
 + hellt Schatten auf, Lichter bleiben · − dunkelt Lichter ab, Schatten bleiben	+ シャドウを明るく、ハイライトはそのまま · − ハイライトを暗く、シャドウはそのまま
 Der Ordner ist nicht lesbar (keine Berechtigung oder Laufwerk nicht verbunden).	フォルダを読み込めません（権限がないか、ドライブが接続されていません）。
-Keine Fotos oder Videos. Gefunden: {a} andere Dateien in diesem Ordner und {b} Unterordnern, keine in einem Format, das graineo zeigt.	写真や動画はありません。このフォルダと {b} 個のサブフォルダに {a} 個の他のファイルがありますが、graineo で表示できる形式ではありません。
 Der Ordner ist leer.	フォルダは空です。
 Keine Fotos in diesem Ordner	このフォルダに写真はありません
 Bibliothek wiederherstellen?	ライブラリを復元しますか？
@@ -5527,7 +5524,7 @@ fokussiertes Foto als bestes wählen	フォーカス中の写真をベストに�
 Rest ablehnen: alle Fotos der Serie außer den markierten (ein ⌘Z)	残りを除外: 採用以外のシリーズの全写真（⌘Z一回）
 gekoppelter Zoom 1:1 an der schärfsten Stelle ↔ Einpassen	最もシャープな位置で連動1:1ズーム ↔ 全体表示
 Gesichterleiste ein/aus	顔バーのオン/オフ
-Serie als gesichtet abschließen, weiter zur nächsten ungesichteten	シリーズを選別済みにして次の未選別へ
+Serie als gesichtet abschließen (der Vorschlag wird Titelfoto, wenn du keins gewählt hast), weiter zur nächsten ungesichteten	シリーズを選別済みにして次の未選別へ（カバー写真を選んでいなければ提案がカバーになります）
 nächste Serie (ohne Abschluss)	次のシリーズ（完了せず）
 vorige Serie	前のシリーズ
 zurück ins Raster	グリッドに戻る
@@ -5784,12 +5781,10 @@ OBJEKTE ENTFERNEN	オブジェクトを除去
 Alle entfernen	すべて取り消す
 {n} entfernte Stellen	除去した箇所 {n}
 Wirkung der gewählten Maske rot zeigen (im Werkzeug „Masken“)	選択したマスクの効果を赤で表示（「マスク」ツール内）
-Berechnung fehlgeschlagen: {e}	計算に失敗しました：{e}
 Auswahl nicht gespeichert: {e}	選択範囲を保存できませんでした：{e}
 Kein Motiv erkannt	被写体が見つかりません
 Keine Person erkannt	人物が見つかりません
 {n} gefunden · {t} s	{n} 件検出 · {t} 秒
-Auswahl fehlt – Modul „Klick-Auswahl“ nicht installiert	選択がありません – モジュール「クリック選択」が未インストール
 Auswahl steht aus	選択を計算待ち
 Auswahl fehlt – auf diesem System nicht berechenbar	選択がありません – このシステムでは計算できません
 Auswahl fehlt in der Bibliothek	ライブラリに選択がありません
@@ -5816,7 +5811,6 @@ Auswahl mit der Bildanalyse neu berechnen (z. B. nach einer geänderten Objektiv
 Mit dem Pinsel zur Auswahl hinzufügen	ブラシで選択に追加
 Mit dem Pinsel aus der Auswahl entfernen	ブラシで選択から除外
 Objekt im Bild anklicken; ⌥-Klick nimmt Bereiche heraus (rechnet auf dem Rechner)	画像内のオブジェクトをクリック。⌥クリックで範囲を除外（このコンピュータで計算）
-Braucht das Modul „Klick-Auswahl“ (Einstellungen → Module)	モジュール「クリック選択」が必要です（設定 → モジュール）
 Wirkung der gewählten Maske rot im Bild zeigen	選択したマスクの効果を赤で表示
 Stelle anklicken: der Bereich wird mit erfundenem Inhalt aus der Umgebung gefüllt (rechnet auf dem Rechner)	箇所をクリック：周囲から作り出した内容で埋めます（このコンピュータで計算）
 Braucht das Modul „Objekte entfernen“ (Einstellungen → Module)	モジュール「オブジェクトを除去」が必要です（設定 → モジュール）
@@ -6195,12 +6189,11 @@ Kein Gesicht erkannt	顔が見つかりません
 Nicht gefunden	見つかりません
 Auswahl fehlt – nur auf dem Mac berechenbar	選択がありません – Macでのみ計算可能
 Zeigt, welche Farben im Bild stecken: Winkel = Farbton, Abstand von der Mitte = Sättigung.	画像に含まれる色を示します。角度 = 色相、中心からの距離 = 彩度。
-Jeder Bildpunkt landet an einer Stelle im Kreis. Die Richtung sagt, welche Farbe er hat (oben Rot, rechts Blau, unten Cyan, links Gelb), der Abstand von der Mitte, wie kräftig sie ist. Je heller ein Fleck, desto mehr Pixel haben diese Farbe.\n• **Mitte** – neutrales Grau, Weiß und Schwarz; ein Farbstich schiebt die ganze Wolke zur Seite\n• **Ringe** – Sättigung in Prozent (die Zahlen unten links)\n• **Kästchen** – Rot, Magenta, Blau, Cyan, Grün und Gelb bei 75 % Sättigung\n• **Haut** – die Hauttonlinie: Haut aller Menschen liegt nahe daran; weicht sie ab, hat die Haut einen Stich\n• **×1 · ×2 · ×4** – vergrößert die Mitte, denn die meisten Fotos sind nur wenig gesättigt\n• **S · M · L** – Größe der Anzeige im Kopf; ein Doppelklick auf die Anzeige wählt die nächste\n\nÜber der Anzeige steht oben links Farbton und Sättigung an der Zeigerposition.	各ピクセルは円の中のどこかに置かれます。方向がその色（上が赤、右が青、下がシアン、左が黄）、中心からの距離が色の強さを表します。明るい点ほど、その色のピクセルが多いことを示します。\n• **中心** – ニュートラルなグレー、白、黒。色かぶりがあると雲全体が片側に寄ります\n• **リング** – 彩度（%、左下の数字）\n• **四角** – 彩度75 %の赤、マゼンタ、青、シアン、緑、黄\n• **肌** – スキントーンライン。誰の肌もこの線の近くに来ます。外れていれば肌に色かぶりがあります\n• **×1 · ×2 · ×4** – 中心を拡大します。ほとんどの写真は彩度が低いためです\n• **S · M · L** – ヘッダーで表示サイズを選びます。表示をダブルクリックすると次のサイズになります\n\n表示の左上に、ポインター位置の色相と彩度が表示されます。
+Jeder Bildpunkt landet an einer Stelle im Kreis. Die Richtung sagt, welche Farbe er hat (oben Rot, rechts Blau, unten Cyan, links Gelb), der Abstand von der Mitte, wie kräftig sie ist. Je heller ein Fleck, desto mehr Pixel haben diese Farbe.\n• **Mitte** – neutrales Grau, Weiß und Schwarz; ein Farbstich schiebt die ganze Wolke zur Seite\n• **Ringe** – Sättigung in Prozent (die Zahlen unten links)\n• **Kästchen** – Rot, Magenta, Blau, Cyan, Grün und Gelb bei 75 % Sättigung\n• **Haut** – die Hauttonlinie: Haut aller Menschen liegt nahe daran; weicht sie ab, hat die Haut einen Stich\n• **×1 · ×2 · ×4** – vergrößert die Mitte, denn die meisten Fotos sind nur wenig gesättigt\n• **S · M · L** – Größe der Anzeige im Kopf; ein Doppelklick auf die Anzeige wählt die nächste\n\nÜber der Anzeige steht oben links Farbton und Sättigung an der Zeigerposition.\n• **Zeiger auf dem Foto** – farbige Punkte zeigen, wo der Bildpunkt unter dem Zeiger liegt (⋮ oben: Punkte, Linien oder aus)	各ピクセルは円の中のどこかに置かれます。方向がその色（上が赤、右が青、下がシアン、左が黄）、中心からの距離が色の強さを表します。明るい点ほど、その色のピクセルが多いことを示します。\n• **中心** – ニュートラルなグレー、白、黒。色かぶりがあると雲全体が片側に寄ります\n• **リング** – 彩度（%、左下の数字）\n• **四角** – 彩度75 %の赤、マゼンタ、青、シアン、緑、黄\n• **肌** – スキントーンライン。誰の肌もこの線の近くに来ます。外れていれば肌に色かぶりがあります\n• **×1 · ×2 · ×4** – 中心を拡大します。ほとんどの写真は彩度が低いためです\n• **S · M · L** – ヘッダーで表示サイズを選びます。表示をダブルクリックすると次のサイズになります\n\n表示の左上に、ポインター位置の色相と彩度が表示されます。\n• **写真上のポインター** – ポインター下のピクセルの位置を色付きの点で表示（上部の ⋮：点、線、オフ）
 Winkel = Farbton	角度 = 色相
 Abstand = Sättigung	距離 = 彩度
 Mitte = neutral	中心 = ニュートラル
 Helligkeit = Anzahl Pixel	明るさ = ピクセル数
-Größe der Anzeige: {s} (Doppelklick auf die Anzeige: nächste Größe)	表示サイズ: {s}（表示をダブルクリック: 次のサイズ）
 Gelbgrün	黄緑
 Türkisgrün	春緑
 Cyan	シアン
@@ -6220,17 +6213,13 @@ Tiefe	深度
 Genauer	高精度
 Tiefe wird geschätzt …	深度を推定中 …
 Himmel wird gesucht …	空を検出中 …
-Braucht das Modul „Tiefe“ (Einstellungen → Module)	モジュール「深度」が必要です（設定 → モジュール）
-Braucht die Module „Klick-Auswahl“ und „Tiefe“ (Einstellungen → Module)	モジュール「クリック選択」と「深度」が必要です（設定 → モジュール）
 Himmel automatisch auswählen (Tiefe und Klick-Auswahl, ändert keine Pixel)	空を自動選択（深度とクリック選択。ピクセルは変更しません）
 Tiefe (Modul): Depth Anything V2 Small, L. Yang et al. (Apache-2.0)	深度（モジュール）: Depth Anything V2 Small, L. Yang et al.（Apache-2.0）
 Optional, nicht mitgeliefert, nur nicht-kommerziell: {a}	オプション（同梱なし・非商用のみ）: {a}
-Kein Tiefenbild im Foto – Modul „Tiefe“ laden (Einstellungen → Module)	写真に深度マップがありません – モジュール「深度」を読み込んでください（設定 → モジュール）
 Himmel gefunden	空を検出しました
 Kein Himmel erkannt	空が見つかりません
 Tiefe aus dem Foto gelesen	写真から深度を読み込みました
 Tiefe geschätzt	深度を推定しました
-Auswahl fehlt – {why}	選択がありません – {why}
 Tiefe aus dem Foto (gemessen)	写真の深度（測定値）
 Tiefe berechnet	深度を計算しました
 Himmel berechnet	空を計算しました
@@ -6439,7 +6428,6 @@ Pinsel malt · ⌥ radiert · ⇧-Klick Linie	ブラシで描画 · ⌥で消去
 Angesehen	表示中
 Ordner neu einlesen	フォルダを再読み込み
 angesehenen Ordner neu einlesen	表示中のフォルダを再読み込み
-Keine Fotos direkt in diesem Ordner. „Unterordner einbeziehen“ zeigt auch die {a} Unterordner.	このフォルダ直下に写真はありません。「サブフォルダを含める」で {a} 個のサブフォルダも表示します。
 Keine Fotos oder Videos – auch nicht in den {a} Unterordnern.	写真や動画はありません（{a} 個のサブフォルダにもありません）。
 Nur die ersten {a} Fotos gezeigt	最初の {a} 枚のみ表示
 Nur die ersten {a} Unterordner durchsucht	最初の {a} 個のサブフォルダのみ検索
@@ -6642,7 +6630,6 @@ Mindestens zwei Aufnahmen.	露出は2枚以上必要です。
 Geister entfernen	ゴースト除去
 Bereich malen	範囲を描く
 Über einen Geist malen, dann die Aufnahme für den Bereich wählen	ゴーストの上を描き、その範囲に使う露出を選ぶ
-Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich (größer: ])	ブラシサイズ（ズームしても画面上で一定、拡大: ]）
 Neuer Bereich	新しい範囲
 Bereich löschen	範囲を削除
 Bereich {k} · aus {f}	範囲 {k} · {f} から
@@ -6662,7 +6649,7 @@ Aus Aufnahme	取得元の露出
 Die Aufnahmen der Belichtungsreihe, nach Belichtung geordnet.	ブラケットの露出を露出順に並べたものです。
 • **Haken** – Aufnahme benutzen; ohne Haken bleibt sie gedimmt an ihrem Platz\n• **Stern** – Referenz: ihre Lage, Farbe und Belichtung gelten für das Ergebnis\n• **Maustaste halten** – diese Aufnahme groß zeigen (loslassen = zurück zum HDR)\n• **Foto aus dem Filmstreifen hierher ziehen** – als Aufnahme hinzufügen	• **チェック** – この露出を使う。外すと同じ位置で薄く表示\n• **星** – 基準: 位置・色・露出が結果に使われる\n• **マウスボタンを押し続ける** – この露出を大きく表示（離すとHDRに戻る）\n• **フィルムストリップから写真をここへドラッグ** – 露出として追加
 Zurück zur vorigen Ansicht	前の表示に戻る
-Gesichtet, nächste Serie	確認済み、次のシリーズへ
+Gesichtet, nächste Serie; ohne eigene Wahl wird der Vorschlag Titelfoto	確認済み、次のシリーズへ。自分で選んでいなければ提案がカバー写真になります
 Nächste Serie	次のシリーズ
 Vorige Serie	前のシリーズ
 Vergleich: bis zu 4 Fotos groß	比較：最大4枚を大きく表示
@@ -6831,7 +6818,7 @@ Ausrichten: kein Feld ist einzeln verschoben (⇧-Ziehen)	位置合わせ：個�
 Fokuspunkt: in diesen Dateien nicht gespeichert	フォーカスポイント：これらのファイルには記録されていません
 Messen vergleicht die Schärfe mehrerer Felder – erst zwei Fotos auswählen	測定は複数フィールドのシャープネスを比較します – まず2枚選択してください
 Gesichterleiste: in diesen Fotos keine Gesichter gefunden	顔バー：これらの写真に顔は見つかりませんでした
-Die Fotos kommen aus der Auswahl im Filmstreifen: ⌘-Klick nimmt eins hinzu oder heraus, Klick tauscht es gegen das fokussierte Feld.\n• **Vergleich** – bis zu 4 große Felder, mit der Anordnung „Alle“ bis zu 8 kleinere; Zoom und Verschieben wirken in allen Feldern gleich, ⇧-Ziehen verschiebt ein Feld einzeln; mehr Fotos blättern ‹ › oben rechts\n• **Turnier** – zwei Fotos je Duell bis Platz 1–3; danach steht die Rangliste in der Anordnung „Alle“ (Platz-Marken 1., 2., 3.), gesetzt wird erst mit „Übernehmen“: Platz 1 wird Auswahl und Titelfoto, alle anderen werden abgelehnt (ein ⌘Z)\n\nDie Hinweise sind relativ zur Auswahl: Schärfe als Anteil des schärfsten Fotos, Augen und Gesichter (Apple Vision, nur macOS), abgeschnittene Lichter, Bewegungsunschärfe. Der Vorschlag nennt seinen Grund und setzt nichts.\n\n### Tasten\n↩ bestes wählen · ⇧X Rest ablehnen · P/X/U/0–5 wirken auf das fokussierte Feld · Z Zoom · Leertaste halten 100 % an der Maus · L gekoppelt · H Gesichter · ⌘↩ gesichtet, weiter · Esc zurück	写真はフィルムストリップの選択から来ます：⌘クリックで追加・除外、クリックでフォーカス中のフィールドと入れ替え。\n• **比較** – 大きなフィールドは最大4つ、配置「すべて」では小さめのフィールドを最大8つ。ズームと移動は全フィールド共通、⇧ドラッグで1フィールドだけ移動。それ以上の写真は右上の ‹ › で切り替え\n• **トーナメント** – 1対戦に2枚、1〜3位まで。その後、順位が配置「すべて」に表示されます（順位マーク 1.、2.、3.）。「適用」まで何も設定しません。適用すると 1 位が採用フラグとカバー写真になり、他はすべて不採用になります（⌘Zで1回）\n\nヒントは選択内での相対値です：最もシャープな写真に対するシャープネス、目と顔（Apple Vision、macOSのみ）、白飛び、ぶれ。提案は理由を示し、何も設定しません。\n\n### キー\n↩ ベストを選択 · ⇧X 残りを不採用 · P/X/U/0–5 はフォーカス中のフィールドに作用 · Z ズーム · スペース長押しでポインタ位置100 % · L 連動 · H 顔 · ⌘↩ 確認済み、次へ · Esc 戻る
+Die Fotos kommen aus der Auswahl im Filmstreifen: ⌘-Klick nimmt eins hinzu oder heraus, Klick tauscht es gegen das fokussierte Feld.\n• **Vergleich** – bis zu 4 große Felder, mit der Anordnung „Alle“ bis zu 8 kleinere; Zoom und Verschieben wirken in allen Feldern gleich, ⇧-Ziehen verschiebt ein Feld einzeln; mehr Fotos blättern ‹ › oben rechts\n• **Turnier** – zwei Fotos je Duell bis Platz 1–3; danach steht die Rangliste in der Anordnung „Alle“ (Platz-Marken 1., 2., 3.), gesetzt wird erst mit „Übernehmen“: Platz 1 wird Auswahl und Titelfoto, alle anderen werden abgelehnt (ein ⌘Z)\n\nDie Hinweise sind relativ zur Auswahl: Schärfe als Anteil des schärfsten Fotos, Augen und Gesichter (Apple Vision, nur macOS), abgeschnittene Lichter, Bewegungsunschärfe. Der Vorschlag nennt seinen Grund; ⌘↩ macht ihn zum Titelfoto, wenn du keins gewählt hast.\n\n### Tasten\n↩ bestes wählen · ⇧X Rest ablehnen · P/X/U/0–5 wirken auf das fokussierte Feld · Z Zoom · Leertaste halten 100 % an der Maus · L gekoppelt · H Gesichter · ⌘↩ gesichtet, weiter · Esc zurück	写真はフィルムストリップの選択から来ます：⌘クリックで追加・除外、クリックでフォーカス中のフィールドと入れ替え。\n• **比較** – 大きなフィールドは最大4つ、配置「すべて」では小さめのフィールドを最大8つ。ズームと移動は全フィールド共通、⇧ドラッグで1フィールドだけ移動。それ以上の写真は右上の ‹ › で切り替え\n• **トーナメント** – 1対戦に2枚、1〜3位まで。その後、順位が配置「すべて」に表示されます（順位マーク 1.、2.、3.）。「適用」まで何も設定しません。適用すると 1 位が採用フラグとカバー写真になり、他はすべて不採用になります（⌘Zで1回）\n\nヒントは選択内での相対値です：最もシャープな写真に対するシャープネス、目と顔（Apple Vision、macOSのみ）、白飛び、ぶれ。提案は理由を示します。カバー写真を選んでいなければ ⌘↩ で提案がカバーになります。\n\n### キー\n↩ ベストを選択 · ⇧X 残りを不採用 · P/X/U/0–5 はフォーカス中のフィールドに作用 · Z ズーム · スペース長押しでポインタ位置100 % · L 連動 · H 顔 · ⌘↩ 確認済み、次へ · Esc 戻る
 Mehr Fotos als Felder: die Pfeile blättern, ein Klick im Filmstreifen holt ein Foto ins gewählte Feld, die Anordnung „Alle“ zeigt bis zu 8	写真がフィールドより多い場合：矢印でページ送り、フィルムストリップをクリックすると選択中のフィールドに入り、配置「すべて」では最大8枚表示されます
 Reihe aufklappen	ブラケットを展開
 Reihe zuklappen	ブラケットを折りたたむ
@@ -7063,8 +7050,10 @@ Diese Gruppen gelten beim ersten Öffnen neuer, noch unbearbeiteter Fotos dieser
 Übernommen werden die aktuellen Werte des geöffneten Fotos.	開いている写真の現在の値を使用します。
 Festlegen	設定
 Eigene Standardwerte · {n} Kameras	独自の標準値 · {n}台のカメラ
-Noch keine Kamera eingetragen. In Bearbeiten über „Zurücksetzen ▾“ → „Als Standard für … festlegen …“ die Werte des geöffneten Fotos als Standard seiner Kamera übernehmen.	カメラはまだ登録されていません。編集で「リセット ▾」→「…の標準として設定…」を選ぶと、開いている写真の値がそのカメラの標準になります。
-Gilt für neu geöffnete Fotos dieser Kamera und übersteuert für die enthaltenen Werte die Voreinstellungen unter „Entwickeln“. Bereits bearbeitete Fotos, Lightroom-Übernahmen und zusammengefügte Fotos bleiben, wie sie sind; JPEG, HEIC und TIFF hat die Kamera schon entwickelt.	このカメラで新しく開く写真に適用され、含まれる値については「現像」の設定より優先されます。編集済みの写真、Lightroom からの引き継ぎ、合成した写真はそのままです。JPEG・HEIC・TIFF はカメラで現像済みです。
+Noch keine Kamera eingetragen. In Bearbeiten über „⋮“ → „Als Kamera-Standard festlegen …“ die Werte des geöffneten Fotos als Standard seiner Kamera übernehmen.	まだカメラが登録されていません。編集で「⋮」→「カメラ標準として設定…」を選ぶと、開いている写真の値がそのカメラの標準になります。
+Gilt für neu geöffnete Fotos dieser Kamera und übersteuert für die enthaltenen Werte die Voreinstellungen unter „Entwickeln“. Bereits bearbeitete Fotos, Lightroom-Übernahmen und zusammengefügte Fotos bleiben, wie sie sind. JPEG, HEIC und TIFF (auch vom Handy) bekommen einen eigenen Standard je Kamera, getrennt von ihren RAWs.	このカメラで新しく開く写真に適用され、含まれる値については「現像」の設定より優先されます。編集済みの写真、Lightroom から引き継いだ写真、合成した写真はそのままです。JPEG・HEIC・TIFF（スマートフォンの写真も）には、RAW とは別にカメラごとの標準を設定できます。
+Kamera unbekannt	カメラ不明
+{c} (JPEG/HEIC)	{c} (JPEG/HEIC)
 Kamera-Standard für {c}:	{c} のカメラ標準：
 Weitere Möglichkeiten zum Zurücksetzen	その他のリセット方法
 Auf Kamera-Standard zurücksetzen	カメラ標準にリセット
@@ -7117,7 +7106,7 @@ Grafikkarte nicht mehr verfügbar – graineo rechnet bis zum Neustart auf dem P
 Farbe oder Schwarzweiß.	カラーまたはモノクロ。
 **Schwarzweiß** entwickelt das Foto in Graustufen. Bei Sigma-Fotos mischt graineo dafür die Sensorschichten direkt (Abschnitt „S/W-Mischung“). Zurück auf **Farbe** stellt das farbige Bild wieder her.	**白黒**は写真をグレースケールで現像します。Sigma の写真では、graineo がセンサーの各層を直接ミックスします（「白黒ミックス」セクション）。**カラー**に戻すとカラー画像に戻ります。
 Welches Licht im Foto als neutral gilt.	写真の中でどの光をニュートラルとみなすか。
-**Wie Aufnahme** übernimmt die Einstellung der Kamera, **Automatisch** schätzt sie aus dem Bild, die Vorgaben (Tageslicht, Schatten, Bewölkt …) passen zu typischem Licht. Mit der Pipette eine Stelle anklicken, die weiß oder grau sein soll. Temperatur und Tönung darunter stimmen fein nach.	**撮影時の設定**はカメラの設定を使い、**自動**は画像から推定し、プリセット（昼光、日陰、曇り …）は典型的な光に合わせます。スポイトで白またはグレーであるべき箇所をクリックします。下の色温度と色かぶり補正で微調整します。
+**Wie Aufnahme** übernimmt die Einstellung der Kamera, **Automatisch** schätzt sie aus dem Bild, die Vorgaben (Tageslicht, Schatten, Bewölkt …) passen zu typischem Licht. Mit der Pipette eine Stelle anklicken, die weiß oder grau sein soll. Temperatur und Tönung darunter stimmen fein nach. Mit **W** ändern Mausrad oder senkrechtes Ziehen am Bild die Temperatur, nach einem zweiten W die Tönung (⇧ fein); das dritte W oder Esc beendet. Ein Klick setzt weiter neutral, der Modus bleibt danach an.	**撮影時の設定**はカメラの設定を使い、**自動**は画像から推定し、プリセット（昼光、日陰、曇り …）は典型的な光に合わせます。スポイトで白またはグレーであるべき箇所をクリックします。下の色温度と色かぶり補正で微調整します。 **W** では写真上でマウスホイールまたは上下ドラッグにより色温度を、もう一度 W で色かぶり補正を変更します（⇧で微調整）。3回目の W または Esc で終了。クリックは従来どおりニュートラルを設定し、その後もモードは続きます。
 Profile werden gelesen …	プロファイルを読み込み中 …
 Keine Adobe-Profile installiert	Adobe プロファイルがインストールされていません
 Profil (eigenes, lensfun oder Adobe) für dieses Foto, die Auswahl oder alle Fotos dieses Objektivs wählen	この写真、選択範囲、またはこのレンズの全写真にプロファイル（カスタム、lensfun、Adobe）を選択
@@ -7272,7 +7261,7 @@ Linien löschen	ラインを消去
 Linien widersprechen sich	ラインが矛盾しています
 Korrektur begrenzt	補正を制限しました
  · Linien	 · ライン
-• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht; in Entwickeln auch mit der rechten Maustaste eine Linie ziehen\n• **Perspektive** – stürzende Linien mit Reglern entzerren\n• **Linien** – bis zu vier Kanten nachziehen, die senkrecht oder waagerecht sein sollen. Die Rolle (V/H) folgt dem Winkel, ein Klick auf die Linie wechselt sie. Eine Linie dreht, zwei gleiche richten eine Achse, zwei und zwei entzerren ganz. **Viereck**: vier Ecken auf ein Rechteck im Motiv legen. **Stärke** unter 100 % lässt Türme leicht zusammenlaufen. **Ränder zeigen** zeigt das ganze entzerrte Bild; Ausschnitt **Ganz** füllt die Ränder grau. Solange Linien gesetzt sind, sind die Perspektive-Regler gesperrt.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⇧ beim Ziehen eines Linienendes: an erkannte Kante einrasten · ⌘ Linie im Freistellen · A Ausrichten · ⌥ beim Ziehen eines Reglers: Feinarbeit · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **切り抜き** – 形式を選び（鍵で縦横比を固定）、枠をドラッグ。枠の外をドラッグすると回転\n• **水平補正** – 水平線上の2点をクリック、または自動・水平・垂直。現像では右ボタンのドラッグでも線を引けます\n• **遠近** – スライダーで収束する線を補正\n• **ライン** – 垂直または水平になるべき辺を最大4本なぞります。役割（V/H）は角度で決まり、線をクリックすると切り替わります。1本で回転、同じ役割2本で1軸、2本ずつで完全に補正。**四角形**：被写体の長方形に4つの角を置きます。**強さ**を100 %未満にすると塔がわずかに収束して自然に見えます。**余白を表示**で補正後の画像全体を表示。切り抜き**全体**は余白をグレーで塗ります。ラインがある間は遠近スライダーはロックされます。\n\nキャンセルで開く前の状態に戻ります。\n\n### キー\n⇧ 角をドラッグ：縦横比を保持 · ⇧ ラインの端をドラッグ：検出した辺に吸着 · ⌘ 切り抜きで線 · A 水平補正 · ⌥ スライダーのドラッグ：微調整 · 枠内をダブルクリックまたは Enter：適用 · Esc 線を破棄
+• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht; in Entwickeln auch mit der rechten Maustaste eine Linie ziehen\n• **Perspektive** – stürzende Linien mit Reglern entzerren\n• **Linien** – bis zu vier Kanten nachziehen, die senkrecht oder waagerecht sein sollen. Die Rolle (V/H) folgt dem Winkel, ein Klick auf die Linie wechselt sie. Eine Linie dreht, zwei gleiche richten eine Achse, zwei und zwei entzerren ganz. **Viereck**: vier Ecken auf ein Rechteck im Motiv legen. **Stärke** unter 100 % lässt Türme leicht zusammenlaufen. **Ränder zeigen** zeigt das ganze entzerrte Bild; Ausschnitt **Ganz** füllt die Ränder grau. Solange Linien gesetzt sind, sind die Perspektive-Regler gesperrt.\n\n**Histogramm** – zählt nur den freigestellten Ausschnitt, auch während der Rahmen gezogen wird (angeheftet sichtbar); gedrehte Ecken außerhalb des Fotos zählen nicht.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⇧ beim Ziehen eines Linienendes: an erkannte Kante einrasten · ⌘ Linie im Freistellen · A Ausrichten · ⌥ beim Ziehen eines Reglers: Feinarbeit · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **切り抜き** – 形式を選び（鍵で縦横比を固定）、枠をドラッグ。枠の外をドラッグすると回転\n• **水平補正** – 水平線上の2点をクリック、または自動・水平・垂直。現像では右ボタンのドラッグでも線を引けます\n• **遠近** – スライダーで収束する線を補正\n• **ライン** – 垂直または水平になるべき辺を最大4本なぞります。役割（V/H）は角度で決まり、線をクリックすると切り替わります。1本で回転、同じ役割2本で1軸、2本ずつで完全に補正。**四角形**：被写体の長方形に4つの角を置きます。**強さ**を100 %未満にすると塔がわずかに収束して自然に見えます。**余白を表示**で補正後の画像全体を表示。切り抜き**全体**は余白をグレーで塗ります。ラインがある間は遠近スライダーはロックされます。\n\n**ヒストグラム** – 切り抜いた部分だけを数えます。枠をドラッグしている間も同じです（固定すると表示）。回転で写真の外に出た角は数えません。\n\nキャンセルで開く前の状態に戻ります。\n\n### キー\n⇧ 角をドラッグ：縦横比を保持 · ⇧ ラインの端をドラッグ：検出した辺に吸着 · ⌘ 切り抜きで線 · A 水平補正 · ⌥ スライダーのドラッグ：微調整 · 枠内をダブルクリックまたは Enter：適用 · Esc 線を破棄
 Diashow	スライドショー
 Keine Fotos für die Diashow	スライドショーの写真がありません
 Weiter abspielen	再開
@@ -7319,7 +7308,6 @@ Tonwerte am Bild einstellen	写真上でトーンを調整
 Tonwerte am Bild einstellen ein/aus (Tonwert-Equalizer: Mausrad oder Ziehen ändert die Zone unter dem Zeiger)	写真上でのトーン調整のオン/オフ（トーンイコライザー：マウスホイールまたはドラッグでポインター下のゾーンを変更）
 Leiste einklappen	パネルを折りたたむ
 Filmstreifen einklappen	フィルムストリップを折りたたむ
-Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich ({a} kleiner, {b} größer)	ブラシサイズ（ズームしても画面上で同じ大きさ。{a} 小さく、{b} 大きく）
 Offener Ordner · {a}	開いているフォルダ · {a}
 Offener Ordner	開いているフォルダ
 Zoomstufen	ズーム倍率
@@ -7368,12 +7356,8 @@ Vorschauen im Raster größer (US-Tastatur)	グリッドのサムネイルを大
 Filter ein-/ausklappen	フィルターの表示/非表示
 Alle Filter zeigen	すべてのフィルターを表示
 Stichwort entfernen	キーワードを削除
-Klicken: auf/zu · Ziehen: verschieben	クリック：開閉 · ドラッグ：移動
 Loslassen: als schwebendes Feld lösen	離す：フローティングパネルとして切り離す
 Ziehen: Höhe ändern · Doppelklick: volle Höhe	ドラッグ：高さを変更 · ダブルクリック：最大の高さ
-Bildberechnung aktualisiert	画像計算を更新しました
-Bildberechnung aktualisiert; {a} übersprungen: Original nicht erreichbar	画像計算を更新しました。{a} 件はスキップ：オリジナルにアクセスできません
-Bildberechnung aktualisieren	画像計算を更新
 Ausgebrannte Stellen aus den Nachbarfarben ergänzen	白飛びした箇所を隣接する色から補完
 Brillanz Lichter	ブリリアンス ハイライト
 Brillanz Mitte	ブリリアンス 中間調
@@ -7382,14 +7366,13 @@ Für große ausgebrannte Flächen wie Himmel, Sonne oder Lampen	空、太陽、�
 Große Flächen	広い領域
 Helligkeit bunter Farben in diesem Tonbereich, Grautöne bleiben	この階調域の有彩色の明るさ。グレーは変わりません
 Lichter-Rekonstruktion	ハイライト再構築
-Bildberechnung	画像計算
+Bildberechnung	画像処理
 Rekonstruktion	再構築
 Sättigung Lichter	彩度 ハイライト
 Sättigung Mitte	彩度 中間調
 Sättigung Schatten	彩度 シャドウ
 Sättigung in diesem Tonbereich, wahrnehmungsgleich und im Farbraum gehalten	この階調域の彩度。知覚的に均等で色域内に保たれます
 Zuklappen	折りたたむ
-Bildberechnung von {n} Fotos aktualisiert (⌘Z nimmt es zurück)	{n} 枚の写真の画像計算を更新しました（⌘Zで元に戻す）
 − weicher, + härterer Übergang zwischen Schatten, Mitte und Lichtern	− 柔らかく、+ 硬く：シャドウ・中間調・ハイライト間の移行
 Ziehen: Breite · Doppelklick: Standard	ドラッグ：幅 · ダブルクリック：標準
 Ziehen: Höhe · Doppelklick: Standard	ドラッグ：高さ · ダブルクリック：標準
@@ -7512,9 +7495,6 @@ Ausgebrannte Lichter	白飛び
 S/W-Mischung	白黒ミックス
 Farbtonung	カラーグレーディング
 Zusätzlich zum Filmkorn – am besten in 100 % beurteilen	フィルムの粒子に加えて – 100 % 表示で確認するのが最適です
-Ältere Bildberechnung	以前の画像計算
-Bildberechnung aktualisiert (⌘Z nimmt es zurück)	画像計算を更新しました（⌘Zで元に戻す）
-Dieses Foto nutzt die Berechnung früherer Versionen. Aktualisieren rechnet Farben, Klarheit und Kontrast mit den neuen Verfahren; das Bild kann sich leicht ändern. Mit ⌘Z rückgängig.	この写真は以前のバージョンの計算を使用しています。更新すると色、明瞭度、コントラストを新しい方式で計算します。画像がわずかに変わることがあります。⌘Zで元に戻せます。
 Weitere Aktionen	その他の操作
 Lösen	固定を解除
 Anheften	固定
@@ -7658,3 +7638,354 @@ Körnungs-Lupe: Erklärung	粒状ルーペ：説明
 keine Masken	マスクなし
 1 Maske	マスク 1 個
 {n} Masken	マスク {n} 個
+Helligkeitsrauschen, Verstärken und Glätten	輝度ノイズ、強調と平滑化
+Farbrauschen und Farb-Glättung	カラーノイズとカラー平滑化
+Rauschschwelle automatisch	ノイズしきい値を自動
+Schärft nur Details, die über dem Rauschen des Fotos liegen	写真のノイズを上回るディテールだけをシャープにします
+Verfahren	方式
+Klassisch	クラシック
+Ohne Halos	ハローなし
+Unscharfe Maske: kräftig, kann an harten Kanten helle und dunkle Säume bilden	アンシャープマスク:強力だが、硬いエッジに明暗の縁が出ることがあります
+Schärft in kleinen Schritten und bleibt im Tonwertbereich der Nachbarn: keine Säume	小さなステップでシャープにし、近傍の階調範囲内に収まります:縁なし
+Rauschschwelle	ノイズしきい値
+0 = aus, 100 = Rauschen des Fotos: nur Details darüber werden geschärft	0 = オフ、100 = 写真のノイズ:それを上回るディテールだけをシャープに
+Form	形
+Textur	微細テクスチャ
+Farbrauschen	カラーノイズ
+Verstärken	強調
+Glätten	平滑化
+grob → fein	粗 → 細
+Rauschschwelle dämpft das Schärfen im Rauschen	ノイズしきい値がノイズ内のシャープ化を抑えます
+Verstärkt auch das Rauschen (markiert)	ノイズも強調されます(マーク部分)
+Farbe am Foto wählen	写真から色を選ぶ
+Doppelklick: Wert eintippen	ダブルクリック：値を入力
+Farbmischer-Pipette: Farbe im Foto anklicken · Esc beendet	カラーミキサーのスポイト：写真の色をクリック · Escで終了
+Das Band zeigt die Farbtöne von links nach rechts, die Höhe ist der Wert. Die acht Punkte sind die Farbbereiche; die Kurve zeigt, wie weit jeder Wert weich in die Nachbartöne reicht. Grautöne bleiben unberührt. Der Streifen darunter zeigt, welche Farben im Foto vor dem Farbmischer vorkommen.\n\n### Bedienung\n• **Ziehen** im Band bewegt den nächsten Punkt, ⌥ fein\n• **Doppelklick** im Band setzt den Punkt zurück, auf den Wert darunter: Wert eintippen\n• **Wirkungsbreite** – beim gewählten Punkt zeigt eine Glocke, wie weit er wirkt; ihre zwei Griffe auseinander ziehen macht ihn breiter, zusammen schmaler (⌥ fein, Doppelklick: Standard)\n• **↑/↓** ändert den Wert, **←/→** wählt den Nachbarpunkt\n• **Pipette** – zeigt die Farbe unter dem Zeiger im Band, ein Klick ins Foto wählt den Punkt\n• **Am Bild** (Zielscheibe neben der Pipette, C) – Mausrad mit Rasten oder senkrechtes Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Sättigung, Luminanz, aus · zwei Finger auf dem Trackpad verschieben nur\n\nBeispiel: Blau-Luminanz senkt den Himmel ab, Wolken und Laub bleiben.	帯は左から右へ色相を示し、高さが値です。8つの点が色域で、曲線は各値が隣の色相へどこまで滑らかに及ぶかを示します。グレーは変わりません。下の帯はカラーミキサー適用前の写真に含まれる色を示します。\n\n### 操作\n• 帯の中で**ドラッグ**すると最も近い点が動きます（⌥で微調整）\n• 帯の中で**ダブルクリック**すると点をリセット、下の値の上では値を入力\n• **効果の幅** – 選択した点の及ぶ範囲をベル形で表示。2つのハンドルを広げると幅が広がり、狭めると狭まります（⌥で微調整、ダブルクリックで標準）\n• **↑/↓** で値を変更、**←/→** で隣の点を選択\n• **スポイト** – ポインタの下の色を帯に示し、写真をクリックすると点を選択\n• **写真上で**（スポイトの隣のターゲット、C）– ノッチ付きマウスホイールまたは上下ドラッグでポインター下の色範囲を変更、⇧で微調整。もう一度C：彩度、輝度、オフ · トラックパッドの2本指は移動のみ\n\n例：青の輝度を下げると空が暗くなり、雲や葉はそのままです。
+Wirkungsbreite ziehen (Doppelklick: Standard)	効果の幅をドラッグ（ダブルクリック：標準）
+Das Band zeigt die Farbtöne von links nach rechts, die Höhe ist der Wert. Die acht Punkte sind die Farbbereiche; die Kurve zeigt, wie weit jeder Wert weich in die Nachbartöne reicht. Grautöne bleiben unberührt. Der Streifen darunter zeigt, welche Farben im Foto vorkommen.\n\n### Bedienung\n• **Ziehen** im Band bewegt den nächsten Punkt, ⌥ fein\n• **Doppelklick** im Band setzt den Punkt zurück, auf den Wert darunter: Wert eintippen\n• **↑/↓** ändert den Wert, **←/→** wählt den Nachbarpunkt\n• **Pipette** – zeigt die Farbe unter dem Zeiger im Band, ein Klick ins Foto wählt den Punkt\n\nBeispiel: Blau-Luminanz senkt den Himmel ab, Wolken und Laub bleiben.	帯は左から右へ色相を示し、高さが値です。8つの点が色域で、曲線は各値が隣の色相へどこまで滑らかに及ぶかを示します。グレーは変わりません。下の帯は写真に含まれる色を示します。\n\n### 操作\n• 帯の中で**ドラッグ**すると最も近い点が動きます（⌥で微調整）\n• 帯の中で**ダブルクリック**すると点をリセット、下の値の上では値を入力\n• **↑/↓** で値を変更、**←/→** で隣の点を選択\n• **スポイト** – ポインタの下の色を帯に示し、写真をクリックすると点を選択\n\n例：青の輝度を下げると空が暗くなり、雲や葉はそのままです。
+Farbharmonie	カラーハーモニー
+Drehung {a}°	回転 {a}°
+Drehung, die das Foto am wenigsten verbiegt	写真の変化が最も少ない回転
+Wie stark die Farbtöne zur Sektormitte gezogen werden	色相をセクター中心へ引き寄せる強さ
+Wie breit jeder Sektor bei voller Stärke bleibt, in Grad	最大強度で各セクターが保つ幅（度）
+Hauttöne behalten ihren Farbton	肌色は色相を保持
+Ziehen dreht die Sektoren, Doppelklick setzt die Drehung zurück	ドラッグでセクターを回転、ダブルクリックで回転をリセット
+Zieht alle Farbtöne des Fotos sanft zur nächsten Sektormitte einer Farbharmonie.	写真のすべての色相を、カラーハーモニーの最も近いセクター中心へ穏やかに引き寄せます。
+Kompl.	補色
+Analog	類似
+Dreikl.	トライアド
+Split	分割
+Komplementär: zwei gegenüberliegende Farbtöne	補色：向かい合う2つの色相
+Analog: drei benachbarte Farbtöne	類似：隣り合う3つの色相
+Dreiklang: drei Farbtöne im gleichen Abstand	トライアド：等間隔の3つの色相
+Split-Komplementär: ein Farbton und die beiden Nachbarn seines Gegenübers	分割補色：1つの色相とその補色の両隣
+Viereck: vier Farbtöne im gleichen Abstand	スクエア：等間隔の4つの色相
+Harmonie, Drehung, Stärke, Breite, Haut schützen	ハーモニー、回転、強さ、幅、肌を保護
+Haut schützen	肌を保護
+• **Harmonie** – Komplementär, Analog, Dreiklang, Split-Komplementär oder Viereck\n• **Kreis ziehen** – dreht die Sektoren; Doppelklick setzt die Drehung zurück\n• **Automatisch** – die Drehung, die das Foto am wenigsten verbiegt\n• **Stärke** – wie weit die Farbtöne gezogen werden\n• **Breite** – wie weit um jede Sektormitte die Wirkung reicht\n• **Haut schützen** – Hauttöne behalten ihren Farbton\n\nDie Punkte zeigen die Farben des Fotos: Winkel = Farbton, Abstand zur Mitte = Sättigung, Größe = Anteil. Die Linie zeigt, wohin ein Farbton gezogen wird. Helligkeit und Sättigung bleiben, Grau bleibt Grau.	• **ハーモニー** – 補色、類似、トライアド、分割補色、スクエア\n• **ホイールをドラッグ** – セクターを回転。ダブルクリックで回転をリセット\n• **自動** – 写真の変化が最も少ない回転\n• **強さ** – 色相を引き寄せる量\n• **幅** – 各セクター中心から効果が及ぶ範囲\n• **肌を保護** – 肌色は色相を保持\n\n点は写真の色を示します：角度＝色相、中心からの距離＝彩度、大きさ＝割合。線は色相の引き寄せ先を示します。明るさと彩度は変わらず、グレーはグレーのままです。
+Ausgebrannte Stellen bleiben wie aufgenommen	白飛びした箇所を撮影時のまま残す
+Farbe ausgebrannter Stellen aus den Nachbarfarben und der Umgebung ergänzen	白飛びした箇所の色を隣接する色と周囲から補完
+Schärft nur Details über dem Rauschen des Fotos. Auto (100) = gemessenes Rauschen, 0 = aus, höher = strenger	写真のノイズを上回るディテールだけをシャープにします。Auto (100) = 測定したノイズ、0 = オフ、高いほど厳しく
+• **Harmonie** – Komplementär, Analog, Dreiklang, Split-Komplementär oder Viereck\n• **Kreis ziehen** – dreht die Sektoren; Doppelklick setzt die Drehung zurück\n• **Automatisch** – die Drehung, die das Foto am wenigsten verbiegt\n• **Stärke** – wie weit die Farbtöne gezogen werden\n• **Breite** – wie breit die Farben um jede Sektormitte bei voller Stärke bleiben\n• **Haut schützen** – Hauttöne behalten ihren Farbton\n\nDie Punkte zeigen die Farben des Fotos: Winkel = Farbton, Abstand zur Mitte = Sättigung, Größe = Anteil. Die Linie zeigt, wohin ein Farbton gezogen wird. Die Helligkeit bleibt, Farben zwischen den Sektoren werden etwas zurückgenommen, Grau bleibt Grau.	• **ハーモニー** – 補色、類似、トライアド、分割補色、スクエア\n• **ホイールをドラッグ** – セクターを回転。ダブルクリックで回転をリセット\n• **自動** – 写真の変化が最も少ない回転\n• **強さ** – 色相を引き寄せる量\n• **幅** – 最大強度で各セクター中心の周りに色が残る幅\n• **肌を保護** – 肌色は色相を保持\n\n点は写真の色を示します：角度＝色相、中心からの距離＝彩度、大きさ＝割合。線は色相の引き寄せ先を示します。明るさは変わらず、セクター間の色はやや抑えられ、グレーはグレーのままです。
+Haut glätten	肌を滑らかに
+Poren erhalten	毛穴を残す
+Gesichtshaut mit „Haut glätten“ (Details): glättet Unebenheiten, Poren bleiben	「肌を滑らかに」付きの顔の肌（ディテール）：ムラを滑らかにし、毛穴は残す
+Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich ({a} kleiner, {b} größer)	ブラシサイズ（ズームしても画面上で同じ大きさ。{a} 小さく、{b} 大きく）
+Messbild konnte nicht berechnet werden	測定画像を計算できませんでした
+Farbtafel einmessen	カラーチャートを測定
+Farbtafel übernommen: ΔE00 Ø {a} → {b}	カラーチャートを適用：ΔE00 平均 {a} → {b}
+Die Ecken überkreuzen sich: im Uhrzeigersinn ziehen, „Dark Skin“ oben links.	角が交差しています：時計回りに配置し、「Dark Skin」を左上にしてください。
+Das Raster ragt über das Bild hinaus.	グリッドが画像からはみ出しています。
+Die Graufelder sind zu dunkel: Raster auf die Tafel legen.	グレーパッチが暗すぎます：グリッドをチャートに合わせてください。
+Die Messung passt nicht zu einer ColorChecker-Tafel: Raster genau auf die 24 Felder legen.	測定値がColorCheckerチャートと一致しません：グリッドを24パッチに正確に合わせてください。
+Ziehe die vier Ecken des Rasters auf die äußeren Ecken der 24 Felder, „Dark Skin“ oben links. Gemessen wird die Mitte jedes Feldes.	グリッドの4つの角を24パッチの外側の角に合わせてください（「Dark Skin」が左上）。各パッチの中央を測定します。
+Messbild wird berechnet …	測定画像を計算中…
+ΔE00 je Feld erscheint, sobald das Messbild da ist.	測定画像の準備ができると、パッチごとのΔE00が表示されます。
+max {m}	最大 {m}
+Feld	パッチ
+Die Graufelder haben einen Farbstich (Δab {c}). Weißabgleich mit der Pipette auf ein Graufeld setzen, dann erneut einmessen.	グレーパッチに色かぶりがあります（Δab {c}）。スポイトでグレーパッチのホワイトバランスを設定してから、もう一度測定してください。
+Einige Felder sind ungleichmäßig: liegt das Raster genau auf der Tafel?	一部のパッチが不均一です：グリッドはチャートに正確に合っていますか？
+Die Tafel liegt anders herum als das Raster; die Felder wurden passend zugeordnet.	チャートの向きがグリッドと異なります。パッチは適切に対応付けられました。
+WebP (.webp): kleiner als JPEG, für Webseiten; 8 Bit, auch verlustfrei	WebP（.webp）：JPEGより小さく、Web向け。8ビット、ロスレスも可
+Verlustfrei	ロスレス
+ · WebP ohne HDR-Gain-Map	 · HDRゲインマップなしのWebP
+ΔE00 Ø {a} → {b}	ΔE00 平均 {a} → {b}
+Korrektur aus dem Foto einer ColorChecker-Tafel (24 Felder) messen	ColorCheckerチャート（24パッチ）の写真から補正を測定
+Farbtafel	カラーチャート
+Einmessen …	測定…
+Als Kamera-Standard …	カメラ標準として…
+Farbtafel-Korrektur entfernen	カラーチャート補正を削除
+Farbmodus der Kamera bzw. Kamera-Look, Intensität, Kalibrierung, Farbtafel	カメラのカラーモードまたはカメラルック、強さ、キャリブレーション、カラーチャート
+ΔE00 Ø	ΔE00 平均
+Objektiv-Unschärfe	レンズのぼけ
+Weiches Leuchten um helle Bereiche, wie ein Diffusionsfilter	明るい部分の周りに柔らかな光、ディフュージョンフィルターのように
+Entfaltet die Unschärfe des Objektivs, ohne Säume; die Rauschschwelle gilt mit	レンズのぼけを逆畳み込みで除去、ハロなし。ノイズしきい値も適用
+Wie weit das Leuchten reicht	光が広がる範囲
+Schwelle	しきい値
+Nur was heller ist, leuchtet	これより明るい部分だけが光る
+Mit Film wirken Diffusionsfilter und Lichthof des Films (Film & Look)	フィルム使用時はフィルムのディフュージョンとハレーションが効きます（フィルム＆ルック）
+Weiches Leuchten um helle Bereiche, wie ein Diffusionsfilter vor dem Objektiv.	レンズ前のディフュージョンフィルターのように、明るい部分の周りに柔らかな光。
+Licht über der Schwelle wird weich gestreut und um die hellen Stellen verteilt. Lampen bekommen einen Hof; große helle Flächen werden nur wenig angehoben, das Foto wird nicht flau. Gerechnet in linearem Licht.\n\n• **Größe** – wie weit das Leuchten reicht, von einem engen Hof bis zu weitem Schimmer\n• **Schwelle** – nur was heller ist, leuchtet; niedriger lässt auch helle Flächen glühen\n\n### Gut zu wissen\nMit einer Filmsimulation wirken stattdessen Diffusionsfilter und Lichthof des Films (Film & Look). ⌥ beim Ziehen von **Größe** oder **Schwelle** zeigt die Ausbreitung bzw. die betroffenen Bereiche in Graustufen, nur solange gezogen wird.	しきい値より明るい光を柔らかく散らし、明るい部分の周りに広げます。ランプには光の輪ができ、広い明るい面はわずかに持ち上がるだけなので、写真が眠くなりません。リニア光で計算。\n\n• **サイズ** – 光の広がり。狭い輪から広い輝きまで\n• **しきい値** – これより明るい部分だけが光る。低くすると明るい面も光る\n\n### 補足\nフィルムシミュレーション使用時は、代わりにフィルムのディフュージョンとハレーションが効きます（フィルム＆ルック）。 **サイズ**または**しきい値**を⌥を押しながらドラッグすると、広がりまたは対象範囲をグレーで表示します（ドラッグ中のみ）。
+Holt die leichte Unschärfe zurück, die jedes Objektiv und der Tiefpassfilter hinterlassen.	すべてのレンズとローパスフィルターが残すわずかなぼけを取り戻します。
+Statt nur den Kantenkontrast zu heben (wie Schärfen), rechnet graineo die Unschärfe in mehreren kleinen Schritten zurück (Entfaltung). Feine Strukturen werden dabei wirklich schärfer.\n\n• **Keine Säume** – kein Pixel verlässt den Tonwertbereich seiner Nachbarn\n• **Rauschen** – die Rauschschwelle des Abschnitts gilt mit (bei 0: automatisch); Rauschen wird nicht hochgezogen\n\n### Gut zu wissen\nWirkt ab etwa halber Auflösung; in der verkleinerten Vorschau kaum sichtbar, am besten in 100 % beurteilen. Für Bayer-Fotos und weiche Bildränder; bei Sigma-Fotos meist nur in kleinen Dosen.	シャープのようにエッジのコントラストを上げるだけでなく、graineo はぼけを小さなステップで逆算します（逆畳み込み）。細かな構造が本当にシャープになります。\n\n• **ハロなし** – どのピクセルも近傍の階調範囲を超えません\n• **ノイズ** – セクションのノイズしきい値が適用されます（0 の場合は自動）。ノイズは強調されません\n\n### 補足\nおよそ半分の解像度から効きます。縮小プレビューではほとんど見えないため、100 % で確認してください。ベイヤー写真や柔らかい周辺部向け。Sigma 写真では通常少量で。
+WebP unterstützt Bildmaße bis 16.383 Pixel; für größere Bilder TIFF wählen	WebP は 16,383 ピクセルまでの画像サイズに対応しています。より大きな画像には TIFF を選んでください
+Klarheit & Struktur	明瞭度とテクスチャ
+Klarheit, Struktur	明瞭度、テクスチャ
+Dunst entfernen, Himmel schützen, Dynamik, Sättigung	かすみの除去、空を保護、自然な彩度、彩度
+Ordner wird gelesen …	フォルダを読み込み中…
+Ordner wird gelesen … {s} s	フォルダを読み込み中… {s} 秒
+HDR: prüfe, ob die {n} Aufnahmen erreichbar sind …	HDR：{n} 枚のコマにアクセスできるか確認中…
+HDR: prüfe, ob die {n} Aufnahmen erreichbar sind … {s} s	HDR：{n} 枚のコマにアクセスできるか確認中… {s} 秒
+{a} antwortet nicht (Netzlaufwerk?). Später noch einmal versuchen.	{a} が応答しません（ネットワークドライブ？）。後でもう一度お試しください。
+· Einlesen gestoppt	· 読み込み停止
+Fehler beim Einlesen neuer Fotos: {e}	新しい写真の読み込みエラー: {e}
+Bildberechnung {v}	画像処理 {v}
+Auf {name} umstellen	{name} に切り替え
+Dieses Foto nutzt die {old}. Umstellen auf {new} rechnet Farben, Klarheit, Kontrast, Schatten und Lichter mit den neuen Verfahren; das Bild kann sich leicht ändern. Mit ⌘Z rückgängig.	この写真は {old} を使用しています。{new} に切り替えると、色、明瞭度、コントラスト、シャドウ、ハイライトを新しい方法で計算します。画像がわずかに変わることがあります。⌘Zで元に戻せます。
+Auf {v} umstellen	{v} に切り替え
+Auf {name} umgestellt (⌘Z nimmt es zurück)	{name} に切り替えました（⌘Zで元に戻す）
+Auf {name} umgestellt; {a} übersprungen: Original nicht erreichbar	{name} に切り替えました。{a} 件はスキップ：オリジナルにアクセスできません
+{n} Fotos auf {name} umgestellt (⌘Z nimmt es zurück)	{n} 枚の写真を {name} に切り替えました（⌘Zで元に戻す）
+Auf {name} umgestellt	{name} に切り替えました
+Größe ({a} kleiner, {b} größer, {c})	サイズ（{a} 小さく、{b} 大きく、{c}）
+Härte ({a} weicher, {b} härter, {c})	硬さ（{a} 柔らかく、{b} 硬く、{c}）
+⇧ + Mausrad über dem Foto	写真の上で ⇧ + マウスホイール
+Pinselgröße (alle Pinsel; Trackpad stufenlos)	ブラシサイズ（すべてのブラシ、トラックパッドは連続）
+⌃⇧ / ⌘⇧ + Mausrad über dem Foto	写真の上で ⌃⇧ / ⌘⇧ + マウスホイール
+Strg+⇧ + Mausrad über dem Foto	写真の上で Ctrl+⇧ + マウスホイール
+Pinselhärte (Masken, Abwedeln/Nachbelichten)	ブラシの硬さ（マスク、覆い焼き/焼き込み）
+Größe {a} %	サイズ {a} %
+Härte {a} %	硬さ {a} %
+Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich ({a} kleiner, {b} größer, {c})	ブラシサイズ、ズームしても画面上で一定（{a} 小さく、{b} 大きく、{c}）
+Größe {a} pt	サイズ {a} pt
+Pinselgröße ({a})	ブラシサイズ（{a}）
+Radius ({a})	半径（{a}）
+Weitere Optionen der Anzeige	表示のその他のオプション
+Zeiger im Diagramm	表示内のポインター
+Punkte (Standard)	点（標準）
+Auto anwenden	自動補正を適用
+Alle vier	4つすべて
+{a} · auch im Abschnitt Rauschen	{a} · ノイズセクションでも調整可
+{a} · Abschnitt Rauschen ist ausgeschaltet	{a} · ノイズセクションがオフです
+{a} · im Abschnitt Rauschen gesperrt	{a} · ノイズセクションでロック中
+Rauschminderung (Luminanz)	ノイズ低減（輝度）
+Rauschminderung (Farbe)	ノイズ低減（カラー）
+Nichts Neues – {e} Fotos schon in der Bibliothek	新しい写真はありません – {e}枚はすでにライブラリにあります
+{n} neu, {e} schon vorhanden	新規 {n}枚、既存 {e}枚
+{n} neu aus 1 Unterordner, {e} schon vorhanden	1 つのサブフォルダから新規 {n}枚、既存 {e}枚
+{n} neu aus {k} Unterordnern, {e} schon vorhanden	{k} 個のサブフォルダから新規 {n}枚、既存 {e}枚
+Unterordner mit Fotos: {n}	写真のあるサブフォルダ: {n}
+{t} · 1 Foto geändert	{t} · 1枚を変更
+Farben am Bild einstellen	写真上で色を調整
+Neutral – keine Farbe	ニュートラル – 色なし
+Weißabgleich · Temperatur: Klick neutral · Rad/Ziehen ändert, ⇧ fein · W: Tönung · ⇧-Klick weitere Probe · −/+ Größe · Esc beendet	ホワイトバランス · 色温度：クリックでニュートラル · ホイール/ドラッグで変更、⇧で微調整 · W：色かぶり · ⇧クリックでサンプル追加 · −/+ サイズ · Escで終了
+Weißabgleich · Tönung: Klick neutral · Rad/Ziehen ändert, ⇧ fein · W: aus · ⇧-Klick weitere Probe · −/+ Größe · Esc beendet	ホワイトバランス · 色かぶり：クリックでニュートラル · ホイール/ドラッグで変更、⇧で微調整 · W：オフ · ⇧クリックでサンプル追加 · −/+ サイズ · Escで終了
+Farben am Bild einstellen (Farbmischer: Mausrad oder Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Farbton → Sättigung → Luminanz → aus)	写真上で色を調整（カラーミキサー：マウスホイールまたはドラッグでポインター下の色範囲を変更、⇧で微調整。もう一度C：色相 → 彩度 → 輝度 → オフ）
+Weißabgleich am Bild (Klick: neutral setzen; Mausrad oder Ziehen ändert, ⇧ fein; nochmal W: Temperatur → Tönung → aus)	写真上のホワイトバランス（クリック：ニュートラル設定、マウスホイールまたはドラッグで変更、⇧で微調整。もう一度W：色温度 → 色かぶり補正 → オフ）
+{n} ungesichtet	未確認 {n}
+{n} Serien sind fertig erkannt und warten nur auf deine Sichtung (Foto → Serie sichten). Die Zahl sinkt mit jeder gesichteten Serie.	{n} 件のシリーズは検出済みで、確認を待っているだけです（写真 → シリーズを選別）。確認するたびに数が減ります。
+Offline-Kopien: noch {a}	オフラインコピー: 残り {a}
+Vorschauen: noch {a} · Offline-Kopien: noch {b}	プレビュー: 残り {a} · オフラインコピー: 残り {b}
+Der Graph zeigt, wie das Bild von grob bis fein verändert wird.	グラフは、画像が粗い部分から細かい部分までどう変わるかを示します。
+Ganz nach oben	一番上へ
+An den Standardplatz	既定の位置へ
+Alle zuklappen	すべて折りたたむ
+Alle aufklappen	すべて展開
+Geändert: {names}	変更済み: {names}
+Klick auf den Kopf: auf- oder zuklappen, ⌘-Klick: alle Abschnitte der Leiste · Kopf ziehen: Abschnitt an eine andere Stelle, in einen Bereich oder aufs Foto als Feld · Schalter im Kopf: Abschnitt vorübergehend abschalten (Werte bleiben), wieder einschalten · ⋯ im Kopf oder Rechtsklick: ganz nach oben, an den Standardplatz, alle zu- oder aufklappen, herauslösen, kopieren, einfügen, zurücksetzen · Doppelklick auf den Kopf setzt den Abschnitt zurück · Gruppenüberschrift: Doppelklick oder ⌥-Klick setzt die Gruppe zurück	見出しをクリック: 展開/折りたたみ、⌘クリック: パネルのすべてのセクション · 見出しをドラッグ: セクションを別の位置、エリア、または写真上のフローティングパネルへ移動 · 見出しのスイッチ: セクションを一時的にオフ（値は保持）、再びオン · 見出しの ⋯ または右クリック: 一番上へ、既定の位置へ、すべて折りたたむ/展開、切り離す、コピー、ペースト、リセット · 見出しをダブルクリックでセクションをリセット · グループ見出し: ダブルクリックまたは ⌥クリックでグループをリセット
+Abschnitte mit Pfeil	セクションの矢印
+Die Bibliothek war gerade belegt. Bitte den Ordner noch einmal hinzufügen.	ライブラリが使用中でした。フォルダをもう一度追加してください。
+Ordner nicht hinzugefügt: {e}	フォルダは追加されませんでした: {e}
+Ordner nicht hinzugefügt	フォルダは追加されませんでした
+Keine Änderung	変更なし
+1 Foto geändert	1 枚の写真を変更
+{n} Fotos geändert	{n} 枚の写真を変更
+{a} · abgebrochen	{a} · 中止
+Nichts in die Bibliothek eingetragen	ライブラリに追加されたものはありません
+Vorgabe oder Anzeige nach dem Import fehlgeschlagen	読み込み後のプリセットまたは表示に失敗しました
+läuft seit {a}	{a} から実行中
+Nicht in die Bibliothek eingetragen: {x}	ライブラリに追加されませんでした: {x}
+{a} kopiert, nicht in die Bibliothek eingetragen	{a} をコピー、ライブラリには未追加
+Doppelklick aufs Diagramm: Größe umschalten	グラフをダブルクリック: サイズ切替
+Waagrecht	横軸
+Übersichtlich	概要
+Genau (Pixel)	正確（ピクセル）
+Gestaucht	圧縮
+Regler zusätzlich zeigen	スライダーも表示
+Schärfe-Optionen	シャープ設定
+Links große Formen – dort wirkt Klarheit. Dann mittlere Struktur – dort wirkt Struktur. Dann feine Details – dort wirkt das Schärfen. Ganz rechts feinstes Rauschen. Über der Nulllinie wird verstärkt, darunter geglättet. Der Graph ist die Bedienung: Punkte senkrecht ziehen, der Punkt bleibt unter dem Zeiger (⇧: feiner); Ziehen an der Kurve nimmt den nächsten Punkt mit. Ein Klick wählt einen Punkt: ↑/↓ (oder →/←) ändern ihn, ⇧ in großen, ⌥ in kleinen Schritten, Tab geht zum nächsten Punkt, Enter öffnet ein Feld für den genauen Wert, Esc beendet die Wahl. Doppelklick auf einen Punkt setzt ihn zurück, daneben schaltet er die Größe um. Die hohlen Ringe sind die Rauschminderung: dieselben Werte wie im Abschnitt Rauschen, still, solange er ausgeschaltet ist.\n• **Ansicht Helligkeit/Farbe** – Wirkung auf die Helligkeit oder auf die Farbe\n• **Menü ⋮** – Größe S/M/L; waagrecht „Genau (Pixel)“ (Detailgröße in Pixeln des ganzen Bildes, die Punkte stehen, wo die Bearbeitung wirklich wirkt) oder „Übersichtlich“ (fünf gleiche Zonen); senkrecht „Gestaucht“ (Werte nahe 0 gedehnt, große gestaucht; die Skala steht an echten, ungleichen Abständen) oder „Linear“; „Regler zusätzlich zeigen“ für Klarheit, Struktur und Schärfen\n• **Schärfe-Optionen** – Radius, Maskieren, Verfahren (Klassisch/Ohne Halos) und Rauschschwelle (nur Details über dem Rauschen des Fotos schärfen; 0 = aus)	左は大きな形 — 明瞭度が効く範囲。次に中くらいの構造 — テクスチャが効く範囲。次に細部 — シャープが効く範囲。右端は最も細かいノイズ。ゼロ線より上は強調、下は平滑化。グラフで操作します：点を上下にドラッグすると点はポインタの下に留まります（⇧：より細かく）。曲線をドラッグすると最も近い点が動きます。クリックで点を選択：↑/↓（または →/←）で変更、⇧ で大きく、⌥ で小さく、Tab で次の点、Enter で正確な値の入力欄、Esc で選択終了。点をダブルクリックでリセット、点以外ではサイズ切替。中空のリングはノイズ低減：ノイズセクションと同じ値で、オフの間は動きません。\n• **表示 輝度/カラー** – 明るさまたは色への効果\n• **メニュー ⋮** – サイズ S/M/L；横軸「正確（ピクセル）」（画像全体のピクセル単位の細部サイズ。点は処理が実際に効く位置）または「概要」（5つの等しいゾーン）；縦軸「圧縮」（0付近を拡大し大きな値を圧縮。目盛りは実際の不均等な位置）または「リニア」；「スライダーも表示」で明瞭度・テクスチャ・シャープ\n• **シャープ設定** – 半径、マスク、方式（クラシック/ハローなし）、ノイズしきい値（写真のノイズより大きい細部だけをシャープ；0 = オフ）
+Weißer Ring: Kanal in der Anzeige ausgebrannt (im RAW evtl. noch Zeichnung)	白いリング：表示上でこのチャンネルが白飛び（RAW にはまだ階調が残っている可能性あり）
+Roter Ring, RAW: Kanal im RAW übergelaufen, keine Zeichnung mehr	赤いリング・RAW：RAW でこのチャンネルが飽和し、階調は残っていません
+{a} schon an anderer Stelle in der Bibliothek	{a}はライブラリの別の場所にもあります
+Foto ist	枚の写真
+Fotos sind	枚の写真
+„{name}“ ganz aufnehmen?	「{name}」をすべて追加しますか？
+weiteres Foto	枚の写真
+weitere Fotos	枚の写真
+Ordnern	フォルダー
+{photos} in {folders} kommen dazu.	{folders}内の{photos}が追加されます。
+Bisher sind nur ausgewählte Fotos dieses Ordners in der Bibliothek. Danach gehört der ganze Ordner dazu, auch neue Unterordner.	これまではこのフォルダーの選んだ写真だけがライブラリにあります。今後はフォルダー全体（新しいサブフォルダーも含む）がライブラリに入ります。
+neues Foto	枚の新しい写真
+neue Fotos	枚の新しい写真
+{photos} in „{name}“ nicht aufgenommen – nur ausgewählte Fotos (Kontextmenü: Ganzen Ordner aufnehmen)	「{name}」の{photos}は追加されていません – 選んだ写真のみ（コンテキストメニュー：フォルダー全体を追加）
+{photos} in {n} Ordnern mit Auswahl nicht aufgenommen	選択のみの{n}フォルダーの{photos}は追加されていません
+Startvolume	起動ディスク
+{name} · nicht verbunden	{name} · 未接続
+Ganzen Ordner aufnehmen …	フォルダー全体を追加…
+Zeigen	表示
+Nicht selbst in der Bibliothek – enthält Ordner der Bibliothek	このフォルダー自体はライブラリにありません – ライブラリのフォルダーを含みます
+Nur ausgewählte Fotos – neue Dateien in diesem Ordner kommen nicht von selbst dazu	選んだ写真のみ – このフォルダーの新しいファイルは自動では追加されません
+Auswahl aufnehmen	選択を追加
+Neue Ordner aufnehmen?	新しいフォルダを追加しますか？
+neuen Ordner	個の新しいフォルダ
+neuen Ordnern	個の新しいフォルダ
+In deinen Lightroom-Ordnern liegen {photos} in {folders}, die noch nicht in der Bibliothek sind. Welche aufnehmen?	Lightroom のフォルダに、まだライブラリにない {photos}（{folders}）があります。どれを追加しますか？
+In deinen Ordnern sind {photos} in {folders} neu dazugekommen. Welche aufnehmen?	フォルダに {photos}（{folders}）が新たに見つかりました。どれを追加しますか？
+Nicht gewählte Ordner bleiben dauerhaft draußen. Gewählt: {n}	選択しなかったフォルダは今後も追加されません。選択: {n}
+Noch nicht aufgenommen: {a} in {b}	未追加: {a}（{b}）
+{a} aufgenommen, {b} ausgelassen	{a} を追加、{b} を除外
+Neue Ordner	新しいフォルダ
+Solo-Modus	ソロモード
+Doppelklick	ダブルクリック
+Doppelklick oder ⌥-Klick: zurücksetzen	ダブルクリックまたは⌥クリック：リセット
+Gruppe einschalten	グループをオンにする
+Gruppe vorübergehend ausschalten	グループを一時的にオフにする
+{tip} · verändert	{tip} · 変更あり
+Aufklappen eines Abschnitts klappt die anderen derselben Leiste zu	セクションを開くと同じパネルの他のセクションが閉じます
+F {h}° · S {s}	色相 {h}° · 強さ {s}
+Automatisch: der Tonbereich, der im Foto überwiegt, wird der aktive Punkt; die Form dreht sich zu den Farben des Fotos	自動：写真で優勢な階調域がアクティブな点になり、形が写真の色に合わせて回ります
+⇧-Ziehen am Farbrad	カラーホイールで⇧+ドラッグ
+Farbtonung: nur die Stärke ändern (Farbton bleibt)	カラーグレーディング：強さのみ変更（色相は保持）
+⌘-Ziehen am Farbrad	カラーホイールで⌘+ドラッグ
+Strg-Ziehen am Farbrad	カラーホイールでCtrl+ドラッグ
+Farbtonung: nur den Farbton ändern (Stärke bleibt)	カラーグレーディング：色相のみ変更（強さは保持）
+Mono	モノ
+Frei: jeder Punkt für sich	自由：各点を個別に
+Einfarbig: alle drei auf einem Farbton, Stärken frei	モノ：3点とも同じ色相、強さは自由
+Analog: drei benachbarte Farbtöne (±30°), Mitten in der Mitte	類似：隣り合う3色相（±30°）、中間調が真ん中
+Komplementär: Schatten und Lichter gegenüber, Mitten auf einer Seite	補色：シャドウとハイライトが反対側、中間調はどちらか一方
+Split-Komplementär: Schatten gegenüber, Mitten und Lichter als die beiden Arme des Y	スプリット補色：シャドウが反対側、中間調とハイライトがYの2本の腕
+Dreiklang: drei Farbtöne im Abstand von 120°, Mitten oben	トライアド：120°間隔の3色相、中間調が上
+Global	グローバル
+Luminanz Schatten	シャドウの輝度
+Luminanz Mitte	中間調の輝度
+Luminanz Lichter	ハイライトの輝度
+Luminanz Global	グローバルの輝度
+Wie weit das Leuchten reicht; ⌥ beim Ziehen zeigt die Ausbreitung	光が広がる範囲。ドラッグ中に⌥で広がりを表示
+Nur was heller ist, leuchtet; ⌥ beim Ziehen zeigt die betroffenen Bereiche	これより明るい部分だけが光る。ドラッグ中に⌥で対象範囲を表示
+Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⌥ fein) · Doppelklick: Standard · ein Klick ins Foto nimmt die Tiefe dort	深度範囲：中央をドラッグで移動、ハンドルでコアと柔らかい境界を変更（⌥で微調整）・ダブルクリック：標準・写真をクリックするとその位置の深度を取得
+Nah	近
+Fern	遠
+{a} – {b} %	{a} – {b} %
+Segmente	セグメント
+Bereich	範囲
+Umkehren	反転
+Tiefenkarte wird berechnet …	深度マップを計算中…
+Tiefenkarte zeigen	深度マップを表示
+Tiefe im Foto als Graustufen (hell = nah), der gewählte Bereich farbig	写真の深度をグレーで表示（明るい＝近い）、選んだ範囲はカラー
+Tiefe: Klick wählt die Tiefe dort · Esc beendet	深度：クリックでその位置の深度を選択・Escで終了
+Zu Favoriten	お気に入りに追加
+Aus Favoriten entfernen	お気に入りから削除
+Alle Favoriten entfernen	お気に入りをすべて削除
+LUT gespeichert	LUTを保存しました
+Looks hinzufügen …	ルックを追加 …
+Looks hinzufügen	ルックを追加
+Auch als Look in graineo verfügbar machen	graineoのルックとしても使えるようにする
+Wird als Look hinzugefügt …	ルックとして追加中 …
+Konnte nicht als Look hinzugefügt werden.	ルックとして追加できませんでした。
+3D-LUTs (.cube) oder Look-Profile (.xmp) wählen; ziehen aufs Fenster geht auch	3D LUT（.cube）またはルックプロファイル（.xmp）を選択。ウィンドウへのドロップでも追加できます
+Punkt ziehen: Farbton und Stärke ({keys})	点をドラッグ：色相と強さ（{keys}）
+{name} {h}° · {s} %	{name} {h}° · {s} %
+Ein Kreis	1つの円
+Drei Räder	3つのホイール
+Alle Bereiche	全範囲
+Mitten	中間調
+Tiefen wählen	シャドウを選択
+Mitten wählen	中間調を選択
+Lichter wählen	ハイライトを選択
+Global wählen: tönt alle Bereiche (ab Bildberechnung 1.8)	グローバルを選択：全範囲を色付け（画像処理 1.8 以降）
+Startpunkt Blaugrün/Orange: kühle Tiefen, warme Lichter (danach frei nachziehen, ⌘Z nimmt es zurück)	スタート ティール/オレンジ：冷たいシャドウ、暖かいハイライト（後で自由に調整、⌘Zで元に戻す）
+Startpunkt Warm/Kalt: blaue Tiefen, goldene Lichter	スタート 暖/寒：青いシャドウ、金色のハイライト
+Startpunkt Sepia: alle Bereiche warm braun	スタート セピア：全範囲を暖かい茶色に
+Startpunkt Kühl entsättigt: leicht blaue Tönung, Farben zurückgenommen	スタート クール・低彩度：わずかな青み、色を抑える
+Startpunkt Cross: Tiefen blaugrün, Mitten grün, Lichter gelb wie Crossentwicklung	スタート クロス：ティールのシャドウ、緑の中間調、黄色のハイライト（クロスプロセス風）
+Farbton dieses Bereichs; mit einer Form drehen die anderen mit	この範囲の色相。形があると他も一緒に回ります
+Stärke der Tönung (Abstand zur Mitte des Kreises)	色付けの強さ（円の中心からの距離）
+− weicher, + härterer Übergang zwischen Schatten, Mitte und Lichtern (ab Bildberechnung 1.7)	− 柔らかく、+ 硬く：シャドウ・中間調・ハイライトの境目（画像処理 1.7 以降）
+Als Look verfügbar: bei RAW-Fotos in „Film & Look“ unter „Lookup-Tabellen“.	ルックとして利用可能：RAW写真の「Film & Look」の「ルックアップテーブル」にあります。
+Dieselbe Tabelle ist schon als Look vorhanden: „{a}“ in „Film & Look“ unter „Lookup-Tabellen“.	同じテーブルはすでにルックとしてあります：「Film & Look」の「ルックアップテーブル」にある「{a}」。
+„{a}“ ist schon vorhanden als „{b}“.	「{a}」はすでに「{b}」としてあります。
+… und {a} weitere schon vorhandene.	…ほか{a}件はすでにあります。
+Hebt oder senkt die Helligkeit dieses Tonbereichs, gegen eine ausgewaschene Tönung (ab Bildberechnung 1.7)	この階調域の明るさを上げ下げし、褪せた色付けを補います（画像処理 1.7 以降）
+Hebt oder senkt die Helligkeit dieses Tonbereichs	この階調域の明るさを上げ下げします
+Skala	スケール
+Gestaucht (Standard)	圧縮（標準）
+Nach Markieren weiter	フラグ設定後に次へ移動
+Nach Markieren weiter ein/aus	フラグ設定後に次へ移動のオン/オフ
+Alle Fotos markiert	すべての写真にフラグ設定済み
+Bis zum Ende alle markiert	最後まですべてフラグ設定済み
+„{n}“	「{n}」
+{a} und {b}	{a}と{b}
+Schätzt, was im Foto nah und was fern ist.	写真の中で何が近く何が遠いかを推定します。
+Schätzt die Tiefe feiner, etwa viermal langsamer.	奥行きをより細かく推定します（約4倍遅い）。
+Findet das Objekt unter einem Klick im Bild.	画像内でクリックした位置のオブジェクトを見つけます。
+Füllt markierte Bereiche mit passendem Inhalt.	マークした領域を周囲に合う内容で埋めます。
+Braucht das Modul {m} ({s}, einmal laden) – ein Klick bietet das Laden an	モジュール{m}が必要です（{s}、初回のみダウンロード）– クリックするとダウンロードできます
+Braucht die Module {m} ({s}, einmal laden) – ein Klick bietet das Laden an	モジュール{m}が必要です（{s}、初回のみダウンロード）– クリックするとダウンロードできます
+Modul {m} laden?	モジュール{m}をダウンロードしますか？
+Module für „{t}“ laden?	「{t}」用のモジュールをダウンロードしますか？
+Lädt {m} · {p} %	{m}をダウンロード中 · {p} %
+Laden fehlgeschlagen. „Erneut versuchen“ setzt den Download fort.	ダウンロードに失敗しました。「再試行」でダウンロードを再開します。
+Modul nach dem Laden nicht verwendbar	ダウンロード後もモジュールを使用できません
+Auswahl fehlt – Modul {m} nicht geladen	選択範囲がありません – モジュール{m}が未ダウンロード
+Die Testversion liest das Modul der installierten graineo-App nur; entfernen lässt es sich dort	テスト版はインストール済みのgraineoアプリのモジュールを読み取るだけです。削除はそちらで行います
+aus graineo · {a}	graineoから · {a}
+graineo lädt einmalig {s} für „{t}“. Danach arbeitet es ohne Internet.	graineoは「{t}」のために{s}を一度だけダウンロードします。その後はインターネットなしで動作します。
+graineo lädt einmalig die Module {m} ({s}) für „{t}“. Danach arbeiten sie ohne Internet.	graineoは「{t}」のためにモジュール{m}（{s}）を一度だけダウンロードします。その後はインターネットなしで動作します。
+„{t}“ konnte nicht berechnet werden	「{t}」を計算できませんでした
+„Erneut versuchen“ startet die Berechnung noch einmal; die Maske bleibt dabei erhalten.	「再試行」で計算をもう一度開始します。マスクはそのまま残ります。
+Serien gesucht · {n} ungesichtet	シリーズ検索完了 · 未選別 {n}
+Serien gesucht · keine ungesichtet	シリーズ検索完了 · 未選別なし
+Alle ungesichteten übernehmen …	未選別をすべて確定 …
+{n} ungesichtete Serien dieser Ansicht übernehmen: das vorgeschlagene beste Foto wird Titelfoto, die Serie gilt als gesichtet (ein ⌘Z)	このビューの未選別シリーズ {n} 件を確定：提案されたベスト写真がカバーになり、選別済みになります（⌘Z 1回で戻せます）
+Keine ungesichteten Serien in dieser Ansicht	このビューに未選別のシリーズはありません
+1 ungesichtete Serie übernehmen?	未選別のシリーズ 1 件を確定しますか？
+{n} ungesichtete Serien übernehmen?	未選別のシリーズ {n} 件を確定しますか？
+Je Serie wird das vorgeschlagene beste Foto Titelfoto (ohne Vorschlag bleibt das bisherige), dann gilt sie als gesichtet und klappt zu.	各シリーズで提案されたベスト写真がカバーになり（提案がなければ今のまま）、選別済みとして折りたたまれます。
+Nichts wird abgelehnt, gelöscht oder aus einer Serie genommen; Sterne und Markierungen bleiben. ⌘Z nimmt alles zurück.	却下・削除・シリーズからの除外は行いません。星とフラグはそのままです。⌘Z ですべて戻せます。
+1 Serie übernommen	1 件のシリーズを確定しました
+{n} Serien übernommen	{n} 件のシリーズを確定しました
+Serien werden geprüft … {d} von {n} Fotos	シリーズを確認中 … {d} / {n} 枚
+Serien werden gesucht … {d} von {n} Fotos	シリーズを検索中 … {d} / {n} 枚
+Serien: warten auf Vorschauen · noch {n} Fotos	シリーズ：プレビュー待ち · 残り {n} 枚
+wartet auf Vorschauen	プレビュー待ち
+Fotos ohne Vorschau werden verglichen, sobald ihre Vorschau da ist.	プレビューのない写真は、プレビューができしだい比較します。
+{a} Unterordner – „Unterordner einbeziehen“ zeigt sie	{a} 個のサブフォルダ – 「サブフォルダを含める」で表示
+{a} andere Dateien in diesem Ordner und {b} Unterordnern, in keinem Format, das graineo zeigt	このフォルダと {b} 個のサブフォルダに {a} 個の他のファイル。graineo で表示できる形式ではありません
+Serien werden gesucht	シリーズを検索中
+Serien werden vorbereitet	シリーズを準備中
+Suchindex wird gebaut	検索インデックスを作成中
+{d} von {n} Fotos{s}	{n} 枚中 {d} 枚{s}
+{d} von {n} Tagen{s}	{n} 日中 {d} 日{s}
+Serien warten auf Vorschauen	シリーズはプレビュー待ち
+noch {n} Fotos	残り {n} 枚
+beginnt gleich	まもなく開始
+Einstellungen → Bibliothek	設定 → ライブラリ
+Eigener Stapel: Foto → Als Stapel bündeln ({g}) · Sichten: Foto → Serie sichten ({r})	自分のスタック：写真 → スタックにまとめる（{g}）· 選別：写真 → シリーズを選別（{r}）
+Die Erkennung läuft leise im Hintergrund und nutzt nur die Vorschauen. Zuerst wird der Suchindex gebaut (höchstens 5 Minuten); Fotos ohne Vorschau kommen dran, sobald ihre Vorschau da ist.\n\nAusschalten: Einstellungen → Bibliothek → Serien automatisch erkennen.	検出はバックグラウンドで静かに動き、プレビューだけを使います。最初に検索インデックスを作成します（最大5分）。プレビューのない写真は、プレビューができしだい対象になります。\n\nオフにする：設定 → ライブラリ → シリーズを自動検出
+Serien sind Fotos kurz nacheinander mit gleichem Motiv.	シリーズとは、同じ被写体を短い間隔で続けて撮った写真です。
+Masken oben festhalten: Überlagerung und Liste bleiben stehen, darunter scrollt das Fach	マスクを上部に固定：オーバーレイとリストは固定され、その下のパネルだけがスクロールします
+Beim Öffnen	開いた時
+Vorher · {a}	補正前 · {a}
+Vorher: {a}	補正前: {a}
+Gedrückt halten: Vorher zeigen	押している間: 補正前を表示
+Gedrückt halten: Vorher zeigen (gewählte linke Seite, Entwickeln)	押している間: 補正前を表示（選んだ左側、現像）
+^	`
+Höchste Qualität, bei der die Datei samt Metadaten unter die Grenze passt; reicht das nicht, wird das Foto verkleinert	ファイルがメタデータを含めて上限に収まる最高の品質。足りない場合は写真を縮小します
+Nur für JPEG sowie JPEG XL und WebP mit Verlust	JPEG と非可逆の JPEG XL・WebP のみ
+Mit begrenzter Dateigröße ohne HDR-Gain-Map	ファイルサイズ制限時は HDR ゲインマップなし
+ · ohne HDR-Gain-Map (Dateigröße begrenzt)	 · HDRゲインマップなし（ファイルサイズ制限）
+ · {a} über der Größengrenze	 · {a} 枚がサイズ上限を超過
+Grenze {a} nicht erreicht: {b} bei {c} px, Qualität {d}	上限 {a} に届きません：{c} px、品質 {d} で {b}
+{a} · Qualität {b}	{a} · 品質 {b}
+ · auf {a} px verkleinert	 · {a} px に縮小

@@ -24,9 +24,27 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         return Ok(());
     }
+    // `--compare FILE OUT.png`: base without and with the reconstruction for large areas, side by side as a 100 % crop
+    // around the blown places (display: white-balanced camera RGB with a soft shoulder, so values above 1 stay
+    // visible); prints the times and how many pixels changed
+    if args.first().map(String::as_str) == Some("--compare") {
+        return compare(&args[1], &args[2], false);
+    }
+    // `--compare-linear FILE OUT.png`: like `--compare`, but emulates an interpolated RAW (linear DNG, sRAW) from a
+    // mosaic RAW: demosaiced without reconstruction, every colour clipped at its saturation; right: with the
+    // reconstruction of interpolated images
+    if args.first().map(String::as_str) == Some("--compare-linear") {
+        return compare(&args[1], &args[2], true);
+    }
+    // `--base FILE [OUT.f32] [segments]`: base statistics (and dump); `segments`: reconstruction for large areas
     if args.first().map(String::as_str) == Some("--base") {
         let rf = raw::RawFile::open(&args[1]).map_err(|e| anyhow!("{e}"))?;
+        if args.get(3).map(String::as_str) == Some("segments") {
+            rf.set_highlight_mode(raw::highlights::Mode::Segments);
+        }
+        let t = std::time::Instant::now();
         let b = rf.basis(raw::development::Demosaic::Auto, true, false, raw::development::Size::Full).map_err(|e| anyhow!("{e}"))?;
+        eprintln!("{:?} base {:.0} ms {:?}", rf.info.sensor, t.elapsed().as_secs_f64() * 1000.0, b.timings.iter().find(|(n, _)| *n == "Lichter"));
         let mut mx = [0f32; 3];
         let mut over = [0usize; 3];
         for p in &b.px {
@@ -139,5 +157,73 @@ fn mask(file: &str, out: &str) -> Result<()> {
         }
     }
     m.save(out)?;
+    Ok(())
+}
+
+fn compare(file: &str, out: &str, emulate_linear: bool) -> Result<()> {
+    use raw::development::{Demosaic, Size};
+    let rf = raw::RawFile::open(file).map_err(|e| anyhow!("{e}"))?;
+    let mut bases = Vec::new();
+    if emulate_linear {
+        let wb = rf.info.wb.unwrap_or([1.0; 3]);
+        let mut a = rf.basis(Demosaic::Auto, false, false, Size::Full).map_err(|e| anyhow!("{e}"))?;
+        for p in a.px.iter_mut() {
+            for c in 0..3 {
+                p[c] = p[c].min(wb[c]);
+            }
+        }
+        let mut b = rf.basis(Demosaic::Auto, false, false, Size::Full).map_err(|e| anyhow!("{e}"))?;
+        b.px.clone_from(&a.px);
+        let t = std::time::Instant::now();
+        let n = raw::highlights::reconstruct_rgb(&mut b.px, b.width, b.height, wb, raw::highlights::Mode::Segments);
+        println!("emulated linear {}×{}: reconstruction {:.0} ms, blown samples {n}", b.width, b.height, t.elapsed().as_secs_f64() * 1000.0);
+        bases.push(a);
+        bases.push(b);
+    }
+    for mode in [raw::highlights::Mode::Opposed, raw::highlights::Mode::Segments] {
+        if emulate_linear {
+            break;
+        }
+        rf.set_highlight_mode(mode);
+        rf.forget_prepared();
+        let t = std::time::Instant::now();
+        let b = rf.basis(Demosaic::Auto, true, false, Size::Full).map_err(|e| anyhow!("{e}"))?;
+        let full = t.elapsed().as_secs_f64() * 1000.0;
+        rf.forget_prepared();
+        let t = std::time::Instant::now();
+        let p = rf.basis(Demosaic::Auto, true, false, Size::Preview(2048)).map_err(|e| anyhow!("{e}"))?;
+        let prev = t.elapsed().as_secs_f64() * 1000.0;
+        let hl = |b: &raw::development::Basis| b.timings.iter().find(|(n, _)| *n == "Lichter").map(|(_, d)| d.as_secs_f64() * 1000.0).unwrap_or(0.0);
+        println!("{:?} {mode:?}: full {full:.0} ms (highlights {:.0} ms), preview 2048 {prev:.0} ms (highlights {:.0} ms), blown {}", rf.info.sensor, hl(&b), hl(&p), b.clipped_frac);
+        bases.push(b);
+    }
+    let (a, b) = (&bases[0], &bases[1]);
+    let (w, h) = (a.width, a.height);
+    let changed = a.px.iter().zip(&b.px).filter(|(p, q)| p != q).count();
+    println!("changed pixels {:.3} %", 100.0 * changed as f64 / (w * h) as f64);
+    // centre of the changed pixels (or of the brightest ones)
+    let (mut sx, mut sy, mut n) = (0f64, 0f64, 0f64);
+    for (i, (p, q)) in a.px.iter().zip(&b.px).enumerate() {
+        if p != q {
+            sx += (i % w) as f64;
+            sy += (i / w) as f64;
+            n += 1.0;
+        }
+    }
+    let (cx, cy) = if n > 0.0 { ((sx / n) as usize, (sy / n) as usize) } else { (w / 2, h / 2) };
+    let s = 300usize.min(w / 2).min(h / 2);
+    let (x0, y0) = (cx.saturating_sub(s).min(w - 2 * s), cy.saturating_sub(s).min(h - 2 * s));
+    let mut img = image::RgbImage::new((4 * s + 8) as u32, (2 * s) as u32);
+    let disp = |v: f32| -> u8 { (((v.max(0.0) / (1.0 + 0.25 * v.max(0.0)) * 1.25).min(1.0)).powf(1.0 / 2.2) * 255.0).round() as u8 };
+    for y in 0..2 * s {
+        for x in 0..2 * s {
+            for (k, base) in [a, b].iter().enumerate() {
+                let p = base.px[(y0 + y) * w + x0 + x];
+                img.put_pixel((x + k * (2 * s + 8)) as u32, y as u32, image::Rgb([disp(p[0]), disp(p[1]), disp(p[2])]));
+            }
+        }
+    }
+    img.save(out)?;
+    println!("crop at {x0},{y0} ({}×{}), left: standard, right: large areas", 2 * s, 2 * s);
     Ok(())
 }

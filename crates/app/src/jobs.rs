@@ -28,7 +28,7 @@ use develop::session::Preview;
 use develop::{Session, Settings, View};
 
 /// Longest edge of the preview in pixels.
-pub const PREVIEW_EDGE: usize = 2400;
+pub const PREVIEW_EDGE: usize = develop::detail_stats::MEASURE_EDGE;
 const HISTOGRAM_BINS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,23 +220,46 @@ pub(crate) fn load_for_output(path: &PathBuf, settings: &Settings, keep_going: i
     }
 }
 
-/// The automatic setting `a` of the auto row for a photo that is not open (a selection, `auto_multi.rs`): the photo is
+/// The automatic settings `autos` of the auto row (in this order) for a photo that is not open (a selection, `auto_multi.rs`): the photo is
 /// loaded like for its grid preview, measured with its own settings `settings` and the new settings returned. The fast
 /// preview is measured (as on the open photo before its exact base is there); the tone curve gets the histogram of a
 /// small rendering. `Err`: why it cannot act on this photo (German, translated where shown).
-pub(crate) fn auto_for_file(a: crate::hist_block::Auto, path: &PathBuf, settings: &Settings, keep_going: impl Fn() -> bool) -> Result<Settings, String> {
+pub(crate) fn auto_for_file(autos: &[crate::hist_block::Auto], path: &PathBuf, settings: &Settings, keep_going: impl Fn() -> bool) -> Result<Settings, String> {
     let Some(l) = load(path, settings, &keep_going)? else { return Err("abgebrochen".into()) };
     if l.previews.foreign.as_ref().is_some_and(|d| d.stands_in()) {
         return Err("Das zusammengefügte Foto ist noch nicht berechnet".into());
     }
-    let hist = (a == crate::hist_block::Auto::Curve).then(|| {
-        let r = render_cached(&mut StageCache::default(), &l.previews, &l.cal, settings, 640, true);
-        let img = develop::geometry::apply(r.img, settings, r.orientation);
-        let (_, _, rgb) = shrink_to_target(&img, r.ratio, 640);
-        crate::rgb_histogram(&rgb)
-    });
-    let src = crate::hist_block::AutoSource { previews: &l.previews, cal: &l.cal, full_size: l.full_size, out_hist: hist.as_ref() };
-    crate::hist_block::auto_settings(a, &src, settings)
+    // several settings one after the other on the photo loaded once, each measured on the result of the previous one
+    // (the tone curve on the histogram after the automatic tone), as pressing the buttons in this order
+    let mut s = settings.clone();
+    let mut first_err = None;
+    let mut acted = false;
+    for &a in autos {
+        if !keep_going() {
+            return Err("abgebrochen".into());
+        }
+        let hist = (a == crate::hist_block::Auto::Curve).then(|| {
+            let r = render_cached(&mut StageCache::default(), &l.previews, &l.cal, &s, 640, true);
+            let img = develop::geometry::apply(r.img, &s, r.orientation);
+            let (_, _, rgb) = shrink_to_target(&img, r.ratio, 640);
+            crate::rgb_histogram(&rgb)
+        });
+        let src = crate::hist_block::AutoSource { previews: &l.previews, cal: &l.cal, full_size: l.full_size, out_hist: hist.as_ref() };
+        match crate::hist_block::auto_settings(a, &src, &s) {
+            Ok(next) => {
+                s = next;
+                acted = true;
+            }
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    match first_err {
+        // one setting that cannot act, or none of several: the reason; otherwise what could act
+        Some(e) if !acted => Err(e),
+        _ => Ok(s),
+    }
 }
 
 fn load(path: &PathBuf, settings: &Settings, keep_going: impl Fn() -> bool) -> Result<Option<Loaded>, String> {
@@ -858,8 +881,8 @@ fn render_detail_wide(index: usize, session: Option<Arc<Mutex<Session>>>, foreig
                 drop(gate);
                 return run_inner(plain(session, foreign, settings), send);
             };
-            if !edit.live() {
-                // outdated while computing: neither converted nor shown
+            if !edit.live() && !crate::sharp_hold::keep_outdated_crop(crate::sharp_hold::enabled(), 1) {
+                // outdated while computing: neither converted nor shown (unless the view holds its newest sharp crop)
                 EDIT_DROPPED.fetch_add(1, Ordering::SeqCst);
                 send(JobResult::RegionFailed { index, superseded: true });
                 return;
@@ -1018,6 +1041,11 @@ pub fn wide_job(index: usize, loaded: &Loaded, settings: &Settings) -> Option<Jo
 
 /// The Sigma preview a render of these settings starts from: sensor view, Sigma's exact base (once there and used),
 /// else the own pipeline.
+/// Colours before the colour mixer for its band (color_band.rs), Sigma preview path.
+fn sigma_band(index: usize, previews: &Previews, cal: &develop::Calibration, settings: &Settings, rgb: &[u8]) {
+    crate::color_band::collect(index, settings, rgb, |k| sigma_preview(previews, k).render(cal, k).to_rgb8());
+}
+
 fn sigma_preview<'a>(previews: &'a Previews, settings: &Settings) -> &'a Arc<Preview> {
     match settings.view {
         v if v != View::Developed => &previews.sensor,
@@ -1337,11 +1365,25 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
             send(JobResult::Prepared { index, previews });
         }
         Job::Render { index, previews, cal, settings, before } => {
+            // where the RAW is clipped: once per photo, in the background (raw_clip.rs)
+            if previews.foreign.as_ref().is_some_and(|d| d.finished) {
+                crate::raw_clip::shown_finished(&previews.path);
+            } else if previews.foreign.is_some() {
+                crate::raw_clip::ensure_mosaic(&previews.path);
+            } else {
+                crate::raw_clip::ensure_sigma(&previews.path, &previews.raw, &cal);
+            }
             if let Some(doc) = &previews.foreign {
                 let img = doc.render_preview(&settings);
                 let graph = !before && crate::tone_eq_ui::graph_wanted();
                 let hist_settings = graph.then(|| settings.clone());
-                send(JobResult::Rendered { index, settings, before, width: img.width, height: img.height, rgb: rgb8_for(doc, &img) });
+                let rgb = rgb8_for(doc, &img);
+                let band = (!before).then(|| (settings.clone(), rgb.clone())).filter(|_| crate::color_band::wanted());
+                send(JobResult::Rendered { index, settings, before, width: img.width, height: img.height, rgb });
+                // colours before the colour mixer for its band (only when something before the mixer changed)
+                if let Some((s, rgb)) = band {
+                    crate::color_band::collect(index, &s, &rgb, |k| rgb8_for(doc, &doc.render_preview(k)));
+                }
                 // zone histogram of the tone equalizer graph: computed apart from the render (which may run on the GPU)
                 if let Some(s) = hist_settings {
                     let (hist, map) = doc.zone_histogram(&s).unzip();
@@ -1360,11 +1402,23 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 // zone histogram of the tone equalizer graph, collected while rendering (same mask and exposure)
                 let (img, hist, map) = develop::tone_eq::collect_map(|| sigma_preview(&previews, &settings).render(&cal, &settings));
                 crate::tone_eq_ui::store_hist(index, hist, map);
-                send(JobResult::Rendered { index, settings, before, width: img.width, height: img.height, rgb: img.to_rgb8() });
+                let rgb = img.to_rgb8();
+                let band = (!before && crate::color_band::wanted()).then(|| (settings.clone(), rgb.clone()));
+                send(JobResult::Rendered { index, settings, before, width: img.width, height: img.height, rgb });
+                if let Some((s, rgb)) = band {
+                    sigma_band(index, &previews, &cal, &s, &rgb);
+                }
                 return;
             }
             let img = sigma_preview(&previews, &settings).render(&cal, &settings);
-            send(JobResult::Rendered { index, settings, before, width: img.width, height: img.height, rgb: img.to_rgb8() });
+            let rgb = img.to_rgb8();
+            // colours before the colour mixer for its band, after the result went out (only when something before
+            // the mixer changed)
+            let band = (!before && crate::color_band::wanted()).then(|| (settings.clone(), rgb.clone()));
+            send(JobResult::Rendered { index, settings, before, width: img.width, height: img.height, rgb });
+            if let Some((s, rgb)) = band {
+                sigma_band(index, &previews, &cal, &s, &rgb);
+            }
         }
         Job::RenderWideSigma { index, previews, cal, settings } => {
             // only the newest of a photo is computed; one waiting for the gate gives way to a newer one (no answer:
@@ -1502,8 +1556,8 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 }
                 _ => { send(JobResult::RegionFailed { index, superseded: false }); return }
             };
-            if !edit.live() {
-                // outdated while computing: neither converted nor shown
+            if !edit.live() && !crate::sharp_hold::keep_outdated_crop(crate::sharp_hold::enabled(), factor) {
+                // outdated while computing: neither converted nor shown (unless the view holds its newest sharp crop)
                 EDIT_DROPPED.fetch_add(1, Ordering::SeqCst);
                 send(JobResult::RegionFailed { index, superseded: true });
                 return;
@@ -1908,6 +1962,11 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
             let mut errors = 0;
             let mut skipped = 0;
             let db = library::db::Db::standard().ok();
+            // "Dateigröße begrenzen" (lossy formats only): the limit in bytes, the metadata size measured on the previous
+            // photo, and how many photos stayed above the limit (`export_size_limit`)
+            let size_limit = options.file_size_limit.for_format(format);
+            let mut meta_overhead: Option<u64> = None;
+            let mut over_limit = 0usize;
             for (i, (path, settings, image, meta)) in items.into_iter().enumerate() {
                 if EXPORT_CANCEL.load(Ordering::SeqCst) {
                     send(JobResult::ExportProgress { done: total, total, message: crate::trf!("abgebrochen nach {i} von {total}", i = i, total = total), failed: None });
@@ -1992,8 +2051,11 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 let mut decoder_shot: Option<library::export_meta::Shot> = None;
                 // Output color space only applies to finished images (JPEG/TIFF); sRGB takes the existing, unchanged path
                 let color_space = if format.is_finished_image() { color_space } else { graineo_color::Space::Srgb };
-                let hdr_possible = gain_map && matches!(format, Format::Jpeg { .. }) && matches!(color_space, graineo_color::Space::Srgb | graineo_color::Space::DisplayP3) && develop::film::border_fractions(&s.film).is_none();
+                // (no gain map with a size limit: it would not fit into the limit's search)
+                let hdr_possible = gain_map && size_limit.is_none() && matches!(format, Format::Jpeg { .. }) && matches!(color_space, graineo_color::Space::Srgb | graineo_color::Space::DisplayP3) && develop::film::border_fractions(&s.film).is_none();
                 let t_export = std::time::Instant::now();
+                let metadata_on = options.metadata != develop::export::Metadata::None;
+                let mut limited: Option<crate::export_size_limit::Outcome> = None;
                 let result = if crate::image_kind::of(&path) != crate::image_kind::ImageKind::Foveon {
                     // (a merged photo not computed yet is merged first: never its stand-in)
                     rawdev::RawDoc::open_for_output(&path, &s, &|| true)
@@ -2002,7 +2064,14 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                             // oriented as on opening (also rotated by hand in Lightroom): crop and rotation refer to it
                             rawdev::lightroom::apply_orientation(&mut doc);
                             decoder_shot = Some(rawdev::export::shot(&doc.info)).filter(|s| !s.is_empty());
-                            rawdev::export::export_color_opts(&doc, &s, format, &out, color_space, &options)?;
+                            if let Some(limit) = size_limit {
+                                let base = crate::export_size_limit::render_raw(&doc, &s, color_space)?;
+                                let shot = decoder_shot.clone();
+                                let mut add = |p: &std::path::Path| write_export_metadata(p, &path, image, &meta, &options, shot.clone());
+                                limited = Some(crate::export_size_limit::write(&base, &s, format, color_space, limit, &out, metadata_on, &mut meta_overhead, &mut add)?);
+                            } else {
+                                rawdev::export::export_color_opts(&doc, &s, format, &out, color_space, &options)?;
+                            }
                             let headroom = s.hdr.effective(rawdev::export::hdr_auto(&doc), s.film.is_active());
                             hdr_on = headroom.is_some();
                             if let (Some(h), true) = (headroom, hdr_possible) {
@@ -2018,7 +2087,14 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                     Session::open_for(&path, &s).map_err(|e| e.to_string()).and_then(|mut sess| {
                         // 2×: checked with the size actually written, crop and border included
                         // (`develop::export::finish_output`, message `upscale::TOO_LARGE`)
-                        let spp = develop::export::color::export(&mut sess, &s, format, engine, &out, color_space, &options).map_err(|e| e.to_string())?;
+                        let spp = if let Some(limit) = size_limit {
+                            let (base, spp) = crate::export_size_limit::render_sigma(&mut sess, &s, engine, color_space)?;
+                            let mut add = |p: &std::path::Path| write_export_metadata(p, &path, image, &meta, &options, None);
+                            limited = Some(crate::export_size_limit::write(&base, &s, format, color_space, limit, &out, metadata_on, &mut meta_overhead, &mut add)?);
+                            spp
+                        } else {
+                            develop::export::color::export(&mut sess, &s, format, engine, &out, color_space, &options).map_err(|e| e.to_string())?
+                        };
                         // Foveon: the scene-linear stage of the same development; the Sigma image itself is untouched
                         let headroom = s.hdr.effective(develop::HdrOutput::default_on(), s.film.is_active());
                         hdr_on = headroom.is_some();
@@ -2036,7 +2112,9 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 };
                 // Metadata (shooting data of the original, copyright; personal fields as chosen) without recompressing
                 let (meta_report, meta_note) = match (&result, format) {
-                    (Ok(_), Format::Jpeg { .. } | Format::Jxl { .. } | Format::Tiff16 | Format::Png16) => write_export_metadata(&out, &path, image, &meta, &options, decoder_shot.take()),
+                    // the limited export wrote them already (they count towards the size)
+                    (Ok(_), _) if limited.is_some() => limited.as_mut().map(|l| std::mem::take(&mut l.meta)).unwrap_or_default(),
+                    (Ok(_), Format::Jpeg { .. } | Format::Jxl { .. } | Format::Webp { .. } | Format::Tiff16 | Format::Png16) => write_export_metadata(&out, &path, image, &meta, &options, decoder_shot.take()),
                     _ => (String::new(), String::new()),
                 };
                 if crate::env::var_os("GRAINEO_LOG").is_some() && !meta_report.is_empty() {
@@ -2058,9 +2136,11 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                         }
                     },
                     (Ok(_), Format::Jpeg { .. }, None) if hdr_on && !gain_map => crate::tr(" · ohne HDR-Gain-Map (Option aus)"),
+                    (Ok(_), Format::Jpeg { .. }, None) if hdr_on && size_limit.is_some() => crate::tr(" · ohne HDR-Gain-Map (Dateigröße begrenzt)"),
                     (Ok(_), Format::Jpeg { .. }, None) if hdr_on && !hdr_possible => crate::tr(" · HDR nur bei sRGB oder Display P3 ohne Rand"),
                     (Ok(_), Format::Tiff16, None) if hdr_on => crate::tr(" · TIFF ohne HDR-Gain-Map"),
                     (Ok(_), Format::Jxl { .. }, None) if hdr_on => crate::tr(" · JPEG XL ohne HDR-Gain-Map"),
+                    (Ok(_), Format::Webp { .. }, None) if hdr_on => crate::tr(" · WebP ohne HDR-Gain-Map"),
                     _ => "",
                 };
                 // Move the finished side file to the destination name. If the name has been taken in the meantime,
@@ -2085,10 +2165,15 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 if let Ok((_, target)) = &result {
                     take_in_library(db.as_ref(), Some(target), image);
                 }
+                // the size reached (or not) by the limit
+                let limit_note = limited.as_ref().map(|l| format!(" · {}", l.summary())).unwrap_or_default();
+                if result.is_ok() && limited.as_ref().is_some_and(|l| !l.fits()) {
+                    over_limit += 1;
+                }
                 let (message, failed) = match result {
                     Ok((spp, target)) => (
                         format!(
-                            "{}{}{hdr_note}{meta_note}",
+                            "{}{}{limit_note}{hdr_note}{meta_note}",
                             crate::trf!("{a} gespeichert", a = target.file_name().unwrap_or_default().to_string_lossy()),
                             if engine == Engine::Spp && !spp { crate::tr(" (eigene Pipeline: Regler/Monochrom aktiv)") } else { "" }
                         ),
@@ -2100,7 +2185,19 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                     }
                 };
                 let done = i + 1;
-                let message = if done == total && errors == 0 { finished_message(total, skipped, &dir) } else { message };
+                let message = if done == total && errors == 0 {
+                    // one photo: its size and quality stay in the closing message; a batch names those above the limit
+                    let tail = if total == 1 {
+                        limit_note
+                    } else if over_limit > 0 {
+                        crate::trf!(" · {a} über der Größengrenze", a = over_limit)
+                    } else {
+                        String::new()
+                    };
+                    finished_message(total, skipped, &dir) + &tail
+                } else {
+                    message
+                };
                 send(JobResult::ExportProgress { done, total, message, failed });
             }
         }
@@ -2642,6 +2739,7 @@ mod export_safety_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn free_target_name_overwrites_nothing() {
         let root = tmp("zielname");
         let target = root.join("Übung 日本.jpg");
@@ -2712,6 +2810,7 @@ mod export_safety_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn export_overwrites_neither_original_nor_existing_target() {
         let root = tmp("export-audit");
         // The original is deliberately not a valid image: the export fails after choosing the name,
@@ -2777,6 +2876,41 @@ mod export_safety_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// "Dateigröße begrenzen" through the whole export path: JPEG, WebP and JPEG XL with shooting data end within the
+    /// limit with the metadata in the file; the lossless WebP ignores the limit (option locked for it).
+    #[test]
+    fn export_with_file_size_limit() {
+        use develop::export::Metadata;
+        use develop::size_fit::{SizeLimit, SizeUnit};
+        let root = tmp("export-size-limit");
+        let source = root.join("camera.jpg");
+        let (w, h) = (1600usize, 1000usize);
+        let data: Vec<u16> = (0..w * h).flat_map(|i| { let (x, y) = (i % w, i / w); let n = ((x * 7919 + y * 104_729) % 9001) as u16; [20000 + n * 3, 30000 + ((x * 31) % 9000) as u16, 10000 + ((y * 17 + n as usize) % 20000) as u16] }).collect();
+        develop::export::write_jpeg(&develop::Rgb16 { width: w, height: h, data }, &source, 98).unwrap();
+        let shot = library::export_meta::Shot { make: Some("FUJIFILM".into()), model: Some("X-T5".into()), date: Some("2025:06:01 10:20:30".into()), ..Default::default() };
+        library::export_meta::write_own(&source, &library::export_meta::OwnFields { fields: library::imageio::ExportFields { shot: Some(shot), ..Default::default() }, width: w as u32, height: h as u32 }).unwrap();
+        let cases = [("jpeg", Format::Jpeg { quality: 92 }, "jpg", 300.0, true), ("jpeg-small", Format::Jpeg { quality: 92 }, "jpg", 40.0, true), ("webp", Format::WEBP_DEFAULT, "webp", 150.0, true), ("jxl", Format::JXL_DEFAULT, "jxl", 150.0, true), ("webp-lossless", Format::Webp { quality: 90, lossless: true }, "webp", 150.0, false)];
+        for (name, format, ext, kb, limited) in cases {
+            let dir = root.join(name);
+            let options = develop::export::Options { metadata: Metadata::Shooting, file_size_limit: SizeLimit { on: true, amount: kb, unit: SizeUnit::Kb }, ..Default::default() };
+            let messages = std::sync::Mutex::new(Vec::new());
+            run_inner(Job::Export { items: vec![(source.clone(), Settings::default(), 0, crate::sidecar::Meta::default())], format, engine: Engine::Own, dir: dir.clone(), gain_map: false, allow_missing_profiles: false, as_print: false, color_space: graineo_color::Space::Srgb, options, names: Default::default() }, &|r| if let JobResult::ExportProgress { message, .. } = r { messages.lock().unwrap().push(message) });
+            let out = dir.join(format!("camera.{ext}"));
+            let size = std::fs::metadata(&out).unwrap_or_else(|e| panic!("{name}: {e}")).len();
+            let last = messages.lock().unwrap().last().cloned().unwrap_or_default();
+            if limited {
+                assert!(size <= (kb * 1000.0) as u64, "{name}: {size} B");
+                assert!(last.contains("Qualität"), "{name}: {last}");
+                if cfg!(target_os = "macos") {
+                    assert_eq!(library::imageio::read_metadata(&out, "tiff:Model").as_deref(), Some("X-T5"), "{name}");
+                }
+            } else {
+                assert!(size > (kb * 1000.0) as u64 && !last.contains("Qualität"), "{name}: lossless ignores the limit ({size} B, {last})");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Each metadata level of the export dialog through the whole export path: exactly the expected fields.
     #[test]
     fn export_metadata_levels() {
@@ -2832,6 +2966,85 @@ mod export_safety_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// A photo of a browsed folder (not in the library: negative id) exported as JPEG keeps the shooting data of the
+    /// original on every platform; checked with the own header reader, which works everywhere (on Windows and Linux
+    /// the export writes them with the own writer, not with ImageIO).
+    #[test]
+    fn export_of_a_browsed_photo_keeps_the_shooting_data() {
+        let root = tmp("export-browsed");
+        let source = root.join("camera.jpg");
+        let data: Vec<u16> = (0..64 * 48).flat_map(|i| [(i * 11 % 65536) as u16, 30000, 20000]).collect();
+        develop::export::write_jpeg(&develop::Rgb16 { width: 64, height: 48, data }, &source, 95).unwrap();
+        let shot = library::export_meta::Shot {
+            make: Some("FUJIFILM".into()),
+            model: Some("X-T5".into()),
+            lens_make: Some("FUJIFILM".into()),
+            lens: Some("XF23mmF1.4 R LM WR".into()),
+            date: Some("2025:06:01 10:20:30".into()),
+            exposure_time: Some(1.0 / 250.0),
+            f_number: Some(1.4),
+            iso: Some(200),
+            focal_length: Some(23.0),
+            focal_length_35mm: Some(35),
+            exposure_bias: Some(-0.7),
+            exposure_program: Some(3),
+        };
+        let fields = library::imageio::ExportFields { shot: Some(shot), ..Default::default() };
+        library::export_meta::write_own(&source, &library::export_meta::OwnFields { fields, width: 64, height: 48 }).unwrap();
+        let before = std::fs::read(&source).unwrap();
+        let messages = std::sync::Mutex::new(Vec::<String>::new());
+        let dir = root.join("out");
+        let options = develop::export::Options { metadata: develop::export::Metadata::Shooting, ..Default::default() };
+        run_inner(
+            Job::Export { items: vec![(source.clone(), Settings::default(), -7, crate::sidecar::Meta::default())], format: Format::Jpeg { quality: 92 }, engine: Engine::Own, dir: dir.clone(), gain_map: false, allow_missing_profiles: false, as_print: false, color_space: graineo_color::Space::Srgb, options, names: Default::default() },
+            &|r| {
+                if let JobResult::ExportProgress { message, .. } = r {
+                    messages.lock().unwrap().push(message);
+                }
+            },
+        );
+        let messages = messages.into_inner().unwrap();
+        assert!(messages.iter().all(|m| !m.contains("Metadaten nicht")), "{messages:?}");
+        let out = dir.join("camera.jpg");
+        let h = library::exif_header::read(&out).unwrap_or_else(|| panic!("no EXIF in the export: {messages:?}"));
+        assert_eq!(h.props.maker.as_deref(), Some("FUJIFILM"));
+        assert_eq!(h.props.camera.as_deref(), Some("X-T5"));
+        assert_eq!(h.props.lens.as_deref(), Some("XF23mmF1.4 R LM WR"));
+        assert_eq!(h.lens_make.as_deref(), Some("FUJIFILM"));
+        assert_eq!(h.props.capture.as_deref(), Some("2025-06-01T10:20:30"));
+        assert_eq!(h.props.iso, Some(200));
+        assert_eq!(h.props.aperture, Some(1.4));
+        assert!(h.props.time.is_some_and(|t| (t - 1.0 / 250.0).abs() < 1e-9), "{:?}", h.props.time);
+        assert_eq!(h.props.focal, Some(23.0));
+        assert_eq!(h.focal_length_35mm, Some(35));
+        assert_eq!(h.exposure_bias, Some(-0.7));
+        assert_eq!(std::fs::read(&source).unwrap(), before);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Manual check: exports every photo of `GRAINEO_EXPORT_CHECK_SOURCES` as a browsed photo (negative id) into
+    /// `GRAINEO_EXPORT_CHECK_OUT` in each finished format, metadata "Aufnahmedaten" with location, and prints the
+    /// messages; the files are then compared with the originals (e.g. with exiftool).
+    #[test]
+    #[ignore]
+    fn export_check_folder() {
+        let (Ok(src), Ok(dst)) = (std::env::var("GRAINEO_EXPORT_CHECK_SOURCES"), std::env::var("GRAINEO_EXPORT_CHECK_OUT")) else { return };
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&src).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+        files.sort();
+        let items: Vec<_> = files.iter().enumerate().map(|(i, p)| (p.clone(), Settings::default(), -(i as i64) - 1, crate::sidecar::Meta::default())).collect();
+        for (name, format) in [("jpg", Format::Jpeg { quality: 92 }), ("tif", Format::Tiff16), ("png", Format::Png16), ("jxl", Format::JXL_DEFAULT), ("webp", Format::WEBP_DEFAULT)] {
+            let options = develop::export::Options { metadata: develop::export::Metadata::Shooting, gps: true, ..Default::default() };
+            run_inner(
+                Job::Export { items: items.clone(), format, engine: Engine::Own, dir: PathBuf::from(&dst).join(name), gain_map: false, allow_missing_profiles: false, as_print: false, color_space: graineo_color::Space::Srgb, options, names: Default::default() },
+                &|r| {
+                    if let JobResult::ExportProgress { message, .. } = r {
+                        eprintln!("export {name}: {message}");
+                    }
+                },
+            );
+        }
+    }
+
     /// JPEG XL through the whole export path: lossy and lossless, colour spaces, metadata levels; the original stays.
     #[test]
     fn export_jxl_with_metadata_and_colour_spaces() {
@@ -2860,6 +3073,51 @@ mod export_safety_tests {
             assert_eq!(library::export_meta::jxl_size(&bytes), Some((96, 64)), "{name}");
             let has = |kind: &[u8]| bytes.windows(4).any(|w| w == kind);
             assert_eq!(has(b"Exif"), metadata != Metadata::None, "{name}");
+            let r = |p: &str| library::imageio::read_metadata(&out, p);
+            if metadata != Metadata::None && cfg!(target_os = "macos") {
+                assert_eq!(r("tiff:Model").as_deref(), Some("X-T5"), "{name}");
+                assert_eq!(r("xmp:Rating").as_deref(), (metadata == Metadata::All).then_some("4"), "{name}");
+            }
+            let hidden: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with('.')).collect();
+            assert!(hidden.is_empty(), "{name}: {hidden:?}");
+        }
+        assert_eq!(std::fs::read(&source).unwrap(), before);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// WebP through the whole export job: lossy and lossless, ICC profile of the chosen space, EXIF/XMP chunks as the
+    /// metadata option says, no side files left over.
+    #[test]
+    fn export_webp_with_metadata_and_colour_spaces() {
+        use develop::export::Metadata;
+        let root = tmp("export-webp");
+        let source = root.join("camera.jpg");
+        let data: Vec<u16> = (0..96 * 64).flat_map(|i| [(i * 13 % 65536) as u16, 40000, (i * 7 % 65536) as u16]).collect();
+        develop::export::write_jpeg(&develop::Rgb16 { width: 96, height: 64, data }, &source, 95).unwrap();
+        let shot = library::export_meta::Shot { make: Some("FUJIFILM".into()), model: Some("X-T5".into()), date: Some("2025:06:01 10:20:30".into()), f_number: Some(1.4), ..Default::default() };
+        library::export_meta::write_own(&source, &library::export_meta::OwnFields { fields: library::imageio::ExportFields { shot: Some(shot), ..Default::default() }, width: 96, height: 64 }).unwrap();
+        let before = std::fs::read(&source).unwrap();
+        let meta = crate::sidecar::Meta { rating: 4, ..Default::default() };
+        let cases = [
+            ("lossy-srgb", Format::WEBP_DEFAULT, graineo_color::Space::Srgb, Metadata::All),
+            ("lossy-adobe", Format::WEBP_DEFAULT, graineo_color::Space::AdobeRgb, Metadata::Shooting),
+            ("lossless-p3", Format::Webp { quality: 90, lossless: true }, graineo_color::Space::DisplayP3, Metadata::Shooting),
+            ("lossless-none", Format::Webp { quality: 90, lossless: true }, graineo_color::Space::Srgb, Metadata::None),
+        ];
+        for (name, format, color_space, metadata) in cases {
+            let dir = root.join(name);
+            let options = develop::export::Options { metadata, ..Default::default() };
+            run_inner(Job::Export { items: vec![(source.clone(), Settings::default(), 0, meta.clone())], format, engine: Engine::Own, dir: dir.clone(), gain_map: false, allow_missing_profiles: false, as_print: false, color_space, options, names: Default::default() }, &|_| {});
+            let out = dir.join("camera.webp");
+            let bytes = std::fs::read(&out).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(library::export_meta::is_webp(&bytes), "{name}");
+            assert_eq!(library::export_meta::webp_size(&bytes), Some((96, 64)), "{name}");
+            let has = |kind: &[u8]| bytes.windows(4).any(|w| w == kind);
+            assert_eq!(has(b"EXIF"), metadata != Metadata::None, "{name}");
+            assert!(has(b"ICCP"), "{name}");
+            assert_eq!(has(b"VP8L"), matches!(format, Format::Webp { lossless: true, .. }), "{name}");
+            let icc = color_space.icc().unwrap();
+            assert!(bytes.windows(icc.len()).any(|w| w == icc.as_slice()), "{name}: ICC profile of the space");
             let r = |p: &str| library::imageio::read_metadata(&out, p);
             if metadata != Metadata::None && cfg!(target_os = "macos") {
                 assert_eq!(r("tiff:Model").as_deref(), Some("X-T5"), "{name}");
@@ -3553,6 +3811,7 @@ mod start_values_tests {
     /// an own edit; the shooting-data summary never carries the note. Skipped without the test photo
     /// (`GRAINEO_TEST_SPP_X3F`, else `testbilder/dp2q/SDIM4388.X3F`).
     #[test]
+    #[cfg(unix)]
     fn start_values_note_follows_own_edit() {
         let src = crate::env::var_os("GRAINEO_TEST_SPP_X3F").map(PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testbilder/dp2q/SDIM4388.X3F"));
         if !src.exists() {

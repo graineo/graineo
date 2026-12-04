@@ -549,11 +549,12 @@ pub(crate) fn apply_tx(tx: &rusqlite::Transaction, a: &[Change], reverse: bool) 
                 let (o, n) = if reverse { (ao, old_name) } else { (no, nn) };
                 tx.execute("UPDATE file SET folder=?2, name=?3 WHERE id=?1", params![id, o, crate::nfc(n)]).map_err(f)?;
                 if !reverse && ao != no {
-                    // the target folder and its parents become visible (a partly added folder keeps its marker and
-                    // exclusions); done here and not when planning, so a cancelled move leaves them as they were
+                    // the target folder and its parents become visible; a folder that was not in the library becomes
+                    // a selection holding the moved photos, never opened as a whole (folder model, P6); done here and
+                    // not when planning, so a cancelled move leaves them as they were
                     let place: Option<(i64, String)> = tx.query_row("SELECT root, path FROM folder WHERE id = ?1", [no], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(f)?;
                     if let Some((root, path)) = place {
-                        crate::manage::lift_folder_only(tx, root, &path)?;
+                        crate::folder_model::admit_moved(tx, root, &path, *id)?;
                     }
                 }
             }

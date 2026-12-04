@@ -1042,6 +1042,10 @@ pub struct Outcome {
     pub files: Vec<(PathBuf, i64)>,
     /// image ids of `files` (same order)
     pub images: Vec<i64>,
+    /// the run of this import ("Zuletzt importiert"), `None` when it brought nothing new
+    pub run: Option<i64>,
+    /// in place: new photos whose content is in the library at another place already, and those places
+    pub twins: crate::folder_model::Twins,
 }
 
 /// The folders "Hinzufügen" would add: every folder with a candidate, with the number of photos and whether all of them
@@ -1110,6 +1114,11 @@ fn add_in_place(db: &Db, candidates: &[Candidate], source: Option<&Path>, chosen
             if !part {
                 with_retry(|| db.create_folder(s.id, rel, None).map(|_| ()).map_err(|e| e.to_string()))?;
             }
+            // the folders on the way to it (e.g. `a/` without photos above `a/b/`): else a fenced or Lightroom root folder
+            // never walks down to it
+            // (only the ones above: a partly added folder itself gets its entry together with its markers)
+            let parent = rel.trim_end_matches('/').rsplit_once('/').map_or(String::new(), |(p, _)| format!("{p}/"));
+            with_retry(|| crate::reconcile::enter_folder_chain(&db.conn, s.id, &parent).map_err(|e| e.to_string()))?;
             if !roots.iter().any(|r| r.id == s.id) {
                 roots.push(s.clone());
             }
@@ -1183,6 +1192,19 @@ fn add_outside(db: &Db, outside: &[PathBuf], source: Option<&Path>, fenced: bool
                 }
             }
         }
+        // candidates by folder, and every folder holding a candidate at some depth (one pass, not one per folder)
+        let mut by_parent: HashMap<&Path, Vec<&Path>> = HashMap::new();
+        let mut holding: HashSet<&Path> = HashSet::new();
+        for k in candidates.iter() {
+            if let Some(p) = k.path.parent() {
+                by_parent.entry(p).or_default().push(k.path.as_path());
+            }
+            for a in k.path.ancestors().skip(1) {
+                if !holding.insert(a) || a == top.as_path() {
+                    break;
+                }
+            }
+        }
         let mut excluded: Vec<String> = Vec::new();
         let mut markers: Vec<String> = Vec::new();
         for a in &way {
@@ -1190,8 +1212,8 @@ fn add_outside(db: &Db, outside: &[PathBuf], source: Option<&Path>, fenced: bool
             if !chosen.contains(a) {
                 // a folder on the way: takes no photo by itself
                 markers.push(crate::manage::partial_marker(&rel));
-                for k in candidates.iter().filter(|k| k.path.parent() == Some(a.as_path())) {
-                    if let Some(n) = k.path.file_name() {
+                for k in by_parent.get(a.as_path()).into_iter().flatten() {
+                    if let Some(n) = k.file_name() {
                         excluded.push(format!("{rel}{}", crate::nfc(&n.to_string_lossy())));
                     }
                 }
@@ -1201,7 +1223,9 @@ fn add_outside(db: &Db, outside: &[PathBuf], source: Option<&Path>, fenced: bool
                     continue;
                 }
                 let sub = e.path();
-                if !way.contains(&sub) {
+                // below a chosen (whole) folder only the subfolders the user saw and left out; a subfolder without
+                // photos now comes in when photos turn up there (folder model F1)
+                if !way.contains(&sub) && (!chosen.contains(a) || holding.contains(sub.as_path())) {
                     excluded.push(format!("{rel}{}/", crate::nfc(&e.file_name().to_string_lossy())));
                 }
             }
@@ -1220,8 +1244,7 @@ fn add_outside(db: &Db, outside: &[PathBuf], source: Option<&Path>, fenced: bool
             }
             // chosen folders: their own exclusion lifted (a folder chosen now that was left out in an earlier round)
             for (rel, _) in &chosen_rels {
-                // new subfolders do not come in by themselves (only the subfolders chosen now are folders of it)
-                tx.execute("INSERT OR IGNORE INTO excluded_path(root, rel, time) VALUES(?1, ?2, ?3)", params![id, crate::manage::closed_marker(rel), crate::now()]).map_err(f)?;
+                // a chosen folder is whole: its subfolders, also later ones, come in (folder model, user's decision F1)
                 tx.execute("DELETE FROM excluded_path WHERE root = ?1 AND rel = ?2", params![id, rel]).map_err(f)?;
                 tx.execute("DELETE FROM excluded_path WHERE root = ?1 AND rel = ?2", params![id, crate::manage::partial_marker(rel)]).map_err(f)?;
             }
@@ -1451,8 +1474,9 @@ fn import_core(
     let mut ids: Vec<i64> = found.iter().map(|(_, i)| *i).collect();
     // copy and move: photos skipped as already in the library still get the collection, keywords, rating and label
     if opt.mode != Mode::InPlace {
+        let mut seen: HashSet<i64> = ids.iter().copied().collect();
         for k in candidates.iter().filter(|k| k.duplicate) {
-            if let Some(b) = library_image_of(&db, k).filter(|b| !ids.contains(b)) {
+            if let Some(b) = library_image_of(&db, k).filter(|b| seen.insert(*b)) {
                 ids.push(b);
                 before.insert(b);
             }
@@ -1462,6 +1486,24 @@ fn import_core(
         if let Some(f) = db.file_of(*i) {
             e.files.push((p.clone(), f));
             e.images.push(*i);
+        }
+    }
+    // every photo this import brought is one run: "Zuletzt importiert" shows all of them, whichever root folders and
+    // sync runs took them in (folder model, F6)
+    let fresh: Vec<i64> = found.iter().map(|(_, i)| *i).filter(|i| !before.contains(i)).collect();
+    let kind = if opt.mode == Mode::InPlace { "folder" } else { "import" };
+    let source = opt.source.as_deref().or(opt.target.as_deref()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    match with_retry(|| crate::folder_model::claim_run(&db, kind, &source, &fresh)) {
+        Ok(r) => e.run = r,
+        Err(x) => e.notes.push(format!("Import nicht als Lauf vermerkt: {x}")),
+    }
+    // in place: photos whose content is in the library at another place already are taken in all the same, and named
+    // in one line with "Zeigen" (F5); copying and moving skip them before copying (`classify`)
+    if opt.mode == Mode::InPlace {
+        let files: Vec<i64> = fresh.iter().filter_map(|b| db.file_of(*b)).collect();
+        match crate::folder_model::content_twins(&db, &files) {
+            Ok(t) => e.twins = t,
+            Err(x) => e.notes.push(format!("Inhaltsgleiche Fotos nicht geprüft: {x}")),
         }
     }
     if ids.is_empty() {
@@ -1599,6 +1641,30 @@ fn rating_after(opt: &Options, existed: bool, (s, flag, l): (u8, i8, u8)) -> (u8
 
 #[cfg(test)]
 mod tests {
+
+    /// "Hinzufügen" (in place) of a folder whose top level is in a fenced root folder already: the subfolders come in,
+    /// also one below a folder without photos (the sync only walks into known folders there).
+    #[test]
+    fn in_place_takes_subfolders_of_a_fenced_root() {
+        use super::*;
+        let base = std::env::temp_dir().join(format!("graineo-inplace-sub-{}-{}", std::process::id(), crate::now()));
+        let top = base.join("Testbilder");
+        std::fs::create_dir_all(&top).unwrap();
+        std::fs::write(top.join("A.JPG"), b"x").unwrap();
+        let db = Db::open(&base.join("library.sqlite")).unwrap();
+        crate::reconcile::add_root(&db, &top, &|_| {}).unwrap();
+        crate::manage::set_takes_new(&db, &top, false).unwrap();
+        for d in ["Sub1", "Sub2/Empty/Inner"] {
+            std::fs::create_dir_all(top.join(d)).unwrap();
+            std::fs::write(top.join(d).join("B.JPG"), b"x").unwrap();
+        }
+        let n = add_in_place(&db, &list(&top), Some(&top), None, None).unwrap();
+        assert_eq!(n, 2);
+        let present: i64 = db.conn.query_row("SELECT count(*) FROM file WHERE status = 0", [], |r| r.get(0)).unwrap();
+        assert_eq!(present, 3);
+        drop(db);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     /// An import never overwrites the rating or label of a photo that was in the library already, unless the user
     /// chose only such photos ("Angaben übernehmen").
@@ -1890,3 +1956,7 @@ mod tests {
 #[cfg(test)]
 #[path = "card_import_in_place_tests.rs"]
 mod in_place_tests;
+
+#[cfg(test)]
+#[path = "card_import_big_tests.rs"]
+mod big_tests;

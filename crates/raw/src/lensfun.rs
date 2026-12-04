@@ -14,7 +14,7 @@
 //! - Interpolation between focal lengths is linear, for vignetting additionally linear over
 //!   log₂(aperture); distance: the largest available in each case.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 const DATA_GZ: &[u8] = include_bytes!("../data/lensfun-db.xml.gz");
@@ -56,6 +56,111 @@ pub fn set_loader_setup(f: fn()) {
     let _ = LOADER_SETUP.set(f);
 }
 
+/// Run on the loader thread as soon as someone waits for its result (the app raises its priority back here).
+static LOADER_BOOST: OnceLock<fn()> = OnceLock::new();
+
+/// Set what the loader thread runs when a caller starts waiting for the database it is loading (e.g. raising its
+/// priority again). Only the first call counts.
+pub fn set_loader_boost(f: fn()) {
+    let _ = LOADER_BOOST.set(f);
+}
+
+/// Somebody waits for the database the loader thread is loading.
+static BOOST_WANTED: AtomicBool = AtomicBool::new(false);
+/// Tests only: extra time the loader thread takes before parsing (an artificially slow load), in ms.
+static TEST_LOAD_DELAY_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Tests only: make the background load take `ms` longer, checking for waiters meanwhile like a real load.
+#[doc(hidden)]
+pub fn set_test_load_delay(ms: u64) {
+    TEST_LOAD_DELAY_MS.store(ms, Ordering::SeqCst);
+}
+
+/// Has the loader thread been raised for a waiter? (tests)
+#[doc(hidden)]
+pub fn loader_was_boosted() -> bool {
+    BOOSTED.load(Ordering::SeqCst)
+}
+static BOOSTED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// This thread is the background loader.
+    static IS_LOADER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Priority inversion guard. The loader runs at background priority so the start stays quiet; a caller that needs
+/// the database (opening a photo of another camera, an automatic setting) must not starve behind it while other work
+/// keeps the cores busy. Waiting callers raise the loader in two ways:
+/// - macOS: a QoS override on the loader thread from the waiting thread (works even while the loader gets no CPU time
+///   at all), ended by the loader when it is done;
+/// - everywhere: the loader checks at its steps ([`boost_point`]) and raises itself with [`set_loader_boost`].
+/// The database is still loaded once: the waiter blocks on the same `OnceLock` as before.
+mod boost {
+    use std::sync::Mutex;
+
+    /// (pthread of the running loader, active QoS override on it)
+    pub(super) static LOADER: Mutex<(Option<usize>, Option<usize>)> = Mutex::new((None, None));
+
+    #[cfg(target_os = "macos")]
+    extern "C" {
+        fn pthread_self() -> usize;
+        fn pthread_override_qos_class_start_np(thread: usize, qos: u32, rel: i32) -> usize;
+        fn pthread_override_qos_class_end_np(ovr: usize) -> i32;
+    }
+
+    /// The loader thread starts: remember it so waiters can raise it.
+    pub(super) fn register() {
+        #[cfg(target_os = "macos")]
+        {
+            let me = unsafe { pthread_self() };
+            LOADER.lock().unwrap_or_else(|e| e.into_inner()).0 = Some(me);
+        }
+    }
+
+    /// The loader thread ends: forget it and end an override on it (on the thread itself, before it exits).
+    pub(super) fn unregister() {
+        let mut g = LOADER.lock().unwrap_or_else(|e| e.into_inner());
+        g.0 = None;
+        #[cfg(target_os = "macos")]
+        if let Some(o) = g.1.take() {
+            unsafe { pthread_override_qos_class_end_np(o) };
+        }
+        g.1 = None;
+    }
+
+    /// A caller waits: raise the running loader thread once (macOS: user-initiated QoS override).
+    pub(super) fn override_loader() {
+        #[cfg(target_os = "macos")]
+        {
+            let mut g = LOADER.lock().unwrap_or_else(|e| e.into_inner());
+            if let (Some(t), None) = (g.0, g.1) {
+                let o = unsafe { pthread_override_qos_class_start_np(t, 0x19, 0) };
+                if o != 0 {
+                    g.1 = Some(o);
+                }
+            }
+        }
+    }
+}
+
+/// A caller is about to wait for the database: ask the loader to hurry.
+fn wait_for_loader() {
+    if !LOADING.load(Ordering::SeqCst) || IS_LOADER.with(|l| l.get()) {
+        return;
+    }
+    BOOST_WANTED.store(true, Ordering::SeqCst);
+    boost::override_loader();
+}
+
+/// Step of the loader: raise its priority once if somebody waits (no-op on other threads).
+fn boost_point() {
+    if IS_LOADER.with(|l| l.get()) && BOOST_WANTED.load(Ordering::SeqCst) && !BOOSTED.swap(true, Ordering::SeqCst) {
+        if let Some(f) = LOADER_BOOST.get() {
+            f();
+        }
+    }
+}
+
 /// Unpack and parse the built-in and the database in use on a background thread, unless they are loaded or a
 /// load runs already. For the UI thread, which must never parse (≈ 35 ms per database); see
 /// [`Database::try_active`].
@@ -67,11 +172,23 @@ pub fn start_loading() {
         return;
     }
     let started = std::thread::Builder::new().name("lensfun-load".into()).spawn(|| {
+        IS_LOADER.with(|l| l.set(true));
+        boost::register();
         if let Some(f) = LOADER_SETUP.get() {
             f();
         }
+        // tests: an artificially slow load that still notices waiters
+        let delay = TEST_LOAD_DELAY_MS.load(Ordering::SeqCst);
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(delay);
+        while std::time::Instant::now() < until {
+            boost_point();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        boost_point();
         let _ = Database::built_in();
         let _ = Database::active();
+        boost::unregister();
+        BOOST_WANTED.store(false, Ordering::SeqCst);
         LOADING.store(false, Ordering::SeqCst);
         // a reload during the load cleared the result: load once more
         if Database::loaded().is_none() {
@@ -171,7 +288,10 @@ impl Database {
         let mut cameras = Vec::new();
         let mut lenses = Vec::new();
         let mut mounts = Vec::new();
-        for n in root.children().filter(|c| c.is_element()) {
+        for (k, n) in root.children().filter(|c| c.is_element()).enumerate() {
+            if k % 256 == 0 {
+                boost_point();
+            }
             if n.has_tag_name("mount") {
                 if let Some(name) = text(n, "name") {
                     mounts.push((name, all(n, "compat")));
@@ -240,6 +360,7 @@ impl Database {
         use std::io::Read;
         let mut s = String::with_capacity(5 << 20);
         flate2::read::GzDecoder::new(DATA_GZ).read_to_string(&mut s).ok()?;
+        boost_point();
         Some(s)
     }
 
@@ -249,6 +370,10 @@ impl Database {
     }
 
     fn built_in_arc() -> &'static Arc<Database> {
+        if let Some(d) = BUILT_IN.get() {
+            return d;
+        }
+        wait_for_loader();
         BUILT_IN.get_or_init(|| {
             let empty = || Database { cameras: Vec::new(), lenses: Vec::new(), mounts: Vec::new(), commit: String::new(), date: String::new() };
             Arc::new(Self::built_in_xml().and_then(|x| Database::load(&x).ok()).unwrap_or_else(empty))
@@ -264,6 +389,7 @@ impl Database {
         if let Some(d) = Self::loaded() {
             return d;
         }
+        wait_for_loader();
         let generation = GENERATION.load(Ordering::SeqCst);
         let d = Self::downloaded().map(Arc::new).unwrap_or_else(|| Self::built_in_arc().clone());
         let mut g = ACTIVE.write().unwrap_or_else(|e| e.into_inner());

@@ -49,7 +49,7 @@ const SET: u8 = 1;
 const REST: f64 = 0.7;
 /// height of the zones at the top and bottom edge that scroll the panel
 const EDGE: f32 = 24.0;
-/// height of the section header that sticks at the top of the panel (`lr::section`, `sticky`)
+/// height of the section header that sticks at the top of the panel (`sections::Section`, `sticky`)
 const HEAD: f32 = 28.0;
 /// how long a row stays highlighted after it was placed (seconds)
 const FLASH: f32 = 0.6;
@@ -170,7 +170,7 @@ impl LibraryView {
         };
         let name = if s.duplicates { crate::trf!("{a} → Duplikate", a = s.name) } else if s.kind == 2 { format!("{} ⚙", s.name) } else { s.name.clone() };
         let (click, triangle, resp) =
-            Self::list_row_sense(ui, egui::Sense::click_and_drag(), None, &name, count.map(thousands), active, depth, (s.kind == 1).then_some(open), s.kind == 2 && !s.translatable && !s.duplicates);
+            Self::list_row_sense(ui, egui::Sense::click_and_drag(), None, &name, count.map(thousands), active, depth, (s.kind == 1).then_some(open), s.kind == 2 && !s.translatable && !s.duplicates, 0.0);
         self.collection_drag.rows.push(Row { id: s.id, kind: s.kind, parent: s.parent, depth, open: s.kind == 1 && open, rect: resp.rect });
         // the whole row drags (no handle); never while a backup is viewed
         if !Self::ordering_locked() {

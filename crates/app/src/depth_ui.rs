@@ -9,6 +9,8 @@
 //! colour and depth edges (`segment::segments`); each segment gets the median of its depth and a class (nearest,
 //! middle or farthest third). The segment map is stored once as a 16-bit raster; the classes and clicked segments act
 //! when rendering, without computing again. A segment is in or out of the mask; the soft edge is spatial only.
+//! Alongside, the nearness rank of every pixel is stored as a second 16-bit raster: "Bereich" chooses a continuous
+//! range of depths per pixel with soft transitions over it ([`masks::DepthBand`], [`crate::depth_band_ui`]).
 //!
 //! Sky: depth estimate + click selection (MobileSAM) + optionally a check with the search model SigLIP 2 Base when
 //! it is installed (`segment::sky`, `library::sky_check`).
@@ -37,8 +39,9 @@ pub enum What {
 }
 
 enum Out {
-    /// segment map in the mask space, the number of segments, and what the depth came from ("embedded", module id)
-    Depth(Arc<DepthData>, usize, &'static str),
+    /// segment map in the mask space, the number of segments, what the depth came from ("embedded", module id), and
+    /// the nearness map (rank per pixel, same size)
+    Depth(Arc<DepthData>, usize, &'static str, Arc<DepthData>),
     /// sky weights in the mask space; `None`: no sky found
     Sky(Option<Arc<RasterData>>, String),
 }
@@ -56,32 +59,47 @@ static USED: Mutex<Vec<(PathBuf, String, &'static str)>> = Mutex::new(Vec::new()
 /// Photos whose computation was tried in this session (no endless retry of a failing one).
 static TRIED: Mutex<Vec<(PathBuf, What)>> = Mutex::new(Vec::new());
 
-/// The open depth module (Small).
-pub fn depth_available() -> bool {
-    library::module::usable(&library::module::DEPTH)
-}
-
 /// The optional non-commercial depth module (Base), loaded and confirmed.
 pub fn better_depth_available() -> bool {
     library::module::usable(&library::module::DEPTH_BASE)
 }
 
-/// Can a depth mask be made on this system? (A stored depth map needs no module, but only macOS reads it.)
-pub fn depth_possible() -> Result<(), &'static str> {
-    if depth_available() || cfg!(target_os = "macos") {
-        Ok(())
-    } else {
-        Err("Braucht das Modul „Tiefe“ (Einstellungen → Module)")
+/// Can the photo at `path` carry a depth map of its own (phones, portrait mode: HEIC/JPEG, read on macOS only)? Then a
+/// depth mask may need no module; whether the map is really there shows only when it is read.
+fn may_store_depth(path: &Path) -> bool {
+    cfg!(target_os = "macos")
+        && path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["heic", "heif", "hif", "jpg", "jpeg"].contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Modules computing `what` with the depth rule `model` needs for the photo at `path`: the sky needs the click
+/// selection and the depth; the depth needs the open module, unless the photo may store its own map (standard rule)
+/// or the finer module is loaded and chosen.
+pub fn modules(what: What, model: &str, path: &Path) -> Vec<&'static library::module::Definition> {
+    match what {
+        What::Sky => vec![&library::module::MOBILESAM, &library::module::DEPTH],
+        What::Depth if model == STANDARD && may_store_depth(path) => Vec::new(),
+        What::Depth if model == library::module::DEPTH_BASE.id && better_depth_available() => Vec::new(),
+        What::Depth => vec![&library::module::DEPTH],
     }
 }
 
-/// Can the sky be found: needs the click selection and the depth module.
-pub fn sky_possible() -> Result<(), &'static str> {
-    if !crate::subject_ui::click_available() || !depth_available() {
-        Err("Braucht die Module „Klick-Auswahl“ und „Tiefe“ (Einstellungen → Module)")
-    } else {
-        Ok(())
-    }
+/// [`modules`] that are not loaded yet.
+pub fn missing(what: What, model: &str, path: &Path) -> Vec<&'static library::module::Definition> {
+    crate::module_ask::missing(&modules(what, model, path))
+}
+
+/// Error of a depth computation that found no depth map in the photo and has no module: the panel asks to load it
+/// instead of reporting a failure ([`take_module_needed`]).
+const NO_MODULE: &str = "no depth map in the photo and no depth module";
+
+/// Photo and depth rule whose computation ended for want of the depth module (asked once by the panel).
+static MODULE_NEEDED: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+
+/// The computation of the photo at `path` that needs the depth module first (taken: asked once).
+pub fn take_module_needed(path: &Path) -> Option<crate::subject_ui::Request> {
+    let mut g = MODULE_NEEDED.lock().unwrap_or_else(|e| e.into_inner());
+    let (_, model) = g.take_if(|(p, _)| p == path)?;
+    Some(crate::subject_ui::Request::Scene(What::Depth, model))
 }
 
 fn busy() -> bool {
@@ -116,7 +134,13 @@ pub fn handles(m: &Mask) -> bool {
 
 /// A new depth leaf (pending): the near segments.
 pub fn depth_leaf() -> Mask {
-    Mask::Raster { raster: String::new(), source: RasterSource::Depth { model: STANDARD.into(), classes: vec![DepthClass::Near], toggled: Vec::new() }, feather: NEW_FEATHER, range: None, edge: 0.0 }
+    Mask::Raster {
+        raster: String::new(),
+        source: RasterSource::Depth { model: STANDARD.into(), classes: vec![DepthClass::Near], toggled: Vec::new(), ranks: String::new(), band: None },
+        feather: NEW_FEATHER,
+        range: None,
+        edge: 0.0,
+    }
 }
 
 /// A new sky leaf (pending).
@@ -216,20 +240,25 @@ impl Upright {
 fn estimate(u: &Upright, model: &str, ticket: &progress::Ticket) -> Result<(segment::depth::Estimate, &'static str), String> {
     let d = if model == library::module::DEPTH_BASE.id && better_depth_available() { &library::module::DEPTH_BASE } else { &library::module::DEPTH };
     if !library::module::usable(d) {
-        return Err(crate::tr("Kein Tiefenbild im Foto – Modul „Tiefe“ laden (Einstellungen → Module)").into());
+        return Err(NO_MODULE.into());
     }
     let e = segment::depth::estimate_steps(&library::module::folder(d), &u.image, segment::depth::SHORT_SIDE, &mut ticket.model_step(progress::DEPTH))?;
     Ok((e, d.id))
 }
 
-/// Segment map of the picture in the mask space from its nearness ranks (same size).
-fn segments(u: &Upright, ranks: &[u16], ticket: &progress::Ticket) -> Result<(Arc<DepthData>, usize), String> {
+/// Segment map of the picture in the mask space from its nearness ranks (same size), and the ranks as a nearness map.
+fn segments(u: &Upright, ranks: Vec<u16>, ticket: &progress::Ticket) -> Result<(Arc<DepthData>, usize, Arc<DepthData>), String> {
     ticket.step(progress::SEGMENTS)?;
-    let s = segment::segments::segment(&u.small, ranks, &segment::segments::Params::default());
-    Ok((Arc::new(DepthData { width: s.width, height: s.height, data: s.labels.clone() }), s.count()))
+    let s = segment::segments::segment(&u.small, &ranks, &segment::segments::Params::default());
+    let near = Arc::new(DepthData { width: s.width, height: s.height, data: ranks });
+    Ok((Arc::new(DepthData { width: s.width, height: s.height, data: s.labels.clone() }), s.count(), near))
 }
 
 fn compute(path: &Path, settings: &Settings, what: What, model: &str, ticket: &progress::Ticket) -> Result<Out, String> {
+    // test hook GRAINEO_MASKS_TEST=…;fail=<text> (screenshots of a failed computation, own data folder only)
+    if let Some(e) = crate::masks_ui::masks_test_opt("fail") {
+        return Err(e);
+    }
     let t = std::time::Instant::now();
     match what {
         What::Depth => {
@@ -242,9 +271,9 @@ fn compute(path: &Path, settings: &Settings, what: What, model: &str, ticket: &p
                     let b = u.mw as f32 / u.mh as f32;
                     if ((a - b) / b).abs() < 0.02 {
                         let v = segment::resize(&e.disparity, e.width as usize, e.height as usize, u.mw as usize, u.mh as usize);
-                        let (data, n) = segments(&u, &segment::depth::nearness_ranks(&v), ticket)?;
+                        let (data, n, ranks) = segments(&u, segment::depth::nearness_ranks(&v), ticket)?;
                         crate::log(&format!("depth mask {}: stored depth map {}×{}, {n} segments in {:.2} s", path.display(), e.width, e.height, t.elapsed().as_secs_f32()));
-                        return Ok(Out::Depth(data, n, "embedded"));
+                        return Ok(Out::Depth(data, n, "embedded", ranks));
                     }
                 }
             }
@@ -253,14 +282,14 @@ fn compute(path: &Path, settings: &Settings, what: What, model: &str, ticket: &p
             let (e, used) = estimate(&u, model, ticket)?;
             let v = u.back(&e.disparity, e.width as usize, e.height as usize);
             let estimated = t.elapsed().as_secs_f32();
-            let (data, n) = segments(&u, &segment::depth::nearness_ranks(&v), ticket)?;
+            let (data, n, ranks) = segments(&u, segment::depth::nearness_ranks(&v), ticket)?;
             crate::log(&format!(
                 "depth mask {}: {used}, develop {developed:.2} s, depth {:.2} s, {n} segments {:.2} s",
                 path.display(),
                 estimated - developed,
                 t.elapsed().as_secs_f32() - estimated
             ));
-            Ok(Out::Depth(data, n, used))
+            Ok(Out::Depth(data, n, used, ranks))
         }
         What::Sky => {
             let u = upright(path, settings)?;
@@ -290,11 +319,14 @@ fn basis(path: &Path, rule: &str, used: &str, w: u32, h: u32) -> serde_json::Val
 /// failed write (library locked, closed meanwhile) never leaves a mask that points at nothing.
 fn persist(path: &Path, out: Out) -> Result<Out, String> {
     match &out {
-        Out::Depth(data, n, used) => {
+        Out::Depth(data, n, used, ranks) => {
             let mut b = basis(path, "depth", used, data.width, data.height);
             b["kind"] = "segments".into();
             b["segments"] = (*n).into();
             library::mask_raster::put_depth(data.width, data.height, &data.data, &b, path).map_err(|e| crate::trf!("Auswahl nicht gespeichert: {e}", e = e))?;
+            let mut b = basis(path, "depth", used, ranks.width, ranks.height);
+            b["kind"] = "ranks".into();
+            library::mask_raster::put_depth(ranks.width, ranks.height, &ranks.data, &b, path).map_err(|e| crate::trf!("Auswahl nicht gespeichert: {e}", e = e))?;
         }
         Out::Sky(Some(data), checked) => crate::subject_ui::store_now(data, path, &basis(path, "sky", checked, data.width, data.height))?,
         Out::Sky(None, _) => {}
@@ -313,25 +345,37 @@ pub fn update(local: &mut Option<Document>, path: &Path) -> Option<crate::subjec
         // leaves computed again ("Neu berechnen", other quality): replaced by a result, else they keep their raster
         let replace = take_redo(path, what);
         match r {
-            Ok(Out::Depth(data, _, used)) => {
+            Ok(Out::Depth(data, _, used, ranks)) => {
                 let id = masks::raster::remember_depth(data);
+                let ranks = masks::raster::remember_depth(ranks);
                 USED.lock().unwrap_or_else(|e| e.into_inner()).push((path.to_path_buf(), id.clone(), used));
-                fill(local, What::Depth, Some(&model), &id, &replace);
+                fill(local, What::Depth, Some(&model), &id, &ranks, &replace);
                 crate::subject_ui::set_message(path, crate::tr(if used == "embedded" { "Tiefe aus dem Foto gelesen" } else { "Tiefe geschätzt" }).to_string());
             }
             Ok(Out::Sky(Some(data), _)) => {
                 let id = masks::raster::remember(data);
-                fill(local, What::Sky, None, &id, &replace);
+                fill(local, What::Sky, None, &id, "", &replace);
                 crate::subject_ui::set_message(path, crate::tr("Himmel gefunden").to_string());
             }
             Ok(Out::Sky(None, _)) => {
                 crate::subject_ui::set_message(path, crate::tr("Kein Himmel erkannt").to_string());
                 end_without_result(local, what, &replace);
             }
-            Err(e) => {
-                let cancelled = progress::is_cancel(&e);
-                crate::subject_ui::set_message(path, if cancelled { crate::tr(progress::CANCELLED).to_string() } else { crate::trf!("Berechnung fehlgeschlagen: {e}", e = e) });
+            Err(e) if e == NO_MODULE => {
+                // no depth map in the photo after all: the pending leaves wait while the panel asks to load the module
+                // (cancelled there: [`abandon`])
+                *MODULE_NEEDED.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_path_buf(), model));
+                restore_models(local, &replace);
+            }
+            Err(e) if progress::is_cancel(&e) => {
+                crate::subject_ui::set_message(path, crate::tr(progress::CANCELLED).to_string());
                 end_without_result(local, what, &replace);
+            }
+            Err(e) => {
+                // a real failure: the masks panel shows it as a dialog with "Erneut versuchen" (the fresh layer comes back with it)
+                let removed = end_without_result(local, what, &replace);
+                let tool = if what == What::Depth { Tool::Depth } else { Tool::Sky };
+                crate::subject_ui::set_failure(path, tool, &e, crate::subject_ui::Request::Scene(what, model), removed);
             }
         }
         if local.as_ref().is_some_and(|d| d.layers.is_empty()) {
@@ -349,12 +393,12 @@ pub fn update(local: &mut Option<Document>, path: &Path) -> Option<crate::subjec
         l.mask.visit(&mut |m| {
             if let Mask::Raster { raster, source, .. } = m {
                 if let Some(w) = what_of(source) {
-                    let possible = if w == What::Depth { depth_possible().is_ok() } else { sky_possible().is_ok() };
-                    if possible && !masks::raster::present(raster, source) && !tried.iter().any(|(p, x)| p == path && *x == w) {
-                        let model = match source {
-                            RasterSource::Depth { model, .. } => model.clone(),
-                            _ => STANDARD.into(),
-                        };
+                    let model = match source {
+                        RasterSource::Depth { model, .. } => model.clone(),
+                        _ => STANDARD.into(),
+                    };
+                    // only what can be computed without asking (a missing module is asked for by a click)
+                    if missing(w, &model, path).is_empty() && !masks::raster::present(raster, source) && !tried.iter().any(|(p, x)| p == path && *x == w) {
                         want.get_or_insert((w, model));
                     }
                 }
@@ -367,9 +411,28 @@ pub fn update(local: &mut Option<Document>, path: &Path) -> Option<crate::subjec
 /// A computation ended without a raster (nothing found, cancelled, failed – e.g. no depth map in the photo and no
 /// module): a new, unchanged layer that is only a pending leaf of `what` goes away; leaves computed again keep their
 /// raster and get back the quality they were computed with.
-fn end_without_result(local: &mut Option<Document>, what: What, replace: &[(String, Option<String>)]) {
+/// Returns the layers that went away (with their place), so that "Erneut versuchen" can bring them back.
+fn end_without_result(local: &mut Option<Document>, what: What, replace: &[(String, Option<String>)]) -> Vec<(usize, Layer)> {
+    let Some(d) = local.as_mut() else { return Vec::new() };
+    let gone = |l: &Layer| matches!(&l.mask, Mask::Raster { raster, source, .. } if raster.is_empty() && what_of(source) == Some(what)) && crate::subject_ui::untouched(l);
+    let removed = crate::subject_ui::take_layers(d, gone);
+    restore_models(local, replace);
+    removed
+}
+
+/// The computation was not asked for after all (the module was not loaded): forget the leaves computed again and drop
+/// a new, unchanged pending layer of `what`, as after a cancel.
+pub fn abandon(local: &mut Option<Document>, path: &Path, what: What) {
+    let replace = take_redo(path, what);
+    end_without_result(local, what, &replace);
+    if local.as_ref().is_some_and(|d| d.layers.is_empty()) {
+        *local = None;
+    }
+}
+
+/// Leaves computed again get back the quality they were computed with.
+fn restore_models(local: &mut Option<Document>, replace: &[(String, Option<String>)]) {
     let Some(d) = local.as_mut() else { return };
-    d.layers.retain(|l| !(matches!(&l.mask, Mask::Raster { raster, source, .. } if raster.is_empty() && what_of(source) == Some(what)) && crate::subject_ui::untouched(l)));
     for l in &mut d.layers {
         l.mask.visit_mut(&mut |m| {
             if let Mask::Raster { raster, source: RasterSource::Depth { model, .. }, .. } = m {
@@ -382,9 +445,9 @@ fn end_without_result(local: &mut Option<Document>, what: What, replace: &[(Stri
     d.settle_version();
 }
 
-/// Put a computed raster into the pending or missing leaves of `what` (depth: only those with the same rule) and into
-/// those computed again (`replace`).
-fn fill(local: &mut Option<Document>, what: What, model: Option<&str>, id: &str, replace: &[(String, Option<String>)]) {
+/// Put a computed raster into the pending or missing leaves of `what` (depth: only those with the same rule, with the
+/// nearness map `ranks`) and into those computed again (`replace`).
+fn fill(local: &mut Option<Document>, what: What, model: Option<&str>, id: &str, ranks: &str, replace: &[(String, Option<String>)]) {
     let Some(d) = local.as_mut() else { return };
     for l in &mut d.layers {
         l.mask.visit_mut(&mut |m| {
@@ -397,8 +460,9 @@ fn fill(local: &mut Option<Document>, what: What, model: Option<&str>, id: &str,
                 if same && (!masks::raster::present(raster, source) || replace.iter().any(|(r, _)| r == raster)) {
                     *raster = id.to_string();
                     // clicked segments belonged to the former segment map
-                    if let RasterSource::Depth { toggled, .. } = source {
+                    if let RasterSource::Depth { toggled, ranks: r, .. } = source {
                         toggled.clear();
+                        *r = ranks.to_string();
                     }
                 }
             }
@@ -451,6 +515,42 @@ pub fn segments_shown(ctx: &egui::Context) -> bool {
     ctx.data_mut(|d| d.get_temp::<bool>(session_key()).unwrap_or(true))
 }
 
+/// "Tiefenkarte zeigen": the depth map with the chosen range over the photo (for the session; off at first).
+pub fn map_shown(ctx: &egui::Context) -> bool {
+    // test hook option "band=…,map" (screenshots): shown at first
+    let test = crate::masks_ui::masks_test_opt("band").is_some_and(|v| v.contains("map"));
+    ctx.data_mut(|d| d.get_temp::<bool>(egui::Id::unique("depth_map_shown")).unwrap_or(test))
+}
+
+fn set_map_shown(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("depth_map_shown"), on));
+}
+
+/// A click into the photo at `q` (mask space) on a depth part: with a range, the range is set around the depth there;
+/// otherwise the segment there is taken in or out. `false`: nothing there (map missing).
+pub fn click(raster: &str, source: &mut RasterSource, q: [f32; 2]) -> bool {
+    match source {
+        RasterSource::Depth { band: Some(band), ranks, .. } => match masks::raster::rank_at(ranks, q) {
+            Some(d) => {
+                *band = band.around(d);
+                true
+            }
+            None => false,
+        },
+        RasterSource::Depth { toggled, .. } => toggle_segment(raster, toggled, q),
+        _ => false,
+    }
+}
+
+/// What the photo shows of a depth part: the depth map with its range (nearness map name and range) when "Bereich"
+/// is chosen and "Tiefenkarte zeigen" is on.
+pub fn shown_map(ctx: &egui::Context, source: &RasterSource) -> Option<(String, masks::DepthBand)> {
+    match source {
+        RasterSource::Depth { band: Some(b), ranks, .. } if map_shown(ctx) && !ranks.is_empty() => Some((ranks.clone(), *b)),
+        _ => None,
+    }
+}
+
 /// Toggle the segment under the normalised point `q` (mask space) of the segment map `id`: a segment the classes leave
 /// out comes in, one they take goes out (a second click takes it back). `false`: no segment there (map missing).
 pub fn toggle_segment(id: &str, toggled: &mut Vec<u16>, q: [f32; 2]) -> bool {
@@ -477,10 +577,17 @@ pub fn controls(ui: &mut Ui, part: &mut Mask, path: &Path) -> Option<crate::subj
     let state = if running(path, what) {
         crate::tr("Wird berechnet …").to_string()
     } else if raster.is_empty() || !ok {
-        match (what, if what == What::Depth { depth_possible() } else { sky_possible() }) {
-            (_, Err(why)) => crate::trf!("Auswahl fehlt – {why}", why = crate::tr(why)),
-            _ if raster.is_empty() => crate::tr("Auswahl steht aus").to_string(),
-            _ => crate::tr("Auswahl fehlt in der Bibliothek").to_string(),
+        let model = match source {
+            RasterSource::Depth { model, .. } => model.as_str(),
+            _ => STANDARD,
+        };
+        let lacking = missing(what, model, path);
+        if !lacking.is_empty() {
+            crate::trf!("Auswahl fehlt – Modul {m} nicht geladen", m = crate::module_ask::names(&lacking))
+        } else if raster.is_empty() {
+            crate::tr("Auswahl steht aus").to_string()
+        } else {
+            crate::tr("Auswahl fehlt in der Bibliothek").to_string()
         }
     } else if what == What::Depth {
         match used_of(path, raster) {
@@ -493,7 +600,38 @@ pub fn controls(ui: &mut Ui, part: &mut Mask, path: &Path) -> Option<crate::subj
     };
     lr::note(ui, &state);
     let mut request = None;
-    if let RasterSource::Depth { model, classes, toggled } = source {
+    if let RasterSource::Depth { ranks, band, .. } = source {
+        // "Segmente" (whole segments by depth class) or "Bereich" (a continuous range of depths per pixel)
+        let mut ranged = band.is_some();
+        if lr::labeled_segmented(ui, "Auswahl", &mut ranged, &[(false, "Segmente"), (true, "Bereich")], lr::SegRow::DEFAULT) {
+            *band = ranged.then(masks::DepthBand::default);
+            if ranged && ranks.is_empty() {
+                // a depth part made before the range: computed again once, with its nearness map (the segments stay
+                // until then)
+                retry(path);
+            }
+        }
+        if let Some(b) = band.as_mut() {
+            if ranks.is_empty() || masks::raster::resolve_depth(ranks).is_none() {
+                lr::note(ui, crate::tr("Tiefenkarte wird berechnet …"));
+            }
+            crate::depth_band_ui::bar(ui, b);
+            ui.horizontal(|ui| {
+                ui.add_space(lr::TEXT_INSET);
+                let shown = map_shown(ui.ctx());
+                let s = ui.add(egui::Button::new(crate::tr("Tiefenkarte zeigen")).selected(shown));
+                lr::hover_tip(ui, &s, crate::tr("Tiefe im Foto als Graustufen (hell = nah), der gewählte Bereich farbig"));
+                if s.clicked() {
+                    set_map_shown(ui.ctx(), !shown);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(lr::TEXT_INSET);
+                lr::switch_label(ui, &mut b.invert, "Umkehren");
+            });
+        }
+    }
+    if let RasterSource::Depth { classes, toggled, band: None, .. } = source {
         // whole segments by depth class (several at once); a click on a tile switches it
         let w = lr::visible_width(ui) - lr::TEXT_INSET;
         let gap = ui.spacing().item_spacing.x;
@@ -518,22 +656,9 @@ pub fn controls(ui: &mut Ui, part: &mut Mask, path: &Path) -> Option<crate::subj
                 }
             }
         });
-        // clicked segments: how many, and back to the classes alone (fixed place, locked without clicks)
-        ui.horizontal(|ui| {
-            ui.add_space(lr::TEXT_INSET);
-            let shown = segments_shown(ui.ctx());
-            let s = ui.add(egui::Button::new(crate::tr("Segmente zeigen")).selected(shown));
-            lr::hover_tip(ui, &s, crate::tr("Grenzen der Segmente im Bild zeigen; ein Klick ins Bild nimmt ein Segment dazu oder heraus"));
-            if s.clicked() {
-                ui.ctx().data_mut(|d| d.insert_temp(session_key(), !shown));
-            }
-            let n = toggled.len();
-            let r = ui.add_enabled(n > 0, egui::Button::new(crate::trf!("Klicks zurücksetzen ({n})", n = n)));
-            lr::hover_tip(ui, &r, crate::tr("Angeklickte Segmente vergessen: nur die gewählten Bereiche zählen"));
-            if r.clicked() {
-                toggled.clear();
-            }
-        });
+        segment_clicks(ui, toggled);
+    }
+    if let RasterSource::Depth { model, toggled, .. } = source {
         let mut pct = *feather * 100.0;
         if lr::slider_plain_f32(ui, "Weiche Kante (%)", &mut pct, 0.0..=5.0, NEW_FEATHER * 100.0, 0.05) {
             *feather = (pct / 100.0).clamp(0.0, 0.25);
@@ -593,11 +718,18 @@ pub fn controls(ui: &mut Ui, part: &mut Mask, path: &Path) -> Option<crate::subj
             *edge = (pct / 100.0).clamp(-masks::EDGE_MAX, masks::EDGE_MAX);
         }
     }
-    let possible = (if what == What::Depth { depth_possible() } else { sky_possible() }).is_ok() && !busy();
+    // a missing module does not lock the button: the click asks to load it (masks panel)
+    let possible = !busy();
+    let model = match source {
+        RasterSource::Depth { model, .. } => model.clone(),
+        _ => STANDARD.into(),
+    };
+    let lacking = missing(what, &model, path);
     ui.horizontal(|ui| {
         ui.add_space(lr::TEXT_INSET);
-        let r = ui.add_enabled(possible, egui::Button::new(crate::tr("Neu berechnen")));
-        lr::hover_tip(ui, &r, crate::tr("Auswahl neu berechnen (z. B. nach einer geänderten Objektivkorrektur)"));
+        let r = ui.add_enabled_ui(possible, |ui| crate::lr::secondary_button(ui, None, "Neu berechnen")).inner;
+        let tip = if lacking.is_empty() { crate::tr("Auswahl neu berechnen (z. B. nach einer geänderten Objektivkorrektur)").to_string() } else { crate::module_ask::tip(&lacking) };
+        lr::hover_tip(ui, &r, &tip);
         if r.clicked() {
             // the selection (and clicked segments) stay until the new one is there; cancel or nothing found: unchanged
             let model = match source {
@@ -612,9 +744,81 @@ pub fn controls(ui: &mut Ui, part: &mut Mask, path: &Path) -> Option<crate::subj
     request
 }
 
+/// Clicked segments: how many, and back to the classes alone (fixed place, locked without clicks).
+fn segment_clicks(ui: &mut Ui, toggled: &mut Vec<u16>) {
+    ui.horizontal(|ui| {
+        ui.add_space(lr::TEXT_INSET);
+        let shown = segments_shown(ui.ctx());
+        let s = ui.add(egui::Button::new(crate::tr("Segmente zeigen")).selected(shown));
+        lr::hover_tip(ui, &s, crate::tr("Grenzen der Segmente im Bild zeigen; ein Klick ins Bild nimmt ein Segment dazu oder heraus"));
+        if s.clicked() {
+            ui.ctx().data_mut(|d| d.insert_temp(session_key(), !shown));
+        }
+        let n = toggled.len();
+        let r = ui.add_enabled_ui(n > 0, |ui| crate::lr::secondary_button(ui, None, &crate::trf!("Klicks zurücksetzen ({n})", n = n))).inner;
+        lr::hover_tip(ui, &r, crate::tr("Angeklickte Segmente vergessen: nur die gewählten Bereiche zählen"));
+        if r.clicked() {
+            toggled.clear();
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failed computation is shown as a failure with "Erneut versuchen" (the fresh layer comes back with it); a
+    /// photo without a depth map and without the module asks for the module instead and keeps its pending leaf.
+    #[test]
+    fn a_failure_is_reported_with_a_retry_and_a_missing_module_is_asked_for() {
+        let path = PathBuf::from("/private/tmp/graineo-depth-test/fail.X3F");
+        let finish = |r: Result<Out, String>| {
+            *JOB.lock().unwrap() = Some(Job { path: path.clone(), what: What::Depth, model: STANDARD.into(), result: Some(r) });
+        };
+        let mut local = None;
+        new_layer(&mut local, What::Depth);
+        finish(Err("Bild nicht lesbar".into()));
+        assert_eq!(update(&mut local, &path), None);
+        assert!(local.is_none(), "the fresh layer goes");
+        let f = crate::subject_ui::failure(&path).expect("failure shown");
+        assert_eq!(f.retry, crate::subject_ui::Request::Scene(What::Depth, STANDARD.into()));
+        assert_eq!(f.removed.len(), 1);
+        assert_eq!(crate::subject_ui::put_back(&mut local, f.removed), Some(0), "back with the retry");
+        crate::subject_ui::forget_failure(None);
+        // no depth map and no module: no failure, the leaf waits for the module
+        finish(Err(NO_MODULE.into()));
+        update(&mut local, &path);
+        assert!(crate::subject_ui::failure(&path).is_none());
+        assert_eq!(local.as_ref().map(|d| d.layers.len()), Some(1));
+        assert_eq!(take_module_needed(&path), Some(crate::subject_ui::Request::Scene(What::Depth, STANDARD.into())));
+        assert_eq!(take_module_needed(&path), None, "asked once");
+    }
+
+    /// "Bereich": a click sets the range around the depth there; without a range a click toggles the segment. A
+    /// finished computation brings the nearness map into the leaf.
+    #[test]
+    fn a_range_takes_the_depth_under_a_click() {
+        let mut local = None;
+        new_layer(&mut local, What::Depth);
+        let segs = masks::raster::remember_depth(Arc::new(DepthData { width: 4, height: 1, data: (0..4).map(|i| masks::raster::segment_label(DepthClass::Near, i)).collect() }));
+        let ranks = masks::raster::remember_depth(Arc::new(DepthData { width: 4, height: 1, data: vec![0, 20000, 45000, 65535] }));
+        fill(&mut local, What::Depth, Some(STANDARD), &segs, &ranks, &[]);
+        let l = &mut local.as_mut().unwrap().layers[0];
+        let Mask::Raster { raster, source, .. } = &mut l.mask else { panic!() };
+        assert!(matches!(source, RasterSource::Depth { ranks: r, .. } if *r == ranks));
+        assert!(click(raster, source, [0.1, 0.5]));
+        assert!(matches!(source, RasterSource::Depth { toggled, band: None, .. } if toggled == &[0]));
+        if let RasterSource::Depth { band, .. } = source {
+            *band = Some(masks::DepthBand { invert: true, ..Default::default() });
+        }
+        assert!(click(raster, source, [0.6, 0.5]));
+        let RasterSource::Depth { band: Some(b), .. } = source else { panic!() };
+        assert!(b.invert && b.near < 45000.0 / 65535.0 && b.far > 45000.0 / 65535.0);
+        assert!(local.as_ref().unwrap().validate().is_ok());
+        // a stored range survives saving and loading; older leaves without one read unchanged
+        let d = local.as_ref().unwrap();
+        assert_eq!(&Document::from_json(&d.to_json().unwrap()).unwrap(), d);
+    }
 
     #[test]
     fn new_layers_are_pending_and_version_4() {
@@ -638,7 +842,7 @@ mod tests {
         }
         let data = Arc::new(DepthData { width: 4, height: 2, data: (0..8).map(|i| masks::raster::segment_label(DepthClass::of_rank(i * 8000), i)).collect() });
         let id = masks::raster::remember_depth(data);
-        fill(&mut local, What::Depth, Some(STANDARD), &id, &[]);
+        fill(&mut local, What::Depth, Some(STANDARD), &id, "", &[]);
         let ids = masks::raster::ids(local.as_ref().unwrap());
         assert_eq!(ids, vec![id.clone(), String::new()]);
         // a click toggles the segment under the point, a second click takes it back
@@ -697,7 +901,7 @@ mod tests {
         // computed again with a result: replaced, clicked segments of the former map forgotten
         redo(path, What::Depth, &old, Some(&STANDARD.to_string()));
         let new = masks::raster::remember_depth(Arc::new(DepthData { width: 2, height: 1, data: vec![masks::raster::segment_label(DepthClass::Far, 0); 2] }));
-        fill(&mut local, What::Depth, Some(STANDARD), &new, &take_redo(path, What::Depth));
+        fill(&mut local, What::Depth, Some(STANDARD), &new, "", &take_redo(path, What::Depth));
         assert!(matches!(&local.as_ref().unwrap().layers[1].mask, Mask::Raster { raster, source: RasterSource::Depth { toggled, .. }, .. } if *raster == new && toggled.is_empty()));
         assert!(take_redo(path, What::Depth).is_empty());
     }

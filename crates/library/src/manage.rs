@@ -410,23 +410,18 @@ pub fn partial_marker(rel: &str) -> String {
     format!("{rel}{PARTIAL}")
 }
 
-/// Marker of a folder that takes in no new subfolder by itself (a folder added with only some of its subfolders): new
-/// photos in it come in, a folder that turns up below it does not.
+/// Former marker of a "closed" folder ("new photos yes, new subfolders no"). Abolished with the folder model (schema 21,
+/// [`crate::folder_model`]): a folder is whole or a selection. Only the migration still looks for it, to remove it.
 pub const CLOSED: &str = "+";
 
-/// The excluded path that marks folder `rel` as closed (see [`CLOSED`]).
-pub fn closed_marker(rel: &str) -> String {
-    format!("{rel}{CLOSED}")
-}
-
-/// Does folder `rel` take in a new subfolder by itself? Not when partly added ([`PARTIAL`]) or closed ([`CLOSED`]).
+/// Does folder `rel` take in a new subfolder by itself? Not when it is a selection ([`PARTIAL`]).
 pub fn takes_new_subfolders(excluded: &HashSet<String>, rel: &str) -> bool {
-    excluded.is_empty() || !(excluded.contains(&partial_marker(rel)) || excluded.contains(&closed_marker(rel)))
+    excluded.is_empty() || !excluded.contains(&partial_marker(rel))
 }
 
-/// "Neue Fotos automatisch aufnehmen" of folder `dir` (absolute) and every known folder below it. Off: each gets the
-/// markers [`PARTIAL`] and [`CLOSED`] ("fenced"): the photos in the library stay, a later sync takes in no new file
-/// and no new subfolder there and marks nothing missing. On: the markers go and the next sync takes in what is new.
+/// "Neue Fotos automatisch aufnehmen" of folder `dir` (absolute) and every known folder below it. Off: each becomes a
+/// selection (marker [`PARTIAL`]): the photos in the library stay, a later sync takes in no new file and no new
+/// subfolder there. On: the markers go and the next sync takes in what is new.
 /// Photos excluded one by one stay excluded. Returns the number of folders changed; 0 when `dir` is in no root folder.
 pub fn set_takes_new(db: &Db, dir: &std::path::Path, on: bool) -> R<usize> {
     let Some((root, rel)) = root_and_rel(db, dir) else { return Ok(0) };
@@ -441,7 +436,7 @@ pub fn set_takes_new(db: &Db, dir: &std::path::Path, on: bool) -> R<usize> {
     let tx = db.conn.unchecked_transaction().map_err(f)?;
     let mut n = 0;
     for r in &rels {
-        for m in [partial_marker(r), closed_marker(r)] {
+        for m in [partial_marker(r)] {
             n += if on {
                 tx.execute("DELETE FROM excluded_path WHERE root = ?1 AND rel = ?2", params![root, m]).map_err(f)?
             } else {
@@ -477,18 +472,6 @@ pub(crate) fn root_and_rel(db: &Db, dir: &std::path::Path) -> Option<(i64, Strin
     db.roots().ok()?.into_iter().filter_map(|r| abs.strip_prefix(crate::slash_path(&r.path).as_str()).map(|rel| (r.id, rel.to_string()))).min_by_key(|(_, rel)| rel.len())
 }
 
-/// A photo moved into folder `rel` by the user: lift the exclusion of the folder itself and of its parents (else the
-/// moved photo would vanish), but keep the marker of a partly added folder and the photos left out one by one.
-pub fn lift_folder_only(conn: &Connection, root: i64, rel: &str) -> R<usize> {
-    let mut n = 0;
-    let mut end = 0;
-    while let Some(i) = rel[end..].find('/') {
-        end += i + 1;
-        n += conn.execute("DELETE FROM excluded_path WHERE root = ?1 AND rel = ?2", params![root, &rel[..end]]).map_err(f)?;
-    }
-    Ok(n)
-}
-
 /// Explicit import or adding of a folder: lift exclusions of it, below it and above it (the user wants it back).
 pub fn lift_exclusions(conn: &Connection, root: i64, rel: &str) -> R<usize> {
     let mut n = conn.execute("DELETE FROM excluded_path WHERE root = ?1 AND (substr(rel, 1, length(?2)) = ?2)", params![root, rel]).map_err(f)?;
@@ -499,6 +482,44 @@ pub fn lift_exclusions(conn: &Connection, root: i64, rel: &str) -> R<usize> {
         n += conn.execute("DELETE FROM excluded_path WHERE root = ?1 AND rel = ?2", params![root, &rel[..end]]).map_err(f)?;
     }
     Ok(n)
+}
+
+/// "+" / "Ganzen Ordner aufnehmen" on folder `rel` (folder model): the folder becomes whole. Lifted are the selection
+/// markers at and below it together with the photos a selection left out (excluded one by one directly in a selection
+/// folder, see [`PARTIAL`]), and the exclusions of the folder itself and of the folders above it (else the sync would
+/// not look inside). Kept are the other exclusions below it: an export target, a folder left out for good, a subfolder
+/// or photo the user removed – decisions of their own that "+" on a parent does not undo.
+pub fn open_whole(conn: &Connection, root: i64, rel: &str) -> R<usize> {
+    let (lifted, _) = open_whole_split(conn, root, rel)?;
+    let mut n = 0;
+    for r in &lifted {
+        n += conn.execute("DELETE FROM excluded_path WHERE root = ?1 AND rel = ?2", params![root, r]).map_err(f)?;
+    }
+    let mut end = 0;
+    while let Some(i) = rel[end..].find('/') {
+        end += i + 1;
+        n += conn.execute("DELETE FROM excluded_path WHERE root = ?1 AND rel = ?2", params![root, &rel[..end]]).map_err(f)?;
+    }
+    Ok(n)
+}
+
+/// The entries of `excluded_path` at and below folder `rel`, split into those [`open_whole`] lifts and those it keeps.
+pub(crate) fn open_whole_split(conn: &Connection, root: i64, rel: &str) -> R<(Vec<String>, HashSet<String>)> {
+    let below: Vec<String> = {
+        let mut st = conn.prepare("SELECT rel FROM excluded_path WHERE root = ?1 AND substr(rel, 1, length(?2)) = ?2").map_err(f)?;
+        let v = st.query_map(params![root, rel], |r| r.get::<_, String>(0)).map_err(f)?.collect::<rusqlite::Result<Vec<_>>>().map_err(f)?;
+        v
+    };
+    let selections: HashSet<String> = below.iter().filter_map(|r| r.strip_suffix(PARTIAL)).filter(|p| p.is_empty() || p.ends_with('/')).map(str::to_string).collect();
+    let lift = |r: &str| -> bool {
+        if r == rel || r.strip_suffix(PARTIAL).is_some_and(|p| selections.contains(p)) {
+            return true;
+        }
+        // a photo directly in a selection folder: left out by the selection, not removed by itself
+        !r.ends_with('/') && selections.contains(&r[..r.rfind('/').map_or(0, |i| i + 1)])
+    };
+    let (lifted, kept): (Vec<String>, Vec<String>) = below.into_iter().partition(|r| lift(r));
+    Ok((lifted, kept.into_iter().collect()))
 }
 
 // ───────────────────────────────────────────── What a removal costs
@@ -544,6 +565,19 @@ pub fn remove_folder(db: &Db, root: i64, rel: &str) -> R<Snapshot> {
     let mut snap = Snapshot::default();
     lr_removed_of(&db.conn, &format!("SELECT d.lr_id FROM file d WHERE d.lr_id IS NOT NULL AND d.id IN ({FOLDER_FILES})"), &[&root, &rel], &mut snap)?;
     if rel.is_empty() {
+        // a root folder lying inside another one (Lightroom, or one the merge left as it was): remembered as excluded
+        // there, else the sync of the outer one would take it in again as new photos (removed stays removed)
+        let inner: Option<String> = db.conn.query_row("SELECT path FROM root_folder WHERE id = ?1", [root], |r| r.get(0)).optional().map_err(f)?;
+        if let Some(inner) = inner {
+            let key = crate::path_key(&inner);
+            let outer = db.roots().map_err(f)?.into_iter().filter(|r| r.id != root && key.len() > crate::path_key(&r.path).len() && key.starts_with(&crate::path_key(&r.path))).max_by_key(|r| r.path.len());
+            if let Some(o) = outer {
+                // cut by components, never by byte length (case folding can change it on Windows)
+                if let Some(p) = crate::rel_below(&o.path, &inner).filter(|p| !p.is_empty()) {
+                    snap.excluded.push((o.id, p));
+                }
+            }
+        }
         return remove_rows(&db.conn, "root_folder", "id", &[Value::Integer(root)], snap);
     }
     snap.excluded.push((root, rel.to_string()));

@@ -27,6 +27,8 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("Größe der Oberfläche", "zoom skalierung scale scaling schriftgröße font size groß klein bigger smaller"),
     ("Schrift", "font typeface schriftart sans mono"),
     ("Kontrast", "contrast lesbarkeit readability barrierefrei accessibility"),
+    ("Solo-Modus", "solo accordion akkordeon abschnitt section einklappen aufklappen collapse expand andere others"),
+    ("Abschnitte mit Pfeil", "arrow caret pfeil dreieck triangle abschnitt section einklappen aufklappen collapse expand"),
     ("Sprache", "language deutsch english japanese français español"),
     ("Speicher", "cache zwischenspeicher speicherplatz disk storage space platz"),
     ("Betriebsart", "lüfter lüftung leise laut fan quiet noise akku battery strom energie sparsam power performance leistung"),

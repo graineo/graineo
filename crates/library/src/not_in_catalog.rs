@@ -61,7 +61,7 @@ pub enum Hint {
 pub fn hint_of(rel: &str) -> Option<Hint> {
     let parts: Vec<String> = rel.split('/').filter(|t| !t.is_empty()).map(|t| t.to_lowercase()).collect();
     let any = |words: &[&str]| parts.iter().any(|p| words.iter().any(|w| p.contains(w)));
-    if any(&["photo booth"]) {
+    if any(&["photo booth", "photobooth"]) {
         Some(Hint::PhotoBooth)
     } else if any(&["picasa"]) {
         Some(Hint::Picasa)
@@ -211,7 +211,8 @@ pub fn search_report(db: &Db, progress: &dyn Fn(&str), other_drives: bool) -> Re
                         batch.push(sub);
                     }
                 } else if !known_here && ft.is_file() && !name.starts_with('.') {
-                    if let Some(f) = crate::format_from_extension(&name) {
+                    // photos removed one by one stay out (as in the sync and in the held folders' count)
+                    if let Some(f) = crate::format_from_extension(&name).filter(|_| !crate::manage::is_excluded(&excluded, &format!("{rel}{name}"))) {
                         count += 1;
                         let len = e.metadata().map_or(0, |m| m.len());
                         bytes += len;
@@ -256,16 +257,75 @@ pub fn add(db: &Db, selection: &[(i64, String)], progress: &dyn Fn(&str)) -> Res
         stems.insert(*root);
     }
     let mut new = 0;
+    let mut runs: Vec<i64> = Vec::new();
     for s in stems {
         let b = with_retry(|| crate::reconcile::reconcile(db, Some(s), progress))?;
         new += b.newly_added;
+        runs.push(b.run);
     }
+    // the user took these photos in: one import ("Zuletzt importiert", folder model F6)
+    let list = runs.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(",");
+    let images: Vec<i64> = if runs.is_empty() {
+        Vec::new()
+    } else {
+        let mut st = db.conn.prepare(&format!("SELECT id FROM image WHERE run IN ({list})")).map_err(|e| e.to_string())?;
+        let v = st.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?.filter_map(|x| x.ok()).collect();
+        v
+    };
+    with_retry(|| crate::folder_model::claim_run(db, "folder", "", &images))?;
     Ok(new)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QA 1.8.0-test.6: "Nicht in der Bibliothek" said 9 while 8 photos waited for the held-folders question. Not a
+    /// miscount: the 9th photo lies in a new subfolder of a selection folder (only some photos added). The sync neither
+    /// takes such a folder in nor asks for it, so it is listed here only (as intended, see the `import` test
+    /// `not_in_catalog_find_add_ignore`). Count = held photos + that one; sidecars, other files and the selection's own
+    /// left-out photo do not count, a photo removed one by one does not either.
+    #[test]
+    fn count_is_held_folders_plus_selection_subfolders() {
+        let dir = PathBuf::from(format!("/private/tmp/graineo-nik-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lr = dir.join("LR");
+        let sel = dir.join("sel");
+        for sub in ["2024", "Export", "Garten/Herbst", "Reise", "Photo Booth-Mediathek"] {
+            std::fs::create_dir_all(lr.join(sub)).unwrap();
+        }
+        std::fs::create_dir_all(sel.join("Sub")).unwrap();
+        std::fs::create_dir_all(sel.join("Weg")).unwrap();
+        for f in ["2024/a.png", "2024/b.png", "Export/a.png", "Export/b.png", "Garten/Herbst/a.png", "Garten/Herbst/b.png", "Reise/a.png", "Reise/b.png", "Reise/c.png", "Reise/notes.txt", "Reise/c.xmp", "Reise/.hidden.png", "Photo Booth-Mediathek/a.png"] {
+            std::fs::write(lr.join(f), b"1").unwrap();
+        }
+        for f in ["A.X3F", "B.X3F", "B.xmp", "Sub/C.X3F", "Weg/D.X3F"] {
+            std::fs::write(sel.join(f), b"1").unwrap();
+        }
+        let db = Db::open(&dir.join("library.sqlite")).unwrap();
+        let r_lr = db.create_root(&format!("{}/", lr.display()), "LR", "lightroom", None).unwrap();
+        db.create_folder(r_lr, "", None).unwrap();
+        let f = db.create_folder(r_lr, "2024/", None).unwrap();
+        for n in ["a.png", "b.png"] {
+            db.conn.execute("INSERT INTO file(folder, name, format, size) VALUES(?1, ?2, 'PNG', 1)", rusqlite::params![f, n]).unwrap();
+        }
+        // selection root: only A.X3F added; Weg/D.X3F removed one by one (its folder is gone from the library)
+        let r_sel = db.create_root(&format!("{}/", sel.display()), "sel", "own", None).unwrap();
+        let f = db.create_folder(r_sel, "", None).unwrap();
+        db.conn.execute("INSERT INTO file(folder, name, format, size) VALUES(?1, 'A.X3F', 'X3F', 1)", [f]).unwrap();
+        for rel in [crate::manage::partial_marker(""), "Weg/D.X3F".to_string()] {
+            db.conn.execute("INSERT INTO excluded_path(root, rel, time) VALUES(?1, ?2, 0)", rusqlite::params![r_sel, rel]).unwrap();
+        }
+        crate::reconcile::reconcile(&db, None, &|_| {}).unwrap();
+        let held: usize = crate::held_folders::held(&db).iter().map(|h| h.images).sum();
+        assert_eq!(held, 8);
+        let r = search_report(&db, &|_| {}, true).unwrap();
+        let got: Vec<(i64, &str, usize)> = r.entries.iter().map(|e| (e.root, e.rel.as_str(), e.count)).collect();
+        assert_eq!(got.iter().filter(|e| e.0 == r_lr).map(|e| e.2).sum::<usize>(), held, "{got:?}");
+        assert_eq!(got.iter().filter(|e| e.0 == r_sel).map(|e| (e.1, e.2)).collect::<Vec<_>>(), vec![("Sub/", 1)], "{got:?}");
+        assert_eq!(got.iter().map(|e| e.2).sum::<usize>(), 9);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn reasons_hints_removed_and_known_files() {
@@ -294,13 +354,18 @@ mod tests {
         assert_eq!(r.entries[0].known, 1);
         assert_eq!(r.entries[1].hint, Some(Hint::Trash));
         // "Zur Bibliothek hinzufügen": the folder and its photos come in, a sync keeps them, the list is shorter
+        // (a Lightroom root folder takes in new folders like an own one, folder model F8: the sync of the root folder
+        // brings the other folders too)
         let n = add(&db, &[(root, "Import/Trash/".to_string())], &|_| {}).unwrap();
-        assert_eq!(n, 1);
+        assert!(n >= 1);
         assert!(db.image_to_path(&photos.join("Import/Trash/C.RAF")).is_some());
         crate::reconcile::reconcile(&db, None, &|_| {}).unwrap();
         assert!(db.image_to_path(&photos.join("Import/Trash/C.RAF")).is_some());
         let r = search_report(&db, &|_| {}, true).unwrap();
+        // 2024/ waits for the one-time question of the Lightroom root folder (`crate::held_folders`), it is not taken
+        // in by the sync silently
         assert_eq!(r.entries.iter().map(|e| e.rel.as_str()).collect::<Vec<_>>(), vec!["2024/"]);
+        assert_eq!(crate::held_folders::held(&db).iter().map(|h| h.rel.as_str()).collect::<Vec<_>>(), vec!["2024/", "Export/"]);
         // a root folder below is searched on its own, never inside the outer one
         let inner = db.create_root(&format!("{}/", photos.join("2024").display()), "2024", "own", None).unwrap();
         db.create_folder(inner, "", None).unwrap();

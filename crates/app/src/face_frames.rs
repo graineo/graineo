@@ -231,13 +231,13 @@ fn name_fields(ctx: &egui::Context, names: &[(i64, String)]) {
                 }
             }
             ui.horizontal(|ui| {
-                if ui.add_enabled(!input_text.is_empty(), egui::Button::new(crate::tr("Übernehmen"))).clicked() {
+                if ui.add_enabled_ui(!input_text.is_empty(), |ui| crate::lr::secondary_button(ui, None, "Übernehmen")).inner.clicked() {
                     done = Some(input_text.clone());
                 }
-                if f.has_name && ui.button(crate::tr("Name entfernen")).clicked() {
+                if f.has_name && crate::lr::secondary_button(ui, None, "Name entfernen").clicked() {
                     done = Some(String::new());
                 }
-                if ui.button(crate::tr("Abbrechen")).clicked() {
+                if crate::lr::secondary_button(ui, None, "Abbrechen").clicked() {
                     close = true;
                 }
             });

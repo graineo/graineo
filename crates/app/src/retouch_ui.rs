@@ -280,7 +280,10 @@ pub fn panel(ui: &mut Ui, spots: &mut Vec<Spot>, red_eyes: &mut Vec<RedEye>, ind
                 Some(Sel::Eye(i)) => red_eyes[i].size[0].max(red_eyes[i].size[1]),
                 None => z.radius,
             } as f64;
-            if lr::slider_plain(ui, "Radius", &mut r, 0.002..=0.06, 0.01, 0.001) {
+            let resp = ui.scope(|ui| lr::slider_plain(ui, "Radius", &mut r, 0.002..=0.06, 0.01, 0.001));
+            let probe = ui.interact(resp.response.rect, ui.scope_id().with("radius_tip"), egui::Sense::hover());
+            lr::hover_tip(ui, &probe, &crate::trf!("Radius ({a})", a = crate::shortcuts::display("brush_wheel_size")));
+            if resp.inner {
                 let r = r as f32;
                 match z.selected {
                     Some(Sel::Spot(i)) => spots[i].radius = r,
@@ -306,24 +309,24 @@ pub fn panel(ui: &mut Ui, spots: &mut Vec<Spot>, red_eyes: &mut Vec<RedEye>, ind
             if z.confirm_all {
                 ui.add_space(lr::TEXT_INSET);
                 ui.label(egui::RichText::new(crate::trf!("Alle {a} löschen?", a = spots.len() + red_eyes.len())).small());
-                if ui.button(crate::tr("Löschen")).clicked() {
+                if crate::lr::secondary_button(ui, None, "Löschen").clicked() {
                     spots.clear();
                     red_eyes.clear();
                     z.selected = None;
                     z.confirm_all = false;
                 }
-                if ui.button(crate::tr("Abbrechen")).clicked() {
+                if crate::lr::secondary_button(ui, None, "Abbrechen").clicked() {
                     z.confirm_all = false;
                 }
             } else {
-                let r = ui.add_enabled(z.selected.is_some(), egui::Button::new(crate::tr("Gewählten löschen")));
+                let r = ui.add_enabled_ui(z.selected.is_some(), |ui| crate::lr::secondary_button(ui, None, "Gewählten löschen")).inner;
                 lr::hover_tip(ui, &r, &format!("{} (⌫)", crate::tr("Gewählten Punkt löschen")));
                 if r.clicked() {
                     if let Some(s) = z.selected.take() {
                         delete(s, spots, red_eyes);
                     }
                 }
-                if ui.add_enabled(!spots.is_empty() || !red_eyes.is_empty(), egui::Button::new(crate::tr("Alle löschen …"))).clicked() {
+                if ui.add_enabled_ui(!spots.is_empty() || !red_eyes.is_empty(), |ui| crate::lr::secondary_button(ui, None, "Alle löschen …")).inner.clicked() {
                     z.confirm_all = true;
                 }
             }
@@ -511,7 +514,14 @@ pub fn overlay(ui: &Ui, resp: &egui::Response, painter: &egui::Painter, rect: eg
     } else if z.tool != Tool::Off && hovered.is_none() {
         if let Some(pos) = hover {
             ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
-            painter.circle_stroke(pos, (z.radius * points_per_width).max(3.0), egui::Stroke::new(1.0, crate::lr::TEXT_STRONG()));
+            // ⇧ + wheel: radius of the next spot (brush_wheel.rs; no hardness)
+            let c = crate::brush_wheel::arm(&ctx);
+            if c.size != 1.0 {
+                z.radius = (z.radius * c.size).clamp(0.002, 0.06);
+            }
+            let r = (z.radius * points_per_width).max(3.0);
+            painter.circle_stroke(pos, r, egui::Stroke::new(1.0, crate::lr::TEXT_STRONG()));
+            crate::brush_wheel::hint(painter, pos, r, &crate::brush_wheel::size_pct(z.radius), None);
         }
     }
     v.over_handle = shown && (hovered.is_some() || z.dragging.is_some());

@@ -320,7 +320,7 @@ mod halo_tests {
   let f=FilmSettings{active:true,stock:"ilford_hp5_plus".into(),auto_balance:false,..Default::default()};
   for (w,h) in [(2048usize,1365usize),(6000,4000)]{
    let scene=crate::Linear{ mono: false, haze: None, toneq: None,width:w,height:h,data:(0..w*h).flat_map(|i|[0.05+0.6*(i%w) as f32/w as f32;3]).collect(),detail:None};
-   let geo=crate::look::Geo{full_w:6000,full_h:4000,off_x:0,off_y:0,scale:6000.0/w as f32,camera:0};
+   let geo=crate::look::Geo{full_w:6000,full_h:4000,off_x:0,off_y:0,scale:6000.0/w as f32,camera:0,detail:None};
    for family in ["","soft","mist","bloom"]{let fs=FilmSettings{diffusion:family.into(),..f.clone()};let _=super::super::develop(&scene,&fs,geo).unwrap();let start=std::time::Instant::now();let im=super::super::develop(&scene,&fs,geo).unwrap();eprintln!("FILM-PERF {} {}x{} diffusion={} ms={:.3} sample={}",super::super::backend_name(),w,h,family,start.elapsed().as_secs_f64()*1000.,im.data[im.data.len()/2]);}
   }
  }

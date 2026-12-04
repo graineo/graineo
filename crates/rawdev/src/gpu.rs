@@ -244,7 +244,7 @@ pub fn max_buffer() -> Option<u64> {
 /// at full resolution costs 1–2 s more).
 pub fn warm_up() {
     if let Some(g) = gpu() {
-        for k in ["yuv_vor", "yuv_rueck", "filt_h", "filt_v", "nr_v_detail", "nr_v_schrumpfen", "addieren", "umlegen", "gauss_h", "gauss_v", "luminanz", "teilen", "mal_begrenzt", "schaerfen", "vignette", "geometrie", "zuschneiden", "aus_mask_summe", "aus_box_h", "aus_box_v", "aus_pixel", "aus_szene", "aus_bb_klein", "aus_bb_box_h", "aus_bb_box_v", "aus_bb_ab", "aus_bb_basis", "xt_fuellen", "xt_gminmax", "xt_gruen", "xt_gruen2_a", "xt_gruen2_b", "xt_rb1", "xt_rb2", "xt_g22", "xt_kopie", "xt_drv", "xt_homo", "xt_h5", "xt_v5", "xt_fertig", "aus_fc_yuv", "aus_fc_median"] {
+        for k in ["yuv_vor", "yuv_rueck", "nr_y_ref", "filt_h", "filt_v", "nr_v_detail", "nr_v_schrumpfen", "addieren", "umlegen", "gauss_h", "gauss_v", "luminanz", "teilen", "mal_begrenzt", "schaerfen", "vignette", "geometrie", "zuschneiden", "aus_mask_summe", "aus_box_h", "aus_box_v", "aus_pixel", "aus_szene", "aus_bb_klein", "aus_bb_box_h", "aus_bb_box_v", "aus_bb_ab", "aus_bb_basis", "xt_fuellen", "xt_gminmax", "xt_gruen", "xt_gruen2_a", "xt_gruen2_b", "xt_rb1", "xt_rb2", "xt_g22", "xt_kopie", "xt_drv", "xt_homo", "xt_h5", "xt_v5", "xt_fertig", "aus_fc_yuv", "aus_fc_median"] {
             let _ = g.pipeline(k);
         }
     }
@@ -267,6 +267,34 @@ struct Run<'a> {
     cpass: Option<wgpu::ComputePass<'static>>,
     /// GPU errors caught before the job ([`pools::gpu_errors`]); one more at the end = discard the result
     errors_before: u64,
+    /// work recorded since the last submit, in invocations (x·y·z of each dispatch), see [`chunk_limit`]
+    pending_work: u64,
+    /// longest wait for one submitted chunk in this job (log line with `GRAINEO_LOG`)
+    longest_chunk: std::time::Duration,
+}
+
+/// Work per submit before the job hands its command buffer to the GPU and waits for it, in invocations (default
+/// 48 M ≈ two kernels over a 24-MP image).
+///
+/// Why: a Windows tester's laptop (GeForce GTX 1050, 1.7.0) lost its graphics device with
+/// `DXGI_ERROR_DEVICE_HUNG` right after "full resolution ahead … ready in 27s" on a finished 24-MP JPEG: the whole
+/// detail stage (noise reduction: ≈ 60 kernels over the full image, ≈ 1 GB of buffers) went to the GPU as one
+/// command buffer. Windows resets the driver when one GPU packet runs longer than ≈ 2 s (TDR), and a slow or
+/// memory-starved card gets there, taking the window's device down with it. In chunks, every submit stays short
+/// (a 24-MP kernel is ≈ 10–40 ms on such a card) and the display's work gets its turn between them.
+/// `GRAINEO_GPU_CHUNK_MPX=<n>` sets the limit in millions (0 = one submit per job, the old behaviour; measurements).
+fn chunk_limit() -> u64 {
+    static L: OnceLock<u64> = OnceLock::new();
+    *L.get_or_init(|| parse_chunk_limit(std::env::var("GRAINEO_GPU_CHUNK_MPX").ok().as_deref()))
+}
+
+/// Limit from the variable's value (`None`/unreadable: default; 0: off = `u64::MAX`).
+fn parse_chunk_limit(v: Option<&str>) -> u64 {
+    match v.and_then(|v| v.trim().parse::<f64>().ok()) {
+        Some(m) if m <= 0.0 => u64::MAX,
+        Some(m) => ((m * 1e6) as u64).max(1),
+        None => 48_000_000,
+    }
 }
 
 /// This many kernels per job are recorded when profiling.
@@ -295,7 +323,7 @@ impl<'a> Run<'a> {
         let enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("rawdev") });
         let timestamp_qs = (profiling() && g.timestamps).then(|| g.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("time"), ty: wgpu::QueryType::Timestamp, count: (2 * MAX_TIMESTAMPS) as u32 }));
         let errors_before = pools::gpu_errors();
-        Run { g, enc, w, h, empty: g.buffer(1), params: Vec::new(), started: std::time::Instant::now(), timestamp_qs, timer_names: Vec::new(), cpass: None, errors_before }
+        Run { g, enc, w, h, empty: g.buffer(1), params: Vec::new(), started: std::time::Instant::now(), timestamp_qs, timer_names: Vec::new(), cpass: None, errors_before, pending_work: 0, longest_chunk: std::time::Duration::ZERO }
     }
 
     /// Kernel `name` with parameters (p[0..2] = width, height are set) on buffers a…f.
@@ -350,6 +378,24 @@ impl<'a> Run<'a> {
             }
         }
         self.params.push(pb);
+        self.pending_work += (dx * dy * dz.max(1)) as u64;
+        // (not while profiling: the timestamps of one job are resolved from one encoder at the end)
+        if self.pending_work >= chunk_limit() && self.timestamp_qs.is_none() {
+            self.flush();
+        }
+    }
+
+    /// Submit what is recorded so far and wait for it; the job continues with a new command buffer (buffers stay on
+    /// the GPU). Keeps every submit short (see [`chunk_limit`]).
+    fn flush(&mut self) {
+        self.end_pass();
+        let new = self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("rawdev") });
+        let prev = std::mem::replace(&mut self.enc, new);
+        let t = std::time::Instant::now();
+        self.g.queue.submit([prev.finish()]);
+        let _ = self.g.device.poll(wgpu::PollType::wait_indefinitely());
+        self.longest_chunk = self.longest_chunk.max(t.elapsed());
+        self.pending_work = 0;
     }
 
     /// End the open pass (before any other work on the command encoder).
@@ -464,6 +510,9 @@ impl<'a> Run<'a> {
         let zt = self.resolve_timestamps();
         self.g.queue.submit([self.enc.finish()]);
         let _ = self.g.device.poll(wgpu::PollType::wait_indefinitely());
+        if log {
+            eprintln!("gpu: longest submit {:.0?} (last {:.0?})", self.longest_chunk.max(t.elapsed()), t.elapsed());
+        }
         if let Some((l, n)) = zt {
             Run::read_timestamps(self.g, &self.timer_names, l, n);
         }
@@ -585,10 +634,24 @@ fn detail_kernels(g: &Gpu, l: &mut Run, rgb: wgpu::Buffer, w: usize, h: usize, a
     // --- Noise reduction (rauschen.rs: anwenden / ebene_entrauschen) ---
     if let Some(r) = a.noise.as_ref().filter(|_| part("nr")) {
         let ans = [(3usize, r.a), (4, r.s2), (5, if r.gauss.is_some() { 1.0 } else { 0.0 }), (6, r.gauss.unwrap_or(1.0))];
+        // keeping the luminance: flag and weights for `nr_y_ref` / `yuv_rueck` (p[7], p[8..11]), reference from the
+        // input when there is no luminance step (p[11])
+        let mut ans_keep = ans.to_vec();
+        if let Some(wt) = r.keep_luminance {
+            ans_keep.extend([(7usize, 1.0), (8, wt[0]), (9, wt[1]), (10, wt[2]), (11, if r.y.is_empty() { 1.0 } else { 0.0 })]);
+        }
         let planes = [g.buffer(n), g.buffer(n), g.buffer(n)];
+        // reference luminance (only with `keep_luminance`)
+        let y_ref = r.keep_luminance.map(|_| g.buffer(n));
         l.dispatch("yuv_vor", &ans, &[&rgb, &planes[0], &planes[1], &planes[2]]);
         let (cur, next, tmp, en) = (g.buffer(n), g.buffer(n), g.buffer(n), g.buffer(n));
         for (k, thresholds) in [&r.y, &r.u, &r.v].into_iter().enumerate() {
+            // after the luminance step, before the colour step
+            if k == 1 {
+                if let Some(yr) = &y_ref {
+                    l.dispatch("nr_y_ref", &ans_keep, &[&rgb, &planes[0], &planes[1], &planes[2], yr]);
+                }
+            }
             if thresholds.is_empty() {
                 continue;
             }
@@ -615,7 +678,10 @@ fn detail_kernels(g: &Gpu, l: &mut Run, rgb: wgpu::Buffer, w: usize, h: usize, a
             }
             l.dispatch("addieren", &[], &[cur, &en, p]);
         }
-        l.dispatch("yuv_rueck", &ans, &[&rgb, &planes[0], &planes[1], &planes[2]]);
+        match &y_ref {
+            Some(yr) => l.dispatch("yuv_rueck", &ans_keep, &[&rgb, &planes[0], &planes[1], &planes[2], yr]),
+            None => l.dispatch("yuv_rueck", &ans, &[&rgb, &planes[0], &planes[1], &planes[2]]),
+        }
         l.stage_boundary("GPU Rauschminderung");
     }
     // --- Base sharpening (schaerfe.rs: anwenden) ---
@@ -744,6 +810,8 @@ pub struct OutputData {
     pub ev: f32,
     pub shadows: f32,
     pub highlights: f32,
+    /// narrow shadows/highlights zones (process 3, [`crate::render::tone_zones`])
+    pub narrow_zones: bool,
     pub whites: f32,
     /// highlight roll of a lowered Whites slider: reach in stops (0 = off) and scene white
     pub roll_reach: f32,
@@ -969,6 +1037,7 @@ fn output_kernels_with(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: us
         (8, out_data.ev),
         (9, out_data.shadows),
         (10, out_data.highlights),
+        (88, if out_data.narrow_zones { 1.0 } else { 0.0 }),
         (11, out_data.whites),
         (12, out_data.blacks),
         (13, out_data.saturation),
@@ -1026,4 +1095,21 @@ pub fn compare(a: &[[f32; 3]], b: &[[f32; 3]]) -> (f32, f32) {
         }
     }
     (max, (sum / (a.len() * 3).max(1) as f64) as f32)
+}
+
+#[cfg(test)]
+mod chunk_tests {
+    use super::parse_chunk_limit;
+
+    #[test]
+    fn chunk_limit_from_variable() {
+        assert_eq!(parse_chunk_limit(None), 48_000_000);
+        assert_eq!(parse_chunk_limit(Some("x")), 48_000_000);
+        assert_eq!(parse_chunk_limit(Some("0")), u64::MAX);
+        assert_eq!(parse_chunk_limit(Some("12.5")), 12_500_000);
+        // a 24-MP detail stage (≈ 60 kernels over the image) ends up in ≈ 30 submits, not one
+        let (n, kernels) = (6000u64 * 4000, 60u64);
+        let chunks = (n * kernels).div_ceil(parse_chunk_limit(None));
+        assert!((20..=40).contains(&chunks), "{chunks}");
+    }
 }

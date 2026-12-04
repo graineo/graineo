@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the EXPERIMENTAL Linux version on the Mac (in a container, nothing is installed on the Mac besides
+# Build the Linux version on the Mac (in a container, nothing is installed on the Mac besides
 # docker + colima): tar.gz with the program, desktop file, icon, film data and licences.
 # Needs: docker, colima (`colima start --cpu 6 --memory 8 --disk 60`).
 # ARCH=aarch64 (default, native on Apple Silicon) or x86_64 (emulated by colima, very slow: use --arch x86_64
@@ -10,7 +10,7 @@
 # a test key in, which the app trusts only in a test run (GRAINEO_DATA_DIR and GRAINEO_UPDATE_URL); the script refuses
 # it unless UPDATE_TEST_PACKAGE=1 says this is a throwaway test package (stray variable guard); TARGET_VOLUME
 # picks another build volume, CARGO_PROFILE_RELEASE_LTO / _CODEGEN_UNITS are passed on for faster test builds.
-# Result: dist/graineo-<version>-linux-<arch>-experimental.tar.gz plus dist/SHA256SUMS
+# Result: dist/graineo-<version>-linux-<arch>.tar.gz plus dist/SHA256SUMS
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -n "${GRAINEO_UPDATE_TEST_PUBKEY_BUILD:-}" ] && [ "${UPDATE_TEST_PACKAGE:-0}" != 1 ]; then
@@ -64,7 +64,7 @@ cat > "$D/graineo.desktop" <<DESK
 [Desktop Entry]
 Type=Application
 Name=graineo
-Comment=RAW & Film, with Foveon support (experimental Linux build)
+Comment=RAW & Film, with Foveon support
 Exec=graineo %F
 Icon=graineo
 Categories=Graphics;Photography;
@@ -72,7 +72,7 @@ MimeType=image/jpeg;image/png;image/tiff;image/heic;image/heif;image/x-sigma-x3f
 Terminal=false
 DESK
 cat > "$D/README-linux.txt" <<README
-graineo $VER, EXPERIMENTAL Linux build ($ARCH). Not tested on real hardware. Updates install themselves when the program folder is writable (as with install.sh).
+graineo $VER, Linux build ($ARCH). Updates install themselves when the program folder is writable (as with install.sh).
 Face detection and Apple Photos are not available. Needs a Vulkan driver (Mesa: mesa-vulkan-drivers; with
 lavapipe also without a GPU, slow), libxkbcommon, fontconfig and X11 or Wayland.
 Install: ./install.sh   (program and film data to ~/.local/share/graineo/app, command ~/.local/bin/graineo,
@@ -94,10 +94,10 @@ cp -R third_party/spektrafilm-rs/data/profiles third_party/spektrafilm-rs/data/l
 # macOS tar (bsdtar) would add extended attributes (com.apple.provenance) that GNU tar reports on every file
 TAR_OPTS=()
 tar --version 2> /dev/null | grep -q bsdtar && TAR_OPTS=(--no-xattrs --no-mac-metadata)
-COPYFILE_DISABLE=1 tar ${TAR_OPTS[@]+"${TAR_OPTS[@]}"} -C "$TMP" -czf "dist/graineo-$VER-linux-$ARCH-experimental.tar.gz" graineo
+COPYFILE_DISABLE=1 tar ${TAR_OPTS[@]+"${TAR_OPTS[@]}"} -C "$TMP" -czf "dist/graineo-$VER-linux-$ARCH.tar.gz" graineo
 rm -rf "$TMP"
-(cd dist && if command -v sha256sum > /dev/null; then sha256sum "graineo-$VER-linux-$ARCH-experimental.tar.gz"; else shasum -a 256 "graineo-$VER-linux-$ARCH-experimental.tar.gz"; fi >> SHA256SUMS.new)
+(cd dist && if command -v sha256sum > /dev/null; then sha256sum "graineo-$VER-linux-$ARCH.tar.gz"; else shasum -a 256 "graineo-$VER-linux-$ARCH.tar.gz"; fi >> SHA256SUMS.new)
 # keep lines of other architectures, replace the one of this package
-{ grep -v " graineo-$VER-linux-$ARCH-experimental" dist/SHA256SUMS 2> /dev/null || true; cat dist/SHA256SUMS.new; } > dist/SHA256SUMS.tmp
+{ grep -v " graineo-$VER-linux-$ARCH" dist/SHA256SUMS 2> /dev/null || true; cat dist/SHA256SUMS.new; } > dist/SHA256SUMS.tmp
 mv dist/SHA256SUMS.tmp dist/SHA256SUMS; rm -f dist/SHA256SUMS.new
-echo "dist/graineo-$VER-linux-$ARCH-experimental.tar.gz"
+echo "dist/graineo-$VER-linux-$ARCH.tar.gz"

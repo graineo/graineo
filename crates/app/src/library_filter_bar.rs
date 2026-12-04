@@ -14,6 +14,8 @@ use super::*;
 
 /// Width of the search field (design).
 pub(crate) const SEARCH_W: f32 = 180.0;
+/// Narrowest search field (narrow centre, see `filter_bar`).
+const SEARCH_MIN: f32 = 96.0;
 /// Width of the slideshow button left of the view switch.
 const PLAY_W: f32 = lr::ICON_BUTTON;
 /// Width of the view switch (two text cells, see [`LibraryView::view_switch`]).
@@ -170,12 +172,18 @@ impl LibraryView {
         let cy = row1.center().y;
         let at = |x: f32, w: f32| egui::Rect::from_min_size(egui::pos2(x, cy - CTRL_H / 2.0), egui::vec2(w, CTRL_H));
         let child = |ui: &mut egui::Ui, r: egui::Rect| ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        // search field
-        let search = at(row1.left(), SEARCH_W.min(width * 0.4));
-        self.search_field(&mut child(ui, search), id, search.width());
-        // FILTER button
+        // narrow centre (both panels open in a small window): the search field gives way first, then the slideshow
+        // button (⌘-shortcut and menu stay), so the FILTER button never runs under the view switch
         let chips = self.filter_chips();
         let fw = self.filter_button_width(ui, chips.len());
+        let cap = SEARCH_W.min(width * 0.4);
+        let (with_play, without) = (8.0 + fw + 8.0 + PLAY_W + 6.0 + VIEW_W, 8.0 + fw + 8.0 + VIEW_W);
+        let show_play = width - with_play >= SEARCH_MIN.min(cap);
+        let search_w = if show_play { cap.min(width - with_play) } else { cap.min(width - without).max(SEARCH_MIN / 2.0) };
+        // search field
+        let search = at(row1.left(), search_w);
+        self.search_field(&mut child(ui, search), id, search.width());
+        // FILTER button
         let button = at(search.right() + 8.0, fw);
         self.filter_button(&mut child(ui, button), button, &chips);
         // right end: view switch, slideshow, reset (only while something filters)
@@ -184,8 +192,8 @@ impl LibraryView {
             // one photo of a series: the whole series (as N); a selection: as it is
             self.request_compare(self.button_series(), None);
         }
-        let play = at(view.left() - 6.0 - PLAY_W, PLAY_W);
-        if lr::icon_button_sized(&mut child(ui, play), lr::Icon::Play, false, &lr::with_shortcut("Diashow", "slideshow"), egui::vec2(lr::ICON_BUTTON, CTRL_H), 15.0) {
+        let play = if show_play { at(view.left() - 6.0 - PLAY_W, PLAY_W) } else { at(view.left(), 0.0) };
+        if show_play && lr::icon_button_sized(&mut child(ui, play), lr::Icon::Play, false, &lr::with_shortcut("Diashow", "slideshow"), egui::vec2(lr::ICON_BUTTON, CTRL_H), 15.0) {
             crate::slideshow::request();
         }
         let mut chips_right = play.left() - 6.0;
@@ -451,6 +459,31 @@ impl LibraryView {
         if let Some(text) = self.source_chip() {
             if paint(ui, &mut x, &text, None, true, ("quelle", 0), true).clicked() {
                 self.leave_special_source();
+            }
+        }
+        // the view "Serien": take over every open series shown with its default choice (asks first, one ⌘Z)
+        if self.source == Source::Series {
+            let open = self.open_series_shown().len();
+            let label = crate::tr("Alle ungesichteten übernehmen …");
+            let w = clip.layout_no_wrap(label.to_string(), egui::TextStyle::Button.resolve(ui.style()), lr::TEXT()).size().x + 20.0;
+            // a button, not a chip: the usual gap between two buttons (8 pt) after the source chip
+            let r = egui::Rect::from_min_size(egui::pos2(x + 8.0 - CHIP_GAP, region.top()), egui::vec2(w, CHIP_H));
+            if r.right() <= region.right() {
+                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                c.set_clip_rect(region.intersect(ui.clip_rect()));
+                c.add_enabled_ui(open > 0, |c| {
+                    let resp = lr::secondary_button_sized(c, None, label, 0.0, CHIP_H);
+                    let tip = if open > 0 {
+                        crate::trf!("{n} ungesichtete Serien dieser Ansicht übernehmen: das vorgeschlagene beste Foto wird Titelfoto, die Serie gilt als gesichtet (ein ⌘Z)", n = super::thousands(open))
+                    } else {
+                        crate::tr("Keine ungesichteten Serien in dieser Ansicht").to_string()
+                    };
+                    lr::hover_tip(c, &resp, &tip);
+                    if resp.clicked() {
+                        self.series_accept_request(&mut Vec::new());
+                    }
+                });
+                x = r.right() + CHIP_GAP;
             }
         }
         // searching inside a folder, collection or keyword: where the search runs, a click switches

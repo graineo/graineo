@@ -16,6 +16,8 @@ use crate::lr::{self, TEXT, TEXT_DIM};
 pub const ZOOM_KEY: &str = "vectorscopeZoom";
 /// Key in `settings.json`: skin tone line shown (default on).
 pub const SKIN_KEY: &str = "vectorscopeSkinLine";
+/// Key in `settings.json`: radial scale compressed (square root, default) or linear (`false`).
+pub const SCALE_KEY: &str = "vectorscopeCompressed";
 /// The zoom steps.
 pub const ZOOMS: [u8; 3] = [1, 2, 4];
 /// Side of the scope image in texels.
@@ -26,6 +28,73 @@ pub const SKIN_ANGLE: f32 = 123.0;
 /// 0 = not read yet, otherwise value + 1.
 static ZOOM: AtomicU8 = AtomicU8::new(0);
 static SKIN: AtomicU8 = AtomicU8::new(0);
+static COMPRESSED: AtomicU8 = AtomicU8::new(0);
+/// Set when the scale changed: the scope image is computed again (read once by the tray).
+static NEW_IMAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Radial scale from a value of `settings.json` (missing: compressed).
+pub fn compressed_from_value(v: &serde_json::Value) -> bool {
+    v.as_bool().unwrap_or(true)
+}
+
+/// Is the radial scale compressed (square root, like the colour grading circle)? Weak colours, where most photos
+/// lie, get more room; the rings, targets and skin line sit at their compressed places.
+pub fn compressed() -> bool {
+    match COMPRESSED.load(Ordering::Relaxed) {
+        0 => {
+            let on = cfg!(test) || compressed_from_value(&library::settings::value(SCALE_KEY));
+            COMPRESSED.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+            on
+        }
+        v => v == 2,
+    }
+}
+
+pub fn set_compressed(on: bool) {
+    COMPRESSED.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+    library::settings::set(SCALE_KEY, serde_json::json!(on));
+}
+
+pub fn request_new_image() {
+    NEW_IMAGE.store(true, Ordering::Relaxed);
+}
+
+/// Was a new scope image asked for since the last call?
+pub fn take_new_image() -> bool {
+    NEW_IMAGE.swap(false, Ordering::Relaxed)
+}
+
+/// Radius (fraction of the circle, 1 = rim) of a linear radius `s` (saturation × zoom, 1 = rim): the square root when
+/// compressed.
+pub fn radial(s: f32, compressed: bool) -> f32 {
+    if compressed { s.max(0.0).sqrt() } else { s }
+}
+
+/// Inverse of [`radial`].
+pub fn radial_inv(r: f32, compressed: bool) -> f32 {
+    if compressed { r.max(0.0) * r.max(0.0) } else { r }
+}
+
+/// Cb/Cr offset → place in the square of side 1 around the centre (x right, y up, ±0.5 = rim) for zoom `z`.
+pub fn place(cb: f32, cr: f32, z: u8, compressed: bool) -> (f32, f32) {
+    let (x, y) = (cb * z as f32, cr * z as f32);
+    let s = (x * x + y * y).sqrt() * 2.0;
+    if s <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let k = radial(s, compressed) / s;
+    (x * k, y * k)
+}
+
+/// Inverse of [`place`]: Cb/Cr of a place in the square.
+pub fn unplace(x: f32, y: f32, z: u8, compressed: bool) -> (f32, f32) {
+    let r = (x * x + y * y).sqrt() * 2.0;
+    if r <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let k = radial_inv(r, compressed) / r / z as f32;
+    (x * k, y * k)
+}
 
 /// Zoom from a value of `settings.json` (missing or unknown: ×1).
 pub fn zoom_from_value(v: &serde_json::Value) -> u8 {
@@ -161,7 +230,7 @@ pub fn ring_levels(zoom: u8) -> &'static [f32] {
 
 /// Radius of a saturation ring as a fraction of the circle's radius.
 pub fn ring_radius(pct: f32, zoom: u8) -> f32 {
-    pct / 100.0 * zoom as f32
+    radial(pct / 100.0 * zoom as f32, compressed())
 }
 
 /// The six target marks: German long name (translation key), German short name, RGB, colour of the label dot.
@@ -199,14 +268,16 @@ pub fn target_point(i: usize) -> (f32, f32) {
 /// number of pixels (logarithmic, so that a few pixels stay visible), tinted with their own hue. `zoom` enlarges the
 /// centre (saturation × zoom); points beyond the square are left out.
 pub fn image(rgb: &[u8], zoom: u8) -> egui::ColorImage {
-    let z = zoom.max(1) as f32;
+    let z = zoom.max(1);
+    let comp = compressed();
     let mut counts = vec![0u32; N * N];
     let mut col = vec![[0f32; 3]; N * N];
     for p in rgb.chunks_exact(3) {
         let c = [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0];
         let (cb, cr) = cb_cr(c);
-        let x = ((cb * z + 0.5) * N as f32).floor() as isize;
-        let y = ((0.5 - cr * z) * N as f32).floor() as isize;
+        let (px, py) = place(cb, cr, z, comp);
+        let x = ((px + 0.5) * N as f32).floor() as isize;
+        let y = ((0.5 - py) * N as f32).floor() as isize;
         if (0..N as isize).contains(&x) && (0..N as isize).contains(&y) {
             let i = y as usize * N + x as usize;
             counts[i] += 1;
@@ -214,6 +285,11 @@ pub fn image(rgb: &[u8], zoom: u8) -> egui::ColorImage {
             col[i][1] += c[1];
             col[i][2] += c[2];
         }
+    }
+    if comp {
+        // the square root spreads the centre: 8-bit colours of low saturation fall on a sparse grid there (a
+        // hatched pattern); a 3×3 spread closes it
+        (counts, col) = spread(&counts, &col);
     }
     let top = density_reference(&counts);
     // computed on a worker: the chosen theme of the interface decides the look of the image
@@ -237,6 +313,33 @@ pub fn image(rgb: &[u8], zoom: u8) -> egui::ColorImage {
         })
         .collect();
     egui::ColorImage { size: [N, N], source_size: egui::vec2(N as f32, N as f32), pixels }
+}
+
+/// 3×3 spread of the counts and colour sums of the scope image (see [`image`]).
+fn spread(counts: &[u32], col: &[[f32; 3]]) -> (Vec<u32>, Vec<[f32; 3]>) {
+    let mut c2 = vec![0u32; N * N];
+    let mut s2 = vec![[0f32; 3]; N * N];
+    for y in 0..N {
+        for x in 0..N {
+            let i = y * N + x;
+            if counts[i] == 0 {
+                continue;
+            }
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let (xx, yy) = (x as i32 + dx, y as i32 + dy);
+                    if (0..N as i32).contains(&xx) && (0..N as i32).contains(&yy) {
+                        let j = yy as usize * N + xx as usize;
+                        c2[j] += counts[i];
+                        for k in 0..3 {
+                            s2[j][k] += col[i][k];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (c2, s2)
 }
 
 /// The count that is shown at full brightness: the 99th percentile of the occupied cells (a few very full cells,
@@ -283,11 +386,12 @@ fn overlay_button(ui: &egui::Ui, rect: egui::Rect, id: egui::Id, label: &str, on
 
 /// Draws the vectorscope in a field `height` points high and as wide as the tray. `tex` is the image of [`image`]
 /// for the current zoom. `small`: the smallest size step (short labels, no ring labels).
-pub fn view(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, height: f32, small: bool) -> ViewResponse {
-    view_inner(ui, tex, height, small)
+/// `mark`: the pixel under the pointer on the photo (scope_pointer.rs).
+pub fn view(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, height: f32, small: bool, mark: Option<(crate::scope_pointer::Mark, crate::scope_pointer::Mode)>) -> ViewResponse {
+    view_inner(ui, tex, height, small, mark)
 }
 
-fn view_inner(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, height: f32, small: bool) -> ViewResponse {
+fn view_inner(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, height: f32, small: bool, mark: Option<(crate::scope_pointer::Mark, crate::scope_pointer::Mode)>) -> ViewResponse {
     let mut out = ViewResponse::default();
     let (outer, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::click());
     let z = zoom();
@@ -297,7 +401,11 @@ fn view_inner(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, height: f32,
     let sq = egui::Rect::from_center_size(outer.center(), egui::vec2(d, d));
     let c = sq.center();
     let r = d / 2.0;
-    let at = |cb: f32, cr: f32| egui::pos2(sq.left() + (cb * z as f32 + 0.5) * d, sq.top() + (0.5 - cr * z as f32) * d);
+    let comp = compressed();
+    let at = |cb: f32, cr: f32| {
+        let (x, y) = place(cb, cr, z, comp);
+        egui::pos2(sq.left() + (x + 0.5) * d, sq.top() + (0.5 - y) * d)
+    };
     // rim, saturation rings and crosshair
     p.circle_stroke(c, r, Stroke::new(1.0, lr::scope_gray(0x44)));
     let label_font = egui::FontId::proportional(if small { 9.0 } else { 9.5 });
@@ -340,7 +448,8 @@ fn view_inner(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, height: f32,
         let pos = at(cb, cr);
         let dir = (pos - c).normalized();
         let label = target_label(i, small);
-        let label_at = if z == 1 {
+        let inside = (pos - c).length() <= r;
+        let label_at = if inside {
             p.rect_stroke(egui::Rect::from_center_size(pos, egui::vec2(7.0, 7.0)), 0.0, Stroke::new(1.0, lr::scope_gray(0x70)), egui::StrokeKind::Middle);
             pos + egui::vec2(if dir.x < 0.0 { -7.0 } else { 7.0 }, 0.0)
         } else {
@@ -348,7 +457,7 @@ fn view_inner(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, height: f32,
             c + dir * (r - 14.0)
         };
         // ×1: the label outward of the box; with zoom inward of the rim tick
-        let align = match (z == 1, dir.x < 0.0) {
+        let align = match (inside, dir.x < 0.0) {
             (true, true) | (false, false) => egui::Align2::RIGHT_CENTER,
             _ => egui::Align2::LEFT_CENTER,
         };
@@ -358,6 +467,10 @@ fn view_inner(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, height: f32,
         let dot_at = egui::pos2(text_rect.left() + 3.0, text_rect.center().y);
         p.circle_filled(dot_at, 2.6, dot);
         p.galley(egui::pos2(text_rect.left() + 8.0, text_rect.top()), g, lr::scope_gray(0xc4));
+    }
+    // the pixel under the pointer on the photo, on top of the cloud
+    if let Some((m, mode)) = mark {
+        crate::scope_pointer::paint_vectorscope(&p, at, c, r, m, mode);
     }
     // options in the lower corners
     let bh = 16.0;
@@ -374,7 +487,7 @@ fn view_inner(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, height: f32,
         set_skin_line(!skin);
     }
     // readout under the pointer (or the test position of GRAINEO_VECTORSCOPE_POINTER="cb,cr")
-    let probe = resp.hover_pos().filter(|q| sq.contains(*q)).map(|q| (((q.x - sq.left()) / d - 0.5) / z as f32, (0.5 - (q.y - sq.top()) / d) / z as f32)).or_else(test_pointer);
+    let probe = resp.hover_pos().filter(|q| sq.contains(*q)).map(|q| unplace((q.x - sq.left()) / d - 0.5, 0.5 - (q.y - sq.top()) / d, z, comp)).or_else(test_pointer);
     if let Some((cb, cr)) = probe {
         if resp.hover_pos().is_none() {
             // test position: show where it is
@@ -393,11 +506,25 @@ fn view_inner(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, height: f32,
         p.galley(box_rect.left_top() + egui::vec2(5.0, 3.0), g1, TEXT());
         p.galley(box_rect.left_top() + egui::vec2(5.0, 3.0 + h1), g2, TEXT_DIM());
     }
+    // the pixel under the pointer on the photo: hue and saturation, fixed at the top left („28° · 34 %“)
+    if let (None, Some((m, _))) = (probe, mark) {
+        let (cb, cr) = cb_cr(m.rgb.map(|c| (c / 255.0).clamp(0.0, 1.0)));
+        let g = p.layout_no_wrap(pixel_text(cb, cr), egui::FontId::monospace(if small { 9.5 } else { 10.5 }), TEXT());
+        let box_rect = egui::Rect::from_min_size(outer.left_top() + egui::vec2(4.0, 4.0), g.size() + egui::vec2(10.0, 5.0));
+        p.rect_filled(box_rect, lr::RADIUS_INNER, lr::info_box_fill());
+        p.rect_stroke(box_rect, lr::RADIUS_INNER, Stroke::new(1.0, lr::RULE()), egui::StrokeKind::Inside);
+        p.galley(box_rect.left_top() + egui::vec2(5.0, 2.5), g, TEXT());
+    }
     // the "?" card stays visible: the display needs an explanation for whoever sees it for the first time
     crate::help::question_mark(ui, outer.right_top() + egui::vec2(-10.0, 10.0), resp.id.with("hilfe"), true, "Vektorskop", "", &crate::help::VECTORSCOPE, "");
     lr::hover_tip(ui, &resp, crate::tr("Vektorskop: Farbton = Winkel, Sättigung = Abstand von der Mitte (Doppelklick: Größe)"));
     out.double_clicked = resp.double_clicked();
     out
+}
+
+/// Text of the fixed readout of the photo pixel: hue in degrees and saturation, „28° · 34 %“.
+pub fn pixel_text(cb: f32, cr: f32) -> String {
+    format!("{:>3.0}° · {:>3.0} %", hue_deg(cb, cr), saturation_pct(cb, cr))
 }
 
 /// GRAINEO_VECTORSCOPE_POINTER="cb,cr": readout at this point without a pointer (screenshots).
@@ -507,7 +634,8 @@ mod tests {
 
     #[test]
     fn zoom_moves_a_point_outwards() {
-        // a pale orange: at ×1 near the centre, at ×4 four times further out
+        // a pale orange: at ×1 near the centre, at ×4 further out (compressed scale in tests: twice, the square
+        // root of four)
         let px = [200u8, 170, 150];
         let find = |img: &egui::ColorImage| {
             let i = img.pixels.iter().position(|c| c.a() > 0).unwrap();
@@ -516,8 +644,31 @@ mod tests {
         };
         let d1 = find(&image(&px, 1));
         let d4 = find(&image(&px, 4));
-        assert!(d1 > 0.0 && d1 < 0.25, "{d1}");
-        assert!((d4 / d1 - 4.0).abs() < 0.6, "{d1} {d4}");
+        assert!(d1 > 0.0 && d1 < 0.5, "{d1}");
+        assert!((d4 / d1 - 2.0).abs() < 0.4, "{d1} {d4}");
+    }
+
+    #[test]
+    fn the_compressed_scale_widens_weak_colours_and_goes_back() {
+        // 10 % saturation at ×1: linear a tenth of the radius, compressed about a third
+        assert!((radial(0.1, false) - 0.1).abs() < 1e-6);
+        assert!((radial(0.1, true) - 0.316).abs() < 1e-3);
+        assert_eq!(radial(1.0, true), 1.0, "the rim stays the rim");
+        for comp in [false, true] {
+            for z in ZOOMS {
+                for (cb, cr) in [(0.03f32, -0.02f32), (0.2, 0.1), (-0.1, 0.05), (0.0, 0.0)] {
+                    let (x, y) = place(cb, cr, z, comp);
+                    let (b, r) = unplace(x, y, z, comp);
+                    assert!((b - cb).abs() < 1e-4 && (r - cr).abs() < 1e-4, "{comp} {z}: {cb},{cr} → {b},{r}");
+                }
+            }
+        }
+        // the hue (direction) does not change
+        let (x, y) = place(0.2, 0.1, 1, true);
+        assert!((y / x - 0.5).abs() < 1e-4);
+        assert!(compressed_from_value(&serde_json::Value::Null));
+        assert!(!compressed_from_value(&serde_json::json!(false)));
+        assert_eq!(pixel_text(0.0, 0.0).len(), pixel_text(0.2, 0.1).len());
     }
 
     #[test]

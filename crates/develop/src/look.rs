@@ -19,11 +19,21 @@ pub struct Geo {
     pub scale: f32,
     /// Camera orientation in quarter turns (for the vignette after cropping)
     pub camera: u8,
+    /// The photo whose sharpening statistics this rendering measures or reads ([`crate::detail_stats`]); `None`:
+    /// measured on the rendered image itself.
+    pub detail: Option<crate::detail_stats::DetailRef>,
 }
 
 impl Geo {
+    /// Position of the first pixel of this image part in the whole image, in its own pixels (`[0, 0]` for the whole
+    /// image, the crop offset at full resolution).
+    pub fn origin(&self) -> [usize; 2] {
+        let sc = self.scale.max(1e-6);
+        [(self.off_x as f32 / sc).round() as usize, (self.off_y as f32 / sc).round() as usize]
+    }
+
     pub fn full(w: usize, h: usize) -> Self {
-        Self { full_w: w, full_h: h, off_x: 0, off_y: 0, scale: 1.0, camera: 0 }
+        Self { full_w: w, full_h: h, off_x: 0, off_y: 0, scale: 1.0, camera: 0, detail: None }
     }
 }
 
@@ -33,6 +43,61 @@ pub const HSL_CENTERS: [f32; 8] = [0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 270.0, 
 
 /// Share of each colour range in a hue (linear crossfade between neighbours).
 pub fn hsl_weights(hue: f32) -> [f32; 8] {
+    hsl_weights_neutral(hue)
+}
+
+/// Neutral width of a colour range (the weights of [`hsl_weights`]).
+pub const HSL_WIDTH_DEFAULT: f32 = 1.0;
+/// Limits of the width of a colour range (factor on the distance to the neighbouring range centres).
+pub const HSL_WIDTH_MIN: f32 = 0.3;
+pub const HSL_WIDTH_MAX: f32 = 3.0;
+
+/// Are all ranges at their neutral width (then [`hsl_weights_width`] is exactly [`hsl_weights`])?
+pub fn hsl_widths_neutral(width: &[f32; 8]) -> bool {
+    width.iter().all(|w| *w == HSL_WIDTH_DEFAULT)
+}
+
+/// Share of each colour range in a hue with a width per range (1.8). Each range acts as a tent around its centre
+/// that reaches `width` times the distance to the neighbouring centre on each side (so 1 is the crossfade of
+/// [`hsl_weights`], which is returned unchanged when all widths are neutral; wider ranges overlap, narrower ones
+/// leave gaps). Wraps around red.
+pub fn hsl_weights_width(hue: f32, width: &[f32; 8]) -> [f32; 8] {
+    if hsl_widths_neutral(width) {
+        return hsl_weights(hue);
+    }
+    tent_weights(hue, width)
+}
+
+/// Weights of the colour mixer ranges (1.8): the linear tents of [`hsl_weights_width`], or with `smooth` a raised
+/// cosine over the same reach, `0.5·(1 − cos(π·w))` of the tent weight `w`. The raised cosine keeps everything that
+/// matters of the crossfade (same reach, weight 1 at the centre, 0.5 halfway, and with neutral widths the weights of
+/// neighbouring ranges still add up to exactly 1, since `rc(w) + rc(1 − w) = 1`), but it has no kinks: its slope is
+/// zero at the centre and at the edge, so a strong change of one range blends into its neighbours without the visible
+/// bands a fine gradient (sky) can show at the corners of the triangle. Smoothstep would do the same; the cosine is
+/// the usual window for it and is exactly symmetric.
+pub fn mixer_weights(hue: f32, width: &[f32; 8], smooth: bool) -> [f32; 8] {
+    let w = hsl_weights_width(hue, width);
+    if smooth {
+        w.map(|v| 0.5 * (1.0 - (std::f32::consts::PI * v).cos()))
+    } else {
+        w
+    }
+}
+
+/// The tents of [`hsl_weights_width`] (also at neutral width, for the tests).
+fn tent_weights(hue: f32, width: &[f32; 8]) -> [f32; 8] {
+    let h = hue.rem_euclid(360.0);
+    std::array::from_fn(|k| {
+        let c = HSL_CENTERS[k];
+        let left = c - if k == 0 { HSL_CENTERS[7] - 360.0 } else { HSL_CENTERS[k - 1] };
+        let right = if k == 7 { HSL_CENTERS[0] + 360.0 } else { HSL_CENTERS[k + 1] } - c;
+        let d = (h - c + 540.0).rem_euclid(360.0) - 180.0;
+        let half = if d >= 0.0 { right } else { left } * width[k].clamp(HSL_WIDTH_MIN, HSL_WIDTH_MAX);
+        (1.0 - d.abs() / half).max(0.0)
+    })
+}
+
+fn hsl_weights_neutral(hue: f32) -> [f32; 8] {
     let mut w = [0.0f32; 8];
     let h = hue.rem_euclid(360.0);
     for i in 0..8 {
@@ -80,18 +145,18 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
 
 /// Legacy colour mixer (process 1), for comparisons with the current kernel ([`crate::color_eq`]).
 pub(crate) fn apply_hsl_legacy(c: [f32; 3], hsl: &[[f32; 3]; 8]) -> [f32; 3] {
-    apply_hsl(c, hsl)
+    apply_hsl(c, hsl, &[HSL_WIDTH_DEFAULT; 8])
 }
 
 /// Colour mixer of process 1: shifts hue (± 30°), saturation and luminance per colour range.
 /// Neutral tones stay untouched (the effect grows with saturation).
 #[inline]
-fn apply_hsl(c: [f32; 3], hsl: &[[f32; 3]; 8]) -> [f32; 3] {
+pub(crate) fn apply_hsl(c: [f32; 3], hsl: &[[f32; 3]; 8], width: &[f32; 8]) -> [f32; 3] {
     let (h, s, v) = rgb_to_hsv(c);
     if s < 0.01 {
         return c;
     }
-    let w = hsl_weights(h);
+    let w = hsl_weights_width(h, width);
     let (mut dh, mut ds, mut dl) = (0.0f32, 0.0f32, 0.0f32);
     for i in 0..8 {
         dh += w[i] * hsl[i][0];
@@ -111,14 +176,39 @@ pub fn active(s: &Settings) -> bool {
             || !s.tone_curve.is_identity()
             || (!s.monochrome && s.hsl.iter().flatten().any(|&v| v != 0.0))
             || crate::skin::active(s)
+            || crate::harmony::active(s)
             || s.clarity != 0.0
             || s.sharpen > 0.0
+            || s.lens_deblur > 0.0
+            || crate::glow::active(s)
             || s.vignette != 0.0
             || s.grain_amount > 0.0
             || s.grade_shadows[1] > 0.0
             || s.grade_midtones[1] > 0.0
             || s.grade_highlights[1] > 0.0
+            || (s.process >= crate::process::CURRENT && s.grade_global[1] > 0.0)
             || (crate::process::modern(s) && (s.raw.texture != 0.0 || !s.grade_fine.is_default())))
+}
+
+/// Legacy colour grading (process 1) of one encoded colour `c` with luma `l`: the wheel offsets `grades` weighted by
+/// the tonal masks around `pivot`.
+#[inline]
+pub(crate) fn legacy_grade(mut c: [f32; 3], l: f32, grades: &[[f32; 3]; 3], pivot: f32) -> [f32; 3] {
+    let ws = 1.0 - smoothstep(0.0, pivot, l);
+    let wh = smoothstep(pivot, 1.0, l);
+    let wm = (1.0 - ws - wh).max(0.0);
+    for k in 0..3 {
+        c[k] += ws * grades[0][k] + wm * grades[1][k] + wh * grades[2][k];
+    }
+    c
+}
+
+/// [`legacy_grade`] with the wheels of `s` (for single colours, [`crate::color_balance::tint`]).
+pub(crate) fn legacy_grade_settings(s: &crate::Settings, c: [f32; 3]) -> [f32; 3] {
+    let grades = [s.grade_shadows, s.grade_midtones, s.grade_highlights].map(|[h, sat]| hue_offset(h).map(|v| v * sat.clamp(0.0, 1.0) * 0.35));
+    let pivot = (0.5 - 0.3 * s.grade_balance).clamp(0.15, 0.85);
+    let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    legacy_grade(c, l, &grades, pivot)
 }
 
 /// Colour of a hue (degrees) as a luminance-neutral offset.
@@ -246,29 +336,14 @@ fn local_contrast(img: &mut Rgb16, clarity: f32, s: &Settings, geo: Geo) {
             *t = l + k * m * (l - b);
         });
     }
-    // Sharpening only visible from a radius ≥ 0.5 output pixels (hardly in the downscaled preview)
-    let sr = s.sharpen_radius.clamp(0.5, 3.0) / geo.scale.max(1.0);
-    if s.sharpen > 0.0 && sr >= 0.45 {
-        let base = blur(&target, w, h, sr.round().max(1.0) as usize);
-        let amount = s.sharpen.clamp(0.0, 2.0) * 1.2;
-        let mask = s.sharpen_mask.clamp(0.0, 1.0);
-        // Edge mask: gradient magnitude of the luminance
-        let edge: Vec<f32> = (0..w * h)
-            .into_par_iter()
-            .map(|i| {
-                let (x, y) = (i % w, i / w);
-                let at = |xx: usize, yy: usize| target[yy * w + xx];
-                let gx = at((x + 1).min(w - 1), y) - at(x.saturating_sub(1), y);
-                let gy = at(x, (y + 1).min(h - 1)) - at(x, y.saturating_sub(1));
-                (gx * gx + gy * gy).sqrt()
-            })
-            .collect();
-        let thr = mask * 0.08;
-        target.par_iter_mut().enumerate().for_each(|(i, t)| {
-            let m = if mask > 0.0 { ((edge[i] - thr * 0.5) / thr.max(1e-4)).clamp(0.0, 1.0) } else { 1.0 };
-            *t += amount * m * (*t - base[i]);
-        });
-    }
+    // Sharpening only visible from a radius ≥ 0.5 output pixels (hardly in the downscaled preview); classic, halo-free
+    // and the noise threshold in [`crate::detail_sharpen`]
+    // remove lens blur (1.8, deconvolution, [`crate::lens_deblur`]) before the sharpening
+    crate::lens_deblur::apply(&mut target, w, h, crate::lens_deblur::Params::from_settings(s, geo.scale), blur);
+    // statistics of the whole photo, shared by preview, crops and export ([`crate::detail_stats`])
+    let sharpen = crate::detail_sharpen::Params::from_settings(s, geo.scale);
+    let stats = sharpen.uses_stats().then(|| crate::detail_stats::resolve(&target, w, h, s, sharpen.scale, geo.detail));
+    crate::detail_sharpen::apply(&mut target, w, h, sharpen, blur, stats);
     img.data.par_chunks_mut(3).zip(luma.par_iter().zip(target.par_iter())).for_each(|(p, (&l, &t))| {
         if l <= 1e-5 {
             return;
@@ -299,11 +374,17 @@ pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
     let modern = crate::process::modern(s);
     let texture = if modern { s.raw.texture } else { 0.0 };
     if modern && crate::local_contrast::active(s.clarity, texture) {
-        crate::local_contrast::apply_u16(&mut img.data, img.width, img.height, s.clarity, texture, geo.full_w.max(geo.full_h) as f32, geo.scale);
+        crate::local_contrast::apply_u16(&mut img.data, img.width, img.height, s.clarity, texture, geo.full_w.max(geo.full_h) as f32, geo.scale, crate::process::mid_texture(s), geo.origin());
     }
     let clarity = if modern { 0.0 } else { s.clarity };
-    if clarity != 0.0 || s.sharpen > 0.0 {
+    if clarity != 0.0 || s.sharpen > 0.0 || s.lens_deblur > 0.0 {
         local_contrast(img, clarity, s, geo);
+    }
+    // glow of bright areas (1.8, linear light, [`crate::glow`]) before the tone curve: an optical effect of the scene
+    crate::glow::apply_rgb16(img, s, &geo);
+    // ⌥ on a glow slider: its grey preview is shown as it is
+    if crate::glow::previewing(s) {
+        return;
     }
     let grades = [s.grade_shadows, s.grade_midtones, s.grade_highlights].map(|[h, sat]| {
         let o = hue_offset(h);
@@ -318,13 +399,21 @@ pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
     let hsl_on = !s.monochrome && s.hsl.iter().flatten().any(|&v| v != 0.0);
     // Process 2: the colour mixer is a spatial pass (guided filter, [`crate::color_eq`]) on the image after the tone
     // curve; the per-pixel loop then starts from its result.
-    let pre: Option<Vec<f32>> = (hsl_on && crate::process::modern(s)).then(|| {
+    // The colour harmony ([`crate::harmony`]) is a pass of its own on the same buffer, after the colour mixer.
+    let harmony_on = crate::harmony::active(s);
+    let pre: Option<Vec<f32>> = ((hsl_on && crate::process::modern(s)) || harmony_on).then(|| {
         let mut d = vec![0f32; img.data.len()];
+        let legacy_hsl = hsl_on && !crate::process::modern(s);
         d.par_chunks_mut(3).zip(img.data.par_chunks(3)).for_each(|(o, p)| {
             let c = [p[0] as f32 / 65535.0, p[1] as f32 / 65535.0, p[2] as f32 / 65535.0];
-            o.copy_from_slice(&curve.as_ref().map_or(c, |lut| lut.apply(c)));
+            let c = curve.as_ref().map_or(c, |lut| lut.apply(c));
+            o.copy_from_slice(&if legacy_hsl { apply_hsl(c, &s.hsl, &s.hsl_width) } else { c });
         });
-        crate::color_eq::apply(&mut d, img.width, img.data.len() / 3 / img.width.max(1), &s.hsl, geo.scale);
+        let h = img.data.len() / 3 / img.width.max(1);
+        if hsl_on && !legacy_hsl {
+            crate::color_eq::apply(&mut d, img.width, h, &s.hsl, &s.hsl_width, crate::process::smooth_mixer(s), geo.scale);
+        }
+        crate::harmony::apply(&mut d, img.width, h, &s.harmony, crate::skin::smooth_radius(geo.full_w, geo.full_h, geo.scale));
         d
     });
     let hsl_on = hsl_on && pre.is_none();
@@ -354,7 +443,7 @@ pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
                 c = lut.apply(c);
             }
             if hsl_on {
-                c = apply_hsl(c, &s.hsl);
+                c = apply_hsl(c, &s.hsl, &s.hsl_width);
             }
             c
         };
@@ -376,7 +465,7 @@ pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
                 c = lut.apply(c);
             }
             if hsl_on {
-                c = apply_hsl(c, &s.hsl);
+                c = apply_hsl(c, &s.hsl, &s.hsl_width);
             }
             if skin_on {
                 c = crate::skin::apply_weighted(c, s.skin_hue, s.skin_sat, skin_w[y * width + x]);
@@ -386,12 +475,7 @@ pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
                 c = g.apply(c);
             }
             if grading {
-                let ws = 1.0 - smoothstep(0.0, pivot, l);
-                let wh = smoothstep(pivot, 1.0, l);
-                let wm = (1.0 - ws - wh).max(0.0);
-                for k in 0..3 {
-                    c[k] += ws * grades[0][k] + wm * grades[1][k] + wh * grades[2][k];
-                }
+                c = crate::look::legacy_grade(c, l, &grades, pivot);
             }
             if vig != 0.0 {
                 // "After crop": relative to the (rotated) crop
@@ -430,3 +514,71 @@ pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
 /// Extended-range export path; the legacy RGB16 path stays unchanged.
 #[path = "look_wide.rs"]
 pub mod wide;
+
+#[cfg(test)]
+mod width_tests {
+    use super::*;
+
+    /// Neutral widths give the weights of 1.7 exactly (same function), and the tents agree with them.
+    #[test]
+    fn neutral_width_is_the_old_crossfade() {
+        let one = [HSL_WIDTH_DEFAULT; 8];
+        for i in 0..3600 {
+            let h = i as f32 / 10.0;
+            assert_eq!(hsl_weights_width(h, &one), hsl_weights(h), "{h}");
+            let (a, b) = (tent_weights(h, &one), hsl_weights(h));
+            for k in 0..8 {
+                assert!((a[k] - b[k]).abs() < 1e-5, "{h} {k}: {} {}", a[k], b[k]);
+            }
+        }
+    }
+
+    /// Wider and narrower ranges, across red too; the limits hold.
+    #[test]
+    fn width_widens_and_narrows_symmetrically() {
+        let mut w = [1.0f32; 8];
+        w[5] = 2.0; // blue (240°), neighbours aqua 180° and purple 270°
+        assert_eq!(hsl_weights_width(240.0, &w)[5], 1.0);
+        assert!((hsl_weights_width(180.0, &w)[5] - 0.5).abs() < 1e-6);
+        assert!((hsl_weights_width(285.0, &w)[5] - 0.25).abs() < 1e-6);
+        w[5] = 0.5;
+        assert_eq!(hsl_weights_width(205.0, &w)[5], 0.0);
+        assert!((hsl_weights_width(232.5, &w)[5] - 0.75).abs() < 1e-6);
+        // red (0°): neighbours magenta 300° and orange 30°
+        let mut r = [1.0f32; 8];
+        r[0] = 2.0;
+        assert!((hsl_weights_width(330.0, &r)[0] - 0.75).abs() < 1e-6);
+        assert!((hsl_weights_width(-30.0, &r)[0] - 0.75).abs() < 1e-6);
+        assert!((hsl_weights_width(30.0, &r)[0] - 0.5).abs() < 1e-6);
+        r[0] = 100.0; // limited to the maximum
+        assert!((hsl_weights_width(60.0, &r)[0] - (1.0 - 60.0 / (30.0 * HSL_WIDTH_MAX))).abs() < 1e-6);
+        assert_eq!(hsl_weights_width(150.0, &r)[0], 0.0);
+    }
+}
+
+#[cfg(test)]
+mod smooth_tests {
+    use super::*;
+
+    /// Soft weights: with neutral widths they add up to 1 everywhere, are continuous across red, and the linear
+    /// weights stay the same function as before.
+    #[test]
+    fn smooth_weights_partition_and_wrap() {
+        let one = [1.0f32; 8];
+        for i in 0..7200 {
+            let h = i as f32 / 20.0;
+            let s: f32 = mixer_weights(h, &one, true).iter().sum();
+            assert!((s - 1.0).abs() < 1e-5, "{h}: {s}");
+            assert_eq!(mixer_weights(h, &one, false), hsl_weights(h));
+        }
+        // continuous across 0°/360°
+        let (a, b) = (mixer_weights(359.999, &one, true), mixer_weights(0.0, &one, true));
+        for k in 0..8 {
+            assert!((a[k] - b[k]).abs() < 1e-3, "{k}");
+        }
+        // half way between centres one half, at the centre 1, soft (zero slope) at the centre
+        assert!((mixer_weights(210.0, &one, true)[5] - 0.5).abs() < 1e-6);
+        assert_eq!(mixer_weights(240.0, &one, true)[5], 1.0);
+        assert!(1.0 - mixer_weights(241.0, &one, true)[5] < 0.01);
+    }
+}

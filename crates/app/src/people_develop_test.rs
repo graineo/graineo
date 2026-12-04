@@ -10,6 +10,9 @@ use eframe::App as _;
 #[test]
 fn people_photo_is_current_and_develop_leads_back() {
     assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    // the app tests share the library of the data folder: the photos are added and the grid's photo set while no other
+    // app test runs (it flickered when another test's App changed the active photo between setup and check)
+    let _app_lock = crate::ui_test::app_lock();
     let root = std::env::temp_dir().join(format!("graineo-people-develop-{}", std::process::id()));
     let (dir_a, dir_b) = (root.join("A"), root.join("B"));
     std::fs::create_dir_all(&dir_a).unwrap();
@@ -17,7 +20,18 @@ fn people_photo_is_current_and_develop_leads_back() {
     for (dir, name, c) in [(&dir_a, "a.png", [150u8, 90, 60]), (&dir_a, "b.png", [60, 150, 90]), (&dir_b, "face.png", [90, 60, 150])] {
         image::RgbImage::from_pixel(800, 600, image::Rgb(c)).save(dir.join(name)).unwrap();
     }
-    let image_of = |db: &library::db::Db, name: &str| -> i64 { db.conn.query_row("SELECT b.id FROM image b JOIN file d ON d.id = b.file WHERE d.name = ?1", [name], |r| r.get(0)).unwrap() };
+    // by the test's own root: the app tests share one library, and other tests add an `a.png` of their own (the grid's
+    // photo was looked up as another test's `a.png`, so "the grid's photo is back" failed in every full run)
+    let root_path = format!("{}/", root.to_string_lossy());
+    let image_of = |db: &library::db::Db, name: &str| -> i64 {
+        db.conn
+            .query_row(
+                "SELECT b.id FROM image b JOIN file d ON d.id = b.file JOIN folder f ON f.id = d.folder JOIN root_folder r ON r.id = f.root WHERE d.name = ?1 AND r.path = ?2",
+                [name, root_path.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
     let (face_img, a_img, face) = {
         let db = library::db::Db::open(&library::db_path()).unwrap();
         library::reconcile::add_root(&db, &root, &|_| {}).unwrap();
@@ -31,7 +45,6 @@ fn people_photo_is_current_and_develop_leads_back() {
 
     let ctx = egui::Context::default();
     let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-    let _app_lock = crate::ui_test::app_lock();
     let mut a = App::new(&cc);
     let mut time = 10.0;
     let mut frame = |a: &mut App, events: Vec<egui::Event>| {

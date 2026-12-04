@@ -3,6 +3,7 @@
 //! hovering shows the step's state in the image (the hover preview of the presets), "Original" jumps to the start
 //! state. The history itself: `history.rs`.
 
+use crate::sections::Section;
 use develop::{Settings, View};
 use eframe::egui::{self, Color32};
 
@@ -70,7 +71,7 @@ impl App {
         let mut jump: Option<usize> = None;
         let mut hovered: Option<usize> = None;
         let mut action: Option<MenuAction> = None;
-        lr::section(ui, "Verlauf", true, |ui| {
+        Section::new("Verlauf").show(ui, |ui| {
             // one row of CONTROL_H: the count and the button centred on one line, the button flush right; the
             // section's "?" card sits in its header (help::for_section, R4)
             let w = ui.available_width();

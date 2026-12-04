@@ -124,11 +124,8 @@ pub fn panel(ui: &mut egui::Ui, st: &mut WideUi, w: &WideAngle, exif: Option<f32
     }
     let mut moved = false;
     ui.add_enabled_ui(known, |ui| {
-        ui.horizontal(|ui| {
-            lr::field_label(ui, crate::tr("Richtung"));
-            let opts = [(Direction::Horizontal, crate::tr("Waagerecht")), (Direction::Vertical, crate::tr("Senkrecht")), (Direction::Both, crate::tr("Beides"))];
-            moved |= lr::segmented_pad(ui, &mut n.direction, &opts, 6.0);
-        });
+        let opts = [(Direction::Horizontal, "Waagerecht"), (Direction::Vertical, "Senkrecht"), (Direction::Both, "Beides")];
+        moved |= lr::labeled_segmented(ui, "Richtung", &mut n.direction, &opts, lr::SegRow { pad: 6.0, ..lr::SegRow::DEFAULT });
         let mut amount = n.amount as f64 * 100.0;
         if lr::slider_hint(ui, "Stärke", &mut amount, 0.0..=100.0, 0.0, 1.0, STRENGTH_HINT) {
             n.amount = (amount / 100.0) as f32;
@@ -145,13 +142,10 @@ pub fn panel(ui: &mut egui::Ui, st: &mut WideUi, w: &WideAngle, exif: Option<f32
                 moved = true;
             }
         }
-        ui.horizontal(|ui| {
-            lr::field_label(ui, crate::tr("Ausschnitt"));
-            let opts = [(false, crate::tr("Größtes Rechteck")), (true, crate::tr("Ganz"))];
-            if lr::segmented_pad(ui, whole, &opts, 6.0) {
-                refit = true;
-            }
-        });
+        let opts = [(false, "Größtes Rechteck"), (true, "Ganz")];
+        if lr::labeled_segmented(ui, "Ausschnitt", whole, &opts, lr::SegRow { pad: 6.0, ..lr::SegRow::DEFAULT }) {
+            refit = true;
+        }
     });
     if moved {
         // moving a value switches the correction on and fixes the field of view it was made with

@@ -839,6 +839,14 @@ impl RawFile {
                     }
                 });
                 let (lw, lh) = (lin.width, lin.height);
+                // colour of blown highlights only with the reconstruction for large areas (the explicit choice):
+                // "Standard" keeps these images as they were before 1.8
+                let mut clipped_frac = 0;
+                if highlights && i.sensor == Sensor::Linear && self.highlight_mode() == crate::highlights::Mode::Segments {
+                    let t = Instant::now();
+                    clipped_frac = crate::highlights::reconstruct_rgb(&mut px, lw, lh, wb, crate::highlights::Mode::Segments);
+                    timings.push(("Lichter", t.elapsed()));
+                }
                 // no mosaic to measure the sensor noise on (Canon sRAW/mRAW, linear DNG): the data are already
                 // interpolated, so the noise is estimated from the image itself, as for a finished image
                 let model = if noise_model { noise::image_noise_model(&px, lw, lh) } else { None };
@@ -847,10 +855,10 @@ impl RawFile {
                     let (nw, nh) = (((lw as f32 * f).round() as usize).max(1), ((lh as f32 * f).round() as usize).max(1));
                     let px = downscale(&px, lw, lh, nw, nh);
                     let profile = model.map(|m| noise::image_profile(m, f));
-                    return Ok(Basis { mosaic: None, px, width: nw, height: nh, full: (lw, lh), profile, clipped_frac: 0, demosaic: Demosaic::Bilinear, timings });
+                    return Ok(Basis { mosaic: None, px, width: nw, height: nh, full: (lw, lh), profile, clipped_frac, demosaic: Demosaic::Bilinear, timings });
                 }
                 let profile = model.map(|m| noise::image_profile(m, 1.0));
-                Ok(Basis { mosaic: None, px, width: lw, height: lh, full: (lw, lh), profile, clipped_frac: 0, demosaic: Demosaic::Bilinear, timings })
+                Ok(Basis { mosaic: None, px, width: lw, height: lh, full: (lw, lh), profile, clipped_frac, demosaic: Demosaic::Bilinear, timings })
             }
             Sensor::OtherMosaic => Err(Error::Unsupported(format!("Farbfilter {}", i.cfa))),
         }
@@ -875,7 +883,7 @@ impl RawFile {
         t = Instant::now();
         // noise reduction before sharpening (otherwise noise would be sharpened too)
         if let Some(p) = &profile {
-            noise::apply(&mut px, w, h, p, &o.noise);
+            noise::apply(&mut px, w, h, p, &o.noise, None);
             timings.push(("Rauschen", t.elapsed()));
             t = Instant::now();
         }

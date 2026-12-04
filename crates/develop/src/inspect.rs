@@ -212,7 +212,8 @@ fn own_counts(lin: &Linear, cal: &Calibration, s: &Settings) -> Linear {
     let sat = cal.saturation as f32;
     let ratio = cal.wb_ratio(s);
     let gain: [f32; 3] = std::array::from_fn(|c| (cal.count_scale * cal.wb_gain[c] * ratio[c]) as f32 * sat);
-    let m = Mat3::diag(calib::temp_tint_gains(s.wb_temp, s.wb_tint)).mul(&cal.cam_to_srgb(s.color_mode.as_deref(), s.white_balance.as_deref())).to_f32();
+    let m = Mat3::diag(calib::temp_tint_gains(s.wb_temp, s.wb_tint)).mul(&cal.cam_to_srgb(s.color_mode.as_deref(), s.white_balance.as_deref()));
+    let m = crate::color_checker::sigma_matrix(s).map_or(m, |k| k.mul(&m)).to_f32();
     let dq = cal.color_dq.as_ref();
     let mut data = lin.data.clone();
     data.par_chunks_mut(3).for_each(|p| {

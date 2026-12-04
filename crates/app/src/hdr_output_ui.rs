@@ -36,7 +36,8 @@ pub fn section(ui: &mut egui::Ui, s: &mut Settings, auto_source: bool) {
     let cell = lr::slider_switch_cell(ui.painter(), left, top, "HDR-Leuchtkraft", true);
     ui.add_enabled_ui(on, |ui| {
         let mut v = s.hdr.headroom as f64;
-        if lr::slider_hint_switch(ui, "HDR-Leuchtkraft", &mut v, 0.0..=HdrOutput::MAX_HEADROOM as f64, HdrOutput::DEFAULT_HEADROOM as f64, 0.1, GLOW_HINT, cell) {
+        // the row with its switch cell; as a favourite the register draws the slider alone ("tone.hdr_headroom")
+        if crate::slider_registry::at_origin(ui, "tone.hdr_headroom", |ui| lr::slider_hint_switch(ui, "HDR-Leuchtkraft", &mut v, 0.0..=HdrOutput::MAX_HEADROOM as f64, HdrOutput::DEFAULT_HEADROOM as f64, 0.1, GLOW_HINT, cell)) {
             s.hdr.headroom = v as f32;
             if ui.input(|i| i.pointer.any_down()) {
                 ui.ctx().data_mut(|d| d.insert_temp(drag_id(), true));

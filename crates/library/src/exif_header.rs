@@ -42,6 +42,8 @@ pub struct Header {
     pub focal_length_35mm: Option<u32>,
     /// EXIF LensMake
     pub lens_make: Option<String>,
+    /// EXIF ExposureProgram (1 manual, 2 program, 3 aperture priority, 4 shutter priority …)
+    pub exposure_program: Option<u16>,
 }
 
 /// Read the metadata of `path`; `None` when the file cannot be opened or its container is not known.
@@ -440,6 +442,7 @@ fn exif_ifd(t: &Tiff, ifd: u32, h: &mut Header) {
             0x920A => p.focal = p.focal.or(positive(t.number(&e))),
             0xA405 => h.focal_length_35mm = h.focal_length_35mm.or(t.uint(&e).filter(|v| *v > 0)),
             0xA433 => h.lens_make = h.lens_make.take().or_else(|| t.text(&e)),
+            0x8822 => h.exposure_program = h.exposure_program.or(t.uint(&e).and_then(|v| u16::try_from(v).ok()).filter(|v| *v > 0)),
             0xA434 => p.lens = p.lens.take().or_else(|| t.text(&e)),
             0x927C => maker_note = Some(e),
             _ => {}
@@ -530,11 +533,17 @@ fn exif_block(b: &[u8], h: &mut Header) -> bool {
 
 // ───────────────────────────────────────────── containers
 
-/// JPEG starting at `at`: the first APP1 "Exif" segment; size from the frame header.
+/// Identifier of the XMP APP1 segment of a JPEG.
+const XMP_ID: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+
+/// JPEG starting at `at`: the first APP1 "Exif" segment (capture date from the XMP segment if EXIF has none); size
+/// from the frame header.
 fn jpeg(src: &Src, at: u64, h: &mut Header) -> bool {
     let mut pos = at + 2;
     let mut found = false;
     let mut size = None;
+    // XMP packet (APP1): capture date of JPEGs that carry it only there (written by image editors without EXIF)
+    let mut xmp: Option<Vec<u8>> = None;
     // segments up to the start of the scan (a few dozen at most)
     for _ in 0..256 {
         let Some(m) = src.exact(pos, 4) else { break };
@@ -557,10 +566,12 @@ fn jpeg(src: &Src, at: u64, h: &mut Header) -> bool {
         if len < 2 {
             break;
         }
-        if marker == 0xE1 && !found {
+        if marker == 0xE1 {
             if let Some(seg) = src.exact(pos + 4, len as usize - 2) {
-                if seg.starts_with(b"Exif\0") {
+                if seg.starts_with(b"Exif\0") && !found {
                     found = exif_block(&seg[6.min(seg.len())..], h);
+                } else if let Some(x) = seg.strip_prefix(XMP_ID) {
+                    xmp = Some(x.to_vec());
                 }
             }
         }
@@ -571,6 +582,9 @@ fn jpeg(src: &Src, at: u64, h: &mut Header) -> bool {
             }
         }
         pos += 2 + len;
+    }
+    if h.props.capture.is_none() {
+        h.props.capture = xmp.as_deref().and_then(xmp_date);
     }
     if let Some((w, hh)) = size.filter(|(w, h)| *w > 0 && *h > 0) {
         // only for a JPEG file; an embedded one (RAF, RW2) does not have the size of the RAW
@@ -1333,5 +1347,22 @@ pub(crate) mod tests {
             println!("{name}\t{format}\t{us:.0} µs\t{} KiB\tportable {us_portable:.0} µs\t{}", bytes / 1024, if diff.is_empty() { "same".into() } else { diff.join("; ") });
         }
         assert!(missing.is_empty(), "own reader found nothing: {missing:?}");
+    }
+
+    /// A JPEG with the capture date only in its XMP packet (image editors without EXIF) gets that date.
+    #[test]
+    fn jpeg_date_from_xmp_without_exif() {
+        let xmp = b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta><rdf:Description xmp:CreateDate=\"2019-03-04T05:06:07\"/></x:xmpmeta>";
+        let mut j = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        j.extend_from_slice(&((xmp.len() + 2) as u16).to_be_bytes());
+        j.extend_from_slice(xmp);
+        // SOF0 with 8×4 pixels, then the end
+        j.extend_from_slice(&[0xFF, 0xC0, 0, 11, 8, 0, 4, 0, 8, 1, 1, 0x11, 0, 0xFF, 0xD9]);
+        let p = scratch("xmp-date").join("a.jpg");
+        std::fs::write(&p, &j).unwrap();
+        let h = read(&p).unwrap();
+        assert_eq!(h.props.capture.as_deref(), Some("2019-03-04T05:06:07"));
+        assert_eq!((h.props.width, h.props.height), (Some(8), Some(4)));
+        let _ = std::fs::remove_file(p);
     }
 }

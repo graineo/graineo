@@ -12,7 +12,7 @@ use crate::lr;
 /// Hint of the switch (selects the help card).
 const HINT: &str = "KI-Rauschminderung auf den RAW-Daten";
 /// Hint of the strength slider.
-const STRENGTH_HINT: &str = "Anteil des KI-entrauschten Bildes";
+pub const STRENGTH_HINT: &str = "Anteil des KI-entrauschten Bildes";
 
 /// Is the stage offered in the panel? Yes, unless `GRAINEO_AI_DENOISE=0`.
 pub fn offered() -> bool {
@@ -42,13 +42,13 @@ pub fn section(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&rawdev::RawDoc>
     if installed {
         ui.add_enabled_ui(on, |ui| {
             let mut v = p as f64;
-            if lr::slider_hint(ui, "Stärke", &mut v, 0.0..=100.0, (rawdev::ai_denoise::DEFAULT_STRENGTH * 100.0) as f64, 1.0, STRENGTH_HINT) {
+            if crate::slider_registry::at_origin(ui, "noise.ai_strength", |ui| lr::slider_hint(ui, "Stärke", &mut v, 0.0..=100.0, (rawdev::ai_denoise::DEFAULT_STRENGTH * 100.0) as f64, 1.0, STRENGTH_HINT)) {
                 // 0 % would switch the stage off: the switch does that
                 s.raw.ai_denoise = (v as f32 / 100.0).max(0.01);
             }
         });
     } else {
-        let r = ui.button(crate::tr("Modul laden …"));
+        let r = crate::lr::secondary_button(ui, None, "Modul laden …");
         lr::hover_tip(ui, &r, &crate::tr("Lädt das Modell RawNIND (GPL-3.0, 58 MB) in Einstellungen → Module"));
         if r.clicked() {
             crate::prefs::open_section("Module");
@@ -98,12 +98,12 @@ pub fn section_sigma(ui: &mut egui::Ui, s: &mut Settings, path: &std::path::Path
     if installed {
         ui.add_enabled_ui(on && possible, |ui| {
             let mut v = p as f64;
-            if lr::slider_hint(ui, "Stärke", &mut v, 0.0..=100.0, (rawdev::ai_denoise::DEFAULT_STRENGTH * 100.0) as f64, 1.0, STRENGTH_HINT) {
+            if crate::slider_registry::at_origin(ui, "noise.ai_strength", |ui| lr::slider_hint(ui, "Stärke", &mut v, 0.0..=100.0, (rawdev::ai_denoise::DEFAULT_STRENGTH * 100.0) as f64, 1.0, STRENGTH_HINT)) {
                 s.raw.ai_denoise = (v as f32 / 100.0).max(0.01);
             }
         });
     } else {
-        let r = ui.button(crate::tr("Modul laden …"));
+        let r = crate::lr::secondary_button(ui, None, "Modul laden …");
         lr::hover_tip(ui, &r, &crate::tr("Lädt das Modell RawNIND (GPL-3.0, 58 MB) in Einstellungen → Module"));
         if r.clicked() {
             crate::prefs::open_section("Module");

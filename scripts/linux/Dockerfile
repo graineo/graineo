@@ -1,4 +1,4 @@
-# Build environment of the experimental Linux build (scripts/bundle-linux.sh). Ubuntu 22.04 (glibc 2.35) so that
+# Build environment of the Linux build (scripts/bundle-linux.sh). Ubuntu 22.04 (glibc 2.35) so that
 # the binary runs on current distributions.
 FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive

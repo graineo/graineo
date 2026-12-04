@@ -50,7 +50,8 @@ impl Relink {
         if self.busy() {
             return;
         }
-        let start = old.ancestors().skip(1).find(|p| p.is_dir()).map(Path::to_path_buf);
+        // the missing folder is often on a gone or stalled volume: each ancestor is checked off the UI thread
+        let start = old.ancestors().skip(1).find(|p| crate::path_check::folder_exists(p)).map(Path::to_path_buf);
         let title = crate::trf!("Wo liegt „{a}“ jetzt?", a = folder_name(&old));
         self.chosen = Some((folder, old));
         crate::file_dialog::folder(ctx, DIALOG_ID, move |d| {

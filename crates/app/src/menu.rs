@@ -56,6 +56,8 @@ pub enum Cmd {
     StackGroup,
     StackDissolve,
     StackToggleAll,
+    /// "Alle ungesichteten Serien übernehmen …": the default choice for every open series shown (one ⌘Z)
+    StackAcceptAll,
     DeleteRejected,
     /// ⌘⌫: the selected photos to the trash (with confirmation), also in a collection
     TrashSelected,
@@ -125,6 +127,8 @@ pub enum Cmd {
     GamutWarning,
     /// View → "Navigator beim Zoomen" (check mark, `navigator.rs`)
     Navigator,
+    /// Photo → "Nach Markieren weiter" (check mark, `auto_advance.rs`)
+    AutoAdvance,
     /// UI size one step up / down / back to 100 % (prefs.rs; only in the in-window menu on Linux and as ⌘+ / ⌘− / ⌘0)
     UiLarger,
     UiSmaller,
@@ -175,7 +179,7 @@ const LINUX_MENU: &[(Text, &[Entry])] = {
         (Text::NativeFile, &[A(Import), A(Lightroom), A(OpenFolder), S, A(Export), A(Print), A(ContactPrint), S, A(ShowInFinder), A(ShowInLibrary), S, A(RemoveFromCollection), A(TrashSelected), A(DeleteRejected), S, A(Quit)]),
         (Text::NativeEdit, &[A(Undo), A(Redo), S, A(SelectAll), A(SelectNone), S, A(CopyPhoto), S, A(CopySettings), A(PasteSettings), A(TransferSettings), A(ApplyToAll), A(ResetSettings), S, A(Settings)]),
         (Text::NativeLibrary, &[A(NewCollection), A(NewSmartCollection), A(NewCollectionSet), S, A(ManageImports), A(ArrangeKeywords)]),
-        (Text::NativePhoto, &[A(AutoTone), S, A(Crop), A(RotateLeft), A(RotateRight), S, A(VirtualCopy), A(MergeHdr), A(RereadMetadata), S, A(StackReview), A(StackGroup), A(StackDissolve), A(StackToggleAll), S, A(LensRoom), A(CameraLooks), S, A(Pick), A(Reject), A(Unflag)]),
+        (Text::NativePhoto, &[A(AutoTone), S, A(Crop), A(RotateLeft), A(RotateRight), S, A(VirtualCopy), A(MergeHdr), A(RereadMetadata), S, A(StackReview), A(StackGroup), A(StackDissolve), A(StackToggleAll), A(StackAcceptAll), S, A(LensRoom), A(CameraLooks), S, A(Pick), A(Reject), A(Unflag), C(AutoAdvance)]),
         (
             Text::NativeView,
             &[
@@ -221,6 +225,7 @@ impl AppMenu {
         match cmd {
             Cmd::GamutWarning => crate::proof::warning(),
             Cmd::Navigator => crate::navigator::enabled(),
+            Cmd::AutoAdvance => crate::auto_advance::enabled(),
             c => c.proof() == Some(crate::proof::current()),
         }
     }
@@ -283,7 +288,7 @@ pub struct AppMenu {
     labels: Vec<Label>,
     /// entries with a check mark (colour proof, gamut warning, navigator) and the state last shown in them
     checks: Vec<(muda::CheckMenuItem, Cmd)>,
-    checks_shown: Cell<Option<(u8, bool, bool)>>,
+    checks_shown: Cell<Option<(u8, bool, bool, bool)>>,
     language: Cell<Language>,
     route: u64,
     ctx: egui::Context,
@@ -602,6 +607,7 @@ const ACTIONS: &[(Cmd, Text, Option<&str>, Option<&str>)] = &[
     (Cmd::StackGroup, Text::MenuStackGroup, Some("stack_group"), Some("square.stack.3d.down.right")),
     (Cmd::StackDissolve, Text::MenuStackDissolve, Some("stack_dissolve"), Some("square.stack.3d.up.slash")),
     (Cmd::StackToggleAll, Text::MenuStackToggleAll, Some("stack_toggle_all"), Some("rectangle.expand.vertical")),
+    (Cmd::StackAcceptAll, Text::MenuStackAcceptAll, None, Some("checkmark.rectangle.stack")),
     (Cmd::Pick, Text::MenuPick, Some("pick"), Some("checkmark.circle.fill")),
     (
         Cmd::Reject,
@@ -719,6 +725,7 @@ const ACTIONS: &[(Cmd, Text, Option<&str>, Option<&str>)] = &[
     (Cmd::ProofToggle, Text::MenuProofToggle, Some("soft_proof"), Some("circle.lefthalf.filled")),
     (Cmd::GamutWarning, Text::MenuGamutWarning, Some("gamut_warning"), Some("exclamationmark.triangle.fill")),
     (Cmd::Navigator, Text::MenuNavigator, None, None),
+    (Cmd::AutoAdvance, Text::MenuAutoAdvance, Some(crate::auto_advance::SHORTCUT), None),
 ];
 
 #[cfg(any(target_os = "macos", windows))]
@@ -993,6 +1000,7 @@ impl AppMenu {
                 &item(Cmd::StackGroup),
                 &item(Cmd::StackDissolve),
                 &item(Cmd::StackToggleAll),
+                &item(Cmd::StackAcceptAll),
                 &PredefinedMenuItem::separator(),
                 &item(Cmd::LensRoom),
                 &item(Cmd::CameraLooks),
@@ -1000,6 +1008,7 @@ impl AppMenu {
                 &item(Cmd::Pick),
                 &item(Cmd::Reject),
                 &item(Cmd::Unflag),
+                &check(Cmd::AutoAdvance),
             ],
         )
         .map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
@@ -1233,7 +1242,7 @@ impl AppMenu {
             return commands;
         }
         let commands: Vec<Cmd> = self.rx.try_iter().collect();
-        self.sync_checks(commands.iter().any(|c| c.proof().is_some() || matches!(c, Cmd::GamutWarning | Cmd::Navigator)));
+        self.sync_checks(commands.iter().any(|c| c.proof().is_some() || matches!(c, Cmd::GamutWarning | Cmd::Navigator | Cmd::AutoAdvance)));
         commands
     }
 
@@ -1241,7 +1250,7 @@ impl AppMenu {
     /// settings); `force`: a check entry was clicked (the system toggled its mark by itself).
     pub fn sync_checks(&self, force: bool) {
         let (proof, warning) = crate::proof::display_key();
-        let key = (proof, warning, crate::navigator::enabled());
+        let key = (proof, warning, crate::navigator::enabled(), crate::auto_advance::enabled());
         if !force && self.checks_shown.get() == Some(key) {
             return;
         }
@@ -1250,6 +1259,7 @@ impl AppMenu {
             let on = match cmd {
                 Cmd::GamutWarning => crate::proof::warning(),
                 Cmd::Navigator => crate::navigator::enabled(),
+                Cmd::AutoAdvance => crate::auto_advance::enabled(),
                 c => c.proof() == Some(current),
             };
             item.set_checked(on);

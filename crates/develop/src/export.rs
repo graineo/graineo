@@ -1,4 +1,4 @@
-//! Output as JPEG, JPEG XL, 16-bit TIFF, PNG or linear DNG.
+//! Output as JPEG, JPEG XL, WebP, 16-bit TIFF, PNG or linear DNG.
 
 use std::path::Path;
 
@@ -27,6 +27,8 @@ pub enum Format {
     RawLayers,
     /// JPEG XL: lossy with `quality` (1–100) or lossless with 8 or 16 bit (`bits16` applies to lossless only)
     Jxl { quality: u8, lossless: bool, bits16: bool },
+    /// WebP, 8 bit: lossy with `quality` (1–100) or lossless
+    Webp { quality: u8, lossless: bool },
 }
 
 /// Additional export options (defaults = previous behaviour).
@@ -49,6 +51,8 @@ pub struct Options {
     pub metadata: Metadata,
     /// Take over the location (GPS) of the original, if it has one
     pub gps: bool,
+    /// "Limit file size" for the lossy formats ([`crate::size_fit`])
+    pub file_size_limit: crate::size_fit::SizeLimit,
 }
 
 /// How much metadata an exported JPEG/TIFF/PNG carries. Never: serial numbers, names of people.
@@ -96,6 +100,7 @@ impl Format {
             Format::Png16 => "png",
             Format::Exr { .. } => "exr",
             Format::Jxl { .. } => "jxl",
+            Format::Webp { .. } => "webp",
         }
     }
 
@@ -108,10 +113,13 @@ impl Format {
         }
     }
 
-    /// Finished (display-referred) image in an RGB output colour space: JPEG, JPEG XL, TIFF 16 bit, PNG.
+    /// Finished (display-referred) image in an RGB output colour space: JPEG, JPEG XL, WebP, TIFF 16 bit, PNG.
     pub fn is_finished_image(&self) -> bool {
-        matches!(self, Format::Jpeg { .. } | Format::Jxl { .. } | Format::Tiff16 | Format::Png16)
+        matches!(self, Format::Jpeg { .. } | Format::Jxl { .. } | Format::Webp { .. } | Format::Tiff16 | Format::Png16)
     }
+
+    /// WebP with the defaults of the export dialog (lossy, quality 90).
+    pub const WEBP_DEFAULT: Format = Format::Webp { quality: 90, lossless: false };
 
     /// JPEG XL with the defaults of the export dialog (lossy, quality 92).
     pub const JXL_DEFAULT: Format = Format::Jxl { quality: 92, lossless: false, bits16: true };
@@ -130,6 +138,7 @@ impl Format {
             "png" => Some(Format::Png16),
             "exr" => Some(Format::Exr { half: true }),
             "jxl" => Some(Format::JXL_DEFAULT),
+            "webp" => Some(Format::WEBP_DEFAULT),
             _ => None,
         }
     }
@@ -238,6 +247,7 @@ pub fn write_finished(img: &Rgb16, path: &Path, format: Format, space: graineo_c
         Format::Tiff16 => write_tiff16_with(img, path, icc(), opts.tiff_compression),
         Format::Png16 => crate::png16::write(img, path, icc().as_deref().map(|p| (space.name(), p))),
         Format::Jxl { quality, lossless, bits16 } => crate::jxl::write(img, path, space, crate::jxl::Params { quality, lossless, bits16 }),
+        Format::Webp { quality, lossless } => crate::webp::write(img, path, space, crate::webp::Params { quality, lossless }),
         _ => Err(std::io::Error::other("kein fertiges Bildformat")),
     }
 }
@@ -361,9 +371,9 @@ pub fn export_with(session: &mut Session, s: &Settings, format: Format, engine: 
 pub fn export_with_opts(session: &mut Session, s: &Settings, format: Format, engine: Engine, path: &Path, opts: &Options) -> std::io::Result<bool> {
     let spp = engine == Engine::Spp && Session::uses_spp(s);
     match format {
-        Format::Tiff16 | Format::Png16 | Format::Jxl { .. } | Format::Jpeg { .. } if !spp => {
-            // TIFF/PNG: true 16-bit gradations (tone curve interpolated, exact gamma)
-            let img = if matches!(format, Format::Jpeg { .. }) { session.render_full_own(s) } else { session.render_full_own_fine(s) };
+        Format::Tiff16 | Format::Png16 | Format::Jxl { .. } | Format::Webp { .. } | Format::Jpeg { .. } if !spp => {
+            // TIFF/PNG: true 16-bit gradations (tone curve interpolated, exact gamma); JPEG and WebP are 8 bit
+            let img = if matches!(format, Format::Jpeg { .. } | Format::Webp { .. }) { session.render_full_own(s) } else { session.render_full_own_fine(s) };
             let img = crate::geometry::apply(img, s, session.cal.orientation);
             let img = finish_output(crate::film::apply_border(img, &s.film), s, graineo_color::Space::Srgb)?;
             match format {
@@ -442,13 +452,13 @@ pub fn export_opts(session: &mut Session, s: &Settings, format: Format, path: &P
             dng::write_linear_dng(lin, &cal, s.color_mode.as_deref(), meta, path)
         }
         // Crop/straighten only after development (DNGs stay uncropped)
-        Format::Png16 | Format::Jxl { .. } | Format::Tiff16 if format != Format::Tiff16 || opts.tiff_compression != tiffw::Compression::None => {
+        Format::Png16 | Format::Jxl { .. } | Format::Webp { .. } | Format::Tiff16 if format != Format::Tiff16 || opts.tiff_compression != tiffw::Compression::None => {
             let img = finish_output(crate::film::apply_border(crate::geometry::apply(session.render_full(s), s, session.cal.orientation), &s.film), s, graineo_color::Space::Srgb)?;
             write_finished(&img, path, format, graineo_color::Space::Srgb, opts)
         }
         Format::TiffFloat | Format::Exr { .. } => export_scene(session, s, format, Session::uses_spp(s), path, opts),
         Format::RawLayers => crate::rawlayers::write(&session.path, &session.cal, path, opts.tiff_compression).map(|_| ()),
-        Format::Png16 | Format::Jxl { .. } | Format::Tiff16 => write_tiff16(&finish_output(crate::film::apply_border(crate::geometry::apply(session.render_full(s), s, session.cal.orientation), &s.film), s, graineo_color::Space::Srgb)?, path),
+        Format::Png16 | Format::Jxl { .. } | Format::Webp { .. } | Format::Tiff16 => write_tiff16(&finish_output(crate::film::apply_border(crate::geometry::apply(session.render_full(s), s, session.cal.orientation), &s.film), s, graineo_color::Space::Srgb)?, path),
         Format::Jpeg { quality } => write_jpeg(&finish_output(crate::film::apply_border(crate::geometry::apply(session.render_full(s), s, session.cal.orientation), &s.film), s, graineo_color::Space::Srgb)?, path, quality),
     }
 }

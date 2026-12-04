@@ -696,7 +696,7 @@ impl App {
 
         // the top bar of every module (module tabs, Import/Export); the panels below on the window ground
         lr::paint_window_ground(&ctx);
-        crate::section_dock::begin_frame();
+        crate::section_dock::begin_frame(&ctx);
         // 1.7, panels made of zones (panel_zones.rs), as in Develop: each side panel is its home zone (the trays
         // print-left and print-right); a section dragged out of it can open a second zone below it
         crate::panel_zones::begin_frame(Some(crate::panel_zones::View::Print));
@@ -711,18 +711,15 @@ impl App {
         egui::Panel::bottom("print-strip").show_separator_line(false).resizable(false).exact_size(strip::STRIP_H + lr::GAP).frame(lr::surface(outer, egui::Margin::symmetric(8, 3))).show(ui, |ui| {
             action = self.print_strip(ui, &l);
         });
-        let inner = egui::Margin::symmetric(10, 6);
-        let zoned = |side| crate::panel_zones::split_shown(side);
+        // 1.8: the side panels have no ground, their sections are cards on the window's ground (sections/card.rs)
         use crate::panel_zones::Side;
-        let left_frame = lr::surface(egui::Margin { left: lr::GAP_I, bottom: lr::GAP_I, ..Default::default() }, inner);
-        let left_frame = if zoned(Side::Left) { left_frame.fill(Color32::TRANSPARENT) } else { left_frame };
+        let left_frame = egui::Frame::new().outer_margin(egui::Margin { left: lr::GAP_I, bottom: lr::GAP_I, ..Default::default() });
         egui::Panel::left("print-left").show_separator_line(false).resizable(false).exact_size(LEFT_W + lr::GAP).frame(left_frame).show(ui, |ui| {
-            zone_panel(ui, Side::Left, inner, |ui| self.print_left(ui, &l));
+            zone_panel(ui, Side::Left, |ui| self.print_left(ui, &l));
         });
-        let right_frame = lr::surface(egui::Margin { right: lr::GAP_I, bottom: lr::GAP_I, ..Default::default() }, inner);
-        let right_frame = if zoned(Side::Right) { right_frame.fill(Color32::TRANSPARENT) } else { right_frame };
+        let right_frame = egui::Frame::new().outer_margin(egui::Margin { right: lr::GAP_I, bottom: lr::GAP_I, ..Default::default() });
         egui::Panel::right("print-right").show_separator_line(false).resizable(false).exact_size(RIGHT_W + lr::GAP).frame(right_frame).show(ui, |ui| {
-            zone_panel(ui, Side::Right, inner, |ui| self.print_right(ui, &l));
+            zone_panel(ui, Side::Right, |ui| self.print_right(ui, &l));
         });
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(lr::IMAGE_BG()).outer_margin(egui::Margin { left: lr::GAP_I, right: lr::GAP_I, bottom: lr::GAP_I, ..Default::default() })).show(ui, |ui| self.print_preview(ui, &l));
         // thumbnails of the visible cells and of the page shown, asked for once (they arrive in the background)
@@ -1065,22 +1062,15 @@ impl App {
 /// A side panel of the room made of zones (`panel_zones`, the same code as Develop's right panel): the home zone holds
 /// what `home` draws; a second zone, the drop field while a section is dragged or a zone closing lie below it. With more
 /// than the home zone each part paints its own surface (the panel's frame is then transparent).
-fn zone_panel(ui: &mut egui::Ui, side: crate::panel_zones::Side, inner: egui::Margin, home: impl FnOnce(&mut egui::Ui)) {
+fn zone_panel(ui: &mut egui::Ui, side: crate::panel_zones::Side, home: impl FnOnce(&mut egui::Ui)) {
     use crate::panel_zones as zones;
-    let m = Vec2::new(inner.left as f32, inner.top as f32);
-    let full = ui.max_rect().expand2(m);
+    let full = ui.max_rect();
     let parts = zones::layout(ui.ctx(), side, full);
-    if zones::split_shown(side) {
-        for (i, z) in parts.iter().enumerate() {
-            ui.painter().rect_filled(*z, lr::RADIUS_SURFACE, lr::PANEL());
-            if i > 0 {
-                let inner_r = Rect::from_min_max(z.min + Vec2::new(m.x, zones::PAD), z.max - Vec2::new(m.x, zones::PAD));
-                zones::register(side, i, *z, inner_r, ui.layer_id());
-            }
-        }
+    for (i, z) in parts.iter().enumerate().skip(1) {
+        zones::zone_surface(ui, side, i, *z);
     }
-    zones::register(side, 0, parts[0], parts[0].shrink2(m), ui.layer_id());
-    let b = egui::UiBuilder::new().max_rect(parts[0].shrink2(m)).layout(egui::Layout::top_down(egui::Align::Min));
+    zones::register(side, 0, parts[0], parts[0], ui.layer_id());
+    let b = egui::UiBuilder::new().max_rect(parts[0]).layout(egui::Layout::top_down(egui::Align::Min));
     ui.scope_builder(b, home);
 }
 

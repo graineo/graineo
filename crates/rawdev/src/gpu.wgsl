@@ -59,20 +59,53 @@ fn yuv_vor(@builtin(global_invocation_id) g: vec3<u32>) {
     d[i] = 0.5 * (r + bb) - gg;
 }
 
-// b, c, d = Y, U, V → a = RGB
-@compute @workgroup_size(16, 16)
-fn yuv_rueck(@builtin(global_invocation_id) g: vec3<u32>) {
-    let w = breite();
-    if (i32(g.x) >= w || i32(g.y) >= hoehe()) { return; }
-    let i = u32(i32(g.y) * w + i32(g.x));
+// Y, U, V at pixel i (planes b, c, d) → linear RGB (noise.rs: from_yuv, inverse Anscombe)
+fn yuv_rgb(i: u32) -> vec3<f32> {
     let y = b[i];
     let u = c[i];
     let v = d[i];
     let gg = y - v * (2.0 / 3.0);
     let rb = y + v / 3.0;
-    a[3u * i] = ans_rueck(rb + u);
-    a[3u * i + 1u] = ans_rueck(gg);
-    a[3u * i + 2u] = ans_rueck(rb - u);
+    return vec3<f32>(ans_rueck(rb + u), ans_rueck(gg), ans_rueck(rb - u));
+}
+
+// b, c, d = Y, U, V → a = RGB; p[7] > 0.5: keep the luminance (weights p[8..11]) at the reference e
+// (noise.rs: keep_luminance)
+@compute @workgroup_size(16, 16)
+fn yuv_rueck(@builtin(global_invocation_id) g: vec3<u32>) {
+    let w = breite();
+    if (i32(g.x) >= w || i32(g.y) >= hoehe()) { return; }
+    let i = u32(i32(g.y) * w + i32(g.x));
+    var q = yuv_rgb(i);
+    if (p[7] > 0.5) {
+        let wt = vec3<f32>(p[8], p[9], p[10]);
+        let yo = dot(wt, q);
+        let yr = e[i];
+        if (yo > 1e-4 && yr > 0.0) {
+            q = q * clamp(yr / yo, 0.25, 4.0);
+        } else {
+            q = q + vec3<f32>(yr - yo);
+        }
+    }
+    a[3u * i] = q.x;
+    a[3u * i + 1u] = q.y;
+    a[3u * i + 2u] = q.z;
+}
+
+// reference luminance before the colour step: e = weights p[8..11] · RGB, RGB from b, c, d = Y (denoised), U, V;
+// p[11] > 0.5 (no luminance step): from the input a itself
+@compute @workgroup_size(16, 16)
+fn nr_y_ref(@builtin(global_invocation_id) g: vec3<u32>) {
+    let w = breite();
+    if (i32(g.x) >= w || i32(g.y) >= hoehe()) { return; }
+    let i = u32(i32(g.y) * w + i32(g.x));
+    var q: vec3<f32>;
+    if (p[11] > 0.5) {
+        q = vec3<f32>(a[3u * i], a[3u * i + 1u], a[3u * i + 2u]);
+    } else {
+        q = yuv_rgb(i);
+    }
+    e[i] = p[8] * q.x + p[9] * q.y + p[10] * q.z;
 }
 
 // 5-tap filter with step p[2] and weights p[8..13], border mirrored (rauschen.rs: filter5)

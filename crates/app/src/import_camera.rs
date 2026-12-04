@@ -170,7 +170,7 @@ pub(super) fn sources(ui: &mut egui::Ui, imp: &mut Import, pick: &mut side::Pick
         lr::hover_tip(ui, &resp, &state_hint(&r.state));
         if chosen {
             let busy = matches!(r.state, CamState::Opening | CamState::Catalog(_)) || imp.scanning;
-            let resp = ui.add_enabled(!busy, egui::Button::new(crate::tr("Neu einlesen")));
+            let resp = ui.add_enabled_ui(!busy, |ui| crate::lr::secondary_button(ui, None, "Neu einlesen")).inner;
             lr::hover_tip(ui, &resp, "Verbindung zur Kamera neu öffnen und ihre Dateiliste noch einmal lesen");
             if resp.clicked() {
                 pick.camera_reload = Some(r.id.clone());

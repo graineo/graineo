@@ -111,7 +111,7 @@ impl App {
             ImageKind::Raw | ImageKind::Done => route == Some("allgemein") && !sigma_group && raw_group && !sigma_profile,
             ImageKind::Other => route.is_none(),
         };
-        let groups: Vec<&str> = sections.iter().filter(|a| ["Rauschen & Foveon-Detail", "Rauschminderung", "Schärfen", "Objektivkorrekturen", "Profilkorrektur", "S/W-Mischung"].contains(&a.as_str())).map(String::as_str).collect();
+        let groups: Vec<&str> = sections.iter().filter(|a| ["Rauschen & Foveon-Detail", "Rauschminderung", "Details", "Objektivkorrekturen", "Profilkorrektur", "S/W-Mischung"].contains(&a.as_str())).map(String::as_str).collect();
         st.checks += 1;
         crate::log(&format!(
             "matrix [{:?}] {}: file {} → sliders {} · {} · groups {:?} – {}",

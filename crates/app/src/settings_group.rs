@@ -235,7 +235,7 @@ impl App {
     /// there block by block; the undo entry follows when it is done.
     pub(crate) fn settings_command(&mut self, targets: &[usize], cmd: crate::history::Command, f: impl Fn(&Settings) -> Settings + Send + Sync + 'static) -> usize {
         if targets.len() > crate::multi_edit::RIGHT_AWAY_MAX {
-            let list = targets.iter().map(|&i| crate::multi_apply::Target { image: self.entries[i].image, copy: self.entries[i].copy.clone(), path: self.entries[i].path.clone(), set: None }).collect();
+            let list = targets.iter().map(|&i| crate::multi_apply::Target { image: self.entries[i].image, copy: self.entries[i].copy.clone(), path: self.entries[i].path.clone(), set: None, patch: None }).collect();
             self.multi_submit(vec![std::sync::Arc::new(f) as crate::multi_apply::Step], list, true, Some((cmd, false)));
             self.lib.rating_not_recent();
             return targets.len();
@@ -261,7 +261,7 @@ impl App {
             let list: Vec<crate::multi_apply::Target> = changes
                 .iter()
                 .filter_map(|c| pos.get(&(c.image, c.copy.as_deref())).map(|&i| (c, i)))
-                .map(|(c, i)| crate::multi_apply::Target { image: c.image, copy: c.copy.clone(), path: self.entries[i].path.clone(), set: Some(if forward { c.after.clone() } else { c.before.clone() }) })
+                .map(|(c, i)| crate::multi_apply::Target { image: c.image, copy: c.copy.clone(), path: self.entries[i].path.clone(), set: Some(if forward { c.after.clone() } else { c.before.clone() }), patch: None })
                 .collect();
             let n = list.len();
             self.multi_submit(Vec::new(), list, false, Some((cmd.clone(), !forward)));

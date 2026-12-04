@@ -1091,7 +1091,7 @@ fn search_row(ui: &mut egui::Ui, z: &mut State, ctx: &egui::Context) -> Option<C
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.add_space(14.0);
             if crate::apple_photos_ui::an() && crate::apple_photos_ui::media_library().is_some() {
-                let r = ui.add_enabled(!crate::apple_photos_ui::running(), egui::Button::new(crate::tr("Apple Fotos abgleichen")));
+                let r = ui.add_enabled_ui(!crate::apple_photos_ui::running(), |ui| crate::lr::secondary_button(ui, None, "Apple Fotos abgleichen")).inner;
                 lr::hover_tip(ui, &r, crate::tr("Liest Namen und Gesichter aus Apple Fotos jetzt ein"));
                 if r.clicked() {
                     crate::apple_photos_ui::kick(ctx);
@@ -1378,17 +1378,17 @@ fn name_field(z: &mut State, ctx: &egui::Context, anchor: egui::Pos2) -> Option<
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 // ↩ takes the highlighted person (pick 1…), otherwise the typed name
                 let take = if f.pick > 0 { hits.get(f.pick - 1).cloned() } else { Some(input.clone()).filter(|s| !s.is_empty()) };
-                if (ui.add_enabled(take.is_some(), egui::Button::new(crate::tr("Übernehmen"))).clicked() || enter) && take.is_some() {
+                if (ui.add_enabled_ui(take.is_some(), |ui| crate::lr::secondary_button(ui, None, "Übernehmen")).inner.clicked() || enter) && take.is_some() {
                     command = take.map(Command::Name);
                     close = true;
                 }
-                let k = ui.button(crate::tr("Kein Name"));
+                let k = crate::lr::secondary_button(ui, None, "Kein Name");
                 lr::hover_tip(ui, &k, crate::tr("Name entfernen, das Gesicht bleibt ohne Namen"));
                 if k.clicked() {
                     command = Some(Command::NoName);
                     close = true;
                 }
-                if ui.button(crate::tr("Abbrechen")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if crate::lr::secondary_button(ui, None, "Abbrechen").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     close = true;
                 }
             });
@@ -1412,14 +1412,14 @@ fn merge_question(z: &mut State, ctx: &egui::Context, anchor: egui::Pos2) {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(crate::trf!("„{a}“ gibt es schon. {b} Gesichter dazunehmen?", a = name, b = n)).color(lr::TEXT()));
-                if ui.button(crate::tr("Ja, zusammenführen")).clicked() {
+                if crate::lr::secondary_button(ui, None, "Ja, zusammenführen").clicked() {
                     let st = step((from, name.clone()), |db, (v, n)| people::rename_person(db, v, &n).map(|_| ()));
                     write(z, ctx, WriteJob { steps: vec![st], faces: Vec::new(), person: Some(from), people_changed: true, undo: UndoMode::Record });
                     z.merge_question = None;
                     z.stack = None;
                     z.dirty = true;
                 }
-                if ui.button(crate::tr("Abbrechen")).clicked() {
+                if crate::lr::secondary_button(ui, None, "Abbrechen").clicked() {
                     z.merge_question = None;
                 }
             });
@@ -1440,7 +1440,7 @@ fn context_row(ui: &mut egui::Ui, z: &mut State) -> Option<Command> {
     left.set_clip_rect(row.intersect(ui.clip_rect()));
     if z.big {
         let ui = &mut left;
-        let b = ui.button(crate::tr("← Raster"));
+        let b = crate::lr::secondary_button(ui, None, "← Raster");
         lr::tip_key(ui, &b, "Zurück zum Raster", "people_back");
         if b.clicked() {
             command = Some(Command::CloseBig);
@@ -1455,7 +1455,7 @@ fn context_row(ui: &mut egui::Ui, z: &mut State) -> Option<Command> {
         if f.clicked() {
             command = Some(Command::ToggleFrames);
         }
-        let d = ui.add_enabled(possible(z).photo, egui::Button::new(crate::tr("Entwickeln")));
+        let d = ui.add_enabled_ui(possible(z).photo, |ui| crate::lr::secondary_button(ui, None, "Entwickeln")).inner;
         lr::tip_key(ui, &d, "Dieses Foto in Entwickeln öffnen", "people_photo");
         if d.clicked() {
             command = z.selection.iter().next().map(|&i| Command::OpenPhoto(i));
@@ -1475,7 +1475,7 @@ fn context_row(ui: &mut egui::Ui, z: &mut State) -> Option<Command> {
     {
         let ui = &mut left;
         if let Some(st) = z.stack {
-            let b = ui.button(crate::tr("← Zurück"));
+            let b = crate::lr::secondary_button(ui, None, "← Zurück");
             lr::tip_key(ui, &b, "Zurück zur Übersicht", "people_back");
             if b.clicked() {
                 command = Some(Command::Back);
@@ -1493,7 +1493,7 @@ fn context_row(ui: &mut egui::Ui, z: &mut State) -> Option<Command> {
                 ui.label(egui::RichText::new(&name).font(lr::semibold(13.0)).color(lr::TEXT()));
             }
             ui.add_space(4.0);
-            let b = ui.button(crate::tr("In der Bibliothek zeigen"));
+            let b = crate::lr::secondary_button(ui, None, "In der Bibliothek zeigen");
             lr::hover_tip(ui, &b, &crate::trf!("Alle Fotos von {a} in der Bibliothek zeigen", a = name));
             if b.clicked() {
                 command = Some(Command::ShowPhotos(p));
@@ -1520,7 +1520,7 @@ fn context_row(ui: &mut egui::Ui, z: &mut State) -> Option<Command> {
             .collect();
         let of_person = person.map_or(0, |p| ix.faces.iter().filter(|f| f.person == Some(p) && f.source == Source::AppleGroup).count());
         if !chosen.is_empty() || of_person > 0 {
-            let b = ui.button(crate::tr("Zuordnung aus Apple-Gruppe lösen"));
+            let b = crate::lr::secondary_button(ui, None, "Zuordnung aus Apple-Gruppe lösen");
             let tip = if chosen.is_empty() {
                 crate::trf!("Die {n} Gesichter wieder lösen, die graineo aus Apple-Gruppen {a} zugeordnet hat. Sie tragen dann keinen Namen und werden zu Vorschlägen; die Gruppen werden nicht wieder von selbst zugeordnet.", n = of_person, a = person.map_or("?", |p| ix.name(p)))
             } else {
@@ -1547,7 +1547,7 @@ fn context_row(ui: &mut egui::Ui, z: &mut State) -> Option<Command> {
         let text = crate::menu::i18n::tr_msg(&z.message).to_string();
         one_line(ui, &text, crate::lr::STATE_ERROR());
     } else if z.newer.load(Ordering::Relaxed) && z.pending_writes == 0 {
-        let b = ui.button(crate::tr("Aktualisieren"));
+        let b = crate::lr::secondary_button(ui, None, "Aktualisieren");
         lr::hover_tip(ui, &b, crate::tr("Die neuen Vorschläge übernehmen (die Ansicht ändert sich nicht von allein)"));
         if b.clicked() {
             command = Some(Command::Refresh);
@@ -2373,7 +2373,7 @@ fn apple_hint(ui: &mut egui::Ui, z: &State, person: Option<i64>) -> Option<Comma
         return None;
     }
     let mut out = None;
-    let later = ui.button(crate::tr("Später"));
+    let later = crate::lr::secondary_button(ui, None, "Später");
     lr::hover_tip(ui, &later, crate::tr("Diesen Hinweis bis zum nächsten Öffnen ausblenden"));
     if later.clicked() {
         out = Some(Command::DismissGroup(h.group, h.person));

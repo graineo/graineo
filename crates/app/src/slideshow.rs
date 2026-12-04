@@ -1127,27 +1127,11 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 lr::subheading(ui, crate::tr("Diashow"));
                 let mut secs = o.seconds.round() as u32;
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(crate::tr("Dauer")).color(lr::TEXT_DIM()));
-                    ui.add_space(8.0);
-                    lr::segmented(ui, &mut secs, &[(3, "3 s"), (5, "5 s"), (8, "8 s"), (12, "12 s")]);
-                });
+                lr::labeled_segmented(ui, "Dauer", &mut secs, &[(3, "3 s"), (5, "5 s"), (8, "8 s"), (12, "12 s")], lr::SegRow::DEFAULT);
                 o.seconds = secs as f32;
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(crate::tr("Übergang")).color(lr::TEXT_DIM()));
-                    ui.add_space(8.0);
-                    lr::segmented(ui, &mut o.transition, &[(Transition::Dissolve, crate::tr("Überblenden")), (Transition::Cut, crate::tr("Schnitt"))]);
-                });
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(crate::tr("Größe")).color(lr::TEXT_DIM()));
-                    ui.add_space(8.0);
-                    lr::segmented(ui, &mut o.fill, &[(false, crate::tr("Einpassen")), (true, crate::tr("Füllen"))]);
-                });
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(crate::tr("Hintergrund")).color(lr::TEXT_DIM()));
-                    ui.add_space(8.0);
-                    lr::segmented(ui, &mut o.backdrop, &[(Backdrop::Photo, crate::tr("Aus dem Foto")), (Backdrop::Black, crate::tr("Nur schwarz"))]);
-                });
+                lr::labeled_segmented(ui, "Übergang", &mut o.transition, &[(Transition::Dissolve, "Überblenden"), (Transition::Cut, "Schnitt")], lr::SegRow::DEFAULT);
+                lr::labeled_segmented(ui, "Größe", &mut o.fill, &[(false, "Einpassen"), (true, "Füllen")], lr::SegRow::DEFAULT);
+                lr::labeled_segmented(ui, "Hintergrund", &mut o.backdrop, &[(Backdrop::Photo, "Aus dem Foto"), (Backdrop::Black, "Nur schwarz")], lr::SegRow::DEFAULT);
                 let r = lr::switch_label(ui, &mut o.ken_burns, crate::tr("Ken-Burns-Effekt"));
                 lr::hover_tip(ui, &r, crate::tr("Langsamer Zoom auf Gesichter oder die hellste Stelle"));
                 let r = lr::switch_label(ui, &mut o.pairs, crate::tr("Hochformate paarweise"));

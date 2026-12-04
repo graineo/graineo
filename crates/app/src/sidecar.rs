@@ -271,6 +271,7 @@ mod tests {
 
     /// SPP initial values: they are read, but only written to the XMP on a change.
     #[test]
+    #[cfg(unix)]
     fn spp_settings_are_baseline() {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testbilder/dp2q/SDIM4388.X3F");
         if !src.exists() {

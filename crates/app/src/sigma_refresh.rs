@@ -205,6 +205,11 @@ pub fn film_stage_running() -> bool {
     FILM_STAGE.load(Ordering::Relaxed)
 }
 
+/// Report a photo whose grid preview was renewed by another job (`edited_thumbs`): the library drops its textures.
+pub fn push_finished(file: i64) {
+    FINISHED.lock().unwrap().push(file);
+}
+
 /// Photos whose previews were just renewed (the library drops their textures).
 pub fn take_finished() -> Vec<i64> {
     std::mem::take(&mut *FINISHED.lock().unwrap())

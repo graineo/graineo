@@ -308,8 +308,38 @@ impl Frame {
     /// edge it slides along it. The centres that keep the crop inside form a convex polygon (the valid area shrunk by
     /// the crop); the result is the point of it closest to the target. A crop larger than the valid area stays where
     /// it is.
+    ///
+    /// A crop as large as the image allows in one direction (an aspect ratio set on the whole image, or "Original")
+    /// leaves no room along that axis: the polygon degenerates to a segment, and since [`Self::constrain`] accepts up
+    /// to half a pixel beyond the edge (as [`Self::inside`] does), it can even be empty. Then the valid area is widened
+    /// by that tolerance: the centres are found for a crop smaller by it, and of the candidates the first that is
+    /// [`Self::inside`] is taken (the target, or the target along one axis only). A crop covering the whole image
+    /// therefore never moves (no sub-pixel jitter).
     pub fn slide_to(self, tx: f32, ty: f32) -> Self {
+        let t = [tx, ty];
         let quad = self.valid_outline();
+        if let Some(p) = self.nearest_centre(&quad, t) {
+            return Self { cx: p[0], cy: p[1], ..self };
+        }
+        // no room left in one direction: the centres of a crop smaller by the tolerance of `inside`; what moved by a
+        // pixel or less stays exactly where it was (that axis has no room); at an edge pulled back by a pixel if the
+        // real crop would stick out
+        let shrunk = Self { w: (self.w - 1.02).max(1.0), h: (self.h - 1.02).max(1.0), ..self };
+        let Some(p) = shrunk.nearest_centre(&quad, t) else { return self };
+        let snap = |to: f32, from: f32| if (to - from).abs() <= 1.0 { from } else { to };
+        let back = |to: f32, from: f32| if (to - from).abs() <= 1.0 { from } else { to - (to - from).signum() };
+        let exact = [snap(p[0], self.cx), snap(p[1], self.cy)];
+        let p = [back(p[0], self.cx), back(p[1], self.cy)];
+        [exact, [p[0], p[1]], [p[0], self.cy], [self.cx, p[1]]]
+            .into_iter()
+            .map(|c| Self { cx: c[0], cy: c[1], ..self })
+            .find(|f| f.inside())
+            .unwrap_or(self)
+    }
+
+    /// The centre closest to `t` that keeps the crop inside the convex outline `quad` (see [`Self::slide_to`]); `None`
+    /// when no centre is left with an area (the crop does not fit, or only exactly along one axis).
+    fn nearest_centre(&self, quad: &[[f32; 2]], t: [f32; 2]) -> Option<[f32; 2]> {
         let m = quad.len();
         let offsets = self.corners_ori().map(|c| [c[0] - self.cx, c[1] - self.cy]);
         let orient = {
@@ -327,24 +357,23 @@ impl Frame {
                 let b = [quad[(i + 1) % m][0] - o[0], quad[(i + 1) % m][1] - o[1]];
                 poly = clip_half_plane(&poly, a, b, orient);
                 if poly.is_empty() {
-                    return self;
+                    return None;
                 }
             }
         }
-        if poly.len() < 3 {
-            return self;
+        // a polygon without area (a segment or a point: no room along one axis) would take every target as inside
+        let area: f32 = (0..poly.len()).map(|i| {
+            let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+            p[0] * q[1] - q[0] * p[1]
+        }).sum();
+        if poly.len() < 3 || area.abs() < 0.5 {
+            return None;
         }
-        let t = [tx, ty];
         let inside = (0..poly.len()).all(|i| orient * cross(poly[i], poly[(i + 1) % poly.len()], t) >= 0.0);
-        let p = if inside {
-            t
-        } else {
-            (0..poly.len())
-                .map(|i| nearest_on_segment(t, poly[i], poly[(i + 1) % poly.len()]))
-                .min_by(|a, b| dist2(*a, t).total_cmp(&dist2(*b, t)))
-                .unwrap_or([self.cx, self.cy])
-        };
-        Self { cx: p[0], cy: p[1], ..self }
+        if inside {
+            return Some(t);
+        }
+        (0..poly.len()).map(|i| nearest_on_segment(t, poly[i], poly[(i + 1) % poly.len()])).min_by(|a, b| dist2(*a, t).total_cmp(&dist2(*b, t)))
     }
 
     /// Shrinks the crop (aspect ratio stays) and moves it back if necessary
@@ -823,6 +852,33 @@ mod tests {
             // inside: exactly where it was dragged
             let inner = start.slide_to(start.cx + 10.0, start.cy - 10.0);
             assert!((inner.cx - start.cx - 10.0).abs() < 1e-3 && (inner.cy - start.cy + 10.0).abs() < 1e-3);
+        }
+    }
+
+    /// A crop as large as the image allows in one direction (e.g. 1:1 on a landscape photo: full height) still moves
+    /// along the other axis; a crop covering the whole image does not move at all (no sub-pixel jitter).
+    #[test]
+    fn slide_along_the_free_axis_of_a_maximal_crop() {
+        for (angle, pv) in [(0.0, 0.0), (2.5, 0.0), (0.0, -0.3)] {
+            let base = Frame { angle, pv, ..Frame::full(6000, 4000, 0) };
+            for r in [1.0f32, 4.0 / 5.0, 16.0 / 9.0, 3.0] {
+                // as the aspect buttons do: same area, then as large as fits
+                let area = base.w * base.h;
+                let w = (area * r).sqrt();
+                let start = Frame { w, h: w / r, ..base }.constrain();
+                assert!(start.inside(), "{r} {angle} {pv}");
+                let (dx, dy) = if r < 1.5 { (900.0, 0.0) } else { (0.0, 600.0) };
+                let moved = start.slide_to(start.cx + dx, start.cy + dy);
+                let d = ((moved.cx - start.cx).powi(2) + (moved.cy - start.cy).powi(2)).sqrt();
+                // (with perspective the largest crop touches the slanted edges: it may have no room left at all)
+                assert!(d > 100.0 || pv != 0.0, "moves along the free axis ({r}, {angle}, {pv}): {start:?} → {moved:?}");
+                assert!(moved.inside(), "{moved:?}");
+                assert_eq!((moved.w, moved.h, moved.angle), (start.w, start.h, start.angle));
+            }
+        }
+        let whole = Frame::full(6000, 4000, 0);
+        for (tx, ty) in [(3500.0, 2000.0), (3000.0, 2600.0), (100.0, -400.0)] {
+            assert_eq!(whole.slide_to(tx, ty), whole, "the whole image stays put");
         }
     }
 

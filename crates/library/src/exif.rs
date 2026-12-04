@@ -340,6 +340,10 @@ pub fn backfill(db: &Db, max: usize, cancel: &AtomicBool) -> Result<usize, Strin
 /// (the UI can then already show what has been read).
 pub fn backfill_with(db: &Db, max: usize, cancel: &AtomicBool, progress: &dyn Fn(usize)) -> Result<usize, String> {
     let f = |e: rusqlite::Error| e.to_string();
+    // stopped before it began (owner gone): nothing read, nothing written; the next start reads these files
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(0);
+    }
     // files that could not be opened at an earlier run (network drive asleep) are tried again once per program start
     static RETRY: std::sync::Once = std::sync::Once::new();
     RETRY.call_once(|| {
@@ -390,7 +394,9 @@ pub fn backfill_with(db: &Db, max: usize, cancel: &AtomicBool, progress: &dyn Fn
         tx.commit().map_err(f)?;
         progress(n);
         if cancel.load(Ordering::Relaxed) {
-            break;
+            // stopped between batches: what is committed stays; the rest (and the fixed lenses below, a pass over the
+            // whole library) comes at the next run
+            return Ok(n);
         }
     }
     add_fixed_lens(db)?;
@@ -436,6 +442,26 @@ mod tests {
         crate::textmeta::backfill(&db, 100, &cancel).unwrap();
         assert_eq!(state("weg.jpg", "text_read"), -1);
         assert_eq!(state("da.jpg", "text_read"), 1);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Stopped before it began (owner of the run gone): no file is read or marked; the next run reads them.
+    #[test]
+    fn stopped_backfill_reads_nothing() {
+        let d = std::env::temp_dir().join(format!("graineo-exif-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let db = Db::open(&d.join("library.sqlite")).unwrap();
+        let root = db.create_root(&format!("{}/", d.display()), "t", "own", None).unwrap();
+        let folder = db.create_folder(root, "", None).unwrap();
+        std::fs::write(d.join("da.jpg"), b"\xFF\xD8 kein echtes JPEG").unwrap();
+        db.conn.execute("INSERT INTO file(folder, name, format) VALUES(?1, 'da.jpg', 'JPG')", [folder]).unwrap();
+        let exif = |db: &Db| db.conn.query_row("SELECT exif FROM file WHERE name='da.jpg'", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(backfill(&db, 100, &AtomicBool::new(true)).unwrap(), 0);
+        assert_eq!(exif(&db), 0, "untouched");
+        assert_eq!(backfill(&db, 100, &AtomicBool::new(false)).unwrap(), 1);
+        assert_eq!(exif(&db), 1);
         drop(db);
         let _ = std::fs::remove_dir_all(&d);
     }

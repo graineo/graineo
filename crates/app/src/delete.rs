@@ -367,6 +367,11 @@ fn to_trash(files: &[PathBuf]) -> Result<usize, String> {
     trash::delete_all(files).map(|()| files.len()).map_err(|x| x.to_string())
 }
 
+/// Originals of a moving import to the Trash ([`to_trash`]: a window test's own folder instead of the system Trash).
+pub(crate) fn to_trash_files(files: &[PathBuf]) -> Result<(), String> {
+    to_trash(files).map(|_| ())
+}
+
 /// Window tests: the folder deleted files are moved to instead of the system Trash.
 #[cfg(test)]
 pub(crate) static TEST_TRASH: Mutex<Option<PathBuf>> = Mutex::new(None);

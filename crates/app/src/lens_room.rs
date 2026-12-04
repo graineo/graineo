@@ -434,7 +434,7 @@ fn lens_detail(ui: &mut egui::Ui, r: &mut Room, row: &LensRow) {
     }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        if ui.button(crate::tr("Als Vorgabe setzen")).clicked() {
+        if crate::lr::secondary_button(ui, None, "Als Vorgabe setzen").clicked() {
             r.message = Some(match lens_assign::set_rule(&id, &r.pick) {
                 Ok(()) => (true, crate::tr("Vorgabe gespeichert. Gilt für alle Fotos dieses Objektivs ohne eigene Zuweisung.").to_string()),
                 Err(e) => (false, e.to_string()),
@@ -508,10 +508,10 @@ fn profile_detail(ui: &mut egui::Ui, r: &mut Room, id: &str) {
                 if e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     commit = true;
                 }
-                if ui.button(crate::tr("Umbenennen")).clicked() {
+                if crate::lr::secondary_button(ui, None, "Umbenennen").clicked() {
                     commit = true;
                 }
-                if ui.button(crate::tr("Abbrechen")).clicked() {
+                if crate::lr::secondary_button(ui, None, "Abbrechen").clicked() {
                     cancel = true;
                 }
             });
@@ -529,10 +529,10 @@ fn profile_detail(ui: &mut egui::Ui, r: &mut Room, id: &str) {
         }
     }
     ui.horizontal_wrapped(|ui| {
-        if ui.button(crate::tr("Umbenennen")).clicked() {
+        if crate::lr::secondary_button(ui, None, "Umbenennen").clicked() {
             r.rename = Some((id.to_string(), p.name.clone()));
         }
-        if ui.button(crate::tr("Duplizieren")).clicked() {
+        if crate::lr::secondary_button(ui, None, "Duplizieren").clicked() {
             r.message = Some(match exchange::duplicate(id, &format!("{} {}", p.name, crate::tr("Kopie"))) {
                 Ok(n) => {
                     r.sel = Sel::Profile(n.id);
@@ -541,12 +541,12 @@ fn profile_detail(ui: &mut egui::Ui, r: &mut Room, id: &str) {
                 Err(e) => (false, e.to_string()),
             });
         }
-        if ui.button(crate::tr("Exportieren …")).clicked() {
+        if crate::lr::secondary_button(ui, None, "Exportieren …").clicked() {
             r.export_id = Some(id.to_string());
             let name = format!("{}.graineo-lens", p.name.replace(['/', ':'], "-"));
             crate::file_dialog::save(ui.ctx(), EXPORT, move |d| d.set_title(crate::tr("Objektivprofil exportieren")).set_file_name(name).add_filter("graineo lens", &["graineo-lens"]));
         }
-        if ui.button(crate::tr("In den Papierkorb")).clicked() {
+        if crate::lr::secondary_button(ui, None, "In den Papierkorb").clicked() {
             r.ask = Some(Ask::Trash { id: id.to_string(), name: p.name.clone(), uses: uses.unwrap_or(0) });
         }
     });

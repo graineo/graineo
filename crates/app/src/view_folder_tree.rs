@@ -57,6 +57,18 @@ pub(super) struct Refreshed {
     children: Vec<(String, Option<Vec<Child>>)>,
 }
 
+/// The shown folder read in the background (opening, another folder of the tree, the switch).
+struct Listed {
+    listing: Listing,
+    rows: Vec<Row>,
+}
+
+/// A listing on its way: started when, for which folder (a newer one replaces it).
+struct ListingJob {
+    rx: Receiver<Listed>,
+    since: Instant,
+}
+
 /// State of the viewed folder's tree.
 pub(super) struct ViewTree {
     pub root: PathBuf,
@@ -76,6 +88,10 @@ pub(super) struct ViewTree {
     refresh_manual: bool,
     pub last_check: Instant,
     focused: bool,
+    /// the shown folder is being read (a hanging network drive must not freeze the window)
+    listing: Option<ListingJob>,
+    /// photo to make active once the listing is there (a file opened from the Finder or the command line)
+    pub want_active: Option<PathBuf>,
     /// IDs of the photos seen in this folder (path → file ID): a photo keeps its ID when another folder of the tree
     /// is chosen and back (active photo, previews, loaded settings stay)
     ids: HashMap<PathBuf, i64>,
@@ -97,6 +113,8 @@ impl ViewTree {
             refresh_manual: false,
             last_check: Instant::now(),
             focused: true,
+            listing: None,
+            want_active: None,
             ids: HashMap::new(),
         }
     }
@@ -230,25 +248,87 @@ impl LibraryView {
         self.view_test_pending();
     }
 
-    /// List the shown folder of the tree (in the foreground, like ⌘O always did) and take its rows.
+    /// List the shown folder of the tree and take its rows. Listing, sidecars and `stat` per file run in a background
+    /// thread (a hanging network drive must not freeze the window); the rows come in [`Self::view_poll`], meanwhile the
+    /// block and the grid say that the folder is being read. Test runs list in the foreground.
     pub(super) fn view_list(&mut self) {
-        let Some(tree) = &self.view_tree else { return };
-        let dir = tree.shown_dir();
-        let listing = view_folder::list(&dir, include_subfolders());
-        let mut rows = viewed_rows(&dir, &listing.names, &tree.ids);
-        library::db::mark_pairs(&mut rows);
-        if let Some(tree) = &mut self.view_tree {
-            for z in rows.iter().filter(|z| z.copy.is_none()) {
-                tree.ids.insert(dir.join(&z.name), z.file);
+        let foreground = self.loader.foreground || self.view_list_now;
+        let ctx = self.quick_ctx.clone();
+        let Some(tree) = &mut self.view_tree else { return };
+        let (dir, recursive, ids) = (tree.shown_dir(), include_subfolders(), tree.ids.clone());
+        let job = {
+            let dir = dir.clone();
+            move || {
+                crate::test_delay::io(&dir);
+                let listing = view_folder::list(&dir, recursive);
+                let rows = viewed_rows(&dir, &listing.names, &ids);
+                Listed { listing, rows }
             }
-            if tree.sel.is_empty() {
-                tree.root_count = (photo_count(&listing.names), listing.truncated);
-            }
-            tree.last_check = Instant::now();
-            tree.refresh = None;
+        };
+        // a refresh still running read an older state
+        tree.refresh = None;
+        if foreground {
+            tree.listing = None;
+            let l = job();
+            self.view_take_listing(l);
+            return;
         }
-        self.viewed_listing = Some(listing);
+        let (tx, rx) = channel();
+        let _ = std::thread::Builder::new().name("view-folder-list".into()).spawn(move || {
+            let _ = tx.send(job());
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
+        });
+        tree.listing = Some(ListingJob { rx, since: Instant::now() });
+        self.viewed_listing = None;
+        // the photos of another folder go at once; the same folder (after deleting, the switch) keeps them meanwhile
+        if self.viewed.as_ref().is_none_or(|(d, _)| d != &dir) {
+            self.insert_viewed(&dir, Vec::new());
+        }
+    }
+
+    /// Take a listing of the shown folder.
+    fn view_take_listing(&mut self, l: Listed) {
+        let Some(tree) = &mut self.view_tree else { return };
+        let dir = tree.shown_dir();
+        let mut rows = l.rows;
+        library::db::mark_pairs(&mut rows);
+        for z in rows.iter().filter(|z| z.copy.is_none()) {
+            tree.ids.insert(dir.join(&z.name), z.file);
+        }
+        if tree.sel.is_empty() {
+            tree.root_count = (photo_count(&l.listing.names), l.listing.truncated);
+        }
+        tree.last_check = Instant::now();
+        self.viewed_listing = Some(l.listing);
         self.insert_viewed(&dir, rows);
+    }
+
+    /// The shown folder is being read: since when (`None`: not reading).
+    pub(super) fn view_listing_since(&self) -> Option<Instant> {
+        self.view_tree.as_ref().and_then(|t| t.listing.as_ref()).map(|j| j.since)
+    }
+
+    /// Take a listing that came from the background: rows in, filter, the wanted or first photo active.
+    fn view_poll_listing(&mut self) {
+        let Some(tree) = &mut self.view_tree else { return };
+        let Some(job) = &tree.listing else { return };
+        let Ok(l) = job.rx.try_recv() else { return };
+        tree.listing = None;
+        let want = tree.want_active.take();
+        self.view_take_listing(l);
+        self.refilter = true;
+        self.apply_filter();
+        if let Some(a) = want {
+            let target = library::nfc(&a.to_string_lossy());
+            let hit = self.visible.iter().map(|&i| &self.rows[i]).find(|z| library::nfc(&self.path_of(z).to_string_lossy()) == target).map(|z| z.image);
+            if let Some(b) = hit {
+                self.set_active(b);
+            }
+        }
+        self.view_activate_first();
+        self.view_test_pending();
     }
 
     /// A folder of the tree clicked: show its photos (the library source becomes the viewed folder again).
@@ -346,12 +426,13 @@ impl LibraryView {
     /// Every frame while a folder is viewed: take loaded tree levels and a finished refresh; look again quietly when
     /// the window gets the focus back.
     pub(super) fn view_poll(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        self.view_poll_listing();
         let Some(tree) = &mut self.view_tree else { return };
         tree.take_children();
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         let back = focused && !tree.focused;
         tree.focused = focused;
-        if back && tree.refresh.is_none() && tree.last_check.elapsed() >= FOCUS_CHECK_EVERY {
+        if back && tree.refresh.is_none() && tree.listing.is_none() && tree.last_check.elapsed() >= FOCUS_CHECK_EVERY {
             self.refresh_viewed(false);
         } else if test_refresh_due() {
             self.refresh_viewed(true);
@@ -441,7 +522,7 @@ impl LibraryView {
         let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(true);
         // header: caret and title (a click folds the block), "?" and the panel's collapse button at the right
         let w = ui.available_width();
-        let (head, head_resp) = ui.allocate_exact_size(egui::vec2(w, lr::SECTION_HEAD_H), egui::Sense::click());
+        let (head, _) = ui.allocate_exact_size(egui::vec2(w, lr::SECTION_HEAD_H), egui::Sense::hover());
         {
             let p = ui.painter();
             let caret = if open { lr::Icon::CaretDown } else { lr::Icon::CaretRight };
@@ -450,6 +531,10 @@ impl LibraryView {
             p.galley(egui::pos2(head.left() + 28.0, head.center().y - g.size().y / 2.0), g, lr::TEXT_STRONG());
         }
         let buttons = egui::Rect::from_min_max(egui::pos2(head.right() - 4.0 - 2.0 * lr::ICON_BUTTON, head.top()), egui::pos2(head.right() - 4.0, head.bottom()));
+        // caret and title fold the block; the buttons at the right have their own areas (no click area under them,
+        // and the usual gap to the neighbouring panel)
+        let fold = egui::Rect::from_min_max(head.min, egui::pos2(buttons.left() - lr::ITEM_GAP, head.bottom()));
+        let head_resp = ui.interact(fold, ui.id().with("open-folder-head"), egui::Sense::click());
         ui.scope_builder(egui::UiBuilder::new().max_rect(buttons).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let r = lr::ghost_icon_button(ui, lr::Icon::CaretLeft, lr::ICON_BUTTON, lr::CHEVRON_GLYPH, false, true);
@@ -459,12 +544,13 @@ impl LibraryView {
                 crate::help::info(ui, "ordner-ansehen", "Ordner ansehen", &crate::help::VIEW_FOLDER);
             });
         });
-        if head_resp.clicked() && !buttons.contains(head_resp.interact_pointer_pos().unwrap_or_default()) {
+        if head_resp.clicked() {
             open = !open;
             ui.data_mut(|d| d.insert_temp(open_id, open));
         }
         if open {
             let note = self.viewed_listing.as_ref().and_then(Listing::limit_note);
+            let reading = self.view_listing_since();
             if let Some(tree) = &mut self.view_tree {
                 tree.take_children();
                 let name = super::view_folder_band::folder_name(&tree.root);
@@ -520,6 +606,14 @@ impl LibraryView {
                     });
                     ui.advance_cursor_after_rect(r.response.rect);
                 }
+            }
+            if let Some(since) = reading {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    crate::activity::calm_spinner(ui, 12.0, lr::TEXT_DIM());
+                    ui.add(egui::Label::new(egui::RichText::new(reading_text(since)).small().color(lr::TEXT_DIM())).wrap());
+                });
             }
             if let Some(note) = note {
                 ui.add_space(4.0);
@@ -637,6 +731,16 @@ struct FolderRow {
 
 /// Photos among these files (relative paths) as the grid shows them: a RAW+JPEG pair (same folder and name) is one
 /// photo, like the count below the grid.
+/// "Ordner wird gelesen …", after a second with the time so far (a slow network drive is visible as such).
+pub(super) fn reading_text(since: Instant) -> String {
+    let s = since.elapsed().as_secs();
+    if s >= 1 {
+        crate::trf!("Ordner wird gelesen … {s} s", s = s)
+    } else {
+        crate::tr("Ordner wird gelesen …").to_string()
+    }
+}
+
 fn photo_count(names: &[String]) -> usize {
     names.iter().map(|n| n.rsplit_once('.').map_or(n.as_str(), |(stem, _)| stem).to_lowercase()).collect::<HashSet<_>>().len()
 }
@@ -844,6 +948,45 @@ mod tests {
         assert!(b.view_tree.is_none());
         assert!(b.rows.iter().all(|z| z.folder != VIEW_FOLDER));
         assert!(texts(&frame(&mut b, 1.0)).is_empty(), "no section without a viewed folder");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A slow drive (simulated, 1.5 s per listing): opening returns at once, the block and the grid say that the folder
+    /// is being read, the rows come later and the file opened becomes active.
+    #[test]
+    fn slow_drive_lists_in_the_background() {
+        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("{}{}", crate::test_delay::SLOW_MARK, std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for f in ["a.png", "b.png"] {
+            png(&root.join(f));
+        }
+        library::settings::set(SUBFOLDERS_KEY, serde_json::json!(true));
+        let ctx = egui::Context::default();
+        lr::apply_theme(&ctx);
+        let mut b = LibraryView::new(&ctx);
+        b.loader.foreground = false;
+        let t0 = Instant::now();
+        b.browse_folder(&root, Some(&root.join("b.png")));
+        assert!(t0.elapsed() < Duration::from_millis(500), "opening waited for the drive: {:?}", t0.elapsed());
+        assert!(b.view_listing_since().is_some());
+        assert!(viewed_names(&b).is_empty());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260.0, 600.0));
+        let out = crate::ui_test::run(&ctx, egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |r| {
+            egui::CentralPanel::default().show(r, |ui| b.view_section(ui));
+        });
+        assert!(texts(&out).iter().any(|t| t.starts_with(crate::tr("Ordner wird gelesen …"))), "{:?}", texts(&out));
+        let mut actions = Vec::new();
+        while b.view_listing_since().is_some() && t0.elapsed() < Duration::from_secs(20) {
+            let t = Instant::now();
+            b.view_poll(&ctx, &mut actions);
+            assert!(t.elapsed() < Duration::from_millis(200), "a frame waited for the drive");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(viewed_names(&b), vec!["a.png", "b.png"]);
+        let active = b.active.and_then(|a| b.rows.iter().find(|z| z.image == a)).map(|z| z.name.clone());
+        assert_eq!(active.as_deref(), Some("b.png"), "the file opened is active");
         let _ = std::fs::remove_dir_all(&root);
     }
 

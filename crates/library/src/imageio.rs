@@ -312,12 +312,25 @@ fn draw(img: CFTypeRef) -> Option<(u32, u32, Vec<u8>)> {
     Some((w as u32, h as u32, rgb))
 }
 
+/// Bytes of one strip of [`linear_full`]: far below the 2 GiB CoreGraphics draws into.
+const STRIP_BYTES: usize = 256 << 20;
+
+/// Rows per strip of [`linear_full`] for an image `w` pixels wide (16 bytes per pixel), at least one.
+fn strip_rows(w: usize) -> usize {
+    (STRIP_BYTES / (w.max(1) * 16)).max(1)
+}
+
 /// Whole image in full resolution as **linear** RGB (extended linear sRGB, 32-bit
 /// float per channel): ImageIO decodes (JPEG, HEIC, TIFF also 16 bit, PNG), CoreGraphics
 /// converts the embedded color profile (e.g. Display P3 from the iPhone) – colors outside
 /// sRGB are kept as values < 0 or > 1. Without EXIF rotation (orientation in `orientation`).
 /// HDR gain maps (iPhone) are not applied: the SDR image is returned.
 pub fn linear_full(path: &Path) -> Option<(usize, usize, Vec<[f32; 3]>, u32)> {
+    linear_full_in(path, None)
+}
+
+/// [`linear_full`] with `rows` rows per strip (tests); `None` = [`strip_rows`].
+fn linear_full_in(path: &Path, rows: Option<usize>) -> Option<(usize, usize, Vec<[f32; 3]>, u32)> {
     let src = source(path)?;
     let img = Cf(unsafe { CGImageSourceCreateImageAtIndex(src.0, 0, std::ptr::null()) });
     if img.0.is_null() {
@@ -326,20 +339,33 @@ pub fn linear_full(path: &Path) -> Option<(usize, usize, Vec<[f32; 3]>, u32)> {
     let (w, h) = unsafe { (CGImageGetWidth(img.0), CGImageGetHeight(img.0)) };
     let n = pixel_count(w, h)?;
     let orientation = properties(path).and_then(|e| e.orientation).unwrap_or(1);
-    // white underneath (linear 1.0), as in [`draw`]: transparent parts over white instead of black
-    let mut buf = vec![1f32; n * 4];
     let cs = Cf(unsafe { CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB) });
     // kCGImageAlphaNoneSkipLast | kCGBitmapFloatComponents | kCGBitmapByteOrder32Little
     let info: u32 = 5 | (1 << 8) | (2 << 12);
-    let ctx = Cf(unsafe { CGBitmapContextCreate(buf.as_mut_ptr() as *mut c_void, w, h, 32, w * 16, cs.0, info) });
-    if ctx.0.is_null() {
-        return None;
+    // CoreGraphics silently draws nothing into a bitmap of 2 GiB or more (16 bytes per pixel: from ≈ 134 MP on, e.g.
+    // 16320×12256); the image is drawn in strips of rows instead, which also keeps the 4-channel buffer small
+    let rows = rows.unwrap_or_else(|| strip_rows(w)).max(1);
+    let mut px: Vec<[f32; 3]> = Vec::with_capacity(n);
+    let mut buf: Vec<f32> = Vec::new();
+    let mut y0 = 0;
+    while y0 < h {
+        let sh = rows.min(h - y0);
+        // white underneath (linear 1.0), as in [`draw`]: transparent parts over white instead of black
+        buf.clear();
+        buf.resize(w * sh * 4, 1.0);
+        let ctx = Cf(unsafe { CGBitmapContextCreate(buf.as_mut_ptr() as *mut c_void, w, sh, 32, w * 16, cs.0, info) });
+        if ctx.0.is_null() {
+            return None;
+        }
+        // the strip's top row is image row `y0` (rows counted from the top, CoreGraphics counts from the bottom)
+        let oy = (y0 + sh) as f64 - h as f64;
+        unsafe {
+            CGContextDrawImage(ctx.0, CGRect { o: CGPoint { x: 0.0, y: oy }, s: CGSize { w: w as f64, h: h as f64 } }, img.0);
+        }
+        drop(ctx);
+        px.extend(buf.chunks_exact(4).map(|p| [p[0], p[1], p[2]]));
+        y0 += sh;
     }
-    unsafe {
-        CGContextDrawImage(ctx.0, CGRect { o: CGPoint { x: 0.0, y: 0.0 }, s: CGSize { w: w as f64, h: h as f64 } }, img.0);
-    }
-    drop(ctx);
-    let px = buf.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect();
     Some((w, h, px, orientation))
 }
 
@@ -919,6 +945,33 @@ mod gain_map_tests {
         assert_eq!((w, h), (4, 4));
         assert_eq!(o[0], 64);
         assert_eq!(o[3], 160);
+    }
+}
+
+#[cfg(test)]
+mod linear_full_tests {
+    use super::*;
+
+    /// Drawn in strips (needed from 2 GiB of float pixels on, ≈ 134 MP) the image is the same as drawn at once:
+    /// no seams, no shifted or flipped strips, rows that do not fill the last strip included.
+    #[test]
+    fn strips_equal_one_draw() {
+        let dir = std::env::temp_dir().join(format!("graineo-linear-strips-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.png");
+        let (w, h) = (37u32, 29u32);
+        image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 7) as u8, (y * 8) as u8, ((x * y) % 251) as u8])).save(&p).unwrap();
+        let whole = linear_full_in(&p, Some(h as usize)).unwrap();
+        assert_eq!((whole.0, whole.1), (w as usize, h as usize));
+        for rows in [1, 4, 10, 28] {
+            let s = linear_full_in(&p, Some(rows)).unwrap();
+            assert_eq!(s.2, whole.2, "{rows} rows per strip");
+        }
+        // top row dark in green, bottom row bright: not flipped
+        assert!(whole.2[0][1] < whole.2[(h as usize - 1) * w as usize][1]);
+        assert_eq!(strip_rows(16320), 1028);
+        assert!(strip_rows(16320) * 16320 * 16 < 1 << 31);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

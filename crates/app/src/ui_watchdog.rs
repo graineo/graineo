@@ -48,6 +48,11 @@ static CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
 #[cfg(target_os = "macos")]
 static REPORTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// The window's context once the first frame ran (background checks wake the UI with it).
+pub fn ui_ctx() -> Option<&'static egui::Context> {
+    CTX.get()
+}
+
 fn epoch() -> Instant {
     static E: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     *E.get_or_init(Instant::now)

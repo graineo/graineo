@@ -1235,7 +1235,7 @@ mod tests {
         create(&db, "hdr", &[1, 2], 0, "{}", 1).unwrap();
         let v: i32 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(v, crate::db::VERSION);
-        assert_eq!(crate::db::VERSION, 20);
+        assert_eq!(crate::db::SCHEMA_COMPATIBLE, 20, "older versions with schema 20 still open it");
         drop(db);
         // reopening keeps everything
         let db = Db::open(&dir.join("library.sqlite")).unwrap();

@@ -32,7 +32,7 @@ static QUESTION: Mutex<Option<Question>> = Mutex::new(None);
 
 #[path = "look_drop.rs"]
 mod look_drop;
-pub use look_drop::dropped;
+pub use look_drop::{add_saved_lut, dropped, SavedLook};
 
 fn work(ctx: &egui::Context, f: impl FnOnce(&Storage) -> Report + Send + 'static) {
     {
@@ -101,6 +101,15 @@ pub fn add_folder(ctx: &egui::Context) {
     let title = crate::tr("Profilordner hinzufügen").to_string();
     crate::file_dialog::folder(ctx, FOLDER_DIALOG, move |d| d.set_title(title));
 }
+/// Dialog ID of "Looks hinzufügen …" in "Film & Look" (picked up in [`frame`]).
+const LOOK_FILES_DIALOG: &str = "film-look-files";
+
+/// Choose look files (non-blocking system dialog); they go the way of a drop: question, adding, result.
+pub fn add_look_files(ctx: &egui::Context) {
+    let title = crate::tr("Looks hinzufügen").to_string();
+    let filter = crate::tr("Looks").to_string();
+    crate::file_dialog::files(ctx, LOOK_FILES_DIALOG, move |d| d.set_title(title).add_filter(filter, &["cube", "CUBE", "xmp", "XMP"]));
+}
 pub fn hide(ctx: &egui::Context, id: String) {
     work(ctx, move |a| outcome(a.show_profile(&id, false)));
 }
@@ -118,6 +127,9 @@ fn outcome(r: Result<(), String>) -> Report {
 /// Once per frame: changes to the source list invalidate previews.
 pub fn frame(ctx: &egui::Context) -> bool {
     let _ = snapshot(ctx);
+    if let Some(paths) = crate::file_dialog::fetch(LOOK_FILES_DIALOG) {
+        look_drop::dropped(ctx, paths);
+    }
     look_drop::frame(ctx);
     if let Some(p) = crate::file_dialog::fetch(FOLDER_DIALOG) {
         work(ctx, move |a| a.add_folder(&p));
@@ -195,10 +207,10 @@ pub fn settings(ui: &mut egui::Ui) {
             });
         }
         ui.horizontal(|ui| {
-            if ui.button(crate::tr("Ordner hinzufügen …")).clicked() {
+            if crate::lr::secondary_button(ui, None, "Ordner hinzufügen …").clicked() {
                 add_folder(ui.ctx());
             }
-            if ui.button(crate::tr("Jetzt neu suchen")).clicked() {
+            if crate::lr::secondary_button(ui, None, "Jetzt neu suchen").clicked() {
                 work(ui.ctx(), |_| Report::default());
             }
         });
@@ -210,7 +222,7 @@ pub fn settings(ui: &mut egui::Ui) {
         for (path, available, automatic) in &s.folder {
             row(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !automatic && ui.small_button(crate::tr("Entfernen …")).clicked() {
+                    if !automatic && crate::lr::secondary_button_sized(ui, None, "Entfernen …", 0.0, 20.0).clicked() {
                         *QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Question::Folder(path.clone()));
                     }
                     let state = if !available {
@@ -256,7 +268,7 @@ pub fn settings(ui: &mut egui::Ui) {
                 for id in ids {
                     ui.horizontal(|ui| {
                         ui.label(s.profile.iter().find(|(u, _)| u == id).map_or(id.as_str(), |(_, n)| n.as_str()));
-                        if ui.button(crate::tr("Wieder anzeigen")).clicked() {
+                        if crate::lr::secondary_button(ui, None, "Wieder anzeigen").clicked() {
                             let id = id.clone();
                             work(ui.ctx(), move |a| outcome(a.show_profile(&id, true)));
                         }

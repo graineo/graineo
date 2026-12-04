@@ -151,11 +151,14 @@ impl egui::DroppedFile for TestDrop {
 /// Test hook `GRAINEO_INPUT="focus:library-keyword-input@5,text:beach@6,key:Enter@7,click:820:400@8"` (only with
 /// `GRAINEO_DATA_DIR`): real input events in the raw input (like typing and clicking, through every filter of the app):
 /// `focus:<id>` focuses the text field with `egui::Id::unique(<id>)`, `text:` types text, `key:` presses a key (egui name, `shift+`/`alt+`/`cmd+` in front hold those),
-/// `rclick:x:y` right-clicks there (context menu), `click:x:y` moves the pointer there and clicks (press, release in the next frame), `drag:x1:y1:x2:y2` presses at
+/// `wheel:x:y:dy` turns the mouse wheel by dy points over (x, y), `wheel:x:y:n:<mods>` by n notches with modifiers (`none`, `cmd`, `shift`, `alt`, `ctrl`; `point` = trackpad), `rclick:x:y` right-clicks there (context menu), `click:x:y` moves the pointer there and clicks (press, release in the next frame), `drag:x1:y1:x2:y2` presses at
 /// (x1, y1), moves the pointer to (x2, y2) in ten steps (one per frame) and releases there, like dragging with the mouse.
 /// `press:x:y`, `move:x:y` and `release:x:y` do single steps of it (for slow drags with pauses).
-/// `mods:cmd`, `mods:shift`, `mods:cmd+shift` and `mods:none` hold or let go modifier keys (for ⌘/⇧-clicks and frames).
+/// `mods:cmd`, `mods:shift`, `mods:alt`, `mods:cmd+shift` and `mods:none` hold or let go modifier keys (for ⌘/⇧/⌥-clicks,
+/// frames and ⌥-drags).
 /// `drop:<path>|<path>` drops files or folders on the window.
+/// `keydown:<key>` and `keyup:<key>` press and let go of a key in separate steps (held keys, e.g. `keydown:Backtick`);
+/// `blur:1` takes the focus from the window for one frame (as when another program comes to the front).
 /// The window counts as active meanwhile. Called from `raw_input_hook`.
 pub fn input(ctx: &egui::Context, raw: &mut egui::RawInput) {
     /// start, scheduled entries, events still to send (one batch per frame)
@@ -192,9 +195,15 @@ pub fn input(ctx: &egui::Context, raw: &mut egui::RawInput) {
             // "␣" stands for a space (the list is trimmed)
             Some(("text", s)) => raw.events.push(egui::Event::Text(s.replace('␣', " "))),
             Some(("mods", m)) => {
-                let (command, shift) = (m.contains("cmd"), m.contains("shift"));
-                raw.events.push(egui::Event::ModifiersChanged(egui::Modifiers { shift, mac_cmd: command && cfg!(target_os = "macos"), command, ..Default::default() }));
+                let (command, shift, alt) = (m.contains("cmd"), m.contains("shift"), m.contains("alt"));
+                raw.events.push(egui::Event::ModifiersChanged(egui::Modifiers { shift, alt, mac_cmd: command && cfg!(target_os = "macos"), command, ..Default::default() }));
             }
+            Some((kind @ ("keydown" | "keyup"), k)) => {
+                if let Some(key) = egui::Key::from_name(k) {
+                    raw.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: kind == "keydown", repeat: false, modifiers: egui::Modifiers::NONE });
+                }
+            }
+            Some(("blur", _)) => raw.focused = false,
             Some(("key", k)) => {
                 // "shift+Tab", "cmd+shift+H": with ⌘/⇧ held for this key
                 let mut k = k;
@@ -227,6 +236,17 @@ pub fn input(ctx: &egui::Context, raw: &mut egui::RawInput) {
                     queued.push_back(vec![release(pos)]);
                 }
             }
+            // `wheel:x:y:dy` (three parts): a step of dy points; with a fourth part (`none`, `cmd`, `shift`, `point` …) the
+            // arm below: a notched wheel (lines) with those modifiers (both existed as one arm each, the second was dead)
+            Some(("wheel", spec)) if spec.split(':').count() == 3 => {
+                // `wheel:x:y:dy`: the pointer to (x, y), then a wheel step of dy points (negative = scroll down)
+                let v: Vec<f32> = spec.split(':').filter_map(|p| p.parse().ok()).collect();
+                if let [x, y, dy] = v[..] {
+                    let pos = egui::pos2(x, y);
+                    raw.events.push(egui::Event::PointerMoved(pos));
+                    raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: egui::Modifiers::NONE });
+                }
+            }
             Some(("rclick", xy)) => {
                 // right click (context menu): press now, release in the next frame
                 if let Some((x, y)) = xy.split_once(':').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
@@ -244,6 +264,28 @@ pub fn input(ctx: &egui::Context, raw: &mut egui::RawInput) {
                         "press" => raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }),
                         "release" => raw.events.push(release(pos)),
                         _ => {}
+                    }
+                }
+            }
+            // "wheel:x:y:dy[:shift+ctrl+cmd][:point]": the pointer to x,y and one wheel event (lines, or points with
+            // `point` like a trackpad), with these modifier keys held
+            Some(("wheel", spec)) => {
+                let parts: Vec<&str> = spec.split(':').collect();
+                if let [x, y, dy, rest @ ..] = &parts[..] {
+                    if let (Ok(x), Ok(y), Ok(dy)) = (x.parse::<f32>(), y.parse::<f32>(), dy.parse::<f32>()) {
+                        let m = rest.first().copied().unwrap_or("");
+                        let (cmd, ctrl) = (m.contains("cmd"), m.contains("ctrl"));
+                        let modifiers = egui::Modifiers { shift: m.contains("shift"), alt: m.contains("alt"), ctrl, mac_cmd: cmd && cfg!(target_os = "macos"), command: cmd || (ctrl && !cfg!(target_os = "macos")) };
+                        let point = rest.contains(&"point");
+                        let pos = egui::pos2(x, y);
+                        raw.events.push(egui::Event::PointerMoved(pos));
+                        raw.events.push(egui::Event::MouseWheel {
+                            unit: if point { egui::MouseWheelUnit::Point } else { egui::MouseWheelUnit::Line },
+                            delta: egui::vec2(0.0, dy),
+                            phase: egui::TouchPhase::Move,
+                            source: if point { egui::MouseWheelSource::Trackpad } else { egui::MouseWheelSource::Wheel },
+                            modifiers,
+                        });
                     }
                 }
             }

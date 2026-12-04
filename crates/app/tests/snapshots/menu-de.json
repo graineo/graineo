@@ -273,6 +273,13 @@
     "symbol": "rectangle.expand.vertical"
   },
   {
+    "action": "StackAcceptAll",
+    "text_id": "menu-stack-accept-all",
+    "de": "Alle ungesichteten Serien übernehmen …",
+    "shortcut": null,
+    "symbol": "checkmark.rectangle.stack"
+  },
+  {
     "action": "Pick",
     "text_id": "menu-pick",
     "de": "Markieren",
@@ -522,6 +529,13 @@
     "text_id": "menu-navigator",
     "de": "Navigator beim Zoomen",
     "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "AutoAdvance",
+    "text_id": "menu-auto-advance",
+    "de": "Nach Markieren weiter",
+    "shortcut": "auto_advance",
     "symbol": null
   },
   {

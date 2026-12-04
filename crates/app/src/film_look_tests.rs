@@ -149,8 +149,8 @@ fn sigma_black_and_white_offers_the_colour_modes() {
     assert_eq!(keys, ["sigma:", "sigma:Neutral", "sigma:Vivid", "sigma:Linear"]);
     assert_eq!(look_card(&Settings::default(), None, "Standard").0, "sigma:");
 }
-/// "Linear (Szene)": RAW look and Sigma mode set their start values (white balance kept to the scene light, no noise
-/// reduction or sharpening); everything else stays as it was.
+/// "Linear (Szene)": RAW look and Sigma mode set their start values (no noise reduction or sharpening); the white
+/// balance and everything else stay as they were.
 #[test]
 fn linear_scene_sets_start_values() {
     let mut s = Settings::default();
@@ -158,12 +158,17 @@ fn linear_scene_sets_start_values() {
     s.sharpen = 0.5;
     let raw = Choice::Look(rawdev::learn::LINEAR_LOOK.into()).apply(&s);
     assert_eq!(raw.raw.look, "linear");
-    assert_eq!((raw.raw.wb_mode.as_str(), raw.raw.temperature, raw.raw.tint), ("custom", 6504.0, 0.0));
+    assert_eq!((raw.raw.wb_mode.as_str(), raw.raw.temperature, raw.raw.tint), (s.raw.wb_mode.as_str(), s.raw.temperature, s.raw.tint));
     assert_eq!((raw.raw.nr_luma, raw.raw.nr_color, raw.sharpen), (0.0, 0.0, 0.0));
     assert_eq!(raw.exposure, 0.3);
     let sigma = Choice::Sigma(develop::settings::LINEAR_MODE.into()).apply(&s);
     assert!(sigma.is_linear());
-    assert_eq!(sigma.white_balance.as_deref(), Some("Sunlight"));
+    assert_eq!((sigma.white_balance.clone(), sigma.wb_mult, sigma.wb_temp), (s.white_balance.clone(), s.wb_mult, s.wb_temp));
+    // no look of the browser changes the white balance
+    for c in [Choice::Look("neutral".into()), Choice::Look(rawdev::learn::MATCHED_LOOK.into()), Choice::Sigma("Neutral".into()), Choice::SigmaMono] {
+        let t = c.apply(&s);
+        assert_eq!((t.raw.wb_mode.clone(), t.raw.temperature, t.white_balance.clone()), (s.raw.wb_mode.clone(), s.raw.temperature, s.white_balance.clone()));
+    }
     assert_eq!((sigma.nr_luma, sigma.nr_chroma, sigma.sigma_sharpness), (develop::NR_OFF, develop::NR_OFF, -2.0));
     // other modes and looks leave these sliders alone
     let other = Choice::Sigma("Vivid".into()).apply(&s);

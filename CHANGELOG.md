@@ -1,6 +1,6 @@
 # graineo – History and Changes
 
-**RAW & Film, with Foveon support.** graineo is a photo app for macOS (Windows in preview): a library, raw processing for Foveon, Bayer, and X-Trans cameras, and physically based film simulation with a darkroom.
+**RAW & Film, with Foveon support.** graineo is a photo app for macOS, Windows and Linux: a library, raw processing for Foveon, Bayer, and X-Trans cameras, and physically based film simulation with a darkroom.
 
 The road to 1.0, in stages. Image processing was checked against references all along the way: the manufacturer's software for Foveon, camera JPEGs, color charts, and film datasheets.
 
@@ -657,10 +657,6 @@ SIGMA Photo Pro, Sigma, and Foveon are trademarks of Sigma Corporation. Film nam
 
 ## 1.7.0 · New Interface, Process Version 2, Print, New Darkroom
 
-**What's new at a glance:** [PDF (English)](https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-whats-new-en.pdf) · [PDF (Deutsch)](https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-whats-new-de.pdf)
-
-<a href="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-develop.jpg"><img src="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-develop.jpg" width="32%" alt="Develop"></a> <a href="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-darkroom.jpg"><img src="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-darkroom.jpg" width="32%" alt="Darkroom"></a> <a href="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-print-softproof.jpg"><img src="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-print-softproof.jpg" width="32%" alt="Print with soft proof"></a>
-
 The biggest overhaul since 1.0.
 
 ### New interface
@@ -691,3 +687,47 @@ The biggest overhaul since 1.0.
 ### Windows and polish
 - Windows: fixed a crash after a long pause in the background; new "No graphics card (software)" option at the end of the automatic graphics fallback.
 - Feedback while checking for updates, better contrast in all themes, and many smaller fixes.
+
+## 1.8.0 · Color Grading Wheel, Depth Masks, Linux Without Extras
+
+A release about the everyday feel: a new color grading wheel, depth masks, more control over the panels, and many requests from the forum.
+
+### Panels and sections
+- **Solo mode:** one switch for all panels – opening a section closes the others; the clicked header stays where it is.
+- **Favorites:** collect single sliders from any section into a Favorites section at the top.
+- **Quiet section headers** with a dot for "changed", switches to turn a whole section off, and Auto in the headers of White Balance, Tone Curve and Upright.
+- **A sensible default order:** light & tone, color, detail, corrections, effects, calibration. If you never rearranged your panel, you get the new order; your own order is kept.
+- **Peek at the before:** hold the eye in the Edit header (or the key left of 1, "^") to see the before; new before source "When opened" shows only this session's changes.
+- **Masks card can be pinned:** overlay mode and the mask list stay on top while the tools and sliders below scroll.
+
+### Color and tone
+- **Color grading wheel:** one large wheel with shapes (complementary, analogous, triad …) and starting points (teal & orange, warm/cold, sepia, cross); shadows, midtones, highlights and global; the classic three wheels remain in the ⋮ menu. The wheel shows exactly the colors the image receives.
+- **Processing 1.8** for new photos: more precise shadows and highlights, softer color ranges in the color mixer, texture on mid-sized detail; color noise reduction keeps brightness for non-Sigma raws. Existing edits look exactly as before.
+- **Color band in the color mixer**, adjust colors and white balance directly on the photo (C, W), chart calibration with a color target.
+
+### Masks and effects
+- **Depth masks** with soft falloff, **color grading inside masks**, Glow with ⌥ preview, skin smoothing.
+- Tools that need a downloadable module (Depth, Sky, Click selection) now ask before they start and explain what they need; failures show as a proper dialog with "Try again".
+
+### Library
+- **Series:** calm progress while searching ("12,400 of 42,000 photos"), "Accept all unreviewed …" in one step (undo with one ⌘Z), ⌘↩ takes the suggested best photo, and series can be expanded in the Series view.
+- **Auto-advance after flagging** (⌥⌘P), a simpler folder model, large imports no longer stop silently, background work stops cleanly when you quit.
+- **Camera defaults for JPEG and HEIC too** (e.g. from a phone): finished images get their own default per camera, separate from the raws of the same camera.
+- Very large images (about 134 MP and more) no longer open as a white page on macOS.
+
+### Scopes, crop and export
+- Value box in the scopes no longer jumps, parade with one value per column, vectorscope with a compressed scale.
+- At 100 % no seam appears at the window edges while dragging Clarity, Texture, Sharpening or Glow.
+- Crop applies the remembered format right away and the frame can be moved at once; in the Lines tool the frame handles now work; a crop with borders stays fully reachable.
+- **Export with a maximum file size** (e.g. 2 MB for forums and mail), **WebP export**, save a look as LUT.
+
+### Windows and Linux
+- **Linux needs no extra packages anymore** (no OpenBLAS); Windows and Linux are no longer "experimental".
+- Windows/Linux: exported photos carry the full shooting data like on macOS (lens make, 35 mm focal length, exposure compensation, program, GPS on request); portrait JPEG/PNG/TIFF stand upright.
+- Fixed a graphics-device loss on some Windows laptops.
+- sd Quattro with manual lenses no longer shows "f/NaN".
+
+### Under the hood
+- The panel sections were rebuilt internally, so opening, closing, Solo mode, dragging and the ⋮ menu work the same way in every panel.
+
+Thanks to everyone in the forum who reported issues and ideas – many of the changes above started there.

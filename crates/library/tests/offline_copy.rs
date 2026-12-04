@@ -142,3 +142,18 @@ fn offline_copies_show_the_development() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The progress names grid previews and offline copies apart (`Generator::open_split`); with the background switched
+/// off the queue stays as set.
+#[test]
+fn open_split_counts_offline_copies_apart() {
+    let dir = std::env::temp_dir().join(format!("graineo-open-split-{}", std::process::id()));
+    let cache = Arc::new(Cache::open(&dir.join("previews")));
+    let g = Generator::new(cache, 1, Box::new(|_| {}));
+    let (small, large) = (preview::small(), preview::large());
+    let p = dir.join("x.dng");
+    g.background(vec![job(1, &p, "DNG", 1, small), job(2, &p, "DNG", 2, small), job(1, &p, "DNG", 1, large)]);
+    assert_eq!(g.open_split(), (2, 1));
+    assert_eq!(g.open_set(), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}

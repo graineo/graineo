@@ -34,6 +34,97 @@ pub enum Request {
     Parts,
 }
 
+impl Request {
+    /// Downloadable modules this computation needs for the photo at `path` (asked for before it starts,
+    /// [`crate::module_ask`]); the system's image analysis (subject, people, parts of people) needs none.
+    pub fn modules(&self, path: &Path) -> Vec<&'static library::module::Definition> {
+        match self {
+            Request::Click(..) => vec![&library::module::MOBILESAM],
+            Request::Scene(what, model) => crate::depth_ui::modules(*what, model, path),
+            Request::Analyse(_) | Request::Sample | Request::Parts => Vec::new(),
+        }
+    }
+}
+
+/// A computation of the image analysis that failed (not cancelled, not "nothing found"): shown as a dialog, readable
+/// in full, with "Erneut versuchen". Layers that went away with it come back on a new try.
+#[derive(Clone, Debug)]
+pub struct Failure {
+    pub tool: Tool,
+    /// why (one line, no paths)
+    pub cause: String,
+    /// what "Erneut versuchen" starts
+    pub retry: Request,
+    /// new, unchanged layers removed when it failed, with their place
+    pub removed: Vec<(usize, Layer)>,
+}
+
+/// The last failure (photo, failure); a new computation of the same tool forgets it ([`forget_failure`]).
+static FAILURE: Mutex<Option<(PathBuf, Failure)>> = Mutex::new(None);
+
+/// Report a failed computation of `tool` for the photo at `path` (`error`: the job's error text).
+pub(crate) fn set_failure(path: &Path, tool: Tool, error: &str, retry: Request, removed: Vec<(usize, Layer)>) {
+    *MESSAGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_path_buf(), Failure { tool, cause: cause_line(error), retry, removed }));
+}
+
+/// The failure shown for the photo at `path`.
+pub fn failure(path: &Path) -> Option<Failure> {
+    FAILURE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(p, _)| p == path).map(|f| f.1.clone())
+}
+
+/// Forget the failure of `tool` (it starts again) or every failure (`None`: closed by the user).
+pub fn forget_failure(tool: Option<Tool>) {
+    let mut g = FAILURE.lock().unwrap_or_else(|e| e.into_inner());
+    if g.as_ref().is_some_and(|(_, f)| tool.is_none_or(|t| t == f.tool)) {
+        *g = None;
+    }
+}
+
+/// The error of a job as one readable line: translated, without file paths (only the file name stays).
+pub(crate) fn cause_line(error: &str) -> String {
+    let t = crate::menu::i18n::tr_msg(error.trim());
+    let words: Vec<String> = t
+        .split(' ')
+        .map(|w| if w.starts_with('/') && w.len() > 1 { Path::new(w).file_name().map_or_else(|| w.to_string(), |n| n.to_string_lossy().into_owned()) } else { w.to_string() })
+        .collect();
+    words.join(" ").lines().next().unwrap_or_default().to_string()
+}
+
+/// Remove the layers `gone` says, returning them with their place (to bring them back with [`put_back`]).
+pub(crate) fn take_layers(d: &mut Document, gone: impl Fn(&Layer) -> bool) -> Vec<(usize, Layer)> {
+    let mut removed = Vec::new();
+    let mut i = 0;
+    let mut place = 0;
+    while i < d.layers.len() {
+        if gone(&d.layers[i]) {
+            removed.push((place, d.layers.remove(i)));
+        } else {
+            i += 1;
+        }
+        place += 1;
+    }
+    d.settle_version();
+    removed
+}
+
+/// Bring back layers removed with [`take_layers`] at their place (as far as the list still reaches); returns the
+/// index of the last one.
+pub(crate) fn put_back(local: &mut Option<Document>, removed: Vec<(usize, Layer)>) -> Option<usize> {
+    let d = local.get_or_insert(Document { version: 2, layers: vec![] });
+    let mut last = None;
+    for (place, l) in removed {
+        if d.layers.len() >= 64 {
+            break;
+        }
+        let i = place.min(d.layers.len());
+        d.layers.insert(i, l);
+        last = Some(i);
+    }
+    d.settle_version();
+    last
+}
+
 /// Encoded photo for the click selection (path, encoding), kept while the user clicks.
 static ENCODED: Mutex<Option<(PathBuf, Arc<segment::sam::Encoded>)>> = Mutex::new(None);
 /// Result of a click selection: weights, width, height, seconds.
@@ -217,14 +308,15 @@ fn update_click(local: &mut Option<Document>, path: &Path) -> Option<Request> {
                 }
             }
             Err(e) if progress::is_cancel(&e) => set_message(path, crate::tr(progress::CANCELLED).to_string()),
-            Err(e) => set_message(path, crate::trf!("Berechnung fehlgeschlagen: {e}", e = e)),
+            // the click leaf stays (pending): "Erneut versuchen" computes it
+            Err(e) => set_failure(path, Tool::Click, &e, Request::Click(points, rect), Vec::new()),
         }
         return None;
     }
     if click_busy() || !click_available() {
         return None;
     }
-    let tried = MESSAGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(p, _)| p == path);
+    let tried = MESSAGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(p, _)| p == path) || failure(path).is_some();
     let mut want = None;
     for l in &local.as_ref()?.layers {
         l.mask.visit(&mut |m| {
@@ -476,11 +568,14 @@ pub fn update(local: &mut Option<Document>, path: &Path) -> Option<Request> {
                 }
             }
             Err(e) => {
-                let cancelled = progress::is_cancel(&e);
-                set_message(path, if cancelled { crate::tr(progress::CANCELLED).to_string() } else { crate::trf!("Berechnung fehlgeschlagen: {e}", e = e) });
                 // as with nothing found: no empty new layer; computed again: the previous raster stays
-                drop_untouched_pending(local, kind);
+                let removed = drop_untouched_pending(local, kind);
                 take_redo(path, tool_name(kind));
+                if progress::is_cancel(&e) {
+                    set_message(path, crate::tr(progress::CANCELLED).to_string());
+                } else {
+                    set_failure(path, tool_of(kind), &e, Request::Analyse(kind), removed);
+                }
             }
         }
         if local.as_ref().is_some_and(|d| d.layers.is_empty()) {
@@ -505,7 +600,7 @@ pub fn update(local: &mut Option<Document>, path: &Path) -> Option<Request> {
             }
         });
     }
-    let tried = MESSAGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(p, _)| p == path);
+    let tried = MESSAGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(p, _)| p == path) || failure(path).is_some();
     (!tried).then_some(want.map(Request::Analyse)).flatten()
 }
 
@@ -517,10 +612,10 @@ fn tool_name(kind: segment::Kind) -> &'static str {
 }
 
 /// A layer that is only a pending leaf of `kind` and still [`untouched`] goes away (nothing found, cancelled, failed).
-fn drop_untouched_pending(local: &mut Option<Document>, kind: segment::Kind) {
-    if let Some(d) = local.as_mut() {
-        d.layers.retain(|l| !(only_pending(&l.mask, kind) && untouched(l)));
-        d.settle_version();
+fn drop_untouched_pending(local: &mut Option<Document>, kind: segment::Kind) -> Vec<(usize, Layer)> {
+    match local.as_mut() {
+        Some(d) => take_layers(d, |l| only_pending(&l.mask, kind) && untouched(l)),
+        None => Vec::new(),
     }
 }
 
@@ -580,13 +675,13 @@ pub fn controls(ui: &mut Ui, part: &mut Mask, path: &Path) -> Option<Request> {
     let parts = matches!(source, RasterSource::PersonPart { .. });
     let state = if (kind.is_some_and(|k| running(path) == Some(k))) || (clicking && click_busy()) || (parts && crate::face_parts::running(path)) {
         crate::tr("Wird berechnet …").to_string()
-    } else if raster.is_empty() && parts && crate::face_parts::message(path).is_some() {
+    } else if raster.is_empty() && parts && crate::face_parts::message(path).is_some_and(|m| !m.is_empty()) {
         crate::tr("Nicht gefunden").to_string()
     } else if raster.is_empty() {
         match kind.map(segment::available) {
             None if parts && crate::face_parts::available().is_err() => crate::tr("Auswahl fehlt – nur auf dem Mac berechenbar").to_string(),
             None if parts => crate::tr("Auswahl steht aus").to_string(),
-            None if clicking && !click_available() => crate::tr("Auswahl fehlt – Modul „Klick-Auswahl“ nicht installiert").to_string(),
+            None if clicking && !click_available() => crate::trf!("Auswahl fehlt – Modul {m} nicht geladen", m = crate::module_ask::names(&[&library::module::MOBILESAM])),
             None if clicking => crate::tr("Auswahl steht aus").to_string(),
             Some(segment::Support::None) | None => crate::tr("Auswahl fehlt – auf diesem System nicht berechenbar").to_string(),
             _ => crate::tr("Auswahl steht aus").to_string(),
@@ -648,7 +743,7 @@ pub fn controls(ui: &mut Ui, part: &mut Mask, path: &Path) -> Option<Request> {
     }
     ui.horizontal(|ui| {
         if parts {
-            let r = ui.add_enabled(crate::face_parts::available().is_ok() && !crate::face_parts::busy(), egui::Button::new(crate::tr("Neu berechnen")));
+            let r = ui.add_enabled_ui(crate::face_parts::available().is_ok() && !crate::face_parts::busy(), |ui| crate::lr::secondary_button(ui, None, "Neu berechnen")).inner;
             lr::hover_tip(ui, &r, "Auswahl mit der Bildanalyse neu berechnen (z. B. nach einer geänderten Objektivkorrektur)");
             if r.clicked() {
                 // the previous selection stays until the new one is there (cancel, nothing found: unchanged)
@@ -659,7 +754,7 @@ pub fn controls(ui: &mut Ui, part: &mut Mask, path: &Path) -> Option<Request> {
         }
         if let Some(k) = kind {
             let possible = segment::available(k) != segment::Support::None && !busy();
-            let r = ui.add_enabled(possible, egui::Button::new(crate::tr("Neu berechnen")));
+            let r = ui.add_enabled_ui(possible, |ui| crate::lr::secondary_button(ui, None, "Neu berechnen")).inner;
             lr::hover_tip(ui, &r, "Auswahl mit der Bildanalyse neu berechnen (z. B. nach einer geänderten Objektivkorrektur)");
             if r.clicked() {
                 // the previous selection stays until the new one is there (cancel, nothing found: unchanged)
@@ -670,6 +765,11 @@ pub fn controls(ui: &mut Ui, part: &mut Mask, path: &Path) -> Option<Request> {
             }
         }
     });
+    if parts || kind.is_some() {
+        // the row of the button ends the block: the next slider ("Stärke (%)" when no category band stands between
+        // them) keeps the gap of a row
+        ui.add_space(lr::ITEM_GAP);
+    }
     request
 }
 

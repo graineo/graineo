@@ -70,6 +70,34 @@ pub(crate) fn reconstruct(cfa: &mut [f32], w: usize, h: usize, wb: [f32; 3], mod
     }
 }
 
+/// Highlight reconstruction for images that arrive already interpolated (linear DNG, Canon sRAW/mRAW): `px` is
+/// white-balanced linear camera RGB whose colours saturate at `wb[c]`. The three colours of every pixel are laid out
+/// side by side as a pseudo-mosaic (`R G B R G B …`, one image row per mosaic row), so every 3×3 window holds all
+/// three colours of three vertically adjacent pixels and the mosaic methods ([`reconstruct`]: inpaint opposed, the
+/// segmentation for large areas, the neutral lift) run unchanged. Returns the number of blown samples; with 0, `px`
+/// stays unchanged. Values are never lowered.
+pub fn reconstruct_rgb(px: &mut [[f32; 3]], w: usize, h: usize, wb: [f32; 3], mode: Mode) -> usize {
+    if w == 0 || h == 0 || px.len() != w * h {
+        return 0;
+    }
+    let clips = [CLIP_MAGIC * wb[0], CLIP_MAGIC * wb[1], CLIP_MAGIC * wb[2]];
+    // cheap exit: nothing at the clip level
+    if !px.par_iter().any(|p| (0..3).any(|c| p[c] >= clips[c])) {
+        return 0;
+    }
+    let mut cfa: Vec<f32> = px.iter().flat_map(|p| p.iter().copied()).collect();
+    let color_at = |x: usize, _y: usize| x % 3;
+    let n = reconstruct(&mut cfa, 3 * w, h, wb, mode, false, &color_at);
+    if n > 0 {
+        px.par_iter_mut().zip(cfa.par_chunks(3)).for_each(|(p, v)| {
+            for c in 0..3 {
+                p[c] = p[c].max(v[c]);
+            }
+        });
+    }
+    n
+}
+
 /// `cfa`: white-balanced, normalized mosaic values (white point per color = `wb[c]`).
 /// Returns the number of blown photosites; with 0, `cfa` stays unchanged.
 /// Afterwards blown colours are lifted towards the brightest colour around them (see [`neutralize_blown`]).
@@ -457,4 +485,79 @@ pub fn check_synthetic(rf: &crate::RawFile, ev: f32) -> Option<[(usize, f32, f32
         out[k] = (n, (e / n.max(1) as f64) as f32, (ef / nf.max(1) as f64) as f32);
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Synthetic interpolated image: a bright orange lamp whose red clips first, then green, in its core all three.
+    fn lamp(w: usize, h: usize, wb: [f32; 3]) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+        let scene: [f32; 3] = [1.0, 0.3, 0.15];
+        let mut truth = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                let (dx, dy) = (x as f32 - w as f32 / 2.0, y as f32 - h as f32 / 2.0);
+                let k = 12.0 * (-(dx * dx + dy * dy) / (2.0 * 14.0f32.powi(2))).exp() + 0.1;
+                truth.push(std::array::from_fn(|c| scene[c] * k));
+            }
+        }
+        let clipped = truth.iter().map(|p| std::array::from_fn(|c| p[c].min(wb[c]))).collect();
+        (truth, clipped)
+    }
+
+    #[test]
+    fn interpolated_blown_highlights_get_a_plausible_colour_without_seams() {
+        let (w, h) = (96, 96);
+        let wb = [2.0, 1.0, 1.6];
+        let (truth, clipped) = lamp(w, h, wb);
+        let mut px = clipped.clone();
+        let n = reconstruct_rgb(&mut px, w, h, wb, Mode::Segments);
+        assert!(n > 0);
+        let mut checked = 0;
+        for i in 0..w * h {
+            let (a, b, t) = (clipped[i], px[i], truth[i]);
+            for c in 0..3 {
+                assert!(b[c] >= a[c] - 1e-6, "never lowered at {i}");
+                assert!(b[c].is_finite());
+            }
+            // red blown, green and blue still measured: the hue must stay orange (red > green > blue) and red must
+            // come closer to the truth than the clipped value
+            if a[0] >= CLIP_MAGIC * wb[0] && a[1] < 0.9 * wb[1] && a[2] < 0.9 * wb[2] {
+                assert!(b[0] > b[1] && b[1] > b[2], "orange kept at {i}: {b:?}");
+                assert!((b[0] - t[0]).abs() < (a[0] - t[0]).abs() + 1e-6, "red closer to the truth at {i}: {a:?} → {b:?} ({t:?})");
+                checked += 1;
+            }
+            // never pink or magenta: a blown green may not stay below both red and blue
+            if a[1] >= CLIP_MAGIC * wb[1] {
+                assert!(b[1] >= 0.97 * b[0].min(b[2]), "no magenta at {i}: {b:?}");
+            }
+        }
+        assert!(checked > 20, "{checked}");
+        // no seams: neighbouring pixels differ by little more than in the truth (the lamp is smooth)
+        let step = |v: &[[f32; 3]], i: usize, j: usize| (0..3).map(|c| (v[i][c] - v[j][c]).abs()).fold(0f32, f32::max);
+        let mut worst = 0f32;
+        let mut worst_truth = 0f32;
+        for y in 0..h {
+            for x in 0..w - 1 {
+                let i = y * w + x;
+                worst = worst.max(step(&px, i, i + 1));
+                worst_truth = worst_truth.max(step(&truth, i, i + 1));
+                if y + 1 < h {
+                    worst = worst.max(step(&px, i, i + w));
+                }
+            }
+        }
+        assert!(worst < 2.0 * worst_truth + 0.05, "seam: {worst} vs {worst_truth}");
+    }
+
+    #[test]
+    fn interpolated_image_without_blown_places_stays_bit_identical() {
+        let (w, h) = (40, 40);
+        let wb = [2.0, 1.0, 1.6];
+        let px: Vec<[f32; 3]> = (0..w * h).map(|i| [0.3 + (i % 7) as f32 * 0.01, 0.2, 0.4]).collect();
+        let mut out = px.clone();
+        assert_eq!(reconstruct_rgb(&mut out, w, h, wb, Mode::Segments), 0);
+        assert_eq!(px, out);
+    }
 }

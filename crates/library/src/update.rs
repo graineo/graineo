@@ -91,6 +91,10 @@ pub const CHECK_INTERVAL: i64 = 24 * 3600;
 pub const KEY_ENABLED: &str = "updateCheck";
 pub const KEY_LAST_CHECK: &str = "updateLastCheck";
 pub const KEY_SKIPPED: &str = "updateSkippedVersion";
+/// Highest version a verified update list has named so far (freeze protection, see [`not_rolled_back`]).
+pub const KEY_LAST_SEEN: &str = "updateLastSeenVersion";
+/// Highest `sequence` a verified update list has carried so far (freeze protection, see [`not_rolled_back`]).
+pub const KEY_LAST_SEQUENCE: &str = "updateLastSeenSequence";
 
 /// Asset of this platform in `latest.json`.
 pub fn asset_key() -> Option<&'static str> {
@@ -123,6 +127,10 @@ pub struct Manifest {
     /// Release notes in German (optional)
     pub notes_de: Option<String>,
     pub assets: Vec<(String, Asset)>,
+    /// Signed issue counter (Unix seconds when the list was written, strictly increasing per publication). It, not the
+    /// version, orders lists for the freeze protection, so a withdrawn release can be replaced by a lower version.
+    /// Missing in lists written before it existed.
+    pub sequence: Option<u64>,
 }
 
 impl Manifest {
@@ -322,7 +330,11 @@ pub fn parse_manifest(bytes: &[u8], allow_local: bool) -> Result<Manifest, Strin
         }
         assets.push((k.clone(), Asset { url: url.to_string(), sha256: sha, size }));
     }
-    Ok(Manifest { version, date: s("date").unwrap_or_default(), notes: s("notes").unwrap_or_default(), notes_de: s("notes_de").filter(|t| !t.trim().is_empty()), assets })
+    let sequence = match v.get("sequence") {
+        None | Some(Value::Null) => None,
+        Some(q) => Some(q.as_u64().ok_or("latest.json: invalid sequence")?),
+    };
+    Ok(Manifest { version, date: s("date").unwrap_or_default(), notes: s("notes").unwrap_or_default(), notes_de: s("notes_de").filter(|t| !t.trim().is_empty()), assets, sequence })
 }
 
 /// Write `latest.json` (release script).
@@ -334,6 +346,9 @@ pub fn manifest_json(m: &Manifest) -> String {
     let mut o = json!({"version": m.version, "date": m.date, "notes": m.notes, "assets": assets});
     if let Some(d) = &m.notes_de {
         o["notes_de"] = json!(d);
+    }
+    if let Some(q) = m.sequence {
+        o["sequence"] = json!(q);
     }
     serde_json::to_string_pretty(&o).unwrap_or_default() + "\n"
 }
@@ -493,7 +508,62 @@ pub fn check() -> Result<Check, String> {
     };
     let sig = get(&format!("{url}.sig"), allow_local)?;
     let sig = String::from_utf8(sig).map_err(|_| "signature: not text".to_string())?;
-    evaluate(&json, &sig, &trusted_keys(), &current, allow_local)
+    let result = evaluate(&json, &sig, &trusted_keys(), &current, allow_local)?;
+    // verified by `evaluate`; read again for the issue counter (an up-to-date result carries only the version)
+    let sequence = parse_manifest(&json, allow_local)?.sequence;
+    // the list is signed, but an old signed list could be served again to hide a newer update: never accept a list
+    // older than one seen before (lists without a newer version than this app are fine, nothing is offered then)
+    let listed = match &result {
+        Check::Available(m) => m.version.clone(),
+        Check::UpToDate { latest, .. } => latest.clone(),
+    };
+    if parse_version(&listed).is_some() {
+        let seen = Seen {
+            version: crate::settings::value(KEY_LAST_SEEN).as_str().map(str::to_string),
+            sequence: crate::settings::value(KEY_LAST_SEQUENCE).as_u64(),
+        };
+        let keep = not_rolled_back(&listed, sequence, &seen)?;
+        if keep.version != seen.version {
+            crate::settings::set(KEY_LAST_SEEN, keep.version.as_ref().map_or(Value::Null, |v| json!(v)));
+        }
+        if keep.sequence != seen.sequence {
+            crate::settings::set(KEY_LAST_SEQUENCE, keep.sequence.map_or(Value::Null, |q| json!(q)));
+        }
+    }
+    Ok(result)
+}
+
+/// Freeze-protection record: what verified lists have carried so far.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seen {
+    /// Highest version named by a list without `sequence` (old format); with `sequence`, the version of the last list.
+    pub version: Option<String>,
+    /// Highest `sequence` seen.
+    pub sequence: Option<u64>,
+}
+
+/// Freeze protection: a replayed old signed list must not hide a newer update. Returns the new record.
+///
+/// - List with `sequence` (signed issue counter): refused only if the counter is lower than one seen before. The
+///   version may go down, so a withdrawn release can be replaced by a newly signed list with a lower version (the
+///   new list gets a higher counter). Once a counter was seen, the version record is no longer the measure.
+/// - List without `sequence` (old format): refused once any counter was seen (an old list can only be a replay);
+///   otherwise the previous rule: not older than the highest version seen before.
+/// - No record (first check, old settings): everything is accepted.
+pub fn not_rolled_back(listed: &str, sequence: Option<u64>, seen: &Seen) -> Result<Seen, String> {
+    match (sequence, seen.sequence) {
+        (Some(q), Some(s)) if q < s => Err(format!("latest.json: older list ({listed}, sequence {q}) than seen before (sequence {s})")),
+        (Some(q), s) => Ok(Seen { version: Some(listed.to_string()), sequence: Some(s.map_or(q, |s| s.max(q))) }),
+        (None, Some(s)) => Err(format!("latest.json: list without sequence ({listed}) after one with sequence {s}")),
+        (None, None) => {
+            let version = match seen.version.as_deref() {
+                Some(v) if is_newer(v, listed) => return Err(format!("latest.json: older list ({listed}) than seen before ({v})")),
+                Some(v) if !is_newer(listed, v) && parse_version(v).is_some() => v.to_string(),
+                _ => listed.to_string(),
+            };
+            Ok(Seen { version: Some(version), sequence: None })
+        }
+    }
 }
 
 /// Download folder for packages (cache; with `GRAINEO_DATA_DIR` inside the test data folder).
@@ -1236,7 +1306,7 @@ pub fn expected_machine(key: &str) -> Option<u16> {
     }
 }
 
-/// Version written in the package's `README-linux.txt` (`graineo 1.5.5, EXPERIMENTAL …`).
+/// Version written in the package's `README-linux.txt` (`graineo 1.8.0, Linux build …`).
 pub fn linux_package_version(root: &Path) -> Option<String> {
     let text = std::fs::read_to_string(root.join(LINUX_README)).ok()?;
     let v = text.lines().next()?.strip_prefix("graineo ")?.split(',').next()?.trim().to_string();
@@ -1491,6 +1561,67 @@ pub fn relaunch(done: &Installed) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    fn seen(version: Option<&str>, sequence: Option<u64>) -> Seen {
+        Seen { version: version.map(str::to_string), sequence }
+    }
+
+    /// Old lists (no `sequence`): a list older than one seen before is refused; the same or a newer one is accepted
+    /// and raises the record; no record (old installations) accepts everything.
+    #[test]
+    fn old_lists_keep_the_version_rule() {
+        assert_eq!(not_rolled_back("1.7.0", None, &seen(None, None)).unwrap(), seen(Some("1.7.0"), None));
+        assert_eq!(not_rolled_back("1.8.0", None, &seen(Some("1.7.0"), None)).unwrap(), seen(Some("1.8.0"), None));
+        assert_eq!(not_rolled_back("1.8.0", None, &seen(Some("1.8.0"), None)).unwrap(), seen(Some("1.8.0"), None));
+        assert!(not_rolled_back("1.7.0", None, &seen(Some("1.8.0"), None)).is_err());
+        assert_eq!(not_rolled_back("1.7.0", None, &seen(Some("kaputt"), None)).unwrap(), seen(Some("1.7.0"), None));
+    }
+
+    /// Normal publication: each new list has a higher counter and a higher version; the same list again is fine.
+    #[test]
+    fn sequenced_lists_normal_course() {
+        let a = not_rolled_back("1.8.0", Some(100), &seen(Some("1.7.0"), None)).unwrap();
+        assert_eq!(a, seen(Some("1.8.0"), Some(100)));
+        assert_eq!(not_rolled_back("1.8.0", Some(100), &a).unwrap(), a);
+        let b = not_rolled_back("1.8.1", Some(200), &a).unwrap();
+        assert_eq!(b, seen(Some("1.8.1"), Some(200)));
+        // re-signed list of the same release (Linux entries added) with a newer counter
+        assert_eq!(not_rolled_back("1.8.1", Some(250), &b).unwrap(), seen(Some("1.8.1"), Some(250)));
+    }
+
+    /// Withdrawn release: 1.8.1 is replaced by a newly signed list naming 1.8.0 again (higher counter) - accepted,
+    /// also when the old version record still says 1.8.1 (list written before the counter existed).
+    #[test]
+    fn withdrawn_release_is_accepted() {
+        let after = not_rolled_back("1.8.0", Some(300), &seen(Some("1.8.1"), Some(200))).unwrap();
+        assert_eq!(after, seen(Some("1.8.0"), Some(300)));
+        assert_eq!(not_rolled_back("1.8.0", Some(300), &seen(Some("1.8.1"), None)).unwrap(), after);
+        // afterwards the replay of the withdrawn list is refused
+        assert!(not_rolled_back("1.8.1", Some(200), &after).is_err());
+    }
+
+    /// Real rollback: an older signed list (lower counter, or old format after a counter was seen) is refused.
+    #[test]
+    fn replayed_old_list_is_refused() {
+        let s = seen(Some("1.8.1"), Some(200));
+        assert!(not_rolled_back("1.8.0", Some(100), &s).is_err());
+        assert!(not_rolled_back("1.8.1", Some(199), &s).is_err());
+        assert!(not_rolled_back("1.7.0", None, &s).is_err());
+        assert!(not_rolled_back("1.9.0", None, &s).is_err());
+    }
+
+    /// `sequence` round-trips through the writer and parser; lists without it stay valid; garbage is refused.
+    #[test]
+    fn sequence_in_the_list() {
+        let mut m = sample("https://example.org");
+        assert_eq!(parse_manifest(manifest_json(&m).as_bytes(), false).unwrap().sequence, None);
+        m.sequence = Some(1_796_000_000);
+        let text = manifest_json(&m);
+        assert_eq!(parse_manifest(text.as_bytes(), false).unwrap(), m);
+        let bad = text.replace("1796000000", "\"x\"");
+        assert!(parse_manifest(bad.as_bytes(), false).is_err());
+    }
+
     #[test]
     fn desktop_exec_line_escapes_like_install_sh() {
         let p = std::path::Path::new("/a b/c\\d\"e`f$g%h/graineo");
@@ -1545,6 +1676,7 @@ mod tests {
                 ("macos-universal".into(), Asset { url: format!("{url}/graineo-0.63.0-macOS.zip"), sha256: "ab".repeat(32), size: 1234 }),
                 ("windows-x64".into(), Asset { url: format!("{url}/graineo-0.63.0-windows-x64.zip"), sha256: "cd".repeat(32), size: 99 }),
             ],
+            sequence: None,
         }
     }
 
@@ -1865,7 +1997,7 @@ mod tests {
         }
         assert!(!added_after_release("windows-x64"));
         // after scripts/linux-sign.sh: entry present, offered
-        m.assets.push(("linux-x86_64".into(), Asset { url: "https://example.org/graineo-0.63.0-linux-x86_64-experimental.tar.gz".into(), sha256: "ef".repeat(32), size: 42 }));
+        m.assets.push(("linux-x86_64".into(), Asset { url: "https://example.org/graineo-0.63.0-linux-x86_64.tar.gz".into(), sha256: "ef".repeat(32), size: 42 }));
         let data = manifest_json(&m);
         let sig = sign(data.as_bytes(), &seed).unwrap();
         assert!(matches!(evaluate_for(Some("linux-x86_64"), data.as_bytes(), &sig, &keys, "0.62.5", false), Ok(Check::Available(_))));
@@ -1893,7 +2025,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("spektrafilm")).unwrap();
         std::fs::write(dir.join("graineo"), elf(machine)).unwrap();
         std::fs::write(dir.join(LINUX_MARKER), "#!/bin/sh\n").unwrap();
-        std::fs::write(dir.join(LINUX_README), format!("graineo {version}, EXPERIMENTAL Linux build (x86_64). Not tested …\nmore\n")).unwrap();
+        std::fs::write(dir.join(LINUX_README), format!("graineo {version}, Linux build (x86_64). Updates …\nmore\n")).unwrap();
         std::fs::write(dir.join("graineo.png"), format!("icon {version}")).unwrap();
         std::fs::write(dir.join("graineo.desktop"), format!("[Desktop Entry]\nName=graineo\nComment=v{version}\nExec=graineo %F\nIcon=graineo\n")).unwrap();
         std::fs::write(dir.join("spektrafilm/data"), version).unwrap();

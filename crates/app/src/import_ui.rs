@@ -95,6 +95,9 @@ struct Finished {
     /// a card the photos came from (button "Karte auswerfen")
     card: Option<PathBuf>,
     ejected: Option<Result<(), String>>,
+    /// in place: new photos whose content is in the library at another place already, with those (for "Zeigen")
+    twins: Vec<i64>,
+    twins_new: usize,
 }
 
 pub(super) struct Import {
@@ -874,7 +877,7 @@ impl LibraryView {
         }
         // Run finished?
         let finished = imp.run.as_ref().and_then(|l| {
-            let mut g = l.lock().unwrap();
+            let mut g = l.lock().unwrap_or_else(|x| x.into_inner());
             g.outcome.take().map(|e| (e, g.loaded.take(), g.preset.take(), std::mem::take(&mut g.redevelop)))
         });
         if let Some(e) = finished {
@@ -958,6 +961,7 @@ impl LibraryView {
         }
         let mut pick = side::Picks::default();
         let mut eject = false;
+        let mut show_twins = false;
         let buttons = if running {
             Buttons { cancel: "Abbrechen", primary: Some(("Im Hintergrund weiter", dialog::Style::Normal, true)) }
         } else if done {
@@ -965,9 +969,18 @@ impl LibraryView {
         } else {
             Buttons::confirm(&button, can)
         };
+        // a click beside the window never stops a run or hides its result (a long import is left alone for hours; the
+        // click that brings the app back to the front must not cancel it); while it runs only "Abbrechen" stops it
+        let closing = if running {
+            dialog::Closing::ButtonsOnly
+        } else if done {
+            dialog::Closing::EscOnly
+        } else {
+            dialog::Closing::Anywhere
+        };
         let answer = {
             let imp = &mut imp;
-            dialog::show(
+            dialog::show_closing(
                 ctx,
                 "import",
                 "Fotos importieren",
@@ -995,7 +1008,7 @@ impl LibraryView {
                         divider(ui, h);
                         column(ui, mid_w, h, |ui| {
                             if let Some(f) = &imp.finished {
-                                eject = result_view(ui, f);
+                                (eject, show_twins) = result_view(ui, f);
                             } else if let Some(l) = &imp.run {
                                 progress_view(ui, l, imp.mode, camera::is_camera(imp.source.as_deref()));
                             } else if in_place {
@@ -1041,10 +1054,10 @@ impl LibraryView {
                             ui.add_space(12.0);
                             // with a folder tree its own buttons choose the folders; these the photos
                             let tree_folders = in_place && imp.tree.is_some();
-                            if !tree_folders && ui.button(crate::tr("Alle")).clicked() {
+                            if !tree_folders && crate::lr::secondary_button(ui, None, "Alle").clicked() {
                                 if in_place { imp.set_all_folders(true) } else { grid::check_all(imp, true) }
                             }
-                            if !tree_folders && ui.button(crate::tr("Keine")).clicked() {
+                            if !tree_folders && crate::lr::secondary_button(ui, None, "Keine").clicked() {
                                 if in_place { imp.set_all_folders(false) } else { grid::check_all(imp, false) }
                             }
                         });
@@ -1057,6 +1070,7 @@ impl LibraryView {
                     });
                 },
                 buttons,
+                closing,
             )
         };
         match kind_pick {
@@ -1125,6 +1139,12 @@ impl LibraryView {
         if let Some(id) = pick.camera.take().or_else(|| camera::only_camera(&imp)) {
             self.import_start_scan(&mut imp, library::import_source::camera_path(&id, ""), ctx);
         }
+        if show_twins {
+            if let Some(f) = &imp.finished {
+                let twins = f.twins.clone();
+                self.show_twins(twins);
+            }
+        }
         if eject {
             if let Some(f) = &mut imp.finished {
                 f.ejected = f.card.as_deref().map(eject_card);
@@ -1187,10 +1207,12 @@ impl LibraryView {
         // copied again, but they get the collection, keywords, rating and label like the others
         if imp.mode != Mode::InPlace {
             let pre = imp.preselection.clone();
+            // a set, not a search through the list: tens of thousands of photos would freeze the window here
+            let mut taken: HashSet<PathBuf> = candidates.iter().map(|x| x.path.clone()).collect();
             for c in imp.cells.iter().filter(|c| c.status == Status::There) {
                 for &i in &c.members {
                     let k = &imp.cand[i];
-                    if k.duplicate && pre.as_ref().is_none_or(|v| v.contains(&k.path)) && !candidates.iter().any(|x| x.path == k.path) {
+                    if k.duplicate && pre.as_ref().is_none_or(|v| v.contains(&k.path)) && taken.insert(k.path.clone()) {
                         candidates.push(k.clone());
                     }
                 }
@@ -1249,15 +1271,21 @@ impl LibraryView {
         std::thread::Builder::new()
             .name("import".into())
             .spawn(move || {
-                let open = || Db::standard().map_err(|e| e.to_string());
+                // test aid (only with GRAINEO_DATA_DIR): GRAINEO_IMPORT_FAIL=<text> lets entering into the library fail with
+                // this reason (the result must say so, the window must stay)
+                let fail = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_IMPORT_FAIL").ok());
+                let open = || match &fail {
+                    Some(x) => Err(x.clone()),
+                    None => Db::standard().map_err(|e| e.to_string()),
+                };
                 // originals of a moved photo: network drive → its own trash folder, otherwise the Trash
-                let system = |d: &[PathBuf]| trash::delete_all(d).map_err(|e| e.to_string());
+                let system = |d: &[PathBuf]| crate::delete::to_trash_files(d);
                 let source_root = opt.source.clone();
                 let dispose = move |d: &[PathBuf]| ci::dispose_originals(d, source_root.as_deref(), &library::network_trash::is_network, &system);
                 let l2 = run.clone();
                 let c2 = ctx.clone();
                 let progress = move |s: ci::State| {
-                    l2.lock().unwrap().state_key = s;
+                    l2.lock().unwrap_or_else(|x| x.into_inner()).state_key = s;
                     c2.request_repaint();
                 };
                 // a panic must not leave the import window "running" for good (copies and journal are safe: the
@@ -1266,11 +1294,24 @@ impl LibraryView {
                     Some(s) => ci::run_import_from(&open, &**s, &candidates, &opt, &cancel, &progress, None),
                     None => ci::run_import(&open, &candidates, &opt, &dispose, &cancel, &progress),
                 }))
-                .unwrap_or_else(|_| ci::Outcome { catalog_error: Some(crate::tr("Interner Fehler beim Import – bitte die Bibliothek prüfen").to_string()), ..Default::default() });
-                // develop preset (looks, film recipes) on the photos just imported, like pasting settings
-                let changed = preset.as_ref().map(|(p, jpeg)| apply::apply(p, *jpeg, &e.files, &e.images)).unwrap_or_default();
-                let applied = preset.map(|(p, _)| (p.name.clone(), changed.len()));
-                let loaded = Db::read_only(&library::db_path()).ok().and_then(|db| ticket.load(&db).ok());
+                .unwrap_or_else(|p| {
+                    crate::log(&format!("import: run panicked: {}", panic_text(&p)));
+                    ci::Outcome { catalog_error: Some(crate::tr("Interner Fehler beim Import – bitte die Bibliothek prüfen").to_string()), ..Default::default() }
+                });
+                // the steps after the run must not lose the result either (the window would wait for good)
+                let after = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // develop preset (looks, film recipes) on the photos just imported, like pasting settings
+                    let changed = preset.as_ref().map(|(p, jpeg)| apply::apply(p, *jpeg, &e.files, &e.images)).unwrap_or_default();
+                    let applied = preset.as_ref().map(|(p, _)| (p.name.clone(), changed.len()));
+                    let loaded = Db::read_only(&library::db_path()).ok().and_then(|db| ticket.load(&db).ok());
+                    (changed, applied, loaded)
+                }));
+                let mut e = e;
+                let (changed, applied, loaded) = after.unwrap_or_else(|p| {
+                    crate::log(&format!("import: after the run panicked: {}", panic_text(&p)));
+                    e.notes.push("Vorgabe oder Anzeige nach dem Import fehlgeschlagen".into());
+                    (Vec::new(), None, None)
+                });
                 let mut r = run.lock().unwrap_or_else(|x| x.into_inner());
                 r.loaded = loaded;
                 r.preset = applied;
@@ -1303,8 +1344,10 @@ impl LibraryView {
         if let Some((n, m)) = &preset {
             rows.push(crate::trf!("Vorgabe „{n}“ auf {m} angewendet", n = crate::tr(n), m = photos(*m)));
         }
-        if e.catalog_error.is_some() {
-            rows.push(crate::tr("Die Fotos konnten nicht in die Bibliothek eingetragen werden – bitte den Import wiederholen.").to_string());
+        if let Some(x) = &e.catalog_error {
+            // the reason in the window itself (one line), not only under "Details"
+            let reason: String = x.lines().next().unwrap_or("").chars().take(140).collect();
+            rows.push(crate::trf!("Nicht in die Bibliothek eingetragen: {x}", x = crate::menu::i18n::tr_msg(&reason)));
         }
         rows.extend(e.notes.iter().map(|n| crate::menu::i18n::tr_msg(n).into_owned()));
         // details (fold-out): the files that failed and why, a failed entry
@@ -1315,9 +1358,9 @@ impl LibraryView {
         if let Some(x) = &e.catalog_error {
             details.push(x.clone());
         }
-        let verdict = if errors > 0 {
+        let verdict = if errors > 0 || e.catalog_error.is_some() {
             dialog::Verdict::Red
-        } else if e.catalog_error.is_some() || !e.notes.is_empty() || k.cancelled {
+        } else if !e.notes.is_empty() || k.cancelled {
             dialog::Verdict::Yellow
         } else {
             dialog::Verdict::Green
@@ -1340,7 +1383,18 @@ impl LibraryView {
         }
         let card = imp.source.clone().filter(|q| is_card(q) && imp.mode != Mode::InPlace);
         crate::import_bench::run_finished(e.added, errors);
-        imp.finished = Some(Finished { verdict, summary, rows, details, card, ejected: None });
+        // the folder added in place: expanded, selected and in view in FOLDERS (folder model F2), after the reload
+        // (not while a folder is viewed: a selection from "Ansehen" stays in the viewed folder)
+        if imp.mode == Mode::InPlace && e.added > 0 && self.viewed_folder().is_none() {
+            if let Some(src) = imp.source.clone().filter(|q| q.is_dir()) {
+                self.reveal_after_reload(src);
+            }
+        }
+        if e.added > 0 {
+            self.duplicates_stale();
+        }
+        let twins: Vec<i64> = e.twins.new.iter().chain(&e.twins.others).copied().collect();
+        imp.finished = Some(Finished { verdict, summary, rows, details, card, ejected: None, twins, twins_new: e.twins.new.len() });
         imp.hidden = false;
     }
 
@@ -1485,6 +1539,29 @@ impl LibraryView {
     /// Window tests: close the window ("Schließen").
     pub(crate) fn import_test_close(&mut self) {
         self.import = None;
+    }
+
+    /// Window tests: what the import window does now (debugging a test).
+    pub(crate) fn import_test_debug(&self) -> String {
+        match self.import.as_ref() {
+            None => "no window".into(),
+            Some(i) => format!("source {:?} scanning {} cand {} error {:?} kind {:?}", i.source, i.scanning, i.cand.len(), i.source_error, i.kind as u8),
+        }
+    }
+
+    /// Window tests: open the import window with a folder as the source.
+    pub(crate) fn import_test_open(&mut self, ctx: &egui::Context, source: PathBuf) {
+        self.import_open_with(ctx, Some(source), None);
+    }
+
+    /// Window tests: the mode and target as chosen in the window (date folders off: the photos go straight there).
+    pub(crate) fn import_test_mode(&mut self, mode: Mode, target: Option<PathBuf>) {
+        if let Some(imp) = self.import.as_mut() {
+            imp.mode = mode;
+            imp.mode_automatic = false;
+            imp.target = target;
+            imp.by_date = false;
+        }
     }
 }
 
@@ -1664,13 +1741,18 @@ fn rest_secs(s: &ci::State, secs: f64) -> Option<f64> {
 /// Progress of the run in the middle column.
 fn progress_view(ui: &mut egui::Ui, l: &Arc<Mutex<Run>>, mode: Mode, camera: bool) {
     let (st, start) = {
-        let g = l.lock().unwrap();
+        let g = l.lock().unwrap_or_else(|x| x.into_inner());
         (g.state_key, g.start)
     };
     heading(ui, "Import läuft");
     ui.add_space(6.0);
     if mode == Mode::InPlace {
         dialog::progress(ui, None, crate::tr("Die Ordner werden hinzugefügt …"));
+        // many thousands of photos take minutes: the time shows that it is still going
+        if let Some(t) = start.filter(|t| t.elapsed().as_secs() >= 5) {
+            ui.label(egui::RichText::new(crate::trf!("läuft seit {a}", a = remaining_time(t.elapsed().as_secs_f64()))).color(lr::TEXT_DIM()));
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        }
         return;
     }
     if st.waiting {
@@ -1706,16 +1788,26 @@ fn progress_view(ui: &mut egui::Ui, l: &Arc<Mutex<Run>>, mode: Mode, camera: boo
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
 }
 
-/// Result in the middle column. Returns: "eject card" clicked.
-fn result_view(ui: &mut egui::Ui, f: &Finished) -> bool {
+/// Result in the middle column. Returns: "eject card" clicked, "Zeigen" of the photos already elsewhere clicked.
+fn result_view(ui: &mut egui::Ui, f: &Finished) -> (bool, bool) {
     heading(ui, "Import abgeschlossen");
     ui.add_space(6.0);
     let mut eject = false;
+    let mut twins = false;
     egui::ScrollArea::vertical().id_salt("import-ergebnis").auto_shrink([false, false]).max_height(ui.available_height() - 40.0).show(ui, |ui| {
         // the notes stay visible, only the errors go into "Details"
         dialog::outcome(ui, f.verdict, &f.summary, &f.details);
         for r in &f.rows {
             dialog::text(ui, r);
+        }
+        // the same content at another place of the library: taken in all the same, one line with "Zeigen" (F5)
+        if f.twins_new > 0 {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(crate::trf!("{a} schon an anderer Stelle in der Bibliothek", a = dialog::count(f.twins_new, crate::tr("Foto ist"), crate::tr("Fotos sind")))).color(lr::TEXT()));
+                ui.add_space(8.0);
+                twins = lr::secondary_button(ui, None, crate::tr("Zeigen")).clicked();
+            });
         }
     });
     if let Some(card) = &f.card {
@@ -1736,7 +1828,7 @@ fn result_view(ui: &mut egui::Ui, f: &Finished) -> bool {
             }
         });
     }
-    eject
+    (eject, twins)
 }
 
 /// Eject the card (volume) the photos came from.
@@ -1825,6 +1917,11 @@ mod tests {
         let mut e = ci::Outcome { collection: Some(("X".into(), 4)), ..Default::default() };
         e.copy_file.duplicate = 4;
         assert_eq!(finished_line(Mode::CopyFiles, &e, 0), "4 Fotos waren schon da · in Sammlung „X“");
+        // a failed entry never reads like success: what was copied, and that nothing came in
+        let mut e = ci::Outcome { catalog_error: Some("database is locked".into()), ..Default::default() };
+        e.copy_file.copied = 52_000;
+        assert_eq!(finished_line(Mode::CopyFiles, &e, 8_000), "52\u{202f}000 Fotos kopiert, nicht in die Bibliothek eingetragen · 8\u{202f}000 fehlgeschlagen");
+        assert_eq!(finished_line(Mode::InPlace, &ci::Outcome { catalog_error: Some("x".into()), ..Default::default() }, 0), "Nichts in die Bibliothek eingetragen");
     }
 }
 
@@ -1897,6 +1994,9 @@ pub(super) fn finished_line(mode: Mode, e: &ci::Outcome, failed: usize) -> Strin
     // nothing new: only the photos that were there already ("4 Fotos waren schon da · in Sammlung „X“")
     let nothing_new = e.added == 0 && k.copied == 0 && there > 0;
     let mut s = match mode {
+        // copied, but entering them into the library failed: say what is where
+        Mode::CopyFiles | Mode::MoveFiles if e.catalog_error.is_some() && e.added == 0 && k.copied > 0 => crate::trf!("{a} kopiert, nicht in die Bibliothek eingetragen", a = photos(k.copied)),
+        _ if e.catalog_error.is_some() && e.added == 0 => crate::tr("Nichts in die Bibliothek eingetragen").to_string(),
         _ if nothing_new && there == 1 => crate::tr("1 Foto war schon da").to_string(),
         _ if nothing_new => crate::trf!("{a} waren schon da", a = photos(there)),
         Mode::InPlace => crate::trf!("{a} hinzugefügt", a = photos(e.added)),
@@ -1930,4 +2030,9 @@ fn added_photos(e: &ci::Outcome) -> usize {
     v.sort_unstable();
     v.dedup();
     v.len()
+}
+
+/// The message of a caught panic (for the log).
+fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "?".into())
 }

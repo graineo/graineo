@@ -4,7 +4,7 @@ pub struct Prepared{pub pixels:Vec<[f32;3]>,pub w:usize,pub h:usize,pub analysis
 pub fn prepare(doc:&RawDoc,s:&Settings)->Result<Prepared,String>{
  if doc.finished||doc.info.sensor!=raw::Sensor::Bayer{return Err("Study requires a Bayer RAW".into())}
  let b=doc.full_base()?;let mut px=b.px.clone();let (w,h)=(b.w,b.h);let key=doc.detail_key(s);
- if let Some(profile)=b.profile.as_ref(){noise::apply(&mut px,w,h,profile,&key.noise())}
+ if let Some(profile)=b.profile.as_ref(){noise::apply(&mut px,w,h,profile,&key.noise(),doc.keep_luminance(key))}
  let analysis=raw::sharpen_study::analyze(&px,w,h)?;
  Ok(Prepared{pixels:px,w,h,analysis})
 }

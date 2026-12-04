@@ -405,7 +405,7 @@ pub fn settings_page(ui: &mut egui::Ui) {
                         ui.label(egui::RichText::new(crate::trf!("gültig noch {m}:{s}", m = left / 60, s = format!("{:02}", left % 60))).small().color(lr::TEXT_DIM()));
                         ui.add_space(6.0);
                         ui.add(egui::Label::new(egui::RichText::new(crate::tr("QR-Code mit der Kamera des Tablets scannen oder die Adresse öffnen und den Code eingeben. Der Code gilt einmal und fünf Minuten.")).small().color(lr::TEXT_DIM())).wrap());
-                        if ui.button(crate::tr("Abbrechen")).clicked() {
+                        if crate::lr::secondary_button(ui, None, "Abbrechen").clicked() {
                             s.cancel_pairing();
                         }
                     });
@@ -414,7 +414,7 @@ pub fn settings_page(ui: &mut egui::Ui) {
             }
             None => {
                 row(ui, "Neues Gerät", None, |ui| {
-                    if ui.button(crate::tr("Gerät koppeln …")).clicked() {
+                    if crate::lr::secondary_button(ui, None, "Gerät koppeln …").clicked() {
                         s.start_pairing(if write { Role::Write } else { Role::Read });
                     }
                 });
@@ -430,7 +430,7 @@ pub fn settings_page(ui: &mut egui::Ui) {
                 let role = if d.role == Role::Write { crate::tr("darf ändern") } else { crate::tr("nur ansehen") };
                 ui.label(egui::RichText::new(format!("· {role} · {} {} · {} {}", crate::tr("zuletzt"), when(d.last_seen), crate::tr("gültig bis"), if d.expires == 0 { crate::tr("Widerruf").to_string() } else { when(d.expires) })).small().color(lr::TEXT_DIM()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(crate::tr("Entfernen")).clicked() {
+                    if crate::lr::secondary_button(ui, None, "Entfernen").clicked() {
                         s.revoke(&d.id);
                     }
                 });
@@ -438,7 +438,7 @@ pub fn settings_page(ui: &mut egui::Ui) {
         }
         if devices.len() > 1 {
             row(ui, "Alle Geräte", None, |ui| {
-                if ui.button(crate::tr("Alle entfernen")).clicked() {
+                if crate::lr::secondary_button(ui, None, "Alle entfernen").clicked() {
                     s.revoke_all();
                 }
             });
@@ -473,7 +473,7 @@ pub fn settings_page(ui: &mut egui::Ui) {
         });
         separator(ui);
         row(ui, "Zertifikat", Some("Neu erzeugen, wenn du ihm nicht mehr traust. Geräte müssen danach dem neuen Zertifikat vertrauen."), |ui| {
-            if ui.button(crate::tr("Neu erzeugen")).clicked() {
+            if crate::lr::secondary_button(ui, None, "Neu erzeugen").clicked() {
                 let dir = s.dir.clone();
                 let mut st = STATE.lock().unwrap();
                 stop_now(&mut st);
@@ -484,7 +484,7 @@ pub fn settings_page(ui: &mut egui::Ui) {
         separator(ui);
         row(ui, "Zugriffsprotokoll", Some("Anmeldungen, Kopplungen, Änderungen und abgewiesene Anfragen mit Zeit, Adresse und Gerät, ohne Inhalte."), |ui| {
             if let Some(p) = s.log_path() {
-                if ui.button(crate::system::show_label()).clicked() {
+                if crate::lr::secondary_button(ui, None, crate::system::show_label()).clicked() {
                     crate::system::show(&p);
                 }
             }

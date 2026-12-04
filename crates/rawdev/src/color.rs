@@ -18,7 +18,7 @@ pub fn render(doc:&RawDoc,s:&Settings,space:Space)->Result<Rgb16,String>{
  let px:&[[f32;3]]=prepared.as_deref().unwrap_or(&st.px);
  let mut data=vec![0f32;w*h*3];
  data.par_chunks_mut(3).enumerate().for_each(|(i,p)|p.copy_from_slice(&params.pixel_extended(px[i],mask[i])));
- let geo=Geo{full_w:doc.full_size[0],full_h:doc.full_size[1],off_x:0,off_y:0,scale:doc.full_size[0] as f32/w as f32,camera:doc.orientation};
+ let geo=Geo{full_w:doc.full_size[0],full_h:doc.full_size[1],off_x:0,off_y:0,scale:doc.full_size[0] as f32/w as f32,camera:doc.orientation,detail:doc.detail_for(s,Some((w,h)))};
  if s.raw.texture!=0.0{texture(&mut data,w,h,s.raw.texture,geo.scale)}
  develop::look::wide::apply(&mut data,w,h,s,geo)?;
  let linear:Vec<f32>=data.par_iter().map(|&v|color::srgb_decode(v)).collect();
@@ -64,7 +64,7 @@ pub fn render_preview_encoded(doc:&RawDoc,s:&Settings)->Result<Option<Wide>,Stri
  let px:&[[f32;3]]=prepared.as_deref().unwrap_or(&st.px);
  let mut data=vec![0f32;w*h*3];
  data.par_chunks_mut(3).enumerate().for_each(|(i,p)|p.copy_from_slice(&params.pixel_extended(px[i],mask[i])));
- let geo=Geo{full_w:doc.full_size[0],full_h:doc.full_size[1],off_x:0,off_y:0,scale:doc.full_size[0] as f32/w as f32,camera:doc.orientation};
+ let geo=Geo{full_w:doc.full_size[0],full_h:doc.full_size[1],off_x:0,off_y:0,scale:doc.full_size[0] as f32/w as f32,camera:doc.orientation,detail:doc.detail_for(s,Some((w,h)))};
  if s.raw.texture!=0.0{texture(&mut data,w,h,s.raw.texture,geo.scale)}
  develop::look::wide::apply(&mut data,w,h,s,geo)?;
  Ok(Some(Wide{width:w,height:h,rgb:data}))
@@ -84,8 +84,8 @@ pub fn render_region_encoded(doc:&RawDoc,s:&Settings,region:[usize;4])->Result<O
  let [x,y,w,h]=region;
  let (x,y)=(x.min(st.w-1),y.min(st.h-1));
  let (w,h)=(w.min(st.w-x).max(1),h.min(st.h-y).max(1));
- // margin for texture and look
- let m=8;
+ // margin for the legacy texture, plus the reach of every look stage with a neighbourhood (`develop::region::margin`)
+ let m=8+develop::region::margin(s,[st.w,st.h]);
  let (ex,ey)=(x.saturating_sub(m),y.saturating_sub(m));
  let (ew,eh)=((x+w+m).min(st.w)-ex,(y+h+m).min(st.h)-ey);
  let mask_full=st.mask(doc.lum());
@@ -100,7 +100,7 @@ pub fn render_region_encoded(doc:&RawDoc,s:&Settings,region:[usize;4])->Result<O
  data.par_chunks_mut(ew*3).enumerate().for_each(|(yy,row)|{
   for (xx,o) in row.chunks_exact_mut(3).enumerate(){let i=yy*ew+xx;o.copy_from_slice(&params.pixel_extended(cpx[i],cmk[i]))}
  });
- let geo=Geo{full_w:st.w,full_h:st.h,off_x:ex,off_y:ey,scale:1.0,camera:doc.orientation};
+ let geo=Geo{full_w:st.w,full_h:st.h,off_x:ex,off_y:ey,scale:1.0,camera:doc.orientation,detail:doc.detail_for(s,None)};
  if s.raw.texture!=0.0{texture(&mut data,ew,eh,s.raw.texture,geo.scale)}
  develop::look::wide::apply(&mut data,ew,eh,s,geo)?;
  let mut out_px=Vec::with_capacity(w*h*3);
@@ -120,7 +120,7 @@ pub fn render_full_encoded(doc:&RawDoc,s:&Settings)->Result<Option<Wide>,String>
  let px:&[[f32;3]]=prepared.as_deref().unwrap_or(&st.px);
  let mut data=vec![0f32;w*h*3];
  data.par_chunks_mut(3).enumerate().for_each(|(i,p)|p.copy_from_slice(&params.pixel_extended(px[i],mask[i])));
- let geo=Geo{full_w:doc.full_size[0],full_h:doc.full_size[1],off_x:0,off_y:0,scale:doc.full_size[0] as f32/w as f32,camera:doc.orientation};
+ let geo=Geo{full_w:doc.full_size[0],full_h:doc.full_size[1],off_x:0,off_y:0,scale:doc.full_size[0] as f32/w as f32,camera:doc.orientation,detail:doc.detail_for(s,Some((w,h)))};
  if s.raw.texture!=0.0{texture(&mut data,w,h,s.raw.texture,geo.scale)}
  develop::look::wide::apply(&mut data,w,h,s,geo)?;
  Ok(Some(Wide{width:w,height:h,rgb:data}))

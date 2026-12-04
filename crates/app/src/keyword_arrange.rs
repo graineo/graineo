@@ -304,13 +304,13 @@ impl LibraryView {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // "never export" marks of Lightroom for keywords imported before (only on request)
                     if lr_catalog {
-                        let b = ui.button(crate::tr("Marken aus Lightroom …"));
+                        let b = crate::lr::secondary_button(ui, None, "Marken aus Lightroom …");
                         lr::hover_tip(ui, &b, crate::tr("Stichwörter, die Lightroom nicht exportiert, hier als „nicht exportieren“ markieren (der Katalog wird nur gelesen)"));
                         if b.clicked() {
                             request = Some(Request::LightroomMarks);
                         }
                     }
-                    let b = ui.button(crate::tr("Vorschläge …"));
+                    let b = crate::lr::secondary_button(ui, None, "Vorschläge …");
                     lr::hover_tip(ui, &b, crate::tr("Vorschläge zum Ordnen: Schreibweisen, Einzahl/Mehrzahl, Mehrwort-Namen, fast immer gemeinsam vergebene Stichwörter"));
                     if b.clicked() {
                         request = Some(Request::Suggest);
@@ -705,7 +705,14 @@ fn dragged_names(tree: &Tree, ids: &[i64]) -> String {
 }
 
 fn set_drag_status(ui: &egui::Ui, text: String) {
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("kw-arrange-drag-status"), (ui.ctx().cumulative_frame_nr(), text)));
+    store_drag_status(ui.ctx(), text);
+}
+
+/// Read the frame number before taking the context's write lock: a context query inside `data_mut` waits on the
+/// lock its own closure holds (deadlock).
+fn store_drag_status(ctx: &egui::Context, text: String) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("kw-arrange-drag-status"), (frame, text)));
 }
 
 /// The drop description of this frame, while keywords are dragged.
@@ -826,7 +833,7 @@ fn arrange_properties(ui: &mut egui::Ui, a: &mut Arrange, tree: &Tree, count: &d
         let marked = sel.iter().all(|id| a.marks.contains(id));
         let inherited = !marked && sel.iter().any(|id| tree.chain(*id).iter().any(|p| *p != *id && a.marks.contains(p)));
         let mut on = marked;
-        let r = ui.add_enabled(!inherited, egui::Checkbox::new(&mut on, crate::tr("Nicht exportieren")));
+        let r = ui.add_enabled_ui(!inherited, |ui| crate::lr::checkbox(ui, &mut on, crate::tr("Nicht exportieren"))).inner;
         lr::hover_tip(ui, &r, crate::tr(if inherited { "Ein Oberbegriff ist schon als „nicht exportieren“ markiert" } else { "Gilt mit allem darunter: diese Stichwörter kommen nicht in exportierte Dateien" }));
         if r.changed() {
             *request = Some(Request::Export(!on));
@@ -853,10 +860,10 @@ fn arrange_properties(ui: &mut egui::Ui, a: &mut Arrange, tree: &Tree, count: &d
                 submit = true;
             }
             ui.horizontal(|ui| {
-                if ui.button(crate::tr("Übernehmen")).clicked() {
+                if crate::lr::secondary_button(ui, None, "Übernehmen").clicked() {
                     submit = true;
                 }
-                if ui.button(crate::tr("Abbrechen")).clicked() {
+                if crate::lr::secondary_button(ui, None, "Abbrechen").clicked() {
                     *request = Some(Request::Mode(Mode::None));
                 }
             });
@@ -889,7 +896,7 @@ fn arrange_properties(ui: &mut egui::Ui, a: &mut Arrange, tree: &Tree, count: &d
                     }
                 }
             });
-            if ui.button(crate::tr("Abbrechen")).clicked() {
+            if crate::lr::secondary_button(ui, None, "Abbrechen").clicked() {
                 *request = Some(Request::Mode(Mode::None));
             }
         }
@@ -1125,5 +1132,20 @@ impl LibraryView {
                 },
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod drag_status_tests {
+    /// Storing the drag status must not lock the context twice (it hung the app while dragging keywords).
+    #[test]
+    fn store_drag_status_does_not_deadlock() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let ctx = egui::Context::default();
+            super::store_drag_status(&ctx, "x".into());
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5)).expect("store_drag_status deadlocks");
     }
 }

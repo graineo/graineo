@@ -130,7 +130,7 @@ impl Start {
                 ui.add_space(10.0);
                 ui.label(egui::RichText::new(crate::trf!("Meldung: {e}", e = error)).weak());
                 ui.add_space(16.0);
-                if ui.button(crate::tr("graineo beenden")).clicked() {
+                if crate::lr::secondary_button(ui, None, "graineo beenden").clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
@@ -149,6 +149,7 @@ impl eframe::App for Start {
     /// that the loop is alive.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         crate::ui_watchdog::beat(ctx);
+        crate::section_fuzz::beat(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

@@ -7,50 +7,7 @@ use std::path::Path;
 use spektrafilm_math::npy;
 use spektrafilm_math::spectral::{self, N_WAVELENGTHS, TcLut};
 
-// Pull in BLAS for the spectra→tc_lut contraction (matches Python's
-// opt_einsum + numpy summation pattern bit-for-bit on macOS Accelerate).
-#[cfg(not(target_os = "windows"))]
-#[allow(unused_imports)]
-use blas_src as _;
-
-fn dgemm_no_transpose(a: &[f64], b: &[f64], c: &mut [f64], m: usize, n: usize, k: usize) {
-    assert_eq!(a.len(), m * k, "dgemm_no_transpose: a.len() != m*k");
-    assert_eq!(b.len(), k * n, "dgemm_no_transpose: b.len() != k*n");
-    assert_eq!(c.len(), m * n, "dgemm_no_transpose: c.len() != m*n");
-
-    #[cfg(not(target_os = "windows"))]
-    unsafe {
-        cblas::dgemm(
-            cblas::Layout::RowMajor,
-            cblas::Transpose::None,
-            cblas::Transpose::None,
-            m as i32,
-            n as i32,
-            k as i32,
-            1.0,
-            a,
-            k as i32,
-            b,
-            n as i32,
-            0.0,
-            c,
-            n as i32,
-        );
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        for row in 0..m {
-            for col in 0..n {
-                let mut sum = 0.0f64;
-                for kk in 0..k {
-                    sum += a[row * k + kk] * b[kk * n + col];
-                }
-                c[row * n + col] = sum;
-            }
-        }
-    }
-}
+use spektrafilm_math::gemm::{self, BLayout};
 
 /// Load the spectra LUT from the .npy file.
 /// Shape: (size, size, 81) — maps tc coordinates → 81-wavelength spectra.
@@ -285,11 +242,12 @@ pub fn compute_tc_lut_with_window(
         }
     }
 
-    // Compute raw LUT via BLAS dgemm to match Python's
+    // Compute raw LUT via `gemm::dgemm` (GEMM summation order) to match Python's
     // `opt_einsum.contract('ijl,lm->ijm', spectra, sens*window)`.
     // numpy/opt_einsum routes this through GEMM with pairwise
     // accumulation, so a hand-rolled left-to-right loop is off by
-    // 1-2 ULP per cell. Going through dgemm matches bit-for-bit.
+    // 1-2 ULP per cell. Going through dgemm matches bit-for-bit (Apple Silicon,
+    // see `gemm.rs`).
     let size = spectra_lut.size;
     let channels = 3;
     let n_pix = size * size;
@@ -310,7 +268,7 @@ pub fn compute_tc_lut_with_window(
         }
     }
     let mut data = vec![0.0f64; n_pix * channels];
-    dgemm_no_transpose(&spec_f64, &sw_flat, &mut data, n_pix, channels, n_wl);
+    gemm::dgemm(&spec_f64, &sw_flat, &mut data, n_pix, channels, n_wl, BLayout::KByN);
 
     TcLut {
         size,

@@ -259,7 +259,7 @@ impl App {
                 ui.horizontal(|ui| {
                     crate::lr::edit_field(ui, egui::TextEdit::singleline(&mut st.name).hint_text(crate::tr("Name des Filmlooks")).desired_width(300.0));
                     let ok = film_an && !st.name.trim().is_empty();
-                    if ui.add_enabled(ok, egui::Button::new(crate::tr("FILMLOOK SPEICHERN"))).clicked() {
+                    if ui.add_enabled_ui(ok, |ui| crate::lr::secondary_button(ui, None, "FILMLOOK SPEICHERN")).inner.clicked() {
                         action = Some(Action::Save(st.name.clone()));
                     }
                 });
@@ -289,17 +289,17 @@ impl App {
                 let q = st.selection;
                 let own_idx = if let Some(Source::Own(i)) = q { Some(i) } else { None };
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(own_idx.is_some(), egui::Button::new(crate::tr("UMBENENNEN"))).clicked() {
+                    if ui.add_enabled_ui(own_idx.is_some(), |ui| crate::lr::secondary_button(ui, None, "UMBENENNEN")).inner.clicked() {
                         let old = own_idx.and_then(|i| own_presets.iter().find(|e| e.0 == i)).map(|e| e.1.clone()).unwrap_or_default();
                         st.rename = Some(old);
                     }
-                    if ui.add_enabled(own_idx.is_some(), egui::Button::new(crate::tr("LÖSCHEN"))).clicked() {
+                    if ui.add_enabled_ui(own_idx.is_some(), |ui| crate::lr::secondary_button(ui, None, "LÖSCHEN")).inner.clicked() {
                         st.delete = own_idx;
                     }
-                    if ui.add_enabled(q.is_some(), egui::Button::new(crate::tr("EXPORTIEREN …"))).clicked() {
+                    if ui.add_enabled_ui(q.is_some(), |ui| crate::lr::secondary_button(ui, None, "EXPORTIEREN …")).inner.clicked() {
                         action = q.map(Action::Export);
                     }
-                    if ui.button(crate::tr("IMPORTIEREN …")).clicked() {
+                    if crate::lr::secondary_button(ui, None, "IMPORTIEREN …").clicked() {
                         action = Some(Action::Import);
                     }
                 });
@@ -307,10 +307,10 @@ impl App {
                 if let (Some(new_preset), Some(i)) = (st.rename.as_mut(), own_idx) {
                     ui.horizontal(|ui| {
                         crate::lr::edit_field(ui, egui::TextEdit::singleline(new_preset).desired_width(300.0));
-                        if ui.button(crate::tr("ÜBERNEHMEN")).clicked() {
+                        if crate::lr::secondary_button(ui, None, "ÜBERNEHMEN").clicked() {
                             action = Some(Action::Rename(i, new_preset.clone()));
                         }
-                        if ui.button(crate::tr("ABBRECHEN")).clicked() {
+                        if crate::lr::secondary_button(ui, None, "ABBRECHEN").clicked() {
                             action = Some(Action::Rename(usize::MAX, String::new()));
                         }
                     });

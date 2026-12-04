@@ -8,6 +8,7 @@
 
 use eframe::egui::{self, Color32};
 use std::cell::RefCell;
+use std::path::PathBuf;
 
 use super::{Filter, LibraryView, Source};
 use crate::lr;
@@ -119,18 +120,43 @@ impl LibraryView {
         resp
     }
 
-    /// "+" of the FOLDERS section: choose a folder (system dialog off the UI thread), then add it in the background.
+    /// "+" of the FOLDERS section: choose a folder (system dialog off the UI thread); [`Self::take_added_folders`] picks
+    /// up the choice every frame and adds it in the background.
     pub(super) fn add_folder_button(&mut self, ui: &mut egui::Ui, header_top: f32, header_right: f32) {
         if Self::header_plus(ui, header_top, header_right, "bib-ordner-plus", "Ordner zur Bibliothek hinzufügen").clicked() {
             crate::file_dialog::folder(ui.ctx(), ADD_FOLDER, |d| d.set_title(crate::tr("Ordner zur Bibliothek hinzufügen")));
         }
+    }
+
+    /// Per frame (also while the left panel is not drawn): the folder chosen with "+" goes into the queue, and the next
+    /// queued folder starts as soon as no other job of the library runs. Report 1.8.0-test.4: a folder chosen while a
+    /// job ran (the sync at the start, a sync after changes in a watched folder such as Downloads) was refused with
+    /// only a status line, which the next status overwrote at once – nothing was added and no window came.
+    pub(super) fn take_added_folders(&mut self, ctx: &egui::Context) {
         if let Some(folder) = crate::file_dialog::fetch_one(ADD_FOLDER) {
-            if self.work.lock().unwrap().running {
-                self.manage_message = Some(crate::tr("Es läuft schon eine Aufgabe der Bibliothek. Bitte danach den Ordner noch einmal hinzufügen.").to_string());
-            } else {
-                let ctx = ui.ctx().clone();
-                self.start_job(&ctx, "folder", Some(folder));
-            }
+            // a folder only partly in the library is taken in as a whole only after a question (folder model F10)
+            self.ask_whole_folder(ctx, folder);
+        }
+        self.whole_folder_poll(ctx);
+        self.held_poll(ctx);
+        self.tree_volumes_changed();
+        if self.queued_folders.is_empty() {
+            return;
+        }
+        let running = self.work.lock().unwrap_or_else(|e| e.into_inner()).running;
+        if !running {
+            let folder = self.queued_folders.remove(0);
+            crate::log(&format!("add folder: start job for {}", folder.display()));
+            self.start_job(ctx, "folder", Some(folder));
+        }
+    }
+
+    /// Add a folder after the job running now (at once when none runs).
+    pub(super) fn queue_add_folder(&mut self, folder: PathBuf) {
+        let job = { let w = self.work.lock().unwrap_or_else(|e| e.into_inner()); w.running.then_some(w.kind) };
+        crate::log(&format!("add folder: chosen {}{}", folder.display(), job.map(|k| format!(" (waits for job {k})")).unwrap_or_default()));
+        if !self.queued_folders.contains(&folder) {
+            self.queued_folders.push(folder);
         }
     }
 

@@ -21,6 +21,14 @@ const STEPS: [usize; 4] = [1, 2, 4, 8];
 const FINE_STEPS: usize = 2;
 const BINOMIAL5: [f32; 5] = [0.0625, 0.25, 0.375, 0.25, 0.0625];
 
+/// Typical size (pixels) of the fine and the structure band: the geometric middle between the first step of a band
+/// and twice its last step (a level of step `s` holds the detail between `s` and `2s`). For displays (the detail graph
+/// of the app); the Merrill residual bands of x3fuse-core use the same steps.
+pub fn band_sizes() -> (f32, f32) {
+    let span = |a: usize, b: usize| ((STEPS[a] * 2 * STEPS[b]) as f32).sqrt();
+    (span(0, FINE_STEPS - 1), span(FINE_STEPS, STEPS.len() - 1))
+}
+
 fn pass(src: &[f32], dst: &mut [f32], w: usize, h: usize, step: usize, horizontal: bool) {
     dst.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         for (x, out) in row.iter_mut().enumerate() {

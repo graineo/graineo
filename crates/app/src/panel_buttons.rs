@@ -392,12 +392,20 @@ mod tests {
     }
 }
 
-/// The lights of the current frame (0 on, 1 dimmed, 2 off), for overlays drawn without the app (floating fields,
-/// mini equalizer): set by the app each frame before the panels are drawn.
-pub(crate) static LIGHTS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+thread_local! {
+    /// The lights of the current frame (0 on, 1 dimmed, 2 off), for overlays drawn without the app (floating fields,
+    /// mini equalizer): set by the app each frame before the panels are drawn ([`set_lights`]). Per UI thread: an app
+    /// test with the lights dimmed must not fade the fields of another test running beside it (a floating field took
+    /// no clicks in the full test run).
+    static LIGHTS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn set_lights(l: u8) {
+    LIGHTS.with(|c| c.set(l));
+}
 
 pub(crate) fn lights() -> u8 {
-    LIGHTS.load(std::sync::atomic::Ordering::Relaxed)
+    LIGHTS.with(|c| c.get())
 }
 
 /// How far an overlay on the photo is faded out by the lights dimmed or off (0 shown … 1 gone), soft over 150 ms.

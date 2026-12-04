@@ -138,5 +138,15 @@ graineo (GPL-3.0-only) on 2026-10-27; used by `crates/develop/src/film.rs`.
     allocate two or three image-sized buffers each on every call; they run one after the other and use them only within
     their own passes, so they now share one set of three per chain (fewer allocations and first-touch page faults, lower
     peak memory). Same result.
+16. **No BLAS library** (2026-12-04): the original computed the spectral integration with `cblas_dgemm` from
+    Accelerate (macOS) or a system OpenBLAS (Linux, `blas-src`/`openblas-src`; Windows used a plain loop), so the Linux
+    package needed `libopenblas` at run time. New `spektrafilm-math/src/gemm.rs` (`gemm::dgemm`, `BLayout`) is now the
+    only matrix product: plain Rust, parallel over rows (rayon), every output summed in ascending `k` with fused
+    multiply-add (aarch64 always, x86_64 with AVX2+FMA chosen at run time via `simd.rs`, otherwise unfused). Used by
+    `spektrafilm-gpu/src/cpu_backend.rs` (`spectral_to_proj_tiled`, `scan_spectral_cpu`) and
+    `spektrafilm-core/src/spectral_service.rs` (TC LUT); `dgemm_blas`/`dgemm_no_transpose` removed, the `cblas`,
+    `blas-src`, `accelerate-src` and `openblas-src` dependencies are gone from both crates. `vforce.rs` links the
+    Accelerate framework itself for `vvpow`. On Apple Silicon the result is bit-identical to the former Accelerate
+    call (same summation order), so numpy parity on macOS is unchanged. Test `gemm::tests`.
 
 Not changed: spectral computation, curves and measurement data of the profiles, calibration, parameter defaults.

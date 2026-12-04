@@ -52,6 +52,10 @@ pub struct ExportFields {
     pub copyright: Option<String>,
     /// take over the location (GPS) of the original, if it has one
     pub gps: bool,
+    /// location of the original (latitude, longitude; north and east positive) for the own writer of the platforms
+    /// without ImageIO; filled by [`crate::export_meta::write`] from the original when `gps` is on (on macOS
+    /// ImageIO takes the location over itself)
+    pub position: Option<(f64, f64)>,
     /// shooting data the app knows itself (X3F properties, RAW decoder); fills what the original's
     /// metadata (ImageIO) does not contain
     pub shot: Option<crate::export_meta::Shot>,

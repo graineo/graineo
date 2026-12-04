@@ -458,14 +458,14 @@ fn fill_leaves(local: &mut Option<Document>, f: &Found, replace: &[String]) {
 }
 
 /// As with the subject: no new, unchanged layer that is only a part nothing was found for.
-fn drop_untouched_pending(local: &mut Option<Document>) {
-    if let Some(d) = local.as_mut() {
-        d.layers.retain(|l| !(matches!(&l.mask, Mask::Raster { raster, source: RasterSource::PersonPart { .. }, .. } if raster.is_empty()) && crate::subject_ui::untouched(l)));
-        d.settle_version();
-        if d.layers.is_empty() {
-            *local = None;
-        }
+/// Returns the layers that went away (with their place), so that "Erneut versuchen" can bring them back.
+fn drop_untouched_pending(local: &mut Option<Document>) -> Vec<(usize, masks::Layer)> {
+    let Some(d) = local.as_mut() else { return Vec::new() };
+    let removed = crate::subject_ui::take_layers(d, |l| matches!(&l.mask, Mask::Raster { raster, source: RasterSource::PersonPart { .. }, .. } if raster.is_empty()) && crate::subject_ui::untouched(l));
+    if d.layers.is_empty() {
+        *local = None;
     }
+    removed
 }
 
 /// Every frame with the mask panel: take a finished computation into the pending leaves; `true` when the photo has
@@ -495,8 +495,14 @@ pub fn update(local: &mut Option<Document>, path: &Path) -> bool {
             Err(e) => {
                 // computed again: the previous parts stay; a new, unchanged part that was never computed goes away
                 crate::subject_ui::take_redo(path, TOOL);
-                drop_untouched_pending(local);
-                if progress::is_cancel(&e) { crate::tr(progress::CANCELLED).to_string() } else { crate::trf!("Berechnung fehlgeschlagen: {e}", e = e) }
+                let removed = drop_untouched_pending(local);
+                if progress::is_cancel(&e) {
+                    crate::tr(progress::CANCELLED).to_string()
+                } else {
+                    // shown as a dialog with "Erneut versuchen" (the removed part comes back with it)
+                    crate::subject_ui::set_failure(path, progress::Tool::Parts, &e, crate::subject_ui::Request::Parts, removed);
+                    String::new()
+                }
             }
         };
         *MESSAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_path_buf(), text));

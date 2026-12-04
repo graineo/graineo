@@ -69,6 +69,27 @@ pub fn show(ctx: &egui::Context, id: &str, title: &str, width: f32, content: imp
 /// returns whether that one was clicked. An empty `cancel` text leaves the cancel button out (Esc still answers
 /// [`Answer::Cancel`]).
 pub fn show_extra(ctx: &egui::Context, id: &str, title: &str, width: f32, content: impl FnOnce(&mut egui::Ui), buttons: Buttons, extra: Option<&str>) -> (Answer, bool) {
+    show_inner(ctx, id, title, width, content, buttons, extra, Closing::Anywhere)
+}
+
+/// How a dialog may be closed besides its buttons.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Closing {
+    /// a click beside the window or Esc answers [`Answer::Cancel`]
+    Anywhere,
+    /// only Esc (a click beside the window does nothing): windows with long work or a result to read
+    EscOnly,
+    /// only the buttons (no Esc, no click beside): a long run that a stray key or click must never stop
+    ButtonsOnly,
+}
+
+/// Like [`show`]; `closing` says whether a click beside the window or Esc answer [`Answer::Cancel`].
+pub fn show_closing(ctx: &egui::Context, id: &str, title: &str, width: f32, content: impl FnOnce(&mut egui::Ui), buttons: Buttons, closing: Closing) -> Answer {
+    show_inner(ctx, id, title, width, content, buttons, None, closing).0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_inner(ctx: &egui::Context, id: &str, title: &str, width: f32, content: impl FnOnce(&mut egui::Ui), buttons: Buttons, extra: Option<&str>, closing: Closing) -> (Answer, bool) {
     let mut extra_clicked = false;
     let frame = crate::lr::window_frame(MARGIN);
     let mut answer = Answer::Open;
@@ -94,7 +115,12 @@ pub fn show_extra(ctx: &egui::Context, id: &str, title: &str, width: f32, conten
         return (answer, extra_clicked);
     }
     // Esc always cancels; ↩ only for a non-destructive main action (and not while typing multi-line)
-    if answer == Answer::Open && (r.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+    let close = match closing {
+        Closing::Anywhere => r.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape)),
+        Closing::EscOnly => !r.any_popup_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)),
+        Closing::ButtonsOnly => false,
+    };
+    if answer == Answer::Open && close {
         answer = Answer::Cancel;
     }
     if answer == Answer::Open {

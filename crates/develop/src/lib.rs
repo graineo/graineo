@@ -23,6 +23,7 @@ pub mod auto_look;
 pub mod calib;
 pub mod classic_new;
 pub mod curve;
+pub mod color_checker;
 pub mod color_eq;
 pub mod color_balance;
 pub mod output_sharpen;
@@ -31,9 +32,14 @@ pub mod foveon_texture;
 pub mod damaged;
 pub mod defects;
 pub mod defringe;
+pub mod detail_sharpen;
+pub mod detail_stats;
 pub mod spp_defringe;
 pub mod dehaze;
 pub mod skin;
+pub mod glow;
+pub mod harmony;
+pub mod lens_deblur;
 pub mod ai_denoise;
 pub mod denoise;
 pub mod diskcache;
@@ -52,6 +58,7 @@ pub mod merrill_highlights;
 pub mod geometry;
 pub mod inspect;
 pub mod jxl;
+pub mod webp;
 pub mod jpeg_par;
 pub mod analog;
 pub mod layers;
@@ -60,6 +67,7 @@ pub mod lift;
 pub mod local_contrast;
 pub mod look;
 pub mod local;
+pub mod mask_grading;
 pub mod spots;
 pub mod matrix;
 pub mod mono;
@@ -76,6 +84,7 @@ pub mod process;
 pub mod profile;
 pub mod quattro;
 pub mod rawlayers;
+pub mod region;
 pub mod resize;
 mod resize_gpu;
 pub mod look_gpu;
@@ -84,6 +93,7 @@ pub mod settings;
 pub mod sfd;
 pub mod sharpness;
 pub mod sigma_out;
+pub mod size_fit;
 pub mod simd;
 pub mod spp;
 pub mod sppa;
@@ -176,8 +186,9 @@ impl Linear {
 /// above black. Such a sample is linearised to at least 1 (saturation), whatever the spatial gain and colour shading
 /// of its place: a blown sky lies where those gains are below 1 (towards the middle of the frame), its clipped top
 /// layer came out at about 0.95 there, the clip glide ([`glide_clipped`]) only reached about 70 % and the sky turned
-/// yellow in the fast first picture while the exact pipeline showed it white.
-fn raw_clip(cal: &Calibration) -> Option<[f32; 3]> {
+/// yellow in the fast first picture while the exact pipeline showed it white. Also read by the app to mark clipped
+/// RAW values under the pointer.
+pub fn raw_clip(cal: &Calibration) -> Option<[f32; 3]> {
     (!cal.is_prepared()).then(|| cal.black.map(|b| (b + highlight_rebuild::CLIP_SHARE as f64 * cal.saturation) as f32))
 }
 
@@ -407,7 +418,11 @@ fn render_impl(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&
     };
     let m_full = match layer_m {
         Some(lm) => lm,
-        None => Mat3::diag(calib::temp_tint_gains(s.wb_temp, s.wb_tint)).mul(&cal.cam_to_srgb(s.color_mode.as_deref(), s.white_balance.as_deref())),
+        None => {
+            let m = Mat3::diag(calib::temp_tint_gains(s.wb_temp, s.wb_tint)).mul(&cal.cam_to_srgb(s.color_mode.as_deref(), s.white_balance.as_deref()));
+            // colour chart correction (calibration) after the camera colour
+            color_checker::sigma_matrix(s).map_or(m, |k| k.mul(&m))
+        }
     };
     let m = m_full.to_f32();
     let mix = s.normalized_mix();

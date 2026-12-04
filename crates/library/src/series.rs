@@ -1009,15 +1009,22 @@ pub struct SignatureTask {
     pub orientation: Option<i64>,
 }
 
-/// Files that need an image signature: originals with capture time (series candidates) without one, newest first.
-pub fn files_without_signature(db: &Db) -> Vec<SignatureTask> {
-    let Ok(mut st) = db.conn.prepare(
-        "SELECT d.id, s.path || o.path || d.name, coalesce(d.size, 0), coalesce(d.mtime, 0), d.orientation
+/// The query of [`files_without_signature`].
+const WITHOUT_SIGNATURE: &str = "SELECT d.id, s.path || o.path || d.name, coalesce(d.size, 0), coalesce(d.mtime, 0), d.orientation
          FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root
          LEFT JOIN image_quality q ON q.file = d.id
          WHERE d.capture_time IS NOT NULL AND d.status NOT IN (3, 4) AND d.format <> 'VIDEO' AND q.signature IS NULL
-         ORDER BY d.capture_time DESC",
-    ) else {
+         ORDER BY d.capture_time DESC";
+
+/// The query plan of [`files_without_signature`] (test hook `GRAINEO_SERIES_TRACE`: a large library's time course).
+pub fn signature_query_plan(db: &Db) -> Vec<String> {
+    let Ok(mut st) = db.conn.prepare(&format!("EXPLAIN QUERY PLAN {WITHOUT_SIGNATURE}")) else { return Vec::new() };
+    st.query_map([], |r| r.get::<_, String>(3)).map(|it| it.flatten().collect()).unwrap_or_default()
+}
+
+/// Files that need an image signature: originals with capture time (series candidates) without one, newest first.
+pub fn files_without_signature(db: &Db) -> Vec<SignatureTask> {
+    let Ok(mut st) = db.conn.prepare(WITHOUT_SIGNATURE) else {
         return Vec::new();
     };
     st.query_map([], |r| Ok(SignatureTask { file: r.get(0)?, path: r.get(1)?, size: r.get(2)?, mtime: r.get(3)?, orientation: r.get(4)? }))
@@ -1520,6 +1527,42 @@ pub fn mark_reviewed(db: &Db, stack: i64) -> R<Change> {
     make_user(&tx, stack)?;
     tx.commit().map_err(e)?;
     Ok(Change::new(before))
+}
+
+/// Mark series as reviewed with their default cover, as one undo step ("Alle ungesichteten übernehmen", ⌘↩ in the
+/// comparison). Each entry: the stack and the suggested cover (`None`: the cover stays). A cover the user chose
+/// (`cover_by = 'user'`) always stays: the suggestion only replaces an automatic one. Per stack as [`mark_reviewed`]:
+/// it becomes the user's and collapses with the default setting; a stack reviewed meanwhile (or gone) is left alone.
+/// Nothing is rated, taken out or deleted. Returns the change and the number of stacks marked.
+pub fn review_all(db: &Db, stacks: &[(i64, Option<i64>)]) -> R<(Change, usize)> {
+    let collapse = crate::settings::value("stackCollapse").as_str() != Some("never");
+    let ids: Vec<i64> = stacks.iter().map(|s| s.0).collect();
+    let tx = begin(db)?;
+    let before = snapshot(&tx, &ids, &[])?;
+    let now = crate::now();
+    let mut marked = 0;
+    {
+        let mut review = tx
+            .prepare_cached("UPDATE stack SET reviewed = ?2, collapsed = CASE WHEN ?3 THEN 1 ELSE collapsed END WHERE id = ?1 AND reviewed IS NULL")
+            .map_err(e)?;
+        let mut cover = tx
+            .prepare_cached(
+                "UPDATE stack SET cover = ?2, cover_by = 'user' WHERE id = ?1 AND coalesce(cover_by, 'auto') <> 'user' AND EXISTS (SELECT 1 FROM stack_image WHERE stack = ?1 AND image = ?2)",
+            )
+            .map_err(e)?;
+        for &(id, top) in stacks {
+            if review.execute(params![id, now, collapse]).map_err(e)? == 0 {
+                continue;
+            }
+            if let Some(top) = top {
+                cover.execute(params![id, top]).map_err(e)?;
+            }
+            make_user(&tx, id)?;
+            marked += 1;
+        }
+    }
+    tx.commit().map_err(e)?;
+    Ok((Change::new(before), marked))
 }
 
 // ───────────────────────────────────────────── Lightroom
@@ -2121,6 +2164,73 @@ mod tests {
         assert_eq!(stacks(&db), before);
     }
 
+    /// "Alle offenen Serien übernehmen": every open series reviewed with its cover in one step, one ⌘Z brings all back;
+    /// a series reviewed before keeps its own state, a cover that is no member is not set.
+    #[test]
+    fn review_all_is_one_undo_step() {
+        let db = test_db("review-all");
+        for i in 1..=4 {
+            add(&db, i, &format!("2024-05-11T14:03:1{i}"));
+        }
+        for i in 5..=7 {
+            add(&db, i, &format!("2024-05-11T16:20:1{i}"));
+        }
+        for i in 8..=9 {
+            add(&db, i, &format!("2024-05-11T18:40:1{i}"));
+        }
+        regroup(&db, false, &never_cancel).unwrap();
+        let a = stack_of(&db.conn, 1).unwrap().unwrap();
+        let b = stack_of(&db.conn, 5).unwrap().unwrap();
+        let c = stack_of(&db.conn, 8).unwrap().unwrap();
+        mark_reviewed(&db, c).unwrap();
+        let reviewed_c = get(&db.conn, c).unwrap().unwrap().reviewed;
+        assert_eq!(open_count(&db.conn), 2);
+        // a: suggestion photo 3; b: no suggestion; c: reviewed already; 99: no member
+        let (change, n) = review_all(&db, &[(a, Some(3)), (b, None), (c, Some(9))]).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(open_count(&db.conn), 0);
+        let (sa, sb, sc) = (get(&db.conn, a).unwrap().unwrap(), get(&db.conn, b).unwrap().unwrap(), get(&db.conn, c).unwrap().unwrap());
+        assert_eq!((sa.top(), sa.origin.as_str(), sa.collapsed), (3, "user", true));
+        assert_eq!((sb.top(), sb.origin.as_str()), (5, "user"));
+        assert_eq!((sc.top(), sc.reviewed), (8, reviewed_c), "reviewed before: untouched");
+        assert_eq!(stacks(&db), vec![vec![1, 2, 3, 4], vec![5, 6, 7], vec![8, 9]], "nobody leaves a series");
+        let (_, n) = review_all(&db, &[(b, Some(99))]).unwrap();
+        assert_eq!(n, 0);
+        restore(&db, &change).unwrap();
+        assert_eq!(open_count(&db.conn), 2);
+        let (sa, sb) = (get(&db.conn, a).unwrap().unwrap(), get(&db.conn, b).unwrap().unwrap());
+        assert_eq!((sa.top(), sa.origin.as_str(), sa.reviewed), (1, "auto", None));
+        assert_eq!((sb.top(), sb.origin.as_str(), sb.reviewed), (5, "auto", None));
+        assert!(get(&db.conn, c).unwrap().unwrap().reviewed.is_some());
+    }
+
+    /// The cover a review sets: the suggestion replaces an automatic cover, never one the user chose; one ⌘Z takes
+    /// cover and "reviewed" back together.
+    #[test]
+    fn review_keeps_the_users_cover() {
+        let db = test_db("review-cover");
+        for i in 1..=3 {
+            add(&db, i, &format!("2024-05-11T14:03:1{i}"));
+        }
+        for i in 4..=6 {
+            add(&db, i, &format!("2024-05-11T16:20:1{i}"));
+        }
+        regroup(&db, false, &never_cancel).unwrap();
+        let a = stack_of(&db.conn, 1).unwrap().unwrap();
+        let b = stack_of(&db.conn, 4).unwrap().unwrap();
+        // b: the user chose photo 5 (↩ in the comparison) before ⌘↩
+        set_cover(&db, b, 5).unwrap();
+        let (change, n) = review_all(&db, &[(a, Some(2)), (b, Some(6))]).unwrap();
+        assert_eq!(n, 2);
+        let (sa, sb) = (get(&db.conn, a).unwrap().unwrap(), get(&db.conn, b).unwrap().unwrap());
+        assert_eq!((sa.top(), sa.cover_by_user, sa.reviewed.is_some()), (2, true, true), "suggestion becomes the cover");
+        assert_eq!((sb.top(), sb.reviewed.is_some()), (5, true), "the user's choice stays");
+        restore(&db, &change).unwrap();
+        let (sa, sb) = (get(&db.conn, a).unwrap().unwrap(), get(&db.conn, b).unwrap().unwrap());
+        assert_eq!((sa.top(), sa.cover_by_user, sa.reviewed), (1, false, None), "one ⌘Z: cover and reviewed back");
+        assert_eq!((sb.top(), sb.reviewed), (5, None));
+    }
+
     /// ⌘Z of "dissolve" when the background grouping has used the id again meanwhile: the other stack stays as it
     /// is, the old one comes back under a new id.
     #[test]
@@ -2188,3 +2298,4 @@ mod tests {
         assert_eq!(bracket_alike(&db.conn, &[5, 1]).unwrap(), None, "no signature: nothing known");
     }
 }
+

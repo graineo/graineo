@@ -470,6 +470,7 @@ impl LibraryView {
     pub(super) fn set_cover_with_rating(&mut self, id: i64, best: i64, rated: Option<u64>) {
         if let Some(k) = self.series.stacks.iter().position(|s| s.id == id) {
             self.series.stacks[k].cover = Some(best);
+            self.series.stacks[k].cover_by_user = true;
         }
         let label = crate::tr("Als bestes Foto gewählt").to_string();
         self.in_background(
@@ -486,10 +487,12 @@ impl LibraryView {
     }
 
     fn compare_set_cover(&mut self, best: i64) {
-        if let Some((id, top)) = self.compare_stack().map(|s| (s.id, s.top())) {
-            if top != best {
+        if let Some((id, top, by_user)) = self.compare_stack().map(|s| (s.id, s.top(), s.cover_by_user)) {
+            // also when the photo is on top already: it is now the user's choice, which ⌘↩ keeps
+            if top != best || !by_user {
                 if let Some(k) = self.series.stacks.iter().position(|s| s.id == id) {
                     self.series.stacks[k].cover = Some(best);
+                    self.series.stacks[k].cover_by_user = true;
                 }
                 self.series_change(move |db| library::series::set_cover(db, id, best), crate::tr("Als bestes Foto gewählt").to_string());
             }
@@ -580,8 +583,9 @@ impl LibraryView {
             // the series (or stack) compared as a whole, else the one the winner belongs to – also when not all of its
             // photos played in the tournament (QA 10, N-A5: the tooltip promises the cover)
             let stack = self.compare_stack().filter(|s| s.images.contains(&a)).or_else(|| self.series.stacks.iter().find(|s| s.images.contains(&a)));
-            if let Some((id, top)) = stack.map(|s| (s.id, s.top())) {
-                if top != a {
+            if let Some((id, top, by_user)) = stack.map(|s| (s.id, s.top(), s.cover_by_user)) {
+                // the winner on top already is now the user's choice too (⌘↩ keeps it)
+                if top != a || !by_user {
                     self.set_cover_with_rating(id, a, rated);
                 }
             }
@@ -589,17 +593,14 @@ impl LibraryView {
         actions.push(Action::Status(status));
     }
 
-    /// ⌘↩: the series is reviewed (collapses with the default setting), on to the next one. `false`: none left.
+    /// ⌘↩: the series is reviewed (collapses with the default setting) with the suggested best photo as its cover
+    /// unless the user chose one – the same rule as "Alle ungesichteten übernehmen" (`series_review`), one ⌘Z for
+    /// both – then on to the next one. `false`: none left.
     pub fn compare_finish(&mut self, actions: &mut Vec<Action>) -> bool {
         let Some(id) = self.compare_stack().map(|s| s.id) else { return false };
-        if let Some(k) = self.series.stacks.iter().position(|s| s.id == id) {
-            self.series.stacks[k].reviewed = Some(library::now());
-            if library::settings::value("stackCollapse").as_str() != Some("never") {
-                self.series.stacks[k].collapsed = true;
-            }
-        }
-        self.refilter = true;
-        self.series_change(move |db| library::series::mark_reviewed(db, id), crate::tr("Serie gesichtet").to_string());
+        // the measurements the comparison shows its suggestion from (the last ones may not be stored yet)
+        let known: HashMap<i64, sq::Quality> = self.compare.as_ref().map(|c| c.hints.iter().filter_map(|(&f, h)| h.quality.map(|q| (f, q))).collect()).unwrap_or_default();
+        self.series_review(vec![id], &known, crate::tr("Serie gesichtet").to_string());
         self.compare_go(1, true, actions)
     }
 

@@ -14,6 +14,9 @@
 //! checked against every other clickable widget of their layer. A fill may lie inside a larger clickable row (row
 //! highlight), but must not touch a foreign hit area otherwise, even when it covers it completely (a value field's
 //! hover fill over a switch).
+//!
+//! Texts painted by hand (captions and point names in graphs, see [`text`]) are checked among themselves: two that
+//! overlap in the same layer are logged (`ui-overlap: text`) and outlined like widgets.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -146,6 +149,22 @@ pub fn fill(layer: egui::LayerId, rect: egui::Rect, owner: egui::Id) {
     }
 }
 
+/// Texts painted by hand in this frame: (layer, rect of the laid out text).
+static TEXTS: Mutex<Vec<(egui::LayerId, egui::Rect)>> = Mutex::new(Vec::new());
+
+/// Register a text painted by hand at `rect` in `layer` (graph captions and labels; no-op unless the hook is on).
+pub fn text(layer: egui::LayerId, rect: egui::Rect) {
+    if enabled() {
+        TEXTS.lock().unwrap().push((layer, rect));
+    }
+}
+
+/// Do two painted texts collide (more than a hairline of shared area)?
+fn texts_hit(a: egui::Rect, b: egui::Rect) -> bool {
+    let i = a.intersect(b);
+    i.is_positive() && i.width() >= 1.0 && i.height() >= 1.0
+}
+
 /// Does the fill `f` collide with the foreign hit area `b`? Inside a larger row is fine, any other touch is not.
 fn fill_hits(f: egui::Rect, b: egui::Rect) -> bool {
     let i = f.intersect(b);
@@ -175,6 +194,15 @@ pub fn step(ctx: &egui::Context) {
     static SEEN: Mutex<Option<HashMap<(i32, i32, i32, i32, i32, i32, i32, i32), u32>>> = Mutex::new(None);
     let fills = std::mem::take(&mut *FILLS.lock().unwrap());
     let covers = std::mem::take(&mut *COVERS.lock().unwrap());
+    let texts = std::mem::take(&mut *TEXTS.lock().unwrap());
+    let mut found_texts = Vec::new();
+    for (i, (la, a)) in texts.iter().enumerate() {
+        for (lb, b) in &texts[i + 1..] {
+            if la == lb && texts_hit(*a, *b) {
+                found_texts.push((*la, *a, *b));
+            }
+        }
+    }
     let found: Vec<(egui::LayerId, egui::Rect, egui::Rect)> = ctx.viewport(|v| {
         let w = &v.prev_pass.widgets;
         let mut out = Vec::new();
@@ -205,12 +233,17 @@ pub fn step(ctx: &egui::Context) {
                     continue;
                 }
                 for (id, b, _) in &items {
+                    // a sticky header covers the rows scrolling under it on purpose, their value fields' fills too
+                    if covering(id) {
+                        continue;
+                    }
                     if id != owner && fill_hits(*f, *b) {
                         out.push((layer, *f, *b));
                     }
                 }
             }
         }
+        out.extend(found_texts);
         out
     });
     if tight_enabled() {
@@ -235,6 +268,32 @@ pub fn step(ctx: &egui::Context) {
             painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, egui::Color32::RED), egui::StrokeKind::Inside);
         }
     }
+}
+
+/// Tests: pairs of clickable widgets drawn this pass inside `within` whose hit areas (or painted areas) overlap
+/// partly – the widget rule of [`step`] (without the fills, covers and texts its hook collects).
+#[cfg(test)]
+pub fn hit_pairs(ctx: &egui::Context, within: egui::Rect) -> Vec<(egui::Rect, egui::Rect)> {
+    ctx.viewport(|v| {
+        let w = &v.this_pass.widgets;
+        let mut out = Vec::new();
+        for layer in w.layer_ids() {
+            let items: Vec<_> = w
+                .get_layer(layer)
+                .filter(|r| r.visible && r.enabled && (r.sense.senses_click() || r.sense.senses_drag()))
+                .map(|r| (r.interact_rect, painted(r.rect, r.interact_rect)))
+                .filter(|(r, _)| r.is_positive() && r.width().min(r.height()) > 8.0 && within.contains_rect(*r))
+                .collect();
+            for (i, (a, pa)) in items.iter().enumerate() {
+                for (b, pb) in &items[i + 1..] {
+                    if partial(*a, *b).is_some() || partial(a.union(*pa), *b).is_some() || partial(*a, b.union(*pb)).is_some() {
+                        out.push((*a, *b));
+                    }
+                }
+            }
+        }
+        out
+    })
 }
 
 /// The "too tight" check of [`tight_enabled`] over the widgets of the previous pass.
@@ -315,5 +374,12 @@ mod tests {
         // fill inside a row highlight is fine, neighbours that only share an edge too
         assert!(!fill_hits(field, r(0.0, 0.0, 300.0, 40.0)));
         assert!(!fill_hits(r(150.0, 10.0, 182.0, 27.0), r(182.0, 10.0, 260.0, 27.0)));
+    }
+
+    #[test]
+    fn overlapping_painted_texts_are_found() {
+        assert!(texts_hit(r(100.0, 140.0, 190.0, 150.0), r(150.0, 142.0, 230.0, 152.0)));
+        // side by side, touching: fine
+        assert!(!texts_hit(r(100.0, 140.0, 150.0, 150.0), r(150.0, 140.0, 230.0, 150.0)));
     }
 }

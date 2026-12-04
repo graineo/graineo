@@ -95,7 +95,7 @@ impl PropList {
         let t = exif.exposure_time.or_else(|| scalar("CaptureShutter").map(|us| us / 1e6));
         put("SHUTTER", t.map(|t| format!("{t}")));
         put("SH_DESC", t.map(|t| if t > 0.0 && t < 0.3 { format!("1/{}", (1.0 / t).round()) } else { format!("{}", (t * 10.0).round() / 10.0) }));
-        let f = exif.f_number.or_else(|| scalar("CaptureAperture"));
+        let f = recorded_f_number(exif.f_number, scalar("CaptureAperture"));
         put("APERTURE", f.map(|f| format!("{f}")));
         put("AP_DESC", f.map(|f| format!("{}", (f * 10.0).round() / 10.0)));
         let iso = exif.iso.map(f64::from).or_else(|| scalar("CaptureISO"));
@@ -122,5 +122,31 @@ impl PropList {
         put("ROTATION", rot.map(|r| r.to_string()));
         put("TIME", exif.date_time.clone());
         Self { pairs }
+    }
+}
+
+/// The f-number of the shot: EXIF, else CAMF `CaptureAperture`; only a finite, positive value. With a lens without
+/// contacts (sd Quattro with a manual or adapted lens) the camera stores no EXIF f-number and NaN in the CAMF; the
+/// list then has no `APERTURE` instead of "NaN" (shown as "f/NaN").
+fn recorded_f_number(exif: Option<f64>, camf: Option<f64>) -> Option<f64> {
+    let valid = |f: &f64| f.is_finite() && *f > 0.0;
+    exif.filter(valid).or(camf.filter(valid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A lens without contacts: no EXIF f-number, NaN (or 0) in the CAMF → no aperture in the list.
+    #[test]
+    fn missing_aperture_is_not_recorded_as_nan() {
+        assert_eq!(recorded_f_number(None, Some(f64::NAN)), None);
+        assert_eq!(recorded_f_number(None, Some(0.0)), None);
+        assert_eq!(recorded_f_number(Some(f64::INFINITY), None), None);
+        assert_eq!(recorded_f_number(Some(0.0), Some(5.6)), Some(5.6));
+        assert_eq!(recorded_f_number(Some(2.8), Some(f64::NAN)), Some(2.8));
+        assert_eq!(recorded_f_number(None, None), None);
+        let list = PropList::synthesize(crate::exif::JpegExif::default(), None, None);
+        assert_eq!(list.get("APERTURE"), None);
     }
 }

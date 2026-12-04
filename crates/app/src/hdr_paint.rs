@@ -1067,11 +1067,13 @@ pub fn panel(ui: &mut egui::Ui, info: &Info) -> Option<i64> {
     if s.tool {
         ui.add_space(4.0);
         lr::choice(ui, "Werkzeug", &mut s.erase, &[(false, crate::tr("Malen")), (true, crate::tr("Verkleinern"))], "");
-        ui.label(egui::RichText::new(crate::tr("Größe")).small().color(lr::TEXT_DIM()));
-        let slider = crate::lr::slider_add(ui, egui::Slider::new(&mut s.brush, 4.0..=150.0).logarithmic(true).show_value(false));
+        // a slider of the trays (name, value, track; double-click: 24 pt), logarithmic like every brush size; the
+        // tooltip names the brush shortcuts
+        let r = ui.scope(|ui| lr::slider_plain_log_f32(ui, "Größe", &mut s.brush, 4.0..=150.0, 24.0, 1.0));
+        let probe = ui.interact(r.response.rect, ui.scope_id().with("brush_size_tip"), egui::Sense::hover());
         let (smaller, larger) = (crate::shortcuts::display("brush_smaller"), crate::shortcuts::display("brush_larger"));
-        lr::hover_tip(ui, &slider, &crate::trf!("Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich ({a} kleiner, {b} größer)", a = smaller, b = larger));
-        let nb = ui.add(egui::Button::new(crate::tr("Neuer Bereich")));
+        lr::hover_tip(ui, &probe, &crate::trf!("Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich ({a} kleiner, {b} größer, {c})", a = smaller, b = larger, c = crate::shortcuts::display("brush_wheel_size")));
+        let nb = lr::secondary_button(ui, None, "Neuer Bereich");
         if nb.clicked() {
             s.selected = None;
             s.erase = false;
@@ -1507,6 +1509,13 @@ pub fn overlay(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter, re
         let c = to_screen([0.0, 1.0]);
         (b - a).length().max((c - a).length()).max(1.0)
     };
+    // ⇧ + wheel over the photo: size (brush_wheel.rs; no hardness)
+    if s.tool && resp.hover_pos().is_some_and(|p| rect.contains(p) && avail.contains(p)) {
+        let c = crate::brush_wheel::arm(&ctx);
+        if c.size != 1.0 {
+            s.brush = (s.brush * c.size).clamp(4.0, 150.0);
+        }
+    }
     let radius_norm = s.brush / long_edge_screen;
     // the chooser of the selected area: its crop from every frame, a click takes the area from that frame
     let mut chooser_rect: Option<egui::Rect> = None;
@@ -1568,6 +1577,7 @@ pub fn overlay(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter, re
     if let Some(pos) = hovering {
         painter.circle_stroke(pos, s.brush, egui::Stroke::new(1.5, crate::lr::overlay(210)));
         painter.circle_stroke(pos, s.brush + 1.5, egui::Stroke::new(1.0, Color32::from_black_alpha(150)));
+        crate::brush_wheel::hint(painter, pos, s.brush + 1.5, &crate::trf!("Größe {a} pt", a = format!("{:.0}", s.brush)), None);
         painter.line_segment([pos - egui::vec2(5.0, 0.0), pos + egui::vec2(5.0, 0.0)], egui::Stroke::new(1.5, crate::lr::TEXT_STRONG()));
         if !s.erase {
             painter.line_segment([pos - egui::vec2(0.0, 5.0), pos + egui::vec2(0.0, 5.0)], egui::Stroke::new(1.5, crate::lr::TEXT_STRONG()));

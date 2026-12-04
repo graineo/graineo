@@ -15,6 +15,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 pub type Result<T> = rusqlite::Result<T>;
 
 /// Is the call running on the main thread (UI)?
+/// Longest wait of a connection opened on the main thread for a lock (WAL: readers never wait for writers, so this only
+/// bounds the rare checkpoint moment and any write left on the UI thread; writes belong in the background writer).
+pub const MAIN_THREAD_WAIT_MS: u64 = 250;
+
 fn main_thread() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -28,8 +32,9 @@ fn main_thread() -> bool {
 }
 
 /// Current schema version (`PRAGMA user_version`). 20: English names (graineo 1.0 had German ones up to 19, see
-/// `legacy_names::sql`).
-pub const VERSION: i32 = 20;
+/// `legacy_names::sql`). 21: folder model (`crate::folder_model`): no marker "+", runs of "+" count as imports, own
+/// root folders inside other own ones merged. Data only, no table changed: versions with schema 20 may still open it.
+pub const VERSION: i32 = 21;
 /// Oldest schema version that may open this library safely (stored in `info.schema_compatible`). 20: versions
 /// before the switch to English names must not open it (graineo 1.0 refuses it, it cannot read the marker).
 pub const SCHEMA_COMPATIBLE: i32 = 20;
@@ -87,7 +92,7 @@ CREATE INDEX IF NOT EXISTS file_size_partial_hash ON file(size, partial_hash) WH
 CREATE INDEX IF NOT EXISTS file_xmp_unread ON file(id) WHERE xmp_read IS NULL;
 CREATE TABLE IF NOT EXISTS run (
     id        INTEGER PRIMARY KEY,
-    kind      TEXT NOT NULL,             -- 'lightroom' | 'import' | 'folder' | 'root_folder' | 'sync'
+    kind      TEXT NOT NULL,             -- 'lightroom' | 'import' | 'folder' | 'sync' ('root_folder' up to schema 20)
     source    TEXT,
     started   INTEGER NOT NULL,
     finished  INTEGER,
@@ -662,7 +667,7 @@ fn fix_fixed_lens_suffix(conn: &Connection, path: &Path) {
             if r.is_err() && !conn.is_autocommit() {
                 let _ = conn.execute_batch("ROLLBACK");
             }
-            let _ = conn.busy_timeout(std::time::Duration::from_secs(if main_thread() { 3 } else { 120 }));
+            let _ = conn.busy_timeout(std::time::Duration::from_millis(if main_thread() { MAIN_THREAD_WAIT_MS } else { 120_000 }));
             r
         }
         Err(e) => Err(e),
@@ -774,6 +779,27 @@ fn migrate_from_legacy(conn: Connection, path: &Path, from: i32) -> Result<Db> {
     }
 }
 
+/// Folder model on a library just migrated from schema 19 or older (`migrate_from_legacy` set the version already):
+/// the same data steps as 20 → 21. Failing steps only leave the old state (logged), they never lose anything.
+fn migrate_folder_model(db: &Db) {
+    match crate::folder_model::migrate_markers(&db.conn) {
+        Ok(m) => eprintln!("folder model: {} runs of \"+\" now imports, {} markers \"+\" removed", m.runs, m.closed_markers),
+        Err(e) => eprintln!("folder model: markers not migrated: {e}"),
+    }
+    merge_after_migration(db);
+}
+
+/// Merge nested own root folders after the migration, one transaction each (a refused or failed merge leaves that
+/// root folder as it was), and write `roots.json` anew.
+fn merge_after_migration(db: &Db) -> usize {
+    let n = crate::folder_model::merge_nested_roots(db).unwrap_or_else(|e| {
+        eprintln!("folder model: nested root folders not merged: {e}");
+        0
+    });
+    let _ = crate::backup::write_roots(db);
+    n
+}
+
 /// Rebuild `face` with the current definition (its default status was German up to schema 19). Foreign keys must
 /// be off (dropping the old table must not cascade to `face_never`).
 fn rebuild_face(conn: &Connection) -> Result<()> {
@@ -818,7 +844,7 @@ impl Db {
         // If another task is currently occupying the library: background work (deletion, import, sync, faces …)
         // waits patiently for up to two minutes instead of giving up with "database is locked". Only the UI (main thread)
         // waits briefly at most – it must never hang; its writes belong in the background.
-        conn.busy_timeout(std::time::Duration::from_secs(if main_thread() { 3 } else { 120 }))?;
+        conn.busy_timeout(std::time::Duration::from_millis(if main_thread() { MAIN_THREAD_WAIT_MS } else { 120_000 }))?;
         let v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if v > VERSION {
             // Newer library: usable if its changes only add (tables/columns).
@@ -843,7 +869,31 @@ impl Db {
                 progress_end();
                 return Err(e);
             }
-            return migrate_from_legacy(conn, path, v);
+            if v < 20 {
+                let db = migrate_from_legacy(conn, path, v)?;
+                migrate_folder_model(&db);
+                return Ok(db);
+            }
+            // 20 → 21: the folder model (data only); the schema statements below run as for every open
+            let r = (|| -> Result<crate::folder_model::Migrated> {
+                let tx = conn.unchecked_transaction()?;
+                conn.execute_batch(SCHEMA)?;
+                let m = crate::folder_model::migrate_markers(&conn).map_err(migration_error)?;
+                conn.pragma_update(None, "user_version", VERSION)?;
+                tx.commit()?;
+                Ok(m)
+            })();
+            progress_end();
+            let m = r.map_err(|e| {
+                eprintln!("library migration 20 → {VERSION} failed, nothing changed: {e}");
+                rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN), Some(format!("Umstellung der Bibliothek fehlgeschlagen – nichts verändert (Sicherung in „backups“): {e}")))
+            })?;
+            let mut conn = conn;
+            conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
+            let db = Db { conn, path: path.to_path_buf() };
+            let merged = merge_after_migration(&db);
+            eprintln!("library migrated 20 → {VERSION} (folder model): {} runs of \"+\" now imports, {} markers \"+\" removed, {merged} nested root folders merged", m.runs, m.closed_markers);
+            return Ok(db);
         }
         // Schema already current (every open after the first): a deferred transaction – the CREATE … IF NOT EXISTS
         // statements then only read, no write lock and no WAL frame per open (a counter opens the library often);
@@ -1470,10 +1520,10 @@ impl Db {
         rows.collect()
     }
 
-    /// Run that most recently brought new images through a real import ("Zuletzt importiert"): only the import
-    /// window (card, camera, folder: 'import', 'folder') – never the takeover of a Lightroom catalog (tens of
-    /// thousands of photos), a folder added with "+" in FOLDERS ('root_folder') or the silent sync, which also finds
-    /// e.g. new screenshots. None: no real import yet (the row then counts 0).
+    /// Run that most recently brought new images through an action of the user ("Zuletzt importiert"): the import
+    /// window in every mode, "+" in FOLDERS, a selection from "Ansehen", "Nicht in der Bibliothek → Aufnehmen", merging
+    /// ('import', 'folder'; folder model F6) – never the takeover of a Lightroom catalog (tens of thousands of photos)
+    /// or the silent sync, which also finds e.g. new screenshots. None: no real import yet (the row then counts 0).
     pub fn last_import(&self) -> Option<i64> {
         self.conn
             .query_row("SELECT max(b.run) FROM image b JOIN run l ON l.id = b.run WHERE l.kind IN ('import', 'folder')", [], |r| r.get(0))
@@ -1740,7 +1790,7 @@ mod migration_guard_tests {
         assert_eq!(one("SELECT group_concat(status, ',') FROM (SELECT status FROM face ORDER BY id)"), "confirmed,suggested,unknown,rejected");
         assert_eq!(one("SELECT source FROM face WHERE id = 3"), "manual");
         assert_eq!(one("SELECT group_concat(origin, ',') FROM (SELECT origin FROM root_folder ORDER BY id)"), "own,apple-photos");
-        assert_eq!(one("SELECT group_concat(kind, ',') FROM (SELECT kind FROM run ORDER BY id)"), "sync,folder,root_folder");
+        assert_eq!(one("SELECT group_concat(kind, ',') FROM (SELECT kind FROM run ORDER BY id)"), "sync,folder,folder");
         assert_eq!(one("SELECT source FROM image_vector"), "own");
         assert_eq!(one("SELECT source FROM ai"), "imported");
         assert_eq!(one("SELECT source FROM text_vector"), "imported");

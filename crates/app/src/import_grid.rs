@@ -346,7 +346,7 @@ pub(super) fn big_view(ui: &mut egui::Ui, imp: &mut Import) {
             if r.clicked() && pos + 1 < order.len() {
                 go = Some(pos + 1);
             }
-            let r = ui.button(crate::tr("Raster"));
+            let r = crate::lr::secondary_button(ui, None, "Raster");
             lr::hover_tip(ui, &r, &lr::with_shortcut("Zurück zum Raster", "single_photo_space"));
             if r.clicked() {
                 back = true;

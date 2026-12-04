@@ -33,7 +33,7 @@ pub enum Tool {
 
 impl Tool {
     /// Name of the result in the image hint (German key, translated when shown).
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Tool::Subject => "Motiv",
             Tool::Person => "Personen",
@@ -87,6 +87,8 @@ pub struct Ticket {
 
 /// A job of `tool` for the photo at `path` starts with `step`.
 pub fn begin(tool: Tool, path: &Path, step: &'static str) -> Ticket {
+    // the tool starts again: its last failure is outdated (`subject_ui::Failure`)
+    crate::subject_ui::forget_failure(Some(tool));
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let cancel = Arc::new(AtomicBool::new(false));
     list().push(Entry { id, tool, path: path.to_path_buf(), step, since: Instant::now(), cancel: cancel.clone() });
@@ -142,6 +144,11 @@ pub fn current(path: &Path, tools: &[Tool]) -> Option<Shown> {
     let e = v.iter().rev().find(|e| e.path == path && tools.contains(&e.tool))?;
     let cancelling = e.cancel.load(Ordering::Relaxed);
     Some(Shown { tool: e.tool, step: if cancelling { CANCELLING } else { e.step }, seconds: e.since.elapsed().as_secs(), cancelling })
+}
+
+/// Is a job of one of `tools` running for `path`?
+pub fn running_any(path: &Path, tools: &[Tool]) -> bool {
+    list().iter().any(|e| e.path == path && tools.contains(&e.tool))
 }
 
 /// Is a job of `tool` running for `path`?
@@ -222,8 +229,9 @@ pub fn status_line(ui: &mut egui::Ui, path: &Path, tools: &[Tool], idle: Option<
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
             }
             None => {
+                // the last result wraps instead of being cut off (it is short; a failure has its own dialog)
                 if let Some(t) = idle.filter(|t| !t.is_empty()) {
-                    ui.add(egui::Label::new(egui::RichText::new(t).small().color(lr::TEXT_DIM())).truncate());
+                    ui.add(egui::Label::new(egui::RichText::new(t).small().color(lr::TEXT_DIM())).wrap());
                 }
             }
         }

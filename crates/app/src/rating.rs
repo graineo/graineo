@@ -183,6 +183,9 @@ impl App {
         // Crop: X rotates the aspect, digits stay free → only the old paths there
         let rating_allowed = self.crop_mode.is_none();
         let mut queue: Vec<(egui::Key, egui::Modifiers)> = Vec::new();
+        // read before `input_mut`: the focus checks ask the context (pass number), which would wait on its own write
+        // lock inside the closure (deadlock: the 1.8 window tests hung here)
+        let panel_keys = crate::tone_eq_ui::keyboard_focus(ctx) || crate::color_band::keyboard_focus(ctx) || crate::detail_graph::keyboard_focus(ctx);
         ctx.input_mut(|i| {
             i.events.retain(|e| {
                 let egui::Event::Key { physical_key, key, pressed: true, modifiers, .. } = e else { return true };
@@ -191,7 +194,7 @@ impl App {
                     return true;
                 }
                 // (the tone equalizer graph with keyboard focus keeps the arrow keys)
-                let arrow = !crate::tone_eq_ui::keyboard_focus(ctx) && !people && !review && (matches!(k, egui::Key::ArrowLeft | egui::Key::ArrowRight) || (raster && !loupe && matches!(k, egui::Key::ArrowUp | egui::Key::ArrowDown)));
+                let arrow = !panel_keys && !people && !review && (matches!(k, egui::Key::ArrowLeft | egui::Key::ArrowRight) || (raster && !loupe && matches!(k, egui::Key::ArrowUp | egui::Key::ArrowDown)));
                 let value = rating_allowed && !modifiers.alt && change(k).is_some() && !(review && modifiers.shift);
                 // B: quick collection
                 let quick = k == egui::Key::B && !modifiers.alt && !modifiers.shift;
@@ -232,7 +235,7 @@ impl App {
                 egui::Key::B => self.quick_key(),
                 _ => {
                     if let Some(a) = change(k) {
-                        self.rate(a, m.shift && !people && !review);
+                        self.rate_with(a, m.shift && !people && !review, !people && !review);
                     }
                 }
             }
@@ -272,6 +275,12 @@ impl App {
 
     /// Set the rating immediately (UI), write in the background. `advance`: ⇧ = advance afterwards.
     pub(crate) fn rate(&mut self, a: Change, advance: bool) {
+        self.rate_with(a, advance, false);
+    }
+
+    /// As [`Self::rate`]; `auto`: a rating key of the single view, which may move on by itself when "advance after
+    /// flagging" is on (clicks in the toolbar and the menu never do).
+    pub(crate) fn rate_with(&mut self, a: Change, advance: bool, auto: bool) {
         let target = self.rating_target();
         let (s, m, e) = match a {
             Change::Stars(n) => (Some(n), None, None),
@@ -289,11 +298,43 @@ impl App {
         if let Some(t) = feedback(a, &new) {
             self.status = t;
         }
-        if advance {
-            if self.in_grid() {
-                self.lib.step_external(1);
-            } else {
-                self.step(true, false);
+        match crate::auto_advance::after_rating(crate::auto_advance::enabled() && auto, advance, target.len()) {
+            Some(crate::auto_advance::Move::Auto) => self.auto_advance(a),
+            Some(crate::auto_advance::Move::Step) => {
+                if self.in_grid() {
+                    self.lib.step_external(1);
+                } else {
+                    self.step(true, false);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// "Advance after flagging": from the photo just rated to the next one (auto_advance.rs), in the order and
+    /// filter of the view; the photo shown next is preloaded like any step.
+    fn auto_advance(&mut self, a: Change) {
+        let goal = crate::auto_advance::goal(a);
+        let (flags, from) = if self.in_grid() {
+            let Some(v) = self.lib.view_flags() else { return };
+            v
+        } else {
+            let Some(cur) = self.active_entry() else { return };
+            (self.entries.iter().map(|e| e.meta.flag.as_i8()).collect(), cur)
+        };
+        match crate::auto_advance::next(&flags, from, goal) {
+            crate::auto_advance::Outcome::To(n) => {
+                crate::log(&format!("auto advance: {a:?} {from} -> {n} of {}", flags.len()));
+                if self.in_grid() {
+                    self.lib.step_external(n as isize - from as isize);
+                } else {
+                    self.step_to(n);
+                }
+            }
+            crate::auto_advance::Outcome::End => crate::log(&format!("auto advance: {a:?} at the end ({from})")),
+            crate::auto_advance::Outcome::NoneLeft { any_before } => {
+                crate::log(&format!("auto advance: {a:?} none undecided after {from}"));
+                self.status = crate::auto_advance::none_left_text(any_before);
             }
         }
     }

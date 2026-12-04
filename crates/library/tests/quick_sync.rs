@@ -5,7 +5,7 @@ use library::reconcile::{self, Depth, Options};
 
 fn run(db: &Db, depth: Depth) -> reconcile::Report {
     let counted = std::cell::Cell::new((0usize, 0usize));
-    let r = reconcile::run(db, None, &Options { depth, write_now: Some(false), progress: &|_| {}, count: &|d, t| counted.set((d, t)), pause: &|| {} }).unwrap();
+    let r = reconcile::run(db, None, &Options { depth, write_now: Some(false), progress: &|_| {}, count: &|d, t| counted.set((d, t)), pause: &|| {}, ask_large: false, stop: None }).unwrap();
     let (d, t) = counted.get();
     assert!(t > 0 && d == t, "progress ends at the total ({d}/{t})");
     r
@@ -204,5 +204,64 @@ fn permission_denied_keeps_state_and_is_reported() {
     mode(&f, 0o755);
     assert_eq!((q.missing, q.status_changed, q.denied.len()), (0, 1, 1), "{:?}", q.json());
     assert_eq!(status(&db, "a.x3f"), 0);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A run stopped by its owner (app quitting, test app dropped) ends before the next folder and writes nothing: no file
+/// entered, no folder state recorded, the run entry closed as stopped. The next run takes everything in.
+#[test]
+fn stopped_run_writes_nothing_and_the_next_run_completes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let d = std::env::temp_dir().join(format!("graineo-sync-stop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let f = d.join("Fotos");
+    for k in 0..5 {
+        let sub = f.join(format!("{k}"));
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join(format!("p{k}.jpg")), b"\xFF\xD8x").unwrap();
+    }
+    let db = Db::open(&d.join("library.sqlite")).unwrap();
+    // `add_root` enters the root folder and syncs it once; then two more photos come in on disk
+    reconcile::add_root(&db, &f, &|_| {}).unwrap();
+    let files = |db: &Db| db.conn.query_row("SELECT count(*) FROM file", [], |r| r.get::<_, i64>(0)).unwrap();
+    let scans = |db: &Db| db.conn.query_row("SELECT count(*) FROM folder_scan", [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(files(&db), 5);
+    std::fs::write(f.join("0/new1.jpg"), b"\xFF\xD8x").unwrap();
+    std::fs::create_dir_all(f.join("9")).unwrap();
+    std::fs::write(f.join("9/new2.jpg"), b"\xFF\xD8x").unwrap();
+    let (scans_before, runs_before) = (scans(&db), db.conn.query_row("SELECT count(*) FROM run", [], |r| r.get::<_, i64>(0)).unwrap());
+
+    // stop set while the walk is on its way (after the third folder): no change written
+    let stop = AtomicBool::new(false);
+    let folders = std::cell::Cell::new(0);
+    let pause = || {
+        folders.set(folders.get() + 1);
+        if folders.get() == 3 {
+            stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let o = Options { depth: Depth::Full, write_now: Some(false), progress: &|_| {}, count: &|_, _| {}, pause: &pause, ask_large: false, stop: Some(&stop) };
+    let t = std::time::Instant::now();
+    assert_eq!(reconcile::run(&db, None, &o).unwrap_err(), reconcile::STOPPED);
+    assert!(t.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(folders.get(), 3, "stops before the next folder");
+    assert_eq!((files(&db), scans(&db)), (5, scans_before), "nothing written");
+    let (runs, finished, report): (i64, Option<i64>, String) =
+        db.conn.query_row("SELECT (SELECT count(*) FROM run), finished, report FROM run ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(runs, runs_before + 1);
+    assert!(finished.is_some() && report.contains("\"stopped\":true"), "run entry closed as stopped: {report}");
+
+    // stopped before it began: does not even list a folder
+    let before = std::cell::Cell::new(0);
+    let o = Options { depth: Depth::Full, write_now: Some(false), progress: &|_| {}, count: &|_, _| {}, pause: &|| before.set(before.get() + 1), ask_large: false, stop: Some(&stop) };
+    assert_eq!(reconcile::run(&db, None, &o).unwrap_err(), reconcile::STOPPED);
+    assert_eq!(before.get(), 0);
+
+    // the next run (not stopped) finds both new photos
+    stop.store(false, Ordering::Relaxed);
+    let o = Options { depth: Depth::Full, write_now: Some(false), progress: &|_| {}, count: &|_, _| {}, pause: &|| {}, ask_large: false, stop: Some(&stop) };
+    let r = reconcile::run(&db, None, &o).unwrap();
+    assert_eq!((r.newly_added, files(&db)), (2, 7));
+    drop(db);
     let _ = std::fs::remove_dir_all(&d);
 }

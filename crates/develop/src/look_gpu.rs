@@ -615,19 +615,21 @@ impl Job {
 
 /// Clarity and texture of process 2 ([`crate::local_contrast::apply`] / `apply_u16`) on the GPU, in place. `false`:
 /// not done (no GPU, too large, busy, error) – the caller computes on the processor.
-pub fn local_contrast(px: Pixels, w: usize, h: usize, clarity: f32, texture: f32, full_max: f32, scale: f32) -> bool {
-    contrast(px, w, h, clarity, texture, full_max, scale, None)
+#[allow(clippy::too_many_arguments)]
+pub fn local_contrast(px: Pixels, w: usize, h: usize, clarity: f32, texture: f32, full_max: f32, scale: f32, mid: bool, origin: [usize; 2]) -> bool {
+    contrast(px, w, h, clarity, texture, full_max, scale, mid, origin, None)
 }
 
 /// The two band sums of [`crate::local_contrast`] (coarse = clarity, fine = texture; all levels with `clarity` ≠ 0, else
 /// only the fine ones) computed on the GPU into `coarse` and `fine` (w × h each); the pixels stay as they are. `false`:
 /// not done.
-pub(crate) fn local_contrast_bands(px: Pixels, w: usize, h: usize, clarity: f32, full_max: f32, scale: f32, coarse: &mut [f32], fine: &mut [f32]) -> bool {
-    contrast(px, w, h, clarity, 0.0, full_max, scale, Some((coarse, fine)))
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn local_contrast_bands(px: Pixels, w: usize, h: usize, clarity: f32, full_max: f32, scale: f32, mid: bool, origin: [usize; 2], coarse: &mut [f32], fine: &mut [f32]) -> bool {
+    contrast(px, w, h, clarity, 0.0, full_max, scale, mid, origin, Some((coarse, fine)))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn contrast(px: Pixels, w: usize, h: usize, clarity: f32, texture: f32, full_max: f32, scale: f32, bands: Option<(&mut [f32], &mut [f32])>) -> bool {
+fn contrast(px: Pixels, w: usize, h: usize, clarity: f32, texture: f32, full_max: f32, scale: f32, mid: bool, origin: [usize; 2], bands: Option<(&mut [f32], &mut [f32])>) -> bool {
     let n = w * h;
     if bands.as_ref().is_some_and(|(c, f)| c.len() != n || f.len() != n) {
         return false;
@@ -645,8 +647,8 @@ fn contrast(px: Pixels, w: usize, h: usize, clarity: f32, texture: f32, full_max
     }
     let Some((mut job, _guard)) = Job::start(n, &[image_bytes, n as u64 * 8], &[]) else { return false };
     let g = job.g;
-    let plan = crate::local_contrast::plan(full_max, scale, clarity == 0.0);
-    let (gc, gf) = crate::local_contrast::gains(clarity, texture);
+    let plan = crate::local_contrast::plan(full_max, scale, clarity == 0.0, mid);
+    let (gc, gf) = crate::local_contrast::gains(clarity, texture, mid);
     // tables: decoding (of every 16-bit value or over 0 … 1 in 65 536 steps) and encoding
     let (image, dec) = match &px {
         Pixels::U16(d) => (g.upload("look image", bytemuck::cast_slice(d)), g.upload("look decode16", bytemuck::cast_slice(crate::local_contrast::decode16()))),
@@ -663,7 +665,8 @@ fn contrast(px: Pixels, w: usize, h: usize, clarity: f32, texture: f32, full_max
     let mut mom_size = 0;
     for lv in &plan.levels {
         let d = crate::local_contrast::moment_step(lv.sigma);
-        mom_size = mom_size.max(w.div_ceil(d) * h.div_ceil(d) * 2);
+        let [px, py] = crate::local_contrast::phase(origin, d);
+        mom_size = mom_size.max((w + px).div_ceil(d) * (h + py).div_ceil(d) * 2);
     }
     let mut mom = g.buffer("look moments", mom_size as u64 * 4);
     let mut tmp = g.buffer("look scratch", mom_size as u64 * 4);
@@ -682,11 +685,13 @@ fn contrast(px: Pixels, w: usize, h: usize, clarity: f32, texture: f32, full_max
     let mut have_moments = false;
     for (li, lv) in plan.levels.iter().enumerate() {
         let d = crate::local_contrast::moment_step(lv.sigma);
-        let (sw, sh) = (w.div_ceil(d), h.div_ceil(d));
+        // the grid of the moments on the whole image ([`crate::local_contrast::phase`])
+        let [px, py] = crate::local_contrast::phase(origin, d);
+        let (sw, sh) = ((w + px).div_ceil(d), (h + py).div_ceil(d));
         if !have_moments && d == 1 {
             b.run("lc_moments", Params::new().u(0, n).f(1, plan.center), n, &[(F1, &low), (F3, &mom)]);
         } else if !have_moments {
-            let p = Params::new().u(0, w).u(1, h).u(2, d).u(3, sw).u(4, sh).f(5, plan.center);
+            let p = Params::new().u(0, w).u(1, h).u(2, d).u(3, sw).u(4, sh).f(5, plan.center).u(6, px).u(7, py);
             b.run("lc_moments_down", p, sw * sh, &[(F1, &low), (F3, &mom)]);
         }
         let s = lv.sigma / d as f32;
@@ -715,7 +720,9 @@ fn contrast(px: Pixels, w: usize, h: usize, clarity: f32, texture: f32, full_max
             .f(12, lv.wf)
             .f(7, lv.noise)
             .f(8, lv.diff.unwrap_or(0.0))
-            .u(9, lv.diff.is_some() as usize);
+            .u(9, lv.diff.is_some() as usize)
+            .u(13, px)
+            .u(14, py);
         let fuse = lv.diff.is_some() && plan.levels.get(li + 1).is_some_and(|nl| crate::local_contrast::moment_step(nl.sigma) == 1);
         let mut slots = vec![(F1, &low), (F3, &mom), (F4, &tmp), (F6, &acc), (F7, &next)];
         if let Some(a2) = &acc2 {
@@ -959,11 +966,11 @@ mod tests {
             return;
         }
         // clarity and texture, float and 16-bit pixels
-        for (clarity, texture) in [(0.8f32, 0.0f32), (0.0, 0.9), (-0.6, 0.5)] {
+        for (clarity, texture, mid) in [(0.8f32, 0.0f32, false), (0.0, 0.9, false), (-0.6, 0.5, false), (0.0, 0.9, true), (-0.6, -0.7, true)] {
             let mut cpu = src.clone();
-            cpu_only(|| crate::local_contrast::apply(&mut cpu, w, h, clarity, texture, w as f32, 1.0));
+            cpu_only(|| crate::local_contrast::apply(&mut cpu, w, h, clarity, texture, w as f32, 1.0, mid, [0, 0]));
             let mut gpu_out = src.clone();
-            assert!(local_contrast(Pixels::F32(&mut gpu_out), w, h, clarity, texture, w as f32, 1.0), "GPU path not taken");
+            assert!(local_contrast(Pixels::F32(&mut gpu_out), w, h, clarity, texture, w as f32, 1.0, mid, [0, 0]), "GPU path not taken");
             let (worst, mean) = max_diff(&cpu, &gpu_out);
             eprintln!("contrast f32 {clarity} {texture}: max {worst:.2e}, mean {mean:.2e}");
             assert!(worst < 2e-3 && mean < 2e-5, "contrast f32 {clarity} {texture}: max {worst}, mean {mean}");
@@ -971,19 +978,35 @@ mod tests {
             // band cache and the processor applies
             for pass in 0..2 {
                 let mut via = src.clone();
-                crate::local_contrast::apply(&mut via, w, h, clarity, texture, w as f32, 1.0);
+                crate::local_contrast::apply(&mut via, w, h, clarity, texture, w as f32, 1.0, mid, [0, 0]);
                 let (worst, mean) = max_diff(&cpu, &via);
                 assert!(worst < 2e-3 && mean < 2e-5, "contrast apply pass {pass}: max {worst}, mean {mean}");
             }
             let q: Vec<u16> = src.iter().map(|v| (v * 65535.0 + 0.5) as u16).collect();
             let mut c16 = q.clone();
-            cpu_only(|| crate::local_contrast::apply_u16(&mut c16, w, h, clarity, texture, w as f32, 1.0));
+            cpu_only(|| crate::local_contrast::apply_u16(&mut c16, w, h, clarity, texture, w as f32, 1.0, mid, [0, 0]));
             let mut g16 = q.clone();
-            assert!(local_contrast(Pixels::U16(&mut g16), w, h, clarity, texture, w as f32, 1.0));
+            assert!(local_contrast(Pixels::U16(&mut g16), w, h, clarity, texture, w as f32, 1.0, mid, [0, 0]));
             let worst = c16.iter().zip(&g16).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap_or(0);
             let off = c16.iter().zip(&g16).filter(|(a, b)| a != b).count();
             eprintln!("contrast u16 {clarity} {texture}: max {worst} steps, {off} values differ");
             assert!(worst <= 64, "contrast u16: {worst}");
+            // a crop with its margin and its position on the GPU equals the same crop of the whole image on the GPU
+            let full_max = w.max(h) as f32;
+            let region = [1311usize, 677usize, 700usize, 500usize];
+            let r = crate::local::expand(region, crate::local_contrast::reach(full_max), [w, h]);
+            let mut crop: Vec<u16> = (r[1]..r[1] + r[3]).flat_map(|y| q[(y * w + r[0]) * 3..(y * w + r[0] + r[2]) * 3].to_vec()).collect();
+            assert!(local_contrast(Pixels::U16(&mut crop), r[2], r[3], clarity, texture, full_max, 1.0, mid, [r[0], r[1]]));
+            let mut worst = 0i32;
+            for y in 0..region[3] {
+                for x in 0..region[2] * 3 {
+                    let a = g16[((region[1] + y) * w + region[0]) * 3 + x] as i32;
+                    let b = crop[((region[1] - r[1] + y) * r[2] + region[0] - r[0]) * 3 + x] as i32;
+                    worst = worst.max((a - b).abs());
+                }
+            }
+            eprintln!("contrast u16 crop on the GPU {clarity} {texture}: max {worst} steps");
+            assert!(worst <= 1, "contrast u16 crop on the GPU: {worst}");
         }
         // colour mixer
         let mut hsl = [[0.0f32; 3]; 8];
@@ -991,13 +1014,24 @@ mod tests {
         hsl[3] = [-0.5, 0.8, -0.4];
         hsl[5] = [0.3, 0.5, 0.6];
         let mut cpu = src.clone();
-        cpu_only(|| crate::color_eq::apply(&mut cpu, w, h, &hsl, 1.0));
+        cpu_only(|| crate::color_eq::apply(&mut cpu, w, h, &hsl, &[1.0; 8], false, 1.0));
         let mut gpu_out = src.clone();
-        let eq = crate::color_eq::ColorEq::new(&hsl).expect("sliders set");
+        let eq = crate::color_eq::ColorEq::new(&hsl, &[1.0; 8], false).expect("sliders set");
         assert!(color_eq(&eq, &mut gpu_out, w, h, 1.0), "GPU path not taken");
         let (worst, mean) = max_diff(&cpu, &gpu_out);
         let big = cpu.iter().zip(&gpu_out).filter(|(a, b)| (*a - *b).abs() > 1e-3).count();
         eprintln!("mixer: max {worst:.2e}, mean {mean:.2e}, {big} values off by more than 1e-3");
         assert!(mean < 2e-5 && big < cpu.len() / 10_000, "mixer: max {worst}, mean {mean}, {big} values");
+        // colour mixer with widths per range and soft weights (1.8, process 3): the same tables on both, so the same agreement
+        let width = [1.0, 2.5, 1.0, 0.4, 1.0, 3.0, 1.0, 0.6];
+        let mut cpu = src.clone();
+        cpu_only(|| crate::color_eq::apply(&mut cpu, w, h, &hsl, &width, true, 1.0));
+        let mut gpu_out = src.clone();
+        let eq = crate::color_eq::ColorEq::new(&hsl, &width, true).expect("sliders set");
+        assert!(color_eq(&eq, &mut gpu_out, w, h, 1.0), "GPU path not taken");
+        let (worst, mean) = max_diff(&cpu, &gpu_out);
+        let big = cpu.iter().zip(&gpu_out).filter(|(a, b)| (*a - *b).abs() > 1e-3).count();
+        eprintln!("mixer with widths: max {worst:.2e}, mean {mean:.2e}, {big} values off by more than 1e-3");
+        assert!(mean < 2e-5 && big < cpu.len() / 10_000, "mixer with widths: max {worst}, mean {mean}, {big} values");
     }
 }

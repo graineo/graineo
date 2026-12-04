@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex};
 use develop::session::Preview;
 use develop::Settings;
 use eframe::egui;
-use egui::Color32;
 use rawdev::RawDoc;
 
 use crate::jobs::{Loaded, Previews};
@@ -280,6 +279,10 @@ fn load_from_sidecar(p: &Path, copy_name: Option<&str>) -> (Settings, Meta, bool
 /// (foreign XMP fields stay). Virtual copy: entry in `graineo:VirtualCopies`.
 pub fn save_settings(p: &Path, copy_name: Option<&str>, s: &Settings, meta: &Meta) -> Result<(), String> {
     if let Some(local)=&s.local {local.validate()?;}
+    // `readerFormat` mark of interpolated RAWs, whatever path set the reconstruction (editor, preset, paste, defaults)
+    let mut marked = s.clone();
+    rawdev::linear_highlights::mark(p, &mut marked);
+    let s = &marked;
     if let Some(loc) = library::store::locate(p) {
         return save_to_library(p, loc, copy_name, s, meta);
     }
@@ -558,28 +561,6 @@ pub fn profile_thumbnails(doc: &RawDoc, settings: &Settings, modes: &[String]) -
 // ---------------------------------------------------------------------------------------------
 // Controls
 
-/// Slider in `crs:` units (−100 … +100) for a field −1 … +1.
-fn slider100(ui: &mut egui::Ui, label: &str, v: &mut f64, hint: &str, gradient: Option<[Color32; 2]>) -> bool {
-    let mut x = (*v * 100.0).round();
-    let r = match gradient {
-        Some(g) => lr::slider_gradient(ui, label, &mut x, -100.0..=100.0, 0.0, 1.0, hint, g),
-        None => lr::slider_hint(ui, label, &mut x, -100.0..=100.0, 0.0, 1.0, hint),
-    };
-    if r {
-        *v = x / 100.0;
-    }
-    r
-}
-
-fn slider100_f32(ui: &mut egui::Ui, label: &str, v: &mut f32, hint: &str, gradient: Option<[Color32; 2]>) -> bool {
-    let mut x = *v as f64;
-    let r = slider100(ui, label, &mut x, hint, gradient);
-    if r {
-        *v = x as f32;
-    }
-    r
-}
-
 /// White balance presets: (value, icon, name).
 const WB: [(&str, lr::Icon, &str); 8] = [
     ("as_shot", lr::Icon::Camera, "Wie Aufnahme"),
@@ -629,15 +610,16 @@ fn wb_summary(doc: &RawDoc, s: &Settings) -> String {
 }
 
 /// "White balance" section for RAWs and finished images: the preset list with the picker, temperature and tint
-/// folded under "Feineinstellung". `wb_picker`: color picker active.
-pub fn white_balance(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc, wb_picker: &mut bool) {
+/// folded under "Feineinstellung". `wb_picker`: color picker active. `auto_tip`: tooltip of the automatic button in
+/// the header. Returns whether that button was clicked.
+pub fn white_balance(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc, wb_picker: &mut bool, auto_tip: String) -> bool {
     use develop::settings::Section;
     let dr = develop::settings::RawAdjust::default();
     let changed = s.raw.wb_mode != dr.wb_mode;
     let was = s.bypass.off(Section::WhiteBalance);
     let mut off = was;
     let summary = wb_summary(doc, s);
-    let reset = lr::section_switch(ui, "Weißabgleich", true, changed, &mut off, |ui| {
+    let head = crate::sections::Section::new("Weißabgleich").changed(changed).switch(&mut off).auto(crate::hist_block::Auto::WhiteBalance, auto_tip).show(ui, |ui| {
         // Finished images: only "As Shot" and "Auto" (illuminant presets make no sense there)
         let wb: Vec<&(&str, lr::Icon, &str)> = WB.iter().filter(|w| !doc.finished || matches!(w.0, "as_shot" | "auto")).collect();
         let items: Vec<(lr::Icon, &str)> = wb.iter().map(|(_, i, n)| (*i, *n)).collect();
@@ -645,6 +627,9 @@ pub fn white_balance(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc, wb_picke
         let (picked, picker) = lr::icon_select(ui, "wb-raw", "", &items, selected, (lr::Icon::Custom, "Eigener"), lr::Icon::Picker, *wb_picker, &lr::with_shortcut("Pipette: neutrale Bildstelle anklicken", "eyedropper"));
         if picker {
             *wb_picker = !*wb_picker;
+            if *wb_picker {
+                crate::photo_modes::activated(crate::photo_modes::Mode::WhiteBalance);
+            }
         }
         if let Some(i) = picked {
             s.raw.wb_mode = wb[i].0.to_string();
@@ -652,47 +637,17 @@ pub fn white_balance(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc, wb_picke
         }
         let custom = s.raw.wb_mode == "custom";
         lr::fold_summary(ui, "wb-fine", "Feineinstellung", &summary, custom, |ui| {
-            let (t, g) = doc.temp_tint(s);
-            // Moving one slider switches to "Eigener"; the other number keeps the exact current value (never the
-            // rounded or range-limited value of its slider).
-            if doc.finished {
-                // relative as in common photo apps for JPEG: −100 … +100 (cooler/warmer, greener/magenta)
-                let (rel_t, rel_g) = rawdev::wb::relative_from(t, g);
-                let (mut rt, mut rg) = (rel_t.round() as f64, rel_g.round() as f64);
-                if lr::slider_gradient(ui, "Temperatur", &mut rt, -100.0..=100.0, 0.0, 1.0, "Relativ: − kühler (blau), + wärmer (gelb)", lr::GRADIENT_TEMP) {
-                    s.raw.wb_mode = "custom".into();
-                    s.raw.temperature = rawdev::wb::relative_to(rt as f32, 0.0).0;
-                    s.raw.tint = g;
-                }
-                if lr::slider_gradient(ui, "Tönung", &mut rg, -100.0..=100.0, 0.0, 1.0, "− grüner, + magenta", lr::GRADIENT_TINT) {
-                    s.raw.wb_mode = "custom".into();
-                    s.raw.temperature = t;
-                    s.raw.tint = rawdev::wb::relative_to(0.0, rg as f32).1;
-                }
-            } else {
-                // usual range of the track; values beyond it (as-shot and auto up to 50000 K) stay as they are: the
-                // knob sits at the edge and the number shows the real value (the slider never clamps a value it only
-                // draws)
-                let k_range = 2000.0..=12000.0;
-                let mut tv = t as f64;
-                if lr::slider_gradient(ui, "Temperatur", &mut tv, k_range, doc.as_shot.0 as f64, 50.0, "Farbtemperatur in Kelvin: kleiner kühler (blau), größer wärmer (gelb)", lr::GRADIENT_TEMP) {
-                    s.raw.wb_mode = "custom".into();
-                    s.raw.temperature = tv as f32;
-                    s.raw.tint = g;
-                }
-                let mut gv = g.round() as f64;
-                if lr::slider_gradient(ui, "Tönung", &mut gv, -150.0..=150.0, doc.as_shot.1.round() as f64, 1.0, "− grüner, + magenta", lr::GRADIENT_TINT) {
-                    s.raw.wb_mode = "custom".into();
-                    s.raw.temperature = t;
-                    s.raw.tint = gv as f32;
-                }
-            }
+            // Moving one slider switches to "Eigener" (crate::slider_registry)
+            crate::slider_registry::draw(ui, "white_balance.temperature", s, Some(doc));
+            crate::slider_registry::draw(ui, "white_balance.tint", s, Some(doc));
         });
     });
+    let reset = head.reset;
     switch_section(s, Section::WhiteBalance, was, off);
     if reset {
         s.raw.wb_mode = dr.wb_mode.clone();
     }
+    head.action
 }
 
 /// "Tone" section for RAWs and finished images, "Automatisch" in its header.
@@ -708,20 +663,14 @@ pub fn tone(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc) {
         || s.hdr != d.hdr;
     let was = s.bypass.off(Section::Tone);
     let mut off = was;
-    lr::head_auto("Tonwert", crate::hist_block::Auto::Tone, "Tonwert automatisch");
-    let reset = lr::section_switch(ui, "Tonwert", true, changed, &mut off, |ui| {
-        lr::slider_gradient(ui, "Belichtung", &mut s.exposure, -5.0..=5.0, 0.0, 0.01, "In Blendenstufen, linear vor der Tonkurve", lr::GRADIENT_EXPOSURE);
-        let film_on = s.film.is_active();
-        ui.add_enabled_ui(!film_on, |ui| {
-            slider100(ui, "Kontrast", &mut s.contrast, "Steilheit der Tonkurve in den Mitteltönen", None);
-        });
-        slider100(ui, "Lichter", &mut s.highlight, "Helle Bildbereiche örtlich abdunkeln (−) oder aufhellen (+)", None);
-        slider100(ui, "Tiefen", &mut s.shadow, "Dunkle Bildbereiche örtlich aufhellen (+) oder abdunkeln (−)", None);
-        slider100_f32(ui, "Weiß", &mut s.raw.whites, "Weißpunkt: hellste Töne heller (+) oder zurückgenommen (−)", None);
-        slider100_f32(ui, "Schwarz", &mut s.raw.blacks, "Schwarzpunkt: tiefste Töne heller (+) oder satter (−)", None);
+    let head = crate::sections::Section::new("Tonwert").changed(changed).switch(&mut off).auto(crate::hist_block::Auto::Tone, crate::sections::api::auto_tip(crate::hist_block::Auto::Tone, "Tonwert automatisch")).show(ui, |ui| {
+        for id in ["tone.exposure", "tone.contrast", "tone.highlights", "tone.shadows", "tone.whites", "tone.blacks"] {
+            crate::slider_registry::draw(ui, id, s, Some(doc));
+        }
         crate::hdr_output_ui::section(ui, s, rawdev::export::hdr_auto(doc));
     });
-    if lr::head_action_clicked("Tonwert") {
+    let reset = head.reset;
+    if head.action {
         doc.auto_tone(s);
     }
     switch_section(s, Section::Tone, was, off);
@@ -738,30 +687,20 @@ pub fn tone(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc) {
 }
 
 /// "Presence" section for RAWs and finished images (1.7: a section of its own, pinned by default). Its switch also
-/// switches dehaze off (`Bypass::dehaze`).
-pub fn presence(ui: &mut egui::Ui, s: &mut Settings) {
+/// switches dehaze off (`Bypass::dehaze`). Clarity and texture stand in "Details" since 1.8 ([`clarity_texture`]).
+pub fn presence(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc) {
     use develop::settings::Section;
     let d = Settings::default();
-    let changed = s.raw.texture != 0.0 || s.clarity != d.clarity || s.vibrance != d.vibrance || s.saturation != d.saturation || s.dehaze != d.dehaze || s.sky_protect != d.sky_protect;
+    let changed = s.vibrance != d.vibrance || s.saturation != d.saturation || s.dehaze != d.dehaze || s.sky_protect != d.sky_protect;
     let was = s.bypass.off(Section::Presence);
     let mut off = was;
-    let reset = lr::section_switch(ui, "Präsenz", true, changed, &mut off, |ui| {
-        slider100_f32(ui, "Struktur", &mut s.raw.texture, "Feine Details betonen (+) oder glätten (−)", None);
-        slider100_f32(ui, "Klarheit", &mut s.clarity, "Lokaler Kontrast in den Mitteltönen", None);
-        slider100_f32(ui, "Dunst entfernen", &mut s.dehaze, "Dunst herausrechnen, negativ: hinzufügen", None);
-        let mut sp = (s.sky_protect as f64 * 100.0).round();
-        if lr::slider_hint(ui, "Himmel schützen", &mut sp, 0.0..=100.0, (develop::dehaze::SKY_PROTECT_DEFAULT as f64 * 100.0).round(), 1.0, "Dichten Dunst und Himmel schonen") {
-            s.sky_protect = (sp / 100.0) as f32;
+    let reset = crate::sections::Section::new("Präsenz").changed(changed).switch(&mut off).show(ui, |ui| {
+        for id in ["presence.dehaze", "presence.sky_protect", "presence.vibrance", "presence.saturation"] {
+            crate::slider_registry::draw(ui, id, s, Some(doc));
         }
-        ui.add_enabled_ui(!s.monochrome, |ui| {
-            slider100_f32(ui, "Dynamik", &mut s.vibrance, "Hebt blasse Farben stärker an als kräftige", Some(lr::GRADIENT_SAT));
-            slider100_f32(ui, "Sättigung", &mut s.saturation, "Alle Farben gleichmäßig kräftiger oder blasser", Some(lr::GRADIENT_SAT));
-        });
-    });
+    }).reset;
     switch_section(s, Section::Presence, was, off);
     if reset {
-        s.raw.texture = 0.0;
-        s.clarity = 0.0;
         s.dehaze = d.dehaze;
         s.sky_protect = d.sky_protect;
         s.vibrance = 0.0;
@@ -769,75 +708,118 @@ pub fn presence(ui: &mut egui::Ui, s: &mut Settings) {
     }
 }
 
-/// Is there a reconstruction of blown highlights for this photo? Only in the mosaic graineo decodes itself
-/// (Bayer/X-Trans RAW).
+/// Clarity and texture in the section "Details", right below the detail graph (1.8; until 1.7 in "Präsenz"). Other
+/// cameras (`raw`) show both in percent; Sigma photos have clarity only, on its own scale as before.
+pub fn clarity_texture(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) {
+    crate::slider_registry::draw(ui, "sharpening.clarity", s, doc);
+    if doc.is_some() {
+        crate::slider_registry::draw(ui, "sharpening.texture", s, doc);
+    }
+}
+
+/// Is there a reconstruction of blown highlights for this photo? In the mosaic graineo decodes itself (Bayer/X-Trans
+/// RAW) and, since 1.8, in RAWs that arrive already interpolated (linear DNG, Canon sRAW/mRAW).
 pub fn recovery_available(doc: &RawDoc) -> bool {
-    !doc.finished && doc.apple.is_none() && doc.merged.is_none() && matches!(doc.info.sensor, raw::Sensor::Bayer | raw::Sensor::XTrans)
+    !doc.finished && doc.apple.is_none() && doc.merged.is_none() && matches!(doc.info.sensor, raw::Sensor::Bayer | raw::Sensor::XTrans | raw::Sensor::Linear)
 }
 
 /// The reconstruction choice (Standard · Große Flächen), in "Ausgebrannte Lichter".
-pub fn recovery(ui: &mut egui::Ui, s: &mut Settings) {
+/// `linear`: the RAW arrives interpolated (linear DNG, sRAW); there "Standard" leaves blown places as recorded.
+pub fn recovery(ui: &mut egui::Ui, s: &mut Settings, linear: bool) {
     use develop::HighlightRecovery as H;
-    ui.horizontal(|ui| {
-        lr::field_label(ui, crate::tr("Rekonstruktion"));
-        lr::segmented_tips(
-            ui,
-            &mut s.raw.highlight_recovery,
-            &[(H::Standard, "Standard"), (H::Segments, "Große Flächen")],
-            &["Ausgebrannte Stellen aus den Nachbarfarben ergänzen", "Für große ausgebrannte Flächen wie Himmel, Sonne oder Lampen"],
-            6.0,
-        );
-    });
+    let tips: [&str; 2] = if linear {
+        ["Ausgebrannte Stellen bleiben wie aufgenommen", "Farbe ausgebrannter Stellen aus den Nachbarfarben und der Umgebung ergänzen"]
+    } else {
+        ["Ausgebrannte Stellen aus den Nachbarfarben ergänzen", "Für große ausgebrannte Flächen wie Himmel, Sonne oder Lampen"]
+    };
+    lr::labeled_segmented(
+        ui,
+        "Rekonstruktion",
+        &mut s.raw.highlight_recovery,
+        &[(H::Standard, "Standard"), (H::Segments, "Große Flächen")],
+        lr::SegRow { tips: &tips, pad: 6.0, ..lr::SegRow::DEFAULT },
+    );
+    // marks edits that 1.7 would render differently (`readerFormat` 3)
+    s.raw.linear_highlight_recovery = linear && !s.raw.highlight_recovery.is_standard();
     ui.add_space(6.0);
 }
 
-/// "Kalibrierung" of RAWs and finished images (primaries of the profile and shadow tint): in the Look tool below the
-/// intensity since 1.7, collapsed by default.
-pub fn calibration(ui: &mut egui::Ui, s: &mut Settings) {
+/// "Kalibrierung" in the Look tool below the intensity since 1.7, collapsed by default: for RAWs and finished images
+/// (`sliders`) the primaries of the profile and the shadow tint; for every photo the colour chart correction (1.8,
+/// [`chart_row`]). Returns whether "Einmessen …" was clicked.
+pub fn calibration(ui: &mut egui::Ui, s: &mut Settings, sliders: bool) -> bool {
     let mut off = s.bypass.calibration;
-    let calib_changed = s.raw.calibration.iter().any(|v| *v != 0.0);
-    lr::remember_section("Kalibrierung");
-    let reset_calib = lr::section_switch(ui, "Kalibrierung", false, calib_changed, &mut off, |ui| {
-        let groups = [("Rot", 0usize, lr::GRADIENT_RED), ("Grün", 2, lr::GRADIENT_GREEN), ("Blau", 4, lr::GRADIENT_BLUE)];
-        for (name, i, grad) in groups {
-            lr::subheading(ui, name);
-            let mut h = s.raw.calibration[i] as f64;
-            if lr::slider_gradient(ui, "Farbton", &mut h, -1.0..=1.0, 0.0, 0.01, "Dreht diese Grundfarbe zur nächsten hin", grad) {
-                s.raw.calibration[i] = h as f32;
-            }
-            let mut v = s.raw.calibration[i + 1] as f64;
-            if lr::slider_gradient(ui, "Sättigung", &mut v, -1.0..=1.0, 0.0, 0.01, "Buntheit dieser Grundfarbe des Profils", grad) {
-                s.raw.calibration[i + 1] = v as f32;
-            }
+    let calib_changed = s.raw.calibration.iter().any(|v| *v != 0.0) || s.chart.is_some();
+    let mut measure = false;
+    let reset_calib = crate::sections::Section::new("Kalibrierung").changed(calib_changed).switch(&mut off).show(ui, |ui| {
+        if sliders {
+            calibration_sliders(ui, s);
         }
-        ui.add_space((lr::SUBHEAD_GAP - ui.spacing().item_spacing.y).max(0.0));
-        let mut t = s.raw.calibration[6] as f64;
-        if lr::slider_gradient(ui, "Schatten-Tönung", &mut t, -1.0..=1.0, 0.0, 0.01, "Farbstich in den Tiefen: links grüner, rechts magenta", lr::GRADIENT_TINT) {
-            s.raw.calibration[6] = t as f32;
-        }
-    });
+        measure = chart_row(ui, s);
+    }).reset;
     s.bypass.calibration = off;
     if reset_calib {
         s.raw.calibration = [0.0; 7];
+        s.chart = None;
     }
+    measure
+}
+
+/// The colour chart correction: its result (mean ΔE00 before → after) or "none", "Einmessen …" and, when set, a
+/// button that removes it. Returns whether "Einmessen …" was clicked.
+fn chart_row(ui: &mut egui::Ui, s: &mut Settings) -> bool {
+    lr::subheading(ui, "Farbtafel");
+    let mut measure = false;
+    ui.horizontal(|ui| {
+        let status = match &s.chart {
+            Some(c) => crate::trf!("ΔE00 Ø {a} → {b}", a = format!("{:.1}", c.delta_e[0]), b = format!("{:.1}", c.delta_e[1])).to_string(),
+            None => crate::tr("Keine").to_string(),
+        };
+        ui.label(egui::RichText::new(status).color(if s.chart.is_some() { lr::TEXT() } else { lr::TEXT_DIM() }));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if s.chart.is_some() {
+                if lr::icon_button_hint(ui, lr::Icon::X, false, "Farbtafel-Korrektur entfernen") {
+                    s.chart = None;
+                }
+                ui.add_space(lr::ITEM_GAP);
+            }
+            let b = lr::secondary_button(ui, None, "Einmessen …");
+            lr::hover_tip(ui, &b, crate::tr("Korrektur aus dem Foto einer ColorChecker-Tafel (24 Felder) messen"));
+            measure = b.clicked();
+        });
+    });
+    measure
+}
+
+/// Primaries of the profile (hue and saturation of red, green, blue) and the shadow tint.
+pub(crate) fn calibration_sliders(ui: &mut egui::Ui, s: &mut Settings) {
+    for (name, key) in [("Rot", "red"), ("Grün", "green"), ("Blau", "blue")] {
+        lr::subheading(ui, name);
+        // ids of the register (slider_registry.rs): "calibration.red_hue" …
+        let [hue, sat] = match key {
+            "red" => ["calibration.red_hue", "calibration.red_saturation"],
+            "green" => ["calibration.green_hue", "calibration.green_saturation"],
+            _ => ["calibration.blue_hue", "calibration.blue_saturation"],
+        };
+        crate::slider_registry::draw(ui, hue, s, None);
+        crate::slider_registry::draw(ui, sat, s, None);
+    }
+    ui.add_space((lr::SUBHEAD_GAP - ui.spacing().item_spacing.y).max(0.0));
+    crate::slider_registry::draw(ui, "calibration.shadow_tint", s, None);
 }
 
 /// "S/W-Mischung" of RAWs and finished images: brightness per colour range when converting to grey (1.7: a section of
 /// its own, as with Sigma).
 pub fn bw_mix(ui: &mut egui::Ui, s: &mut Settings, off: &mut bool) {
     let changed = s.gray_mix.iter().any(|v| *v != 0.0);
-    lr::remember_section("S/W-Mischung");
-    let reset = lr::section_switch(ui, "S/W-Mischung", true, changed, off, |ui| {
-        let names = ["Rot", "Orange", "Gelb", "Grün", "Aquamarin", "Blau", "Lila", "Magenta"];
-        for (i, name) in names.iter().enumerate() {
-            let h = develop::look::HSL_CENTERS[i];
-            let col = |h: f32, sat: f32, v: f32| Color32::from(egui::ecolor::Hsva::new(h.rem_euclid(360.0) / 360.0, sat, v, 1.0));
-            let mut v = s.gray_mix[i] as f64;
-            if lr::slider_gradient(ui, name, &mut v, -1.0..=1.0, 0.0, 0.01, crate::tr("Helligkeit dieses Farbbereichs im Schwarzweißbild – z. B. Blau senken für einen dunkleren Himmel"), [col(h, 0.7, 0.25), col(h, 0.35, 0.95)]) {
-                s.gray_mix[i] = v as f32;
+    let reset = crate::sections::Section::new("S/W-Mischung").changed(changed).switch(off).show(ui, |ui| {
+        for k in ["red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"] {
+            let id = crate::slider_registry::ENTRIES.iter().find(|e| e.id.strip_prefix("bw_layer_mix.") == Some(k)).map(|e| e.id);
+            if let Some(id) = id {
+                crate::slider_registry::draw(ui, id, s, None);
             }
         }
-    });
+    }).reset;
     if reset {
         s.gray_mix = [0.0; 8];
     }
@@ -921,14 +903,8 @@ pub fn lens(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc, ident: Option<&cr
     let changed = s.raw.lens_distortion != d.lens_distortion || s.raw.lens_vignette != d.lens_vignette || has_manual(s);
     fine_fold(ui, changed, |ui| {
         ui.add_enabled_ui(on, |ui| {
-            let mut v = (s.raw.lens_distortion * 100.0).round() as f64;
-            if lr::slider_hint(ui, "Verzeichnung", &mut v, 0.0..=200.0, 100.0, 1.0, "Stärke der Verzeichnungskorrektur in Prozent des Profils") {
-                s.raw.lens_distortion = v as f32 / 100.0;
-            }
-            let mut g = (s.raw.lens_vignette * 100.0).round() as f64;
-            if lr::slider_hint(ui, "Vignettierung", &mut g, 0.0..=200.0, 100.0, 1.0, "Stärke der Aufhellung der Bildecken in Prozent des Profils") {
-                s.raw.lens_vignette = g as f32 / 100.0;
-            }
+            crate::slider_registry::draw(ui, "lens.distortion", s, Some(doc));
+            crate::slider_registry::draw(ui, "lens.vignetting", s, Some(doc));
         });
         manual(ui, s);
     });
@@ -998,15 +974,8 @@ pub fn fine_fold(ui: &mut egui::Ui, changed: bool, add: impl FnOnce(&mut egui::U
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), lr::SUBHEAD_HEIGHT), egui::Sense::click());
     let p = ui.painter();
     let c = if resp.hovered() { lr::TEXT() } else { lr::SUBHEAD_LABEL() };
-    // triangle (as the section heads), then the title
-    let t = egui::pos2(rect.left() + 5.0, rect.center().y);
-    let tri = if open {
-        vec![t + egui::vec2(-4.0, -2.5), t + egui::vec2(4.0, -2.5), t + egui::vec2(0.0, 3.0)]
-    } else {
-        vec![t + egui::vec2(-2.5, -4.0), t + egui::vec2(3.0, 0.0), t + egui::vec2(-2.5, 4.0)]
-    };
-    p.add(egui::Shape::convex_polygon(tri, c, egui::Stroke::NONE));
-    let text_rect = rect.with_min_x(rect.left() + lr::FOLD_INDENT);
+    // caret (as every fold row), then the title
+    let text_rect = rect.with_min_x(lr::paint_fold_caret(p, rect.left(), rect.center().y, lr::FOLD_CARET_SIZE, open, c));
     lr::subheading_paint(p, text_rect, "Feineinstellung", c);
     if changed {
         // at the right end of the hairline: something inside differs from the standard
@@ -1088,18 +1057,8 @@ pub fn mid_ellipsis(t: &str, max: usize) -> String {
 
 /// Manual distortion and lateral color (inside "Feineinstellung"): act with or without a profile, on top of it.
 fn manual(ui: &mut egui::Ui, s: &mut Settings) {
-    use egui::Color32;
-    let mut v = s.raw.lens_manual_distortion.round() as f64;
-    if lr::slider_hint(ui, "Verzeichnung manuell", &mut v, -100.0..=100.0, 0.0, 1.0, "+ gegen Tonne, − gegen Kissen; zusätzlich zum Profil") {
-        s.raw.lens_manual_distortion = v as f32;
-    }
-    let mut r = s.raw.lens_manual_ca_red.round() as f64;
-    if lr::slider_gradient(ui, "Farbsaum Rot", &mut r, -100.0..=100.0, 0.0, 1.0, "Rotkanal zur Mitte (+) oder zum Rand (−)", [Color32::from_rgb(0x30, 0x90, 0x90), Color32::from_rgb(0xc0, 0x40, 0x40)]) {
-        s.raw.lens_manual_ca_red = r as f32;
-    }
-    let mut b = s.raw.lens_manual_ca_blue.round() as f64;
-    if lr::slider_gradient(ui, "Farbsaum Blau", &mut b, -100.0..=100.0, 0.0, 1.0, "Blaukanal zur Mitte (+) oder zum Rand (−)", [Color32::from_rgb(0xb0, 0xa0, 0x30), Color32::from_rgb(0x40, 0x60, 0xd0)]) {
-        s.raw.lens_manual_ca_blue = b as f32;
+    for id in ["lens.manual_distortion", "lens.manual_fringe_red", "lens.manual_fringe_blue"] {
+        crate::slider_registry::draw(ui, id, s, None);
     }
 }
 
@@ -1107,28 +1066,14 @@ fn manual(ui: &mut egui::Ui, s: &mut Settings) {
 /// ([`crate::ai_denoise_ui`]), then the classic sliders (they act on what it leaves).
 pub fn noise(ui: &mut egui::Ui, s: &mut Settings, possible: bool, xtrans: bool, doc: Option<&rawdev::RawDoc>) {
     // the section header "Rauschen" resets these values (no subheading of its own, R4)
-    let dr = develop::settings::RawAdjust::default();
     crate::ai_denoise_ui::section(ui, s, doc);
     ui.add_enabled_ui(possible, |ui| {
-        let f = |ui: &mut egui::Ui, label: &str, v: &mut f32, default_value: f32, hint: &str, on: bool| {
-            ui.add_enabled_ui(on, |ui| {
-                let mut x = v.round() as f64;
-                if lr::slider_hint(ui, label, &mut x, 0.0..=100.0, default_value as f64, 1.0, hint) {
-                    *v = x as f32;
-                }
-            });
-        };
-        f(ui, "Luminanz", &mut s.raw.nr_luma, dr.nr_luma, "Glättet das Helligkeitsrauschen (Körnigkeit)", true);
-        let l = s.raw.nr_luma > 0.0;
-        f(ui, "Luminanz-Detail", &mut s.raw.nr_luma_detail, dr.nr_luma_detail, "Höher = feine Strukturen bleiben, etwas mehr Restrauschen", l);
-        f(ui, "Farbe", &mut s.raw.nr_color, dr.nr_color, "Entfernt farbige Flecken im Rauschen", true);
-        let c = s.raw.nr_color > 0.0;
-        f(ui, "Farb-Detail", &mut s.raw.nr_color_detail, dr.nr_color_detail, "Höher = feine Farbkanten bleiben", c);
+        // the register dims the detail sliders while their amount is 0 (slider_registry.rs)
+        for id in ["noise.raw_luminance", "noise.raw_luminance_detail", "noise.raw_color", "noise.raw_color_detail"] {
+            crate::slider_registry::draw(ui, id, s, doc);
+        }
         if xtrans {
-            let mut x = (s.raw.false_color * 100.0).round() as f64;
-            if lr::slider_hint(ui, "Falschfarben", &mut x, 0.0..=100.0, (dr.false_color * 100.0) as f64, 1.0, "Entfernt einzelne bunte Pünktchen an feinen, hellen Kanten (X-Trans)") {
-                s.raw.false_color = x as f32 / 100.0;
-            }
+            crate::slider_registry::draw(ui, "noise.false_color", s, doc);
         }
     });
     if !possible {
@@ -1145,5 +1090,37 @@ mod tests {
         assert!(super::fine_open());
         super::set_fine_open(false);
         assert!(!super::fine_open());
+    }
+
+    /// Each calibration slider can be dragged on its own: dragging at any height moves at most one value, and every
+    /// one of the seven values is reachable (1.7.0: the hue/saturation sliders of red, green and blue shared ids).
+    #[test]
+    fn calibration_sliders_move_independently() {
+        use eframe::egui::{self, Event, PointerButton, RawInput};
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 700.0));
+        let mut reached = [false; 7];
+        for y in (0..700).step_by(3) {
+            let ctx = egui::Context::default();
+            let mut s = develop::settings::Settings::default();
+            let (x, y) = (160.0, y as f32);
+            let press = |pressed, pos| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            let frames = [
+                vec![],
+                vec![Event::PointerMoved(egui::pos2(x, y)), press(true, egui::pos2(x, y))],
+                vec![Event::PointerMoved(egui::pos2(x + 30.0, y))],
+                vec![Event::PointerMoved(egui::pos2(x + 60.0, y))],
+                vec![press(false, egui::pos2(x + 60.0, y))],
+            ];
+            for (n, events) in frames.into_iter().enumerate() {
+                let input = RawInput { time: Some(n as f64 / 60.0), predicted_dt: 1.0 / 60.0, screen_rect: Some(screen), events, ..Default::default() };
+                let _ = ctx.run_ui(input, |ui| super::calibration_sliders(ui, &mut s));
+            }
+            let moved: Vec<usize> = (0..7).filter(|&i| s.raw.calibration[i] != 0.0).collect();
+            assert!(moved.len() <= 1, "a drag at y {y} moved {moved:?}");
+            if let [i] = moved[..] {
+                reached[i] = true;
+            }
+        }
+        assert_eq!(reached, [true; 7], "every calibration slider must be draggable");
     }
 }

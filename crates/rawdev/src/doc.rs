@@ -189,6 +189,8 @@ pub struct DetailKey {
     /// highlight reconstruction for large blown areas ([`develop::HighlightRecovery::Segments`]); graineo's own RAW
     /// decoding only
     pub(crate) hl: bool,
+    /// the colour noise reduction keeps the luminance per pixel ([`develop::process::color_nr_keeps_luminance`])
+    keep_luma: bool,
 }
 
 /// Preview and full-resolution base with the segmentation-based highlight reconstruction (the standard bases are
@@ -246,6 +248,7 @@ impl DetailKey {
             ai: crate::ai_denoise::percent(s),
             sharpen: s.raw.look != crate::learn::LINEAR_LOOK,
             hl: s.raw.highlight_recovery == develop::HighlightRecovery::Segments,
+            keep_luma: develop::process::color_nr_keeps_luminance(s),
         }
     }
     fn noise(&self) -> NoiseReduction {
@@ -646,6 +649,7 @@ impl RawDoc {
             return Ok(None);
         }
         let info = f.info.clone();
+        crate::linear_highlights::remember(path, info.sensor);
         let b = f.basis(Demosaic::Auto, true, true, Size::Preview(PREVIEW_EDGE)).map_err(|e| e.to_string())?;
         // stages of the binned preview for measurements (no-op unless `timings::collect` is on)
         for (n, d) in &b.timings {
@@ -1268,6 +1272,21 @@ impl RawDoc {
         (i.maker.clone(), i.model.clone(), i.exif.lens.clone())
     }
 
+    /// Luminance weights for the colour noise reduction of this detail state ([`noise::apply`]): `None` for edits of
+    /// older process versions (they render as before).
+    pub(crate) fn keep_luminance(&self, key: DetailKey) -> Option<[f32; 3]> {
+        key.keep_luma.then(|| self.luminance_weights())
+    }
+
+    /// Luminance weights of the base's linear RGB: for a RAW the Y row of its camera → XYZ (D65) matrix at the as-shot
+    /// white balance (the base is white-balanced as shot); finished images are linear sRGB.
+    fn luminance_weights(&self) -> [f32; 3] {
+        if self.finished {
+            return noise::REC709_LUMINANCE;
+        }
+        noise::luminance_weights(self.lum())
+    }
+
     /// Key of the detail stage; for finished images the lensfun decision applies
     /// ([`RawDoc::lens_status`]: automatically off until the user switches it on).
     pub fn detail_key(&self, s: &Settings) -> DetailKey {
@@ -1373,7 +1392,7 @@ impl RawDoc {
             let fits = corr_opt.as_ref().is_none_or(|k| (k.width, k.height) == (w, h));
             let grid = corr_opt.as_ref().filter(|_| fits).map(|k| k.grid(lens_grid_step()));
             let job = crate::gpu::Job {
-                noise: base.profile.as_ref().and_then(|p| raw::noise::parameter(p, &key.noise(), w, h)),
+                noise: base.profile.as_ref().and_then(|p| raw::noise::parameter(p, &key.noise(), w, h, self.keep_luminance(key))),
                 sharpen: (!self.finished && key.sharpen).then(|| (sch.strength, raw::sharpness::kernel(sch.sigma), sch.iterations, sch.threshold, self.sharpen_clip())),
                 lens: grid.as_ref(),
             };
@@ -1386,7 +1405,7 @@ impl RawDoc {
         lap_time("kopieren");
         if let Some(p) = &base.profile {
             let _t = crate::timings::Stage::new(if full { "CPU Rauschminderung" } else { "CPU Rauschminderung (Vorschau)" });
-            noise::apply(&mut px, w, h, p, &key.noise());
+            noise::apply(&mut px, w, h, p, &key.noise(), self.keep_luminance(key));
             lap_time("Rauschminderung");
         }
         if full && !self.finished && key.sharpen {
@@ -1649,11 +1668,37 @@ impl RawDoc {
         self.render_stage(&st, s)
     }
 
+    /// Sharpening statistics of this photo for a rendering ([`develop::detail_stats`]): a whole image of the preview
+    /// stage's size (`whole` = its size) is the canonical rendering and measures them; every other rendering first makes
+    /// sure they exist (rendering the preview once if not) and reads them. `s`: the effective settings.
+    pub fn detail_for(&self, s: &Settings, whole: Option<(usize, usize)>) -> Option<develop::detail_stats::DetailRef> {
+        use develop::detail_stats as ds;
+        // a merged photo (HDR, panorama) carries the path of its reference frame: a variant of its own
+        let src = ds::source_id(&self.path, if self.merged.is_some() { 2 } else { 0 });
+        if whole == Some((self.preview.w, self.preview.h)) {
+            ds::begin(src, s);
+            return ds::DetailRef::measure(src);
+        }
+        // a canonical preview of this state is running (the view's preview job): wait for its value instead of
+        // rendering the preview a second time
+        if ds::wait_ready(src, s, std::time::Duration::from_secs(10)) {
+            return ds::DetailRef::read(src);
+        }
+        // a whole image smaller than the preview (thumbnails, variants, contact sheet, auto values): measures on
+        // itself (`detail_stats::resolve`), never a full preview with film for a thumbnail
+        if whole.is_some_and(|(w, h)| w * h < self.preview.w * self.preview.h) {
+            return ds::DetailRef::read(src);
+        }
+        // crops and full resolution (zoom, export): the canonical value, rendered once if nothing else provides it
+        drop(self.render_preview(s));
+        ds::DetailRef::read(src)
+    }
+
     /// Fully develop one stage (preview or full resolution).
     pub fn render_stage(&self, st: &Stage, s: &Settings) -> Rgb16 {
         let eff = self.effective_settings(s);
         let s = &*eff;
-        let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / st.w as f32, camera: self.orientation };
+        let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / st.w as f32, camera: self.orientation, detail: self.detail_for(s, Some((st.w, st.h))) };
         let mask = st.mask(self.lum());
         // The noise brake acts on fine colour noise that a downscaled preview averages out anyway: only at
         // (nearly) full resolution, so slider changes in the fitted view stay fast.
@@ -1712,7 +1757,7 @@ impl RawDoc {
     pub fn film_scene(&self, st: &Stage, s: &Settings) -> (develop::Linear, Geo) {
         let p = crate::render::Params::new(self, s);
         let mask = st.mask(self.lum());
-        let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / st.w as f32, camera: self.orientation };
+        let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / st.w as f32, camera: self.orientation, detail: None };
         (crate::render::scene_linear(&p, &st.px, st.w, st.h, mask), geo)
     }
 
@@ -1727,7 +1772,7 @@ impl RawDoc {
         let make=|data|develop::Linear{ mono: false, haze: None, toneq: None,width:ew,height:eh,data,detail:None};
         let up=develop::grain_detail::upscale(&make(px),factor)?;let mask=develop::grain_detail::upscale(&make(mk),factor)?;
         let px:Vec<[f32;3]>=up.data.chunks_exact(3).map(|p|[p[0],p[1],p[2]]).collect();let mk:Vec<f32>=mask.data.chunks_exact(3).map(|p|p[0]).collect();
-        let geo=develop::grain_detail::geometry([st.w,st.h],[ex,ey],self.orientation,factor);
+        let geo=Geo{detail:self.detail_for(s,None),..develop::grain_detail::geometry([st.w,st.h],[ex,ey],self.orientation,factor)};
         let img=crate::render::render_finished(self,&px,up.width,up.height,&mk,s,geo);
         Ok(crop_rgb(&img,(x-ex)*factor,(y-ey)*factor,w*factor,h*factor))
     }
@@ -1742,9 +1787,10 @@ impl RawDoc {
         let [x, y, w, h] = region;
         let (x, y) = (x.min(st.w - 1), y.min(st.h - 1));
         let (w, h) = (w.min(st.w - x).max(1), h.min(st.h - y).max(1));
-        // margin for film (halation) and texture
+        // margin for film (halation) and the legacy texture, plus the reach of every look stage with a neighbourhood
+        // (`develop::region::margin`), cut off afterwards
         let m = if s.film.is_active() { develop::film::margin(&s.film, st.w, st.h) } else { 8 };
-        let m = m + develop::local::margin(s, [st.w, st.h]);
+        let m = m + develop::region::margin(s, [st.w, st.h]);
         let (ex, ey) = (x.saturating_sub(m), y.saturating_sub(m));
         let (ew, eh) = ((x + w + m).min(st.w) - ex, (y + h + m).min(st.h) - ey);
         let mask_full = st.mask(self.lum());
@@ -1754,7 +1800,7 @@ impl RawDoc {
             px.extend_from_slice(&st.px[yy * st.w + ex..yy * st.w + ex + ew]);
             mk.extend_from_slice(&mask_full[yy * st.w + ex..yy * st.w + ex + ew]);
         }
-        let geo = Geo { full_w: st.w, full_h: st.h, off_x: ex, off_y: ey, scale: 1.0, camera: self.orientation };
+        let geo = Geo { full_w: st.w, full_h: st.h, off_x: ex, off_y: ey, scale: 1.0, camera: self.orientation, detail: self.detail_for(s, None) };
         let haze = self.haze_for(s, st.w, st.h, [ex, ey, ew, eh]);
         let toneq = self.toneq_for(s, st.w, st.h, [ex, ey, ew, eh]);
         let base = crate::render::brake_active(s).then(|| st.brake_base_crop(ex, ey, ew, eh));
@@ -1785,7 +1831,7 @@ impl RawDoc {
         }
         let eff = self.effective_settings(s);
         let se = &*eff;
-        let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / st.w as f32, camera: self.orientation };
+        let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / st.w as f32, camera: self.orientation, detail: self.detail_for(se, Some((st.w, st.h))) };
         let t = std::time::Instant::now();
         let out_data = |se: &Settings, scene: bool| -> Option<crate::gpu::OutputData> {
             let mut o = crate::render::Params::new(self, se).gpu_data(self.lum())?;
@@ -1875,14 +1921,14 @@ impl RawDoc {
         }
         let grid = corr_opt.as_ref().map(|k| k.grid(lens_grid_step()));
         let job = crate::gpu::Job {
-            noise: b.profile.as_ref().and_then(|p| raw::noise::parameter(p, &key.noise(), w, h)),
+            noise: b.profile.as_ref().and_then(|p| raw::noise::parameter(p, &key.noise(), w, h, self.keep_luminance(key))),
             sharpen: key.sharpen.then(|| (sch.strength, raw::sharpness::kernel(sch.sigma), sch.iterations, sch.threshold, self.sharpen_clip())),
             lens: grid.as_ref(),
         };
         let Some(mut out_data) = crate::render::Params::new(self, se).gpu_data(self.lum()) else { return Ok(None) };
         out_data.haze = self.gpu_haze(se);
         out_data.scene = se.film.is_active();
-        let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / w as f32, camera: self.orientation };
+        let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / w as f32, camera: self.orientation, detail: self.detail_for(se, Some((w, h))) };
         let Some((developed, resident)) = crate::gpu::full(&b.px, w, h, &job, &out_data) else { return Ok(None) };
         self.keep_full_resident(key, resident);
         let Some(mut img) = self.encoded_or_film(se, developed, w, h, geo) else { return Ok(None) };
@@ -1916,7 +1962,7 @@ impl RawDoc {
         out_data.haze = self.gpu_haze(se);
         out_data.scene = se.film.is_active();
         let (w, h) = (r.w, r.h);
-        let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / w as f32, camera: self.orientation };
+        let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / w as f32, camera: self.orientation, detail: self.detail_for(se, Some((w, h))) };
         let t = std::time::Instant::now();
         let developed = crate::gpu::output_resident(&r, &out_data)?;
         crate::timings::lap("GPU Ausgabe auf gehaltener Detailstufe", t.elapsed());
@@ -1960,14 +2006,14 @@ impl RawDoc {
         }
         let grid = corr_opt.as_ref().map(|k| k.grid(lens_grid_step()));
         let job = crate::gpu::Job {
-            noise: b.profile.as_ref().and_then(|p| raw::noise::parameter(p, &key.noise(), w, h)),
+            noise: b.profile.as_ref().and_then(|p| raw::noise::parameter(p, &key.noise(), w, h, self.keep_luminance(key))),
             sharpen: key.sharpen.then(|| (sch.strength, raw::sharpness::kernel(sch.sigma), sch.iterations, sch.threshold, self.sharpen_clip())),
             lens: grid.as_ref(),
         };
         let Some(mut out_data) = crate::render::Params::new(self, se).gpu_data(self.lum()) else { return Ok(None) };
         out_data.haze = self.gpu_haze(se);
         out_data.scene = se.film.is_active();
-        let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / w as f32, camera: self.orientation };
+        let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / w as f32, camera: self.orientation, detail: self.detail_for(se, Some((w, h))) };
         let Some((developed, resident)) = crate::gpu::full_mosaic(m, &job, &out_data) else { return Ok(None) };
         self.keep_full_resident(key, resident);
         let Some(mut img) = self.encoded_or_film(se, developed, w, h, geo) else { return Ok(None) };
@@ -1986,16 +2032,14 @@ impl RawDoc {
         if !s.bypass.any() && !s.tone_eq_mask {
             return std::borrow::Cow::Borrowed(s);
         }
-        let (basic, presence) = (s.bypass.basic, s.bypass.presence);
+        let basic = s.bypass.basic;
+        // texture follows the presence and clarity switches in `Settings::effective` itself
         let mut e = s.effective().into_owned();
         if basic {
             let d = develop::settings::RawAdjust::default();
             e.raw.wb_mode = d.wb_mode;
             e.raw.whites = 0.0;
             e.raw.blacks = 0.0;
-        }
-        if presence {
-            e.raw.texture = 0.0;
         }
         std::borrow::Cow::Owned(e)
     }
