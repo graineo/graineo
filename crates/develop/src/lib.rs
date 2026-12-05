@@ -55,6 +55,7 @@ pub mod highlight_post;
 pub mod highlight_rebuild;
 mod highlight_solver;
 pub mod merrill_highlights;
+pub mod merrill_source;
 pub mod geometry;
 pub mod inspect;
 pub mod jxl;
@@ -1510,9 +1511,16 @@ mod dither_tests {
     }
 }
 
-/// Hand the graphics card chosen in the settings (`pools::set_adapter_choice`) to the GPU paths of the vendored
-/// crates (film simulation, Sigma noise reduction), which use their own wgpu. Once at the start.
-pub fn install_gpu_adapter_hooks() {
-    spektrafilm_gpu::wgpu_backend::set_adapter_pick(pools::pick_chosen_adapter);
-    x3f_core::set_adapter_pick(pools::pick_chosen_adapter);
+/// Hand graineo's GPU rules to the GPU paths of the vendored crates (film simulation, Sigma noise reductions), which
+/// use their own wgpu: the graphics card chosen in the settings (`pools::set_adapter_choice`) and the GPU error count
+/// (`pools::gpu_errors`, which also counts work the driver discarded silently), so their jobs fail and take the
+/// processor instead of returning stale buffer contents. The app calls it at the start, before any GPU device; the
+/// Sigma paths call it too (graineo-dev, tests), later calls change nothing.
+pub fn install_gpu_hooks() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        spektrafilm_gpu::wgpu_backend::set_adapter_pick(pools::pick_chosen_adapter);
+        x3f_core::set_adapter_pick(pools::pick_chosen_adapter);
+        x3f_core::set_gpu_error_count(pools::gpu_errors);
+    });
 }

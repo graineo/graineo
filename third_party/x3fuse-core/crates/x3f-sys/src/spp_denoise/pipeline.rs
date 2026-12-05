@@ -190,6 +190,39 @@ impl Pipeline {
         }
     }
 
+    /// graineo addition: fingerprint of everything the smoothing stages of a tile (bilateral filter, edge map, local
+    /// mean, resampling, whole-image prefilter) read besides the image: a kept tile stand (`SppTileCache`) is valid
+    /// for another call with the same value. The colour slider changes it; the luminance slider, Foveon detail, colour
+    /// mode, ColorDQ, residual and sharpening parameters and the CA correction act only after the smoothing.
+    pub(crate) fn smoothing_key(&self, size: [usize; 2]) -> u64 {
+        let p = &self.params;
+        let text = format!(
+            "{size:?} {:x} {:x} {:x} {} {} {:x} {:x} {:x} {:x} {:x} {} {} {:x} {:?} {:?} {:x} {:x}",
+            p.iso.to_bits(),
+            p.iso_gain.to_bits(),
+            p.scale.to_bits(),
+            p.filter_size,
+            p.subsample,
+            p.noise_scaling.to_bits(),
+            p.alpha.to_bits(),
+            p.locality.to_bits(),
+            p.edge_bias.to_bits(),
+            p.edge_strength.to_bits(),
+            p.smooth_edge,
+            p.accumulate,
+            p.decay.to_bits(),
+            p.color_model.map(|r| r.map(f64::to_bits)),
+            self.edge_model.map(|r| r.map(f64::to_bits)),
+            self.edge_max.to_bits(),
+            self.edge_factor.to_bits(),
+        );
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in text.bytes().chain(self.edge_lut.iter().flat_map(|v| v.to_bits().to_le_bytes())) {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
+
     /// Parameters shared with the whole-image prefilter edge-map stage.
     pub(crate) fn edge_params(&self) -> EdgeMapParams {
         EdgeMapParams {
@@ -247,6 +280,7 @@ impl Pipeline {
         input: TileInput<'_>,
         control: Control<'_>,
         origin: [isize; 2],
+        kept: Option<&mut Option<Vec<f32>>>,
     ) -> Result<Vec<f32>> {
         let [cols, rows] = size;
         let row_samples = cols
@@ -292,6 +326,20 @@ impl Pipeline {
         control.check()?;
         lap.lap(0);
 
+        // graineo addition: the smoothed tile of an earlier call with the same smoothing (`SppTileCache`); the
+        // stages below up to here only produce `smooth` and, without resampling, the border of `work` the bilateral
+        // filter replicates
+        let reused = match kept.as_deref() {
+            Some(Some(stand)) if stand.len() == smooth.len() => {
+                smooth.copy_from_slice(stand);
+                if self.resample.is_none() {
+                    super::pixmap::replicate_border(&mut work, stride, size, self.params.filter_size);
+                }
+                true
+            }
+            _ => false,
+        };
+        if !reused {
         match input {
             TileInput::Ordinary => {
                 let filtered_size = if self.params.scale == 1.0 {
@@ -413,6 +461,10 @@ impl Pipeline {
                 ))?;
                 resample_image(rgb, source_stride, &mut smooth, size, row_samples, upsample)?;
             }
+        }
+        if let Some(slot) = kept {
+            *slot = Some(smooth.clone());
+        }
         }
         control.check()?;
         lap.lap(3);
@@ -917,6 +969,7 @@ mod tests {
                     TileInput::Ordinary,
                     Control::none(),
                     [0, 0],
+                    None,
                 )
                 .unwrap();
             assert_eq!(crate::float_front::fnv1a_f32(&tile), expected_rgb);
@@ -948,6 +1001,7 @@ mod tests {
                     TileInput::Ordinary,
                     Control::none(),
                     [0, 0],
+                    None,
                 )
                 .unwrap();
             assert_eq!(crate::float_front::fnv1a_f32(&tile), expected_rgb);
@@ -967,6 +1021,7 @@ mod tests {
                 TileInput::Ordinary,
                 Control::none(),
                 [0, 0],
+                None,
             )
             .unwrap();
         assert_eq!(sharp.len(), 97 * 89);
@@ -1023,7 +1078,8 @@ mod tests {
                 0..49,
                 TileInput::Ordinary,
                 Control::none(),
-                [0, 0]
+                [0, 0],
+                None,
             )
             .is_err());
         assert_eq!(tile, original);
@@ -1038,6 +1094,7 @@ mod tests {
                 TileInput::Ordinary,
                 Control::new(&cancelled),
                 [0, 0],
+                None,
             ),
             Err(Error::Cancelled)
         ));

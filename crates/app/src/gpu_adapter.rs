@@ -2,12 +2,18 @@
 //!
 //! `gpuAdapter` is absent (automatic: wgpu's high-performance choice, as before) or `{"name", "vendor", "device"}`
 //! (adapter name, PCI vendor and device id). At the start the choice goes to `pools` (own GPU paths) and through
-//! `develop::install_gpu_adapter_hooks` to the vendored crates; the window gets it through egui-wgpu's
+//! `develop::install_gpu_hooks` to the vendored crates; the window gets it through egui-wgpu's
 //! `native_adapter_selector`, so window and computing use the same card. Is the card not there at the start, the
 //! automatic choice applies and the log says so once. Takes effect at the next start, like the graphics interface.
 //! Software renderers (WARP, llvmpipe) are not offered here: every computing path refuses them anyway. The window
 //! draws with one only in the mode "Ohne Grafikkarte (Software)" of the graphics interface (`graphics_api`); the card
 //! chosen here does not apply then.
+//!
+//! **Automatic rule on Linux** (`pools::adapter_select`, one pure function for window and computing): Mesa's NVK on
+//! a pre-Turing NVIDIA card (Maxwell, Pascal, Volta …) is not taken while another adapter can do the work; the window
+//! then draws with the Intel/AMD adapter or Mesa's OpenGL of the card (so the first start does not need the automatic
+//! fallback of `graphics_api`), and with only NVK cards the computations stay on the processor. A card chosen here
+//! always wins. The log says which adapter was avoided and why ("graphics card (window|computing): …").
 
 use std::sync::{Arc, OnceLock};
 
@@ -30,15 +36,24 @@ pub fn set(choice: Option<&pools::AdapterChoice>) {
     library::settings::set(KEY, v);
 }
 
-/// At the start, before any GPU device: hand the saved choice to every GPU path.
+/// At the start, before any GPU device: hand the saved choice to every GPU path; on Linux also apply the automatic
+/// rule of `pools::adapter_select` (Mesa NVK on pre-Turing NVIDIA cards avoided) to the computing devices.
 pub fn at_start() {
-    develop::install_gpu_adapter_hooks();
+    develop::install_gpu_hooks();
     if pools::software_render() {
         return;
     }
     if let Some(c) = saved() {
         crate::crash_log::start_note(&format!("graphics card: {} (vendor 0x{:04x}, device 0x{:04x}) chosen", c.name, c.vendor, c.device));
         pools::set_adapter_choice(c);
+    }
+    if cfg!(target_os = "linux") {
+        if let Some((decision, _)) = pools::check_adapters_at_start() {
+            if let Some(reason) = decision.reason {
+                crate::log(&format!("graphics card (computing): {reason}"));
+                crate::crash_log::start_note(&format!("graphics card (computing): {reason}"));
+            }
+        }
     }
 }
 
@@ -77,8 +92,10 @@ fn software_selector() -> egui_wgpu::NativeAdapterSelectorMethod {
     })
 }
 
-/// Adapter selector of the window (installed when a card is chosen, or in the mode "Ohne Grafikkarte"): the chosen
-/// card when it is there and can draw into the window, otherwise the high-performance choice, logged once.
+/// Adapter selector of the window (installed when a card is chosen, on Linux always, or in the mode "Ohne
+/// Grafikkarte"): `pools::choose_adapter` over the adapters that can draw into the window, the same rule as the
+/// computing devices (the chosen card when it is there; on Linux no Mesa NVK on a pre-Turing NVIDIA card while
+/// another adapter, also Mesa's OpenGL of that card, can draw); otherwise the high-performance choice.
 pub fn window_selector() -> Option<egui_wgpu::NativeAdapterSelectorMethod> {
     // macOS has no software renderer of its own (the test hook keeps Metal); for a measurement with lavapipe (Mesa's
     // Vulkan on the processor, `WGPU_BACKEND=vulkan`, see AGENTS.md) the same selector applies
@@ -86,16 +103,25 @@ pub fn window_selector() -> Option<egui_wgpu::NativeAdapterSelectorMethod> {
     if crate::graphics_api::software_active() && !mac_without {
         return Some(software_selector());
     }
-    pools::adapter_choice()?;
+    if pools::adapter_choice().is_none() && !cfg!(target_os = "linux") {
+        return None;
+    }
     Some(Arc::new(|adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
         let usable: Vec<&wgpu::Adapter> = adapters.iter().filter(|a| surface.is_none_or(|s| a.is_surface_supported(s))).collect();
-        let keys: Vec<(String, u32, u32)> = usable.iter().map(|a| a.get_info()).map(|i| (i.name, i.vendor, i.device)).collect();
-        if let Some(i) = pools::pick_chosen_adapter(&keys) {
-            return Ok(usable[i].clone());
+        let facts: Vec<pools::AdapterFacts> = usable.iter().map(|a| pools::AdapterFacts::from(&a.get_info())).collect();
+        let decision = pools::choose_adapter(&facts, pools::adapter_choice());
+        if let Some(reason) = &decision.reason {
+            crate::log(&format!("graphics card (window): {reason}"));
+            crate::crash_log::start_note(&format!("graphics card (window): {reason}"));
         }
-        let c = pools::adapter_choice().cloned().unwrap_or_default();
-        crate::log(&format!("graphics card: the chosen card {} (vendor 0x{:04x}, device 0x{:04x}) is not there; automatic choice", c.name, c.vendor, c.device));
-        crate::crash_log::start_note("graphics card: chosen card not found, automatic choice");
+        match decision.pick {
+            pools::AdapterPick::Use(i) | pools::AdapterPick::OnlyAvoided(i) => return Ok(usable[i].clone()),
+            pools::AdapterPick::Default => {}
+        }
+        if let Some(c) = pools::adapter_choice() {
+            crate::log(&format!("graphics card: the chosen card {} (vendor 0x{:04x}, device 0x{:04x}) is not there; automatic choice", c.name, c.vendor, c.device));
+            crate::crash_log::start_note("graphics card: chosen card not found, automatic choice");
+        }
         usable.iter().min_by_key(|a| rank(a.get_info().device_type)).map(|a| (*a).clone()).ok_or_else(|| "no graphics adapter can draw into the window".to_string())
     }))
 }

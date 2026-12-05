@@ -978,7 +978,11 @@ pub(crate) fn export_metadata(out: &std::path::Path, original: &std::path::Path,
 
 /// `develop <out.jpg|out.jxl|out.tif|out.dng> [--mono] [--ev=N] [--contrast=N] [--shadow=N] [--highlight=N]
 /// [--mode=Portrait] [--mix=r,g,b] [--nr=off] [--luma=0..1] [--chroma=0..1] [--fill=-2..2]
-/// [--layer=0|1|2] [--rawrgb] [--cbm3d=strength[,y]] [--einstellungen=FILE.json] [--baseline] [--metadata=none|shooting|all] [--gps] [--jxl=1..100|lossless|lossless8]`
+/// [--layer=0|1|2] [--rawrgb] [--cbm3d=strength[,y]] [--einstellungen=FILE.json] [--baseline] [--metadata=none|shooting|all] [--gps] [--jxl=1..100|lossless|lossless8]
+/// [--reference]`
+///
+/// `--reference`: Sigma's Merrill base the bit-exact reference way (noise reduction on the processor), never the
+/// graphics card; `scripts/check.sh` develops its `color`/`mono` lines this way.
 fn develop_cmd(file: &str, out: &str, flags: &[String]) -> Result<()> {
     // whole-image export: binning of the sd Quattro at high ISO as in the camera maker's software
     develop::quattro::enable_binning(true);
@@ -988,10 +992,12 @@ fn develop_cmd(file: &str, out: &str, flags: &[String]) -> Result<()> {
     let mut opts = develop::export::Options::default();
     let mut space = graineo_color::Space::Srgb;
     let mut forced = None;
+    let mut reference = false;
     for a in flags {
         let num = |v: &str| -> Result<f64> { v.parse().with_context(|| format!("number expected: {a}")) };
         match a.split_once('=') {
             None if a == "--mono" => s.monochrome = true,
+            None if a == "--reference" => reference = true,
             // initial values as in the app for a photo without own settings (SPP/camera values in the X3F)
             None if a == "--baseline" => s = develop::sppa::baseline(file).unwrap_or_default(),
             // colour even if the camera was set to black and white (after --baseline)
@@ -1107,6 +1113,8 @@ fn develop_cmd(file: &str, out: &str, flags: &[String]) -> Result<()> {
             _ => bail!("unknown option {a}"),
         }
     }
+    // after the loop: `--baseline` and `--settings` replace the settings
+    s.sigma_reference = reference;
     let path = std::path::Path::new(out);
     let mut format = develop::export::Format::from_path(path).context("unknown output format (jpg, jxl, tif, png, dng)")?;
     if profiles && format == develop::export::Format::Dng {

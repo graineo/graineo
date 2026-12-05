@@ -485,6 +485,14 @@ pub fn url_for(d: &Definition, path: &str) -> String {
     }
 }
 
+/// Size limit handed to curl for a file of `size` bytes. Older curl (macOS 8.7) applies `--max-filesize` to the
+/// body of a redirect too: since December 2026 Hugging Face answers small files with a 307 whose body (about 300
+/// bytes) is larger than e.g. a 221-byte config.json, and the download failed. The exact size is enforced by the
+/// download loop (aborts above `size`) and the checksum.
+fn curl_size_limit(size: u64) -> u64 {
+    size.max(64 * 1024)
+}
+
 /// Where the module comes from, for the settings and the module notes (`huggingface.co/<repo>` or the host and path of
 /// a fixed https source).
 pub fn source_label(d: &Definition) -> String {
@@ -688,7 +696,7 @@ pub fn install(d: &Definition, progress: &dyn Fn(u64, u64, &str), cancel: &Atomi
         // for two minutes. Resuming (`-C -`) makes every abort harmless.
         let mut kind = std::process::Command::new("curl")
             .args(["-sSfL", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5", "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60", "--max-filesize"])
-            .arg(size.to_string())
+            .arg(curl_size_limit(size).to_string())
             .args(["-C", "-", "-o"])
             .arg(&part)
             .arg(&url)
@@ -935,6 +943,13 @@ mod integrity_tests {
         assert_eq!(url_for(&AI_DENOISE, "rawdenoise-nind.dtmodel"), "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/rawdenoise-nind.dtmodel");
         assert_eq!(source_label(&AI_DENOISE), "github.com/darktable-org/darktable-ai · release-5.6.0");
         assert_eq!(source_label(&LAMA), "huggingface.co/Carve/LaMa-ONNX");
+    }
+
+    #[test]
+    fn small_files_survive_a_redirect_body() {
+        // a 307 of Hugging Face carries about 300 bytes; the limit must not reject the redirect of a 221-byte file
+        assert!(curl_size_limit(221) >= 4096);
+        assert_eq!(curl_size_limit(2_241_715_472), 2_241_715_472);
     }
 
     #[test]

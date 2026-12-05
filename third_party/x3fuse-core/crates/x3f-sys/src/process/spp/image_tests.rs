@@ -168,6 +168,7 @@ fn run_case(line: &str, constants: &Constants, control: Control<'_>) -> crate::R
         &noise,
         &pipeline,
         control,
+        None,
     )?;
     Ok((fnv(&data), hex_u64(f[16])))
 }
@@ -255,7 +256,8 @@ fn denoise_image_cancellation_and_layout_errors() {
         [0, 0, 320, 100],
         &noise,
         &pipeline,
-        Control::none()
+        Control::none(),
+        None
     )
     .is_err());
     // Sizes the 8x8 grid cannot split, and a short image.
@@ -269,7 +271,8 @@ fn denoise_image_cancellation_and_layout_errors() {
             [0, 0, size[0], size[1]],
             &noise,
             &pipeline,
-            Control::none()
+            Control::none(),
+            None
         )
         .is_err());
     }
@@ -483,6 +486,7 @@ fn denoise_image_matches_native_reference_files() {
                 &noise,
                 &pipeline,
                 control,
+                None,
             )
             .unwrap();
             let output = fnv(&prepared.data);

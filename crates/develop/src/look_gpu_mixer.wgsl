@@ -1,4 +1,4 @@
-// Colour mixer of process 2 (`color_eq.rs`) on the GPU, one band of rows at a time: analysis (UCS chromaticity,
+// Colour mixer of processes 2 and 3 (`color_eq.rs`) on the GPU, one band of rows at a time: analysis (UCS chromaticity,
 // prefilter, HSB, saturation gradient, covariance of the guide) and the slider-dependent part (corrections, their
 // guided filter, gamut mapping and conversion back). The blurs are in look_gpu_blur.wgsl.
 //
@@ -14,12 +14,14 @@ const BACK_H: u32 = 256u;
 const BACK_S: u32 = 64u;
 const BACK_B: u32 = 64u;
 const BACK_MAX: f32 = 2.0;
+const BACK_BLEND: f32 = 1.6;
 const L_STAR_RANGE: f32 = 2.098883786377;
 const L_STAR_UPPER_LIMIT: f32 = 2.09885;
 const SAT_EFFECT: f32 = 2.0;
 const BRIGHT_EFFECT: f32 = 8.0;
 const MIN_BRIGHTNESS: f32 = 0.35;
 const F32_EPSILON: f32 = 1.1920929e-7;
+const DET_MIN: f32 = 4.0 * F32_EPSILON;
 
 // --- tables (static tables in f7) ---
 
@@ -178,14 +180,37 @@ fn back_lookup(h: f32, s: f32, b: f32) -> vec3<f32> {
     return a + th * (c - a);
 }
 
-// 2 × 2 covariance plus eps, inverted, times the 2-vector pairs (`color_eq::slopes`).
-fn slopes(c0: f32, c1: f32, c2: f32, eps: f32, p: vec2<f32>, q: vec2<f32>) -> vec4<f32> {
+// Encoded sRGB of an HSB colour after gamut mapping in process 3 (`color_eq::back_steady`): the table, the exact
+// conversion beyond it, blended by smoothstep between BACK_BLEND and BACK_MAX. Parameters 6, 7 of eq_output.
+fn back_steady(h: f32, s: f32, b: f32) -> vec3<f32> {
+    let x = clamp((max(s, b) - BACK_BLEND) / (BACK_MAX - BACK_BLEND), 0.0, 1.0);
+    let t = x * x * (3.0 - 2.0 * x);
+    var a = vec3<f32>(0.0);
+    if t < 1.0 {
+        a = back_lookup(h, s, b);
+        if t <= 0.0 {
+            return a;
+        }
+    }
+    let r = back_px(h, s, b, gamut(h), pf(6u), pf(7u));
+    let e = vec3<f32>(encode_t(max(r.x, 0.0)), encode_t(max(r.y, 0.0)), encode_t(max(r.z, 0.0)));
+    if t >= 1.0 {
+        return e;
+    }
+    return a + t * (e - a);
+}
+
+// 2 × 2 covariance plus eps, inverted, times the 2-vector pairs (`color_eq::slopes`); `steady` = process 3 (no
+// determinant limit, at least eps²).
+fn slopes(c0: f32, c1: f32, c2: f32, eps: f32, p: vec2<f32>, q: vec2<f32>, steady: bool) -> vec4<f32> {
     let s0 = c0 + eps;
     let s1 = c1;
     let s2 = c1;
     let s3 = c2 + eps;
-    let det = s0 * s3 - s1 * s2;
-    if abs(det) <= 4.0 * F32_EPSILON {
+    var det = s0 * s3 - s1 * s2;
+    if steady {
+        det = max(det, eps * eps);
+    } else if abs(det) <= DET_MIN {
         return vec4<f32>(0.0);
     }
     let i0 = s3 / det;
@@ -237,6 +262,7 @@ fn covariance(mu: f32, mv: f32, t0: f32, t1: f32, t2: f32) -> vec3<f32> {
 }
 
 // Chromaticity prefilter, slopes of the guide on itself: blurred mean f1, blurred products f2 → a (f3, 4), b (f4, 2).
+// Parameter 1 = 1: process 3 (no determinant limit, `color_eq::slopes`).
 @compute @workgroup_size(256)
 fn eq_prefilter_slopes(@builtin(global_invocation_id) g: vec3<u32>) {
     let k = index(g);
@@ -246,7 +272,7 @@ fn eq_prefilter_slopes(@builtin(global_invocation_id) g: vec3<u32>) {
     let mu = f1[2u * k];
     let mv = f1[2u * k + 1u];
     let c = covariance(mu, mv, f2[3u * k], f2[3u * k + 1u], f2[3u * k + 2u]);
-    let s = slopes(c.x, c.y, c.z, 1e-5, vec2<f32>(c.x, c.y), vec2<f32>(c.y, c.z));
+    let s = slopes(c.x, c.y, c.z, 1e-5, vec2<f32>(c.x, c.y), vec2<f32>(c.y, c.z), pu(1u) == 1u);
     f3[4u * k] = s.x;
     f3[4u * k + 1u] = s.y;
     f3[4u * k + 2u] = s.z;
@@ -315,7 +341,8 @@ fn eq_scharr(@builtin(global_invocation_id) g: vec3<u32>) {
 
 // Corrections from the mixer tables (f6: hue, saturation, brightness, 512 each) at the hue of each pixel (HSB f3),
 // scaled by the blurred legacy strength (f5, channel 1) → hue shift (f3, channel 3), saturation gain (f1),
-// brightness (f2); parameter 1 = 1: the products with the guide (UV f4) for the guided filter (f7, 4 per pixel).
+// brightness (f2); parameter 1 = 1: the products with the guide (UV f4) for the guided filter (f7, 4 per pixel);
+// parameter 2 = 1: process 3 (tables faded in on nearly neutral pixels, `color_eq::neutral_gate`).
 @compute @workgroup_size(256)
 fn eq_corrections(@builtin(global_invocation_id) g: vec3<u32>) {
     let k = index(g);
@@ -326,7 +353,13 @@ fn eq_corrections(@builtin(global_invocation_id) g: vec3<u32>) {
     var hue = 0.0;
     var cs = 1.0;
     var bs = 0.0;
-    if f3[4u * k + 1u] * f3[4u * k + 2u] > 1e-6 {
+    let hs_hb = f3[4u * k + 1u] * f3[4u * k + 2u];
+    let steady = pu(2u) == 1u;
+    var gate = select(0.0, 1.0, hs_hb > 1e-6);
+    if steady {
+        gate = clamp(hs_hb * 1e6 - 1.0, 0.0, 1.0);
+    }
+    if gate > 0.0 {
         let x = f32(LUT_ELEM) * (hh + PI) / (2.0 * PI);
         let xp = floor(x);
         let i = wrap(i32(xp));
@@ -336,8 +369,17 @@ fn eq_corrections(@builtin(global_invocation_id) g: vec3<u32>) {
         hue = (f6[i] + f * (f6[j] - f6[i])) * strength;
         cs = f6[LUT_ELEM + i] + f * (f6[LUT_ELEM + j] - f6[LUT_ELEM + i]);
         bs = (f6[2u * LUT_ELEM + i] + f * (f6[2u * LUT_ELEM + j] - f6[2u * LUT_ELEM + i]) - 1.0) * strength;
+        if steady {
+            hue = gate * hue;
+            cs = 1.0 + gate * (cs - 1.0);
+            bs = gate * bs;
+        }
     }
     f3[4u * k + 3u] = hue;
+    // process 3: the gain minus one (`color_eq::finish_band`, no cancellation in the cross covariance)
+    if steady {
+        cs = cs - 1.0;
+    }
     f1[k] = cs;
     f2[k] = bs;
     if pu(1u) == 1u {
@@ -351,7 +393,7 @@ fn eq_corrections(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 
 // Guided-filter slopes of the corrections: blurred saturation (f1) and brightness (f2) corrections, blurred products
-// (f3), blurred mean (f4) and products (f5) of the guide → a (f6, 4), b (f7, 2).
+// (f3), blurred mean (f4) and products (f5) of the guide → a (f6, 4), b (f7, 2). Parameter 1 = 1: process 3.
 @compute @workgroup_size(256)
 fn eq_guide_slopes(@builtin(global_invocation_id) g: vec3<u32>) {
     let k = index(g);
@@ -365,7 +407,7 @@ fn eq_guide_slopes(@builtin(global_invocation_id) g: vec3<u32>) {
     let p = vec2<f32>(f3[4u * k] - mu * cs, f3[4u * k + 1u] - mv * cs);
     let q = vec2<f32>(f3[4u * k + 2u] - mu * bs, f3[4u * k + 3u] - mv * bs);
     let c = covariance(mu, mv, f5[3u * k], f5[3u * k + 1u], f5[3u * k + 2u]);
-    let s = slopes(c.x, c.y, c.z, 1e-6, p, q);
+    let s = slopes(c.x, c.y, c.z, 1e-6, p, q, pu(1u) == 1u);
     f6[4u * k] = s.x;
     f6[4u * k + 1u] = s.y;
     f6[4u * k + 2u] = s.z;
@@ -378,7 +420,8 @@ fn eq_guide_slopes(@builtin(global_invocation_id) g: vec3<u32>) {
 // or with parameter 8 = 0 the corrections f2 / f5 as they are), new HSB, gamut mapping, conversion back, encoding.
 // Encoded input f0 (band), output f1 (core rows), [saturation, strength] f3 (2), gradient f4, HSB + hue shift f6 (4),
 // static tables f7. Parameters: 0 pixels of the core, 1 width, 2 first core row, 3 shift, 4 brightness shift,
-// 5 gradient amplitude, 6 L* of the white, 7 log2(K / white).
+// 5 gradient amplitude, 6 L* of the white, 7 log2(K / white); 9 = 1: process 3, the change is added to the input
+// (`color_eq::steady_row`).
 @compute @workgroup_size(256)
 fn eq_output(@builtin(global_invocation_id) g: vec3<u32>) {
     let o = index(g);
@@ -399,7 +442,7 @@ fn eq_output(@builtin(global_invocation_id) g: vec3<u32>) {
     }
     let shift = pf(3u);
     let sat = f3[2u * k];
-    let cs = 1.0 + (fs - 1.0) * satweight(sat - shift);
+    let cs = 1.0 + (fs + select(0.0, 1.0, pu(9u) == 1u) - 1.0) * satweight(sat - shift);
     let cb = fb * (1.0 - clamp(pf(5u) * f4[k], 0.0, 1.0)) * satweight(sat - pf(4u));
     let hue = f6[4u * k + 3u];
     if abs(hue) < 1e-6 && abs(cs - 1.0) < 1e-6 && abs(cb) < 1e-7 {
@@ -411,6 +454,17 @@ fn eq_output(@builtin(global_invocation_id) g: vec3<u32>) {
     let ph = f6[4u * k] + hue;
     let ps = max(f6[4u * k + 1u] * (1.0 + SAT_EFFECT * (cs - 1.0)), 0.0);
     let pb = max(f6[4u * k + 2u] * max(1.0 + BRIGHT_EFFECT * cb, MIN_BRIGHTNESS), 0.0);
+    if pu(9u) == 1u {
+        let oh = f6[4u * k];
+        let os = f6[4u * k + 1u];
+        let ob = f6[4u * k + 2u];
+        let tn = back_steady(ph, ps, pb);
+        let to = back_steady(oh, os, ob);
+        f1[3u * o] = max(f0[3u * k] + tn.x - to.x, 0.0);
+        f1[3u * o + 1u] = max(f0[3u * k + 1u] + tn.y - to.y, 0.0);
+        f1[3u * o + 2u] = max(f0[3u * k + 2u] + tn.z - to.z, 0.0);
+        return;
+    }
     if ps <= BACK_MAX && pb <= BACK_MAX {
         let v = back_lookup(ph, ps, pb);
         f1[3u * o] = v.x;

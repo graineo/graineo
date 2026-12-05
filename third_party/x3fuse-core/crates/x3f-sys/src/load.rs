@@ -880,6 +880,50 @@ pub unsafe fn load_data(
     result
 }
 
+/// graineo addition: installs RAW planes decoded elsewhere (the application's own reader) as the decoded image of a
+/// Merrill RAW section, instead of reading and decoding the section again. `fill` writes the interleaved samples
+/// (columns, rows, row stride in samples) and returns `false` when it cannot (other size); then nothing is installed
+/// and `Ok(false)` is returned, as for any other RAW type or a section that is already loaded – the caller then loads
+/// it the usual way ([`load_data`]). The planes must be exactly what the TRUE decoder would produce.
+pub unsafe fn load_raw_decoded(
+    x3f: *mut x3f_t,
+    fill: &mut dyn FnMut(&mut [u16], usize, usize, usize) -> bool,
+) -> Result<bool> {
+    if x3f.is_null() {
+        return Err(Error::InvalidData("missing section"));
+    }
+    let de = unsafe { crate::x3f_get_raw(x3f) };
+    if de.is_null() || unsafe { (*de).header.identifier } != X3F_SECI {
+        return Ok(false);
+    }
+    let id = unsafe { &mut (*de).header.data_subsection.image_data };
+    if id.type_format != X3F_IMAGE_RAW_MERRILL
+        || !id.data.is_null()
+        || !id.tru.is_null()
+        || !id.huffman.is_null()
+        || !id.quattro.is_null()
+    {
+        return Ok(false);
+    }
+    let tru = unsafe { alloc::<x3f_true_t>(1) }?;
+    if let Err(error) = unsafe { allocate_image(&mut (*tru).x3rgb16, id.rows, id.columns, 3) } {
+        unsafe { libc::free(tru.cast()) };
+        return Err(error);
+    }
+    let area = unsafe { &mut (*tru).x3rgb16 };
+    let (rows, columns, stride) = (area.rows as usize, area.columns as usize, area.row_stride as usize);
+    let samples = unsafe { std::slice::from_raw_parts_mut(area.data, rows * stride) };
+    if !fill(samples, columns, rows, stride) {
+        unsafe {
+            libc::free(area.buf);
+            libc::free(tru.cast());
+        }
+        return Ok(false);
+    }
+    id.tru = tru;
+    Ok(true)
+}
+
 pub unsafe fn load_image_block(
     x3f: *mut x3f_t,
     de: *mut x3f_directory_entry_t,

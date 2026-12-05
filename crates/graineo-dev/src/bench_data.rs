@@ -358,7 +358,7 @@ fn library(args: &[String]) -> Result<()> {
     let done = AtomicUsize::new(0);
     let failed = AtomicUsize::new(0);
     photos.par_iter().zip(rows.par_iter()).for_each(|(p, (path, size, mtime))| {
-        let key = library::preview::cache_key_with_orientation(library::preview::cache_key(path, *size, *mtime), Some(1));
+        let key = library::preview::cache_key(path, *size, *mtime);
         let mut rng = Rng::new(p.seed);
         let fam = CAMERAS[p.camera].family;
         let pool: Vec<&Arc<RgbImage>> = bases.iter().filter(|b| b.0 == fam || fam == Family::Any).map(|b| &b.1).collect();

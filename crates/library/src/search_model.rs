@@ -547,14 +547,15 @@ pub fn run(db: &Db, stage: Stage, cancel: &AtomicBool, report: &dyn Fn(Progress)
                 let imgs: Vec<Option<image::RgbImage>> = chunk
                     .iter()
                     .map(|(file, p, f, size, mtime, orient)| {
-                        let key = crate::preview::cache_key_with_orientation(crate::preview::cache_key(&p.to_string_lossy(), *size, *mtime), *orient);
+                        let key = crate::preview::cache_key(&p.to_string_lossy(), *size, *mtime);
                         let hit = use_cache.then(|| cached_preview(*file, key)).flatten();
                         if hit.is_some() {
                             from_cache.set(from_cache.get() + 1);
                             return hit;
                         }
                         from_file.set(from_file.get() + 1);
-                        crate::preview::load(p, f, 512).ok().map(|x| x.0)
+                        // upright as the cached preview (a rotation from the library included)
+                        crate::preview::load_upright(p, f, 512, *orient).ok().map(|x| x.0)
                     })
                     .collect();
                 let ok: Vec<&image::RgbImage> = imgs.iter().flatten().collect();

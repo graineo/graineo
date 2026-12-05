@@ -4483,8 +4483,8 @@ Steilheit der S-förmigen Tonkurve der Kamera.	Pendiente de la curva de tonos en
 Entrauscht und schärft in Grund- und Detailebene.	Reduce el ruido y enfoca en las capas base y de detalle.
 Zerlegt das Bild in Grund- und Detailebene, entrauscht und schärft dabei – das ergibt den typischen Foveon-Eindruck, abgestimmt auf das Aussehen von SIGMA Photo Pro in der Grundeinstellung. Ausgeschaltet wird das Bild deutlich weicher. Luminanz und Farbe regeln das Rauschen.	Divide la imagen en capa base y capa de detalle, reduce el ruido y enfoca en el proceso; esto da la impresión Foveon típica, ajustada al aspecto de SIGMA Photo Pro con su configuración por defecto. Desactivado, la imagen queda claramente más suave. Luminancia y color regulan el ruido.
 Schärfung auf einem Detailbild. Sie ändert nur die Helligkeit, nicht die Farbe, und hebt Foveon-Mikrodetails ohne Farbsäume hervor. Negativ nimmt die Grundschärfung zurück, etwa vor eigenem Schärfen.	Enfoque sobre una imagen de detalle. Cambia solo el brillo, no el color, y resalta el microdetalle Foveon sin franjas de color. Negativo reduce el enfoque base, p. ej. antes de enfocar por cuenta propia.
-Stärke der Helligkeits-Rauschunterdrückung, in fünf Stufen.	Intensidad de la reducción de ruido de luminancia, en cinco niveles.
-Stärke der Farbrausch-Unterdrückung, in fünf Stufen.	Intensidad de la reducción de ruido de color, en cinco niveles.
+Stärke der Helligkeits-Rauschunterdrückung, in fünf festen Stufen: Nur für sie ist die Kamera vermessen, Zwischenwerte gibt es nicht.	Intensidad de la reducción de ruido de luminancia, en cinco niveles fijos: la cámara solo está calibrada para ellos, no hay valores intermedios.
+Stärke der Farbrausch-Unterdrückung, in fünf festen Stufen: Nur für sie ist die Kamera vermessen, Zwischenwerte gibt es nicht.	Intensidad de la reducción de ruido de color, en cinco niveles fijos: la cámara solo está calibrada para ellos, no hay valores intermedios.
 x3fuse-core (ältere Foveon-Generation, nicht in der Foveon-Verarbeitung)	x3fuse-core (generación Foveon anterior, no del procesamiento Foveon)
 Ersatzmatrix (keine Sigma-Farbkalibrierung für sd Quattro)	Matriz sustitutiva (sin calibración de color de Sigma para sd Quattro)
 Nur für Merrill-Kameras (Sigma-Objektivdaten)	Solo para cámaras Merrill (datos de objetivo de Sigma)
@@ -7741,8 +7741,8 @@ HDR: prüfe, ob die {n} Aufnahmen erreichbar sind … {s} s	HDR: comprobando si 
 Fehler beim Einlesen neuer Fotos: {e}	Error al leer las fotos nuevas: {e}
 Bildberechnung {v}	Procesado {v}
 Auf {name} umstellen	Cambiar a {name}
-Dieses Foto nutzt die {old}. Umstellen auf {new} rechnet Farben, Klarheit, Kontrast, Schatten und Lichter mit den neuen Verfahren; das Bild kann sich leicht ändern. Mit ⌘Z rückgängig.	Esta foto usa el {old}. Cambiar a {new} calcula colores, claridad, contraste, sombras y luces con los nuevos métodos; la imagen puede cambiar ligeramente. ⌘Z lo deshace.
-Auf {v} umstellen	Cambiar a {v}
+Alle gewählten Fotos nutzen schon die {name}	Todas las fotos seleccionadas ya usan el {name}
+Das Foto nutzt schon die {name}	La foto ya usa el {name}
 Auf {name} umgestellt (⌘Z nimmt es zurück)	Cambiado a {name} (⌘Z lo deshace)
 Auf {name} umgestellt; {a} übersprungen: Original nicht erreichbar	Cambiado a {name}; {a} omitidas: original no accesible
 {n} Fotos auf {name} umgestellt (⌘Z nimmt es zurück)	{n} fotos cambiadas a {name} (⌘Z lo deshace)
@@ -7989,3 +7989,10 @@ Mit begrenzter Dateigröße ohne HDR-Gain-Map	Con tamaño de archivo limitado, s
 Grenze {a} nicht erreicht: {b} bei {c} px, Qualität {d}	Límite {a} no alcanzado: {b} a {c} px, calidad {d}
 {a} · Qualität {b}	{a} · calidad {b}
  · auf {a} px verkleinert	 · reducida a {a} px
+Vorschauen pausiert: weniger als {a} GB frei	Previsualizaciones en pausa: menos de {a} GB libres
+Filter: {a}	Filtro: {a}
+· Filter: {a}	· Filtro: {a}
+1 Foto ausgeblendet · {a}	1 foto oculta · {a}
+{n} Fotos ausgeblendet · {a}	{n} fotos ocultas · {a}
+Filter aufheben	Quitar filtros
+Alle Filter aufheben	Quitar todos los filtros

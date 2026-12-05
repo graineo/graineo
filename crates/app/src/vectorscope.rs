@@ -264,15 +264,15 @@ pub fn target_point(i: usize) -> (f32, f32) {
     (cb * 0.75, cr * 0.75)
 }
 
-/// The scope image of an 8-bit RGB picture: hue as angle, saturation as distance from the centre, brightness =
+/// The scope image of the photo as shown (8 bit, photo_point::ShownPixels): hue as angle, saturation as distance from the centre, brightness =
 /// number of pixels (logarithmic, so that a few pixels stay visible), tinted with their own hue. `zoom` enlarges the
 /// centre (saturation × zoom); points beyond the square are left out.
-pub fn image(rgb: &[u8], zoom: u8) -> egui::ColorImage {
+pub fn image(px: &crate::photo_point::ShownPixels, zoom: u8) -> egui::ColorImage {
     let z = zoom.max(1);
     let comp = compressed();
     let mut counts = vec![0u32; N * N];
     let mut col = vec![[0f32; 3]; N * N];
-    for p in rgb.chunks_exact(3) {
+    px.for_each(|_, p| {
         let c = [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0];
         let (cb, cr) = cb_cr(c);
         let (px, py) = place(cb, cr, z, comp);
@@ -285,7 +285,7 @@ pub fn image(rgb: &[u8], zoom: u8) -> egui::ColorImage {
             col[i][1] += c[1];
             col[i][2] += c[2];
         }
-    }
+    });
     if comp {
         // the square root spreads the centre: 8-bit colours of low saturation fall on a sparse grid there (a
         // hatched pattern); a 3×3 spread closes it
@@ -642,6 +642,7 @@ mod tests {
             let (x, y) = ((i % N) as f32 + 0.5, (i / N) as f32 + 0.5);
             ((x - N as f32 / 2.0).hypot(y - N as f32 / 2.0)) / (N as f32 / 2.0)
         };
+        let px = crate::photo_point::ShownPixels::plain(1, 1, px.to_vec());
         let d1 = find(&image(&px, 1));
         let d4 = find(&image(&px, 4));
         assert!(d1 > 0.0 && d1 < 0.5, "{d1}");

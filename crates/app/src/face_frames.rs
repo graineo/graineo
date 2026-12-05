@@ -7,12 +7,10 @@ use develop::geometry::Frame;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use std::cell::RefCell;
 
-/// Point (0 … 1) after `r` quarter turns clockwise.
-pub(crate) fn rotate_quarters(mut p: [f32; 2], r: u8) -> [f32; 2] {
-    for _ in 0..r % 4 {
-        p = [1.0 - p[1], p[0]];
-    }
-    p
+/// Point (0 … 1) after `r` quarter turns clockwise ([`library::face_frame::turn_point`], the one formula).
+pub(crate) fn rotate_quarters(p: [f32; 2], r: u8) -> [f32; 2] {
+    let (x, y) = library::face_frame::turn_point(p[0], p[1], r);
+    [x, y]
 }
 
 /// Frame of a face on screen; `rect` is the image (whole crop) on screen.

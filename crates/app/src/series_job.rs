@@ -602,8 +602,8 @@ fn cancelled() -> bool {
 
 /// The preview for measuring a photo: graineo's own development or the cache, the level nearest to 1024 px, reduced
 /// to at most 1024 px. Never decodes the original.
-pub fn preview_for(cache: &Cache, file: i64, path: &str, size: i64, mtime: i64, orientation: Option<i64>) -> Option<image::RgbImage> {
-    let key = preview::cache_key_with_orientation(preview::cache_key(path, size, mtime), orientation);
+pub fn preview_for(cache: &Cache, file: i64, path: &str, size: i64, mtime: i64) -> Option<image::RgbImage> {
+    let key = preview::cache_key(path, size, mtime);
     let img = preview::read_developed_best(file, 1024).map(|(i, _)| i).or_else(|| cache.nearest_level(key, 1024).and_then(|l| cache.read(key, l)))?;
     Some(preview::downscale(img, 1024))
 }
@@ -630,7 +630,7 @@ fn pass(db: &Db, cache: &Cache) -> Result<bool, String> {
         DONE.store(k, Ordering::Relaxed);
         apply_priority(Stage::Work);
         test_slow();
-        let key = preview::cache_key_with_orientation(preview::cache_key(&task.path, task.size, task.mtime), task.orientation);
+        let key = preview::cache_key(&task.path, task.size, task.mtime);
         // the preview the grid shows: graineo's own development first, else the cache
         let img = preview::read_developed_best(task.file, small).map(|(i, _)| i).or_else(|| cache.nearest_level(key, small).and_then(|l| cache.read(key, l)));
         if let Some(img) = img {
@@ -697,12 +697,12 @@ fn pass(db: &Db, cache: &Cache) -> Result<bool, String> {
     MISSING.store(todo.len(), Ordering::Relaxed);
     set_phase(Phase::Quality, 0, todo.len());
     let mut measured = 0usize;
-    for (k, (file, path, size, mtime, orientation, _)) in todo.iter().enumerate() {
+    for (k, (file, path, size, mtime, _, _)) in todo.iter().enumerate() {
         if cancelled() {
             break;
         }
         apply_priority(Stage::Work);
-        if let Some(img) = preview_for(cache, *file, path, *size, *mtime, *orientation) {
+        if let Some(img) = preview_for(cache, *file, path, *size, *mtime) {
             let (q, _) = library::series_quality::measure_all(&img);
             library::series_quality::save(db, *file, &q)?;
             measured += 1;

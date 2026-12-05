@@ -405,7 +405,14 @@ fn with_gpu<T>(
         .map_err(gpu_error)?;
     control.check()?;
     gpu.check()?;
-    run(gpu)
+    // graineo: GPU work discarded without a wgpu error (an aborted command buffer) leaves stale buffer contents;
+    // the host's error count moves, and the result is refused so the CPU computes it
+    let errors = crate::gpu_error_count::count();
+    let result = run(gpu)?;
+    if crate::gpu_error_count::count() != errors {
+        return Err(gpu_error("GPU work was discarded during this job"));
+    }
+    Ok(result)
 }
 
 fn run_nlm(gpu: &Gpu, src: &Img3, h: [f64; 3], search: i32, control: Control<'_>) -> Result<Img3> {

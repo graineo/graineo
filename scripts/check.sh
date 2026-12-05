@@ -7,7 +7,10 @@
 # References: crates/graineo-dev/reference/sigma.txt (columns: kind, file name, checksum), plus – if present –
 # the local list $LOCAL/check-reference.lokal in the same format (test files that do not belong in the repository).
 # Kinds: spphash = `graineo-dev spphash` (Sigma base); color/mono = image data (TIFF without header) from
-# `graineo-dev develop <file> <out.tif> --spp --baseline [--mono]`.
+# `graineo-dev develop <file> <out.tif> --spp --baseline --reference [--mono]`.
+# Both use the bit-exact reference way of Sigma's Merrill base (noise reduction on the processor), never the graphics
+# card: spphash always does (the graphics card only with X3F_SPP_GPU, unset here), develop through `--reference`.
+# So a faster graphics-card way may change its output without touching these checksums.
 #
 # Where the test files are: GRAINEO_TEST_DATA (folders separated by ":") or one folder per line in
 # $LOCAL/check-dirs.lokal; LOCAL is GRAINEO_CHECK_LOCAL or arbeitsordner/ in the project (git-ignored).
@@ -42,6 +45,8 @@ export GRAINEO_DATA_DIR="$WORK/data" GRAINEO_NO_DISK_CACHE=1 GRAINEO_NO_PHOTOKIT
 # the Quattro full chain on the processor: deterministic, bit-identical across machines (its GPU path differs by
 # rounding only and has its own comparison, the tests quattro_hi::tests::graphics_card_matches_processor and quattro_hi::upscale::tests::graphics_card_matches_processor)
 export GRAINEO_QUATTRO_GPU=0
+# the Merrill base of spphash on the reference way (see above)
+unset X3F_SPP_GPU
 
 find_file() {
   local d
@@ -58,16 +63,19 @@ compute() { # compute <kind> <path>
       local extra=()
       [ "$1" = mono ] && extra=(--mono)
       rm -f "$WORK/image.tif"
-      "$DEV" develop "$2" "$WORK/image.tif" --spp --baseline ${extra[@]+"${extra[@]}"} > "$WORK/log.txt" 2>&1 \
+      "$DEV" develop "$2" "$WORK/image.tif" --spp --baseline --reference ${extra[@]+"${extra[@]}"} > "$WORK/log.txt" 2>&1 \
         && python3 -I "$ROOT/scripts/tiff_pixel_hash.py" "$WORK/image.tif" ;;
     *) echo "unknown kind" ;;
   esac
 }
 
 # Disk cache guard: the stored Sigma bases are keyed on COMPUTE_PATH_VERSION (crates/develop/src/diskcache.rs), not on
-# the program. Changed reference checksums mean a changed base, so the version must have been counted up: against the
-# header line of sigma.txt (digest of its checksums) and against the last release tag (checksums changed since then →
-# a higher version than then).
+# the program. Changed spphash checksums mean a changed base, so the version must have been counted up: against the
+# header line of sigma.txt (digest of its spphash checksums) and against the last release tag (changed since then → a
+# higher version than then). Only the spphash lines count: they are the base itself, while color/mono also depend on the
+# output stage (which is not stored). All lines here use the reference way; a change to the graphics-card way that
+# changes stored bases must still count COMPUTE_PATH_VERSION up by itself – the visual-equivalence test and the review
+# cover that, not this script.
 cache_guard() {
   python3 -I - "$ROOT" <<'PY'
 import re, subprocess, sys
@@ -77,7 +85,8 @@ CODE = "crates/develop/src/diskcache.rs"
 
 def digest(text):
     h = 0xcbf29ce484222325
-    lines = "".join(" ".join(l.split()[:3]) + "\n" for l in map(str.strip, text.splitlines()) if l and not l.startswith("#"))
+    # spphash lines only (see above)
+    lines = "".join(" ".join(l.split()[:3]) + "\n" for l in map(str.strip, text.splitlines()) if l.startswith("spphash "))
     for b in lines.encode():
         h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
     return h
@@ -98,7 +107,7 @@ if h is None:
     problems.append(f"{REF}: header line '# compute-path-version: <n> digest: <hex>' missing")
 else:
     if h[1] != digest(ref):
-        problems.append(f"{REF}: checksums changed – increase COMPUTE_PATH_VERSION (now {code}) and write '# compute-path-version: {code + 1} digest: {digest(ref):016x}'")
+        problems.append(f"{REF}: spphash checksums changed – increase COMPUTE_PATH_VERSION (now {code}) and write '# compute-path-version: {code + 1} digest: {digest(ref):016x}'")
     if h[0] != code:
         problems.append(f"{REF} names version {h[0]}, {CODE} has {code}")
 git = lambda *a: subprocess.run(["git", "-C", root, *a], capture_output=True, text=True)

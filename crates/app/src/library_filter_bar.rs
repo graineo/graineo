@@ -154,6 +154,8 @@ pub(super) enum ChipAct {
 #[derive(Clone, Debug)]
 pub(super) struct FilterChip {
     pub text: String,
+    /// The chosen values of a metadata column (the rest of `text` after its title), for [`crate::filter_notice`].
+    pub value: Option<String>,
     pub swatch: Option<Color32>,
     pub act: ChipAct,
 }
@@ -199,7 +201,7 @@ impl LibraryView {
         let mut chips_right = play.left() - 6.0;
         if !chips.is_empty() || self.filtering() {
             let reset = at(play.left() - 2.0 - lr::ICON_BUTTON, lr::ICON_BUTTON);
-            if lr::icon_button_sized(&mut child(ui, reset), lr::Icon::ArrowArcLeft, false, crate::tr("Alle Filter zurücksetzen"), egui::vec2(lr::ICON_BUTTON, CTRL_H), 15.0) {
+            if lr::icon_button_sized(&mut child(ui, reset), lr::Icon::ArrowArcLeft, false, crate::tr("Alle Filter aufheben"), egui::vec2(lr::ICON_BUTTON, CTRL_H), 15.0) {
                 self.reset_all_filters();
             }
             chips_right = reset.left() - 6.0;
@@ -347,22 +349,45 @@ impl LibraryView {
         let mut out = Vec::new();
         for (bit, name) in [(FLAG_PICKED, "Markiert"), (FLAG_NONE, "Ohne Flagge"), (FLAG_REJECTED, "Abgelehnt")] {
             if self.filter.flags & bit != 0 {
-                out.push(FilterChip { text: crate::tr(name).to_string(), swatch: None, act: ChipAct::Flag(bit) });
+                out.push(FilterChip { text: crate::tr(name).to_string(), value: None, swatch: None, act: ChipAct::Flag(bit) });
             }
         }
         if self.filter.stars_min != 0 {
-            out.push(FilterChip { text: format!("★ ≥ {}", self.filter.stars_min), swatch: None, act: ChipAct::Stars });
+            out.push(FilterChip { text: format!("★ ≥ {}", self.filter.stars_min), value: None, swatch: None, act: ChipAct::Stars });
         }
         for (n, name) in [(1u8, "Rot"), (2, "Gelb"), (3, "Grün"), (4, "Blau"), (5, "Lila")] {
             if self.filter.labels & (1 << n) != 0 {
-                out.push(FilterChip { text: crate::tr(name).to_string(), swatch: Some(lr::LABEL(n)), act: ChipAct::Label(n) });
+                out.push(FilterChip { text: crate::tr(name).to_string(), value: None, swatch: Some(lr::LABEL(n)), act: ChipAct::Label(n) });
             }
         }
         if self.filter.hdr {
-            out.push(FilterChip { text: crate::tr("Nur HDR").to_string(), swatch: None, act: ChipAct::Hdr });
+            out.push(FilterChip { text: crate::tr("Nur HDR").to_string(), value: None, swatch: None, act: ChipAct::Hdr });
         }
         for (title, values) in self.filter_columns() {
-            out.push(FilterChip { text: format!("{}: {values}", crate::tr(title)), swatch: None, act: ChipAct::Column(title) });
+            out.push(FilterChip { text: format!("{}: {values}", crate::tr(title)), value: Some(values), swatch: None, act: ChipAct::Column(title) });
+        }
+        out
+    }
+
+    /// The active filters for views outside the filter block ([`crate::filter_notice`]): the search, then the chips
+    /// (labels as "Etikett", columns with their values). Empty while nothing filters ([`Self::filtering`]); settings
+    /// of the view that are no filter (photos/videos, RAW+JPEG stacks) never count.
+    pub(crate) fn filter_parts(&self) -> Vec<crate::filter_notice::Part> {
+        use crate::filter_notice::Part;
+        if !self.filtering() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let text = self.filter.text.trim();
+        if !text.is_empty() {
+            out.push(Part::new(crate::tr("Suche"), Some(format!("„{text}“"))));
+        }
+        for c in self.filter_chips() {
+            out.push(match c.act {
+                ChipAct::Label(_) => Part::new(crate::tr("Etikett"), Some(c.text)),
+                ChipAct::Column(title) => Part::new(crate::tr(title), c.value),
+                _ => Part::new(c.text, None),
+            });
         }
         out
     }
@@ -710,25 +735,8 @@ impl LibraryView {
     /// Empty state with an active filter, centred in the empty grid: heading, one dimmed line with what filters,
     /// the way out as buttons of the bar's height (spacing as in the empty library).
     pub(super) fn no_matches(&mut self, ui: &mut egui::Ui) {
-        let mut reasons: Vec<String> = Vec::new();
-        if !self.filter.text.trim().is_empty() {
-            let where_text = if self.search_global() || matches!(self.source, Source::All) { crate::tr("in der gesamten Bibliothek").to_string() } else { crate::menu::i18n::fill_names(crate::tr("in „{a}“"), &[("a", &self.source_name())]) };
-            reasons.push(crate::trf!("Suche „{a}“ {b}", a = self.filter.text.trim(), b = where_text));
-        }
-        if self.filter.flags != 0 {
-            reasons.push(flags_text(self.filter.flags));
-        }
-        if self.filter.stars_min != 0 {
-            reasons.push(format!("≥ {}", "★".repeat(self.filter.stars_min as usize)));
-        }
-        if self.filter.labels != 0 {
-            reasons.push(crate::trf!("Etikett: {a}", a = labels_text(self.filter.labels)));
-        }
-        let columns = self.filter_columns();
-        if !columns.is_empty() {
-            let names: Vec<&str> = columns.iter().map(|(t, _)| crate::tr(t)).collect();
-            reasons.push(crate::trf!("Metadaten-Filter: {a}", a = names.join(", ")));
-        }
+        // the same line as in the other modules (filter_notice.rs): how many photos are hidden and by what
+        let reason = crate::filter_notice::hidden_line(self.source_total, &self.filter_parts());
         // heading, gap, reason, gap, buttons – the block sits a little above the middle of the free area
         let block = 18.0 + 6.0 + 16.0 + 18.0 + lr::BAR_H;
         ui.add_space(((ui.available_height() - block) * 0.42).max(24.0));
@@ -739,12 +747,13 @@ impl LibraryView {
             let heading = if indexing { crate::tr("Suchindex wird aufgebaut …") } else { crate::tr("Keine Treffer") };
             ui.label(egui::RichText::new(heading).font(lr::semibold(14.0)).color(lr::TEXT()));
             ui.add_space(6.0);
-            ui.add(egui::Label::new(egui::RichText::new(reasons.join("  ·  ")).size(lr::UI_SIZE).color(lr::TEXT_DIM())).truncate());
+            let r = ui.add(egui::Label::new(egui::RichText::new(reason).size(lr::UI_SIZE).color(lr::TEXT_DIM())).truncate());
+            lr::hover_tip(ui, &r, &crate::filter_notice::full(&self.filter_parts()));
             ui.add_space(18.0);
         });
         // buttons centred as one row (their widths from the text, so the row is centred exactly)
         let font = egui::FontId::proportional(lr::UI_SIZE);
-        let mut labels = vec![crate::tr("Filter zurücksetzen")];
+        let mut labels = vec![crate::tr(crate::filter_notice::CLEAR)];
         if self.search_in_source {
             labels.push(crate::tr("In der gesamten Bibliothek suchen"));
         }

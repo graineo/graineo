@@ -3209,7 +3209,7 @@ Gespeichert in	保存先
 Bibliothek	ライブラリ
 Begleitdateien (XMP) neben die Fotos schreiben	サイドカーファイル (XMP) を写真の横に書き込む
 Begleitdateien einlesen	サイドカーファイルを読み込む
-Einlesen …	読み込み中…
+Einlesen …	読み込む…
 {a} Fehler	エラー {a} 件
 Erneut versuchen	再試行
 Die Datei ist beschädigt. Die volle Foveon-Verarbeitung braucht unversehrte Rohdaten; den geretteten Teil rechnet graineo selbst.	ファイルが破損しています。完全な Foveon 処理には破損のない RAW データが必要です。復元できた部分は graineo 独自の処理で現像します。
@@ -4483,8 +4483,8 @@ Steilheit der S-förmigen Tonkurve der Kamera.	カメラの S字トーンカー�
 Entrauscht und schärft in Grund- und Detailebene.	ベースとディテールの層でノイズ除去とシャープを行います。
 Zerlegt das Bild in Grund- und Detailebene, entrauscht und schärft dabei – das ergibt den typischen Foveon-Eindruck, abgestimmt auf das Aussehen von SIGMA Photo Pro in der Grundeinstellung. Ausgeschaltet wird das Bild deutlich weicher. Luminanz und Farbe regeln das Rauschen.	画像をベースとディテールのレイヤーに分解し、ノイズ除去とシャープを同時に行います。SIGMA Photo Proの初期設定の見た目に合わせた、Foveonらしい描写になります。オフにすると画像はかなり柔らかくなります。輝度と色でノイズを調整します。
 Schärfung auf einem Detailbild. Sie ändert nur die Helligkeit, nicht die Farbe, und hebt Foveon-Mikrodetails ohne Farbsäume hervor. Negativ nimmt die Grundschärfung zurück, etwa vor eigenem Schärfen.	ディテール画像に対するシャープ処理。明るさだけを変え色は変えず、色にじみなしでFoveonの微細なディテールを引き出します。マイナスでベースシャープが弱まります（自分でシャープをかける前など）。
-Stärke der Helligkeits-Rauschunterdrückung, in fünf Stufen.	輝度ノイズ低減の強さ（5段階）。
-Stärke der Farbrausch-Unterdrückung, in fünf Stufen.	カラーノイズ低減の強さ（5段階）。
+Stärke der Helligkeits-Rauschunterdrückung, in fünf festen Stufen: Nur für sie ist die Kamera vermessen, Zwischenwerte gibt es nicht.	輝度ノイズ低減の強さ（固定の5段階）。カメラはこの段階でのみ較正されており、中間値はありません。
+Stärke der Farbrausch-Unterdrückung, in fünf festen Stufen: Nur für sie ist die Kamera vermessen, Zwischenwerte gibt es nicht.	カラーノイズ低減の強さ（固定の5段階）。カメラはこの段階でのみ較正されており、中間値はありません。
 x3fuse-core (ältere Foveon-Generation, nicht in der Foveon-Verarbeitung)	x3fuse-core（旧世代のFoveon。Foveon処理は使用しません）
 Ersatzmatrix (keine Sigma-Farbkalibrierung für sd Quattro)	代替マトリクス（sd QuattroにはSigmaの色キャリブレーションなし）
 Nur für Merrill-Kameras (Sigma-Objektivdaten)	Merrillカメラのみ（Sigmaのレンズデータ）
@@ -7741,8 +7741,8 @@ HDR: prüfe, ob die {n} Aufnahmen erreichbar sind … {s} s	HDR：{n} 枚のコ�
 Fehler beim Einlesen neuer Fotos: {e}	新しい写真の読み込みエラー: {e}
 Bildberechnung {v}	画像処理 {v}
 Auf {name} umstellen	{name} に切り替え
-Dieses Foto nutzt die {old}. Umstellen auf {new} rechnet Farben, Klarheit, Kontrast, Schatten und Lichter mit den neuen Verfahren; das Bild kann sich leicht ändern. Mit ⌘Z rückgängig.	この写真は {old} を使用しています。{new} に切り替えると、色、明瞭度、コントラスト、シャドウ、ハイライトを新しい方法で計算します。画像がわずかに変わることがあります。⌘Zで元に戻せます。
-Auf {v} umstellen	{v} に切り替え
+Alle gewählten Fotos nutzen schon die {name}	選択したすべての写真はすでに {name} を使っています
+Das Foto nutzt schon die {name}	この写真はすでに {name} を使っています
 Auf {name} umgestellt (⌘Z nimmt es zurück)	{name} に切り替えました（⌘Zで元に戻す）
 Auf {name} umgestellt; {a} übersprungen: Original nicht erreichbar	{name} に切り替えました。{a} 件はスキップ：オリジナルにアクセスできません
 {n} Fotos auf {name} umgestellt (⌘Z nimmt es zurück)	{n} 枚の写真を {name} に切り替えました（⌘Zで元に戻す）
@@ -7989,3 +7989,10 @@ Mit begrenzter Dateigröße ohne HDR-Gain-Map	ファイルサイズ制限時は 
 Grenze {a} nicht erreicht: {b} bei {c} px, Qualität {d}	上限 {a} に届きません：{c} px、品質 {d} で {b}
 {a} · Qualität {b}	{a} · 品質 {b}
  · auf {a} px verkleinert	 · {a} px に縮小
+Vorschauen pausiert: weniger als {a} GB frei	プレビュー一時停止: 空き容量が {a} GB 未満
+Filter: {a}	フィルター: {a}
+· Filter: {a}	· フィルター: {a}
+1 Foto ausgeblendet · {a}	1 枚の写真を非表示 · {a}
+{n} Fotos ausgeblendet · {a}	{n} 枚の写真を非表示 · {a}
+Filter aufheben	フィルターを解除
+Alle Filter aufheben	すべてのフィルターを解除

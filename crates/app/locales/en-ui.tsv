@@ -308,7 +308,7 @@ Look als LUT speichern	Save Look as LUT
 33³ Stützpunkte · sRGB → sRGB	33³ nodes · sRGB → sRGB
 Körnung und Hof sind nicht enthalten. Auch Weichzeichner, Objektivunschärfe und lokale Masken lassen sich nicht in einer Farb-LUT speichern.	Grain and halation aren’t included. Diffusion, lens blur, and local masks can’t be stored in a color LUT either.
 WIRD BERECHNET …	CALCULATING…
-SPEICHERN …	SAVING…
+SPEICHERN …	SAVE…
 Farb-LUT	Color LUT
 Filmrand	Film border
 Papierweiß	Paper white
@@ -4484,8 +4484,8 @@ Steilheit der S-förmigen Tonkurve der Kamera.	Steepness of the camera’s S-sha
 Entrauscht und schärft in Grund- und Detailebene.	Denoises and sharpens in base and detail layers.
 Zerlegt das Bild in Grund- und Detailebene, entrauscht und schärft dabei – das ergibt den typischen Foveon-Eindruck, abgestimmt auf das Aussehen von SIGMA Photo Pro in der Grundeinstellung. Ausgeschaltet wird das Bild deutlich weicher. Luminanz und Farbe regeln das Rauschen.	Splits the image into base and detail layers, denoising and sharpening along the way – this creates the typical Foveon look, tuned to match SIGMA Photo Pro at its default settings. Turned off, the image is noticeably softer. Luminance and Color control the noise.
 Schärfung auf einem Detailbild. Sie ändert nur die Helligkeit, nicht die Farbe, und hebt Foveon-Mikrodetails ohne Farbsäume hervor. Negativ nimmt die Grundschärfung zurück, etwa vor eigenem Schärfen.	Sharpening applied to a detail layer. It changes only brightness, not color, and brings out Foveon micro-detail without color fringing. Negative values reduce the base sharpening, e.g. before sharpening elsewhere.
-Stärke der Helligkeits-Rauschunterdrückung, in fünf Stufen.	Strength of luminance noise reduction, in five steps.
-Stärke der Farbrausch-Unterdrückung, in fünf Stufen.	Strength of color noise reduction, in five steps.
+Stärke der Helligkeits-Rauschunterdrückung, in fünf festen Stufen: Nur für sie ist die Kamera vermessen, Zwischenwerte gibt es nicht.	Strength of luminance noise reduction, in five fixed steps: the camera is calibrated for these only, there are no values in between.
+Stärke der Farbrausch-Unterdrückung, in fünf festen Stufen: Nur für sie ist die Kamera vermessen, Zwischenwerte gibt es nicht.	Strength of color noise reduction, in five fixed steps: the camera is calibrated for these only, there are no values in between.
 x3fuse-core (ältere Foveon-Generation, nicht in der Foveon-Verarbeitung)	x3fuse-core (older Foveon generation, not in Foveon processing)
 Ersatzmatrix (keine Sigma-Farbkalibrierung für sd Quattro)	Fallback matrix (no Sigma color calibration for sd Quattro)
 Nur für Merrill-Kameras (Sigma-Objektivdaten)	Merrill cameras only (Sigma lens data)
@@ -7741,8 +7741,8 @@ HDR: prüfe, ob die {n} Aufnahmen erreichbar sind … {s} s	HDR: checking whethe
 Fehler beim Einlesen neuer Fotos: {e}	Error while reading in new photos: {e}
 Bildberechnung {v}	Processing {v}
 Auf {name} umstellen	Switch to {name}
-Dieses Foto nutzt die {old}. Umstellen auf {new} rechnet Farben, Klarheit, Kontrast, Schatten und Lichter mit den neuen Verfahren; das Bild kann sich leicht ändern. Mit ⌘Z rückgängig.	This photo uses {old}. Switching to {new} computes colours, clarity, contrast, shadows and highlights with the new methods; the image may change slightly. ⌘Z undoes it.
-Auf {v} umstellen	Switch to {v}
+Alle gewählten Fotos nutzen schon die {name}	All selected photos already use {name}
+Das Foto nutzt schon die {name}	The photo already uses {name}
 Auf {name} umgestellt (⌘Z nimmt es zurück)	Switched to {name} (⌘Z undoes it)
 Auf {name} umgestellt; {a} übersprungen: Original nicht erreichbar	Switched to {name}; {a} skipped: original not reachable
 {n} Fotos auf {name} umgestellt (⌘Z nimmt es zurück)	{n} photos switched to {name} (⌘Z undoes it)
@@ -7988,3 +7988,10 @@ Mit begrenzter Dateigröße ohne HDR-Gain-Map	With a limited file size, without 
 Grenze {a} nicht erreicht: {b} bei {c} px, Qualität {d}	Limit {a} not reached: {b} at {c} px, quality {d}
 {a} · Qualität {b}	{a} · quality {b}
  · auf {a} px verkleinert	 · reduced to {a} px
+Vorschauen pausiert: weniger als {a} GB frei	Previews paused: less than {a} GB free
+Filter: {a}	Filter: {a}
+· Filter: {a}	· Filter: {a}
+1 Foto ausgeblendet · {a}	1 photo hidden · {a}
+{n} Fotos ausgeblendet · {a}	{n} photos hidden · {a}
+Filter aufheben	Clear filters
+Alle Filter aufheben	Clear All Filters

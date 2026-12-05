@@ -9,7 +9,11 @@
 //!   macOS ImageIO ([`crate::imageio`]). The originals are only read. Developed previews
 //!   ([`write_developed`]) take precedence: they show graineo's own development.
 //! - Key: FNV-1a over path, size and modification time – if the file changes, a new
-//!   thumbnail is created automatically.
+//!   thumbnail is created automatically. The key names the file version only, not its orientation: a preview
+//!   stands upright as the library shows the photo (the file's own orientation plus [`extra_rotation`] for a
+//!   rotation from the library; a developed preview also carries the photo's own 90° turns). When only the
+//!   orientation changes, the stored previews are turned in place ([`turn`]) – nothing is developed again.
+//!   Until 1.8.1 the key also carried the library orientation; [`legacy_keys`] moves such entries once.
 //! - Offline copy (the large level) only for photos whose original is NOT on the startup volume (external drive,
 //!   NAS – whether connected or not, [`Cache::set_protection`]): prepared in the background and never evicted, it
 //!   is the only view once the drive is gone. Photos on this Mac get no large preview: the single image shows the
@@ -31,6 +35,9 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use image::RgbImage;
 
+mod backlog;
+pub mod legacy_keys;
+pub mod turn;
 mod workarounds;
 use workarounds::{any_tiff_jpeg, cr3_fast, dng_fast, iiq_fast, nef_fast, orf_fast, srw_fast};
 #[cfg(test)]
@@ -60,6 +67,15 @@ pub fn large_estimate(level: u32) -> u64 {
     }
 }
 const QUALITY: u8 = 82;
+/// JPEG quality of the developed grid previews ([`write_developed`]).
+const DEVELOPED_QUALITY: u8 = 88;
+
+/// A preview as JPEG of this quality (the one encoder of the stores here).
+fn encode_jpeg(img: &RgbImage, quality: u8) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    img.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality)).ok()?;
+    Some(buf)
+}
 
 /// Develops the offline copy of a RAW or X3F (installed by the app, which knows the development): path, level →
 /// image (upright, with crop), at most `level` px.
@@ -382,6 +398,8 @@ pub struct Cache {
     pub min_free: u64,
     state: Mutex<State>,
     paused: AtomicBool,
+    /// last look at the free space while paused ([`Cache::paused_now`])
+    space_looked: Mutex<Option<std::time::Instant>>,
 }
 
 /// File of a thumbnail in the cache folder `dir` (two hex digits of the key as subfolder).
@@ -429,6 +447,7 @@ impl Cache {
             min_free: env_gb("GRAINEO_PREVIEW_MIN_FREE_GB").unwrap_or(if cfg!(test) { 0 } else { MIN_FREE }),
             state: Mutex::new(state),
             paused: AtomicBool::new(false),
+            space_looked: Mutex::new(None),
         }
     }
 
@@ -596,6 +615,20 @@ impl Cache {
         std::fs::File::open(self.path(key, level)).and_then(|mut f| f.read_exact(&mut head)).is_ok() && has_mark(&head)
     }
 
+    /// Paused for lack of space, looking at the free space again every few seconds: before 1.8.1 the background
+    /// stayed paused until a tile on screen wrote again, even after space had been freed.
+    pub fn paused_now(&self) -> bool {
+        if !self.paused() {
+            return false;
+        }
+        let mut looked = self.space_looked.lock().unwrap_or_else(|e| e.into_inner());
+        if looked.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10)) {
+            return true;
+        }
+        *looked = Some(std::time::Instant::now());
+        !self.check_space()
+    }
+
     /// Free space below the minimum: pause writing (also before a development that would not be stored anyway).
     fn check_space(&self) -> bool {
         let ok = crate::free(&self.dir).unwrap_or(0) >= self.min_free;
@@ -610,11 +643,7 @@ impl Cache {
             return false;
         }
         self.paused.store(false, Ordering::Relaxed);
-        let mut buf = Vec::new();
-        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, QUALITY);
-        if img.write_with_encoder(enc).is_err() {
-            return false;
-        }
+        let Some(buf) = encode_jpeg(img, QUALITY) else { return false };
         let buf = if developed { with_mark(buf) } else { buf };
         let target = self.path(key, level);
         if let Some(d) = target.parent() {
@@ -638,36 +667,31 @@ impl Cache {
         if old == new {
             return 0;
         }
-        let entries: Vec<(u32, Entry)> = {
-            let mut s = self.state.lock().unwrap();
-            let levels: Vec<u32> = s.files.keys().filter(|k| k.0 == old).map(|k| k.1).collect();
-            levels
-                .into_iter()
-                .filter_map(|l| {
-                    let e = s.files.get(&(old, l)).map(|e| Entry { bytes: e.bytes, last: e.last })?;
-                    s.take((old, l));
-                    Some((l, e))
-                })
-                .collect()
-        };
-        let mut n = 0;
-        for (l, e) in entries {
-            let (a, b) = (self.path(old, l), self.path(new, l));
-            if let Some(d) = b.parent() {
-                let _ = std::fs::create_dir_all(d);
-            }
-            let mut s = self.state.lock().unwrap();
-            if s.files.contains_key(&(new, l)) || b.exists() {
-                drop(s);
-                let _ = std::fs::remove_file(&a);
-                continue;
-            }
-            if std::fs::rename(&a, &b).is_ok() {
-                s.add((new, l), e.bytes, e.last);
-                n += 1;
-            }
+        self.levels_of(old).into_iter().filter(|&l| self.move_level(old, new, l, false)).count()
+    }
+
+    /// Move one stored level from `old` to `new` (rename within the cache, nothing is computed). An entry already
+    /// under `new` stays and the moved one goes, unless `replace` (then the moved one takes its place).
+    /// Returns: moved.
+    fn move_level(&self, old: u64, new: u64, level: u32, replace: bool) -> bool {
+        let (a, b) = (self.path(old, level), self.path(new, level));
+        let mut s = self.state.lock().unwrap();
+        let Some(e) = s.files.get(&(old, level)).map(|e| Entry { bytes: e.bytes, last: e.last }) else { return false };
+        if !replace && (s.files.contains_key(&(new, level)) || b.exists()) {
+            s.take((old, level));
+            drop(s);
+            let _ = std::fs::remove_file(&a);
+            return false;
         }
-        n
+        if let Some(d) = b.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        if std::fs::rename(&a, &b).is_err() {
+            return false;
+        }
+        s.take((old, level));
+        s.add((new, level), e.bytes, e.last);
+        true
     }
 
     /// Delete everything except the previews of unreachable photos (those of reachable photos on other drives are
@@ -792,15 +816,6 @@ pub fn downscale(img: RgbImage, max: u32) -> RgbImage {
     image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle)
 }
 
-fn rotate_quarter(img: RgbImage, q: u32) -> RgbImage {
-    match q % 4 {
-        1 => image::imageops::rotate90(&img),
-        2 => image::imageops::rotate180(&img),
-        3 => image::imageops::rotate270(&img),
-        _ => img,
-    }
-}
-
 fn orient(img: RgbImage, o: u16) -> RgbImage {
     use image::imageops::*;
     match o {
@@ -852,8 +867,8 @@ fn x3f_preview(path: &Path, max: u32) -> Result<RgbImage, String> {
             RgbImage::from_raw(w, h, rgb).ok_or("X3F-Vorschau unlesbar")?
         }
     };
-    let q = x3f::read_header_rotation(path).map_or(0, |deg| (deg / 90) % 4);
-    Ok(rotate_quarter(img, q))
+    let q = x3f::read_header_rotation(path).map_or(0, |deg| ((deg / 90) % 4) as u8);
+    Ok(rotate(img, q))
 }
 
 /// TIFF block (CMT1/CMT2 of a CR3): value of an entry in the first IFD – number (SHORT/LONG) or text.
@@ -1284,9 +1299,8 @@ pub fn write_developed(file: i64, level: u32, img: &RgbImage) -> bool {
     let target = developed_path(file, level);
     let _ = std::fs::create_dir_all(developed_folder());
     let part = target.with_extension("teil");
-    let Ok(f) = std::fs::File::create(&part) else { return false };
-    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(f), 88);
-    if enc.encode_image(img).is_ok() && std::fs::rename(&part, &target).is_ok() {
+    let Some(buf) = encode_jpeg(img, DEVELOPED_QUALITY) else { return false };
+    if std::fs::write(&part, &buf).is_ok() && std::fs::rename(&part, &target).is_ok() {
         let mut ix = developed_index().lock().unwrap();
         let v = ix.entry(file).or_default();
         if !v.contains(&level) {
@@ -1383,6 +1397,17 @@ pub fn quarter(o: i64) -> Option<u8> {
     }
 }
 
+/// Quarter turns (clockwise, to stand upright) of any EXIF orientation; a mirrored one counts as its turn (the
+/// development does not mirror). [`quarter`] is the strict form for the library orientation.
+pub fn exif_quarters(o: u16) -> u8 {
+    match o {
+        6 | 5 => 1,
+        3 | 4 => 2,
+        8 | 7 => 3,
+        _ => 0,
+    }
+}
+
 /// EXIF orientation to quarter turns (0–3).
 pub fn exif_orientation(quarter: u8) -> i64 {
     [1, 6, 3, 8][(quarter % 4) as usize]
@@ -1393,7 +1418,7 @@ pub fn exif_orientation(quarter: u8) -> i64 {
 /// properties of the file, and only if the library knows a rotation at all.
 pub fn extra_rotation(path: &Path, format: &str, library_orientation: Option<i64>) -> u8 {
     let Some(expected) = library_orientation.and_then(quarter) else { return 0 };
-    if format == "VIDEO" || format == "X3F" || format == "X3I" {
+    if !follows_library_orientation(format) {
         return 0;
     }
     let file = crate::imageio::properties(path).map_or(1, |e| e.orientation.map_or(1, i64::from));
@@ -1401,7 +1426,13 @@ pub fn extra_rotation(path: &Path, format: &str, library_orientation: Option<i64
     (expected + 4 - actual) % 4
 }
 
-/// Rotate an image clockwise by quarter turns.
+/// Does the preview of this format follow a rotation from the library? Not videos, and not X3F/X3I: their
+/// previews stand upright by the camera's own orientation (header), which the library takes over unchanged.
+pub fn follows_library_orientation(format: &str) -> bool {
+    !matches!(format, "VIDEO" | "X3F" | "X3I")
+}
+
+/// Rotate an image clockwise by quarter turns (the one rotation of previews; also used to turn stored ones, [`turn`]).
 pub fn rotate(img: RgbImage, quarter: u8) -> RgbImage {
     match quarter % 4 {
         1 => image::imageops::rotate90(&img),
@@ -1411,12 +1442,12 @@ pub fn rotate(img: RgbImage, quarter: u8) -> RgbImage {
     }
 }
 
-/// Cache key with the library's orientation: if it changes (rotated), a new thumbnail is created.
-pub fn cache_key_with_orientation(key: u64, orientation: Option<i64>) -> u64 {
-    match orientation {
-        Some(o) if o != 1 => key ^ (o as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15),
-        _ => key,
-    }
+/// [`load`] turned to the library's orientation (`library_orientation`, e.g. a rotation from Lightroom): the photo
+/// as the grid shows it before any development. The one place that applies the library orientation to a decoded
+/// preview (generator, face images, remote access).
+pub fn load_upright(path: &Path, format: &str, max: u32, library_orientation: Option<i64>) -> Result<(RgbImage, Meta), String> {
+    let (img, meta) = load(path, format, max)?;
+    Ok((rotate(img, extra_rotation(path, format, library_orientation)), meta))
 }
 
 /// Result: image in the requested level (only for visible jobs) and extra knowledge.
@@ -1437,9 +1468,9 @@ struct Inner {
     /// after the visible ones: large previews of the next images while paging (returned like visible ones)
     ahead: Mutex<VecDeque<Job>>,
     /// before the background, independent of its switch: previews right after an import (from the card), stand-ins
-    /// of an offline copy to develop (seen in the single image)
-    soon: Mutex<VecDeque<Job>>,
-    back: Mutex<VecDeque<Job>>,
+    /// of an offline copy to develop (seen in the single image); then the background (the rest of the library).
+    /// Grid previews before offline copies, the open work counted once per preview (preview/backlog.rs)
+    backlog: Mutex<backlog::Backlog>,
     /// keys whose development failed in this run (not tried again until the next start)
     failed: Mutex<HashSet<u64>>,
     running: Mutex<HashSet<(u64, u32)>>,
@@ -1487,8 +1518,7 @@ impl Inner {
             urgent: Mutex::new(None),
             front: Mutex::new(VecDeque::new()),
             ahead: Mutex::new(VecDeque::new()),
-            soon: Mutex::new(VecDeque::new()),
-            back: Mutex::new(VecDeque::new()),
+            backlog: Mutex::new(backlog::Backlog::default()),
             failed: Mutex::new(HashSet::new()),
             running: Mutex::new(HashSet::new()),
             retry: Mutex::new(HashMap::new()),
@@ -1556,18 +1586,20 @@ impl Generator {
     /// Jobs to do soon, before the background and even with it switched off (e.g. right after an import: from the
     /// file on the card, under the key of the copy). Added at the end; never replaced by [`Generator::background`].
     pub fn soon(&self, jobs: Vec<Job>) {
-        self.inner.soon.lock().unwrap().extend(jobs);
+        self.inner.backlog.lock().unwrap().push_soon(jobs);
         self.inner.signal.notify_all();
     }
 
     /// Jobs to do soon still open.
     pub fn open_soon(&self) -> usize {
-        self.inner.soon.lock().unwrap().len()
+        self.inner.backlog.lock().unwrap().soon_len()
     }
 
-    /// Background jobs (the rest of the library, generation only without returning the image).
+    /// Background jobs (the rest of the library, generation only without returning the image). The list was made in
+    /// another thread a moment ago: what was made meanwhile is left out.
     pub fn background(&self, jobs: Vec<Job>) {
-        *self.inner.back.lock().unwrap() = jobs.into();
+        let inn = &self.inner;
+        inn.backlog.lock().unwrap().set_back(jobs, &|a| to_do(inn, a));
         self.inner.signal.notify_all();
     }
 
@@ -1594,17 +1626,17 @@ impl Generator {
         self.inner.bulk.store(on, Ordering::Relaxed);
     }
 
-    /// Background jobs still open, split into grid previews (small levels) and offline copies (large level, a
-    /// development each for a RAW): `(previews, offline copies)`.
+    /// Previews still to make off the screen (soon and background, each preview once, without the ones made
+    /// meanwhile), split into grid previews (small levels) and offline copies (large level, a development each for
+    /// a RAW): `(previews, offline copies)`.
     pub fn open_split(&self) -> (usize, usize) {
-        let back = self.inner.back.lock().unwrap();
-        let heavy = back.iter().filter(|a| is_heavy(a.level)).count();
-        (back.len() - heavy, heavy)
+        self.inner.backlog.lock().unwrap().open()
     }
 
-    /// Background jobs still open.
+    /// Previews still to make off the screen.
     pub fn open_set(&self) -> usize {
-        self.inner.back.lock().unwrap().len()
+        let (light, heavy) = self.open_split();
+        light + heavy
     }
 
     /// (generated, errors, mean time per image in ms)
@@ -1612,6 +1644,26 @@ impl Generator {
         let n = self.inner.generated.load(Ordering::Relaxed);
         let us = self.inner.time_us.load(Ordering::Relaxed);
         (n, self.inner.error.load(Ordering::Relaxed), if n > 0 { us as f64 / n as f64 / 1000.0 } else { 0.0 })
+    }
+
+    /// One line of the queue state for measurements (`GRAINEO_PREVIEW_TRACE`, library_ui.rs): generated, errors,
+    /// queued soon/back (light, heavy), running (all, heavy), bulk.
+    pub fn trace_line(&self) -> String {
+        let inn = &self.inner;
+        let [(soon_light, soon_heavy), (back_light, back_heavy)] = inn.backlog.lock().unwrap().queued();
+        let (open_light, open_heavy) = self.open_split();
+        let (cached, files) = inn.cache.occupied();
+        format!(
+            "generated {} developed {} errors {} open {open_light}/{open_heavy} soon {soon_light}/{soon_heavy} back {back_light}/{back_heavy} running {} heavy {} bulk {} paused {} cache_files {files} cache_mb {}",
+            inn.generated.load(Ordering::Relaxed),
+            DEVELOPMENTS.load(Ordering::Relaxed),
+            inn.error.load(Ordering::Relaxed),
+            inn.running.lock().unwrap().len(),
+            inn.heavy_running.load(Ordering::SeqCst),
+            inn.bulk.load(Ordering::Relaxed),
+            inn.cache.paused(),
+            cached >> 20
+        )
     }
 
     /// Fetch finished results.
@@ -1636,7 +1688,9 @@ enum Origin {
     Urgent,
     /// visible tiles and jobs ahead (paging, the fields of a comparison)
     Shown,
-    /// soon / background: generation only
+    /// soon (right after an import the user started, a development seen in the single image): generation only
+    Soon,
+    /// background: generation only
     Back,
 }
 
@@ -1720,31 +1774,26 @@ fn nearest(inn: &Inner) -> Option<(Job, Origin)> {
     drop(blocked);
     drop(retry);
     let running = inn.running.lock().unwrap();
-    if inn.cache.paused() {
+    if inn.cache.paused_now() {
         return None;
     }
     // one worker always stays free for shown jobs (background jobs of a RAW can take seconds each)
     if workers >= 2 && running.len() >= workers - 1 {
         return None;
     }
-    // first the jobs to do soon, then (if switched on) the rest of the library; at most one large one at a time
-    for (queue, on) in [(&inn.soon, true), (&inn.back, inn.background.load(Ordering::Relaxed))] {
-        if !on {
-            continue;
-        }
-        let mut h = queue.lock().unwrap();
-        while let Some(a) = h.pop_front() {
-            if !running.contains(&(a.key, a.level)) && to_do(inn, &a) {
-                if is_heavy(a.level) && inn.heavy_running.load(Ordering::SeqCst) >= inn.heavy_limit.load(Ordering::SeqCst).max(1) {
-                    // a large one is already being made: wait (the queue keeps its order)
-                    h.push_front(a);
-                    return None;
-                }
-                return Some((a, Origin::Back));
-            }
-        }
+    // grid previews first (soon, then the rest of the library if switched on), then offline copies while a slot for
+    // one is free (at most one at a time, two while the user is idle)
+    let allowed = backlog::Allowed {
+        back: inn.background.load(Ordering::Relaxed),
+        heavy: inn.heavy_running.load(Ordering::SeqCst) < inn.heavy_limit.load(Ordering::SeqCst).max(1),
+    };
+    let next = inn.backlog.lock().unwrap().next(allowed, &|a| running.contains(&(a.key, a.level)), &|a| to_do(inn, a));
+    // the slot is taken here, under the lock of `running` every worker picks under: counted only afterwards in the
+    // worker, two workers could both see a free slot (three offline copies at a limit of two were measured)
+    if next.as_ref().is_some_and(|(a, _)| is_heavy(a.level)) {
+        inn.heavy_running.fetch_add(1, Ordering::SeqCst);
     }
-    None
+    next.map(|(a, from)| (a, if from == backlog::From::Soon { Origin::Soon } else { Origin::Back }))
 }
 
 /// After a shown job of a large level left the camera JPEG standing in for a RAW: develop it soon? Only for the photo
@@ -1782,6 +1831,9 @@ fn store(cache: &Cache, a: &Job, img: &RgbImage, marked: bool) {
     }
 }
 
+/// Offline copies developed in this run (measurements, `GRAINEO_PREVIEW_TRACE`).
+static DEVELOPMENTS: AtomicUsize = AtomicUsize::new(0);
+
 /// Make the preview of a job and store it (a developed preview takes precedence over decoding the file; with a large
 /// level the small one is stored along if missing). `develop` (background): the offline copy of a RAW/X3F is the
 /// development in this level – if it fails, a camera JPEG present stays, otherwise one is stored as a stand-in.
@@ -1798,6 +1850,7 @@ fn produce(cache: &Cache, a: &Job, develop: bool) -> Result<(RgbImage, Option<Me
             return Err("zu wenig freier Platz für Vorschauen".into());
         }
         let developer = DEVELOPER.get().ok_or("keine Entwicklung")?;
+        DEVELOPMENTS.fetch_add(1, Ordering::Relaxed);
         match developer(&a.path, a.level) {
             Ok(img) => {
                 let img = downscale(img, a.level);
@@ -1809,9 +1862,8 @@ fn produce(cache: &Cache, a: &Job, develop: bool) -> Result<(RgbImage, Option<Me
             Err(_) => {}
         }
     }
-    // the file is made upright according to its own orientation; a rotation from the library is added on top
-    // (developed previews already contain it)
-    let loaded = || test_read_hook(&a.path).and_then(|_| load(&a.path, &a.format, a.level)).map(|(img, m)| (rotate(img, extra_rotation(&a.path, &a.format, a.orientation)), m, false));
+    // upright as the library shows it (developed previews already contain the orientation)
+    let loaded = || test_read_hook(&a.path).and_then(|_| load_upright(&a.path, &a.format, a.level, a.orientation)).map(|(img, m)| (img, m, false));
     // a larger level already in the store serves as well and is much faster than decoding the original
     // (e.g. the small level after changing it, from the large one)
     let from_store = || {
@@ -1881,7 +1933,7 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
             let _ = inn.signal.wait_timeout(g, std::time::Duration::from_millis(500)).unwrap();
             continue;
         };
-        let visible = origin != Origin::Back;
+        let visible = matches!(origin, Origin::Urgent | Origin::Shown);
         inn.running.lock().unwrap_or_else(|e| e.into_inner()).insert((a.key, a.level));
         if !visible {
             inn.running_back.lock().unwrap_or_else(|e| e.into_inner()).insert((a.key, a.level));
@@ -1893,7 +1945,7 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
         if visible {
             low_priority();
             pools::set_intent(pools::Intent::Soon);
-        } else if inn.bulk.load(Ordering::Relaxed) {
+        } else if origin == Origin::Soon || inn.bulk.load(Ordering::Relaxed) {
             // many previews missing (new library, large import) and the user idle: utility instead of background –
             // background QoS throttles disk access and keeps the work on the efficiency cores (tester feedback 1.7.0:
             // 5000 photos took an hour)
@@ -1903,11 +1955,9 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
             background_priority_thread();
             pools::set_intent(pools::Intent::Idle);
         }
+        // the slot of an offline copy was taken in `nearest`
         let heavy = !visible && is_heavy(a.level);
-        if heavy {
-            inn.heavy_running.fetch_add(1, Ordering::SeqCst);
-            guard.heavy = true;
-        }
+        guard.heavy = heavy;
         let mut result = Outcome { file: a.file, key: a.key, level: a.level, image: None, meta: None, error: None };
         let existing = if visible { inn.cache.read(a.key, a.level) } else { None };
         if let Some(img) = existing {
@@ -1939,7 +1989,8 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
             if visible {
                 note_shown_result(&inn, &a, result.error.is_none());
             }
-            if !visible && !inn.bulk.load(Ordering::Relaxed) {
+            // (not after an import the user started: they wait for these previews, the pause cost a third of the rate)
+            if origin == Origin::Back && !inn.bulk.load(Ordering::Relaxed) {
                 // throttled: leave the system some air
                 std::thread::sleep(std::time::Duration::from_millis(15));
             }
@@ -1947,6 +1998,16 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
         if heavy {
             inn.heavy_running.fetch_sub(1, Ordering::SeqCst);
             guard.heavy = false;
+        }
+        // made (or given up for this run, whoever asked for it): out of the open work; a large level stores the small
+        // one along
+        {
+            let mut backlog = inn.backlog.lock().unwrap_or_else(|e| e.into_inner());
+            backlog.done(a.key, a.level);
+            let small_level = small();
+            if a.level != small_level && inn.cache.has(a.key, small_level) {
+                backlog.done(a.key, small_level);
+            }
         }
         if is_heavy(a.level) && develops(&a.format) && !inn.cache.is_developed(a.key, a.level) {
             if !visible {
@@ -1957,11 +2018,11 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
                 }
             } else if develop_soon_after(origin) && result.error.is_none() && !inn.failed.lock().unwrap().contains(&a.key) && a.path.is_file() {
                 // the single image shows the camera JPEG for now: develop it soon (replaces it)
-                let mut soon = inn.soon.lock().unwrap();
-                if !soon.iter().any(|j| j.key == a.key && j.level == a.level) {
-                    soon.push_back(a.clone());
+                let mut backlog = inn.backlog.lock().unwrap();
+                if !backlog.soon_has(a.key, a.level) {
+                    backlog.push_soon([a.clone()]);
                 }
-                drop(soon);
+                drop(backlog);
                 inn.signal.notify_all();
             }
         }
@@ -2188,13 +2249,13 @@ mod tests {
         let inn = Inner::new(Arc::new(Cache::open(&d)), Box::new(|_| {}));
         inn.workers.store(4, Ordering::Relaxed);
         let job = |file: i64| Job { file, path: PathBuf::from(format!("/nowhere/{file}.CR2")), format: "CR2".into(), key: file as u64, level: 320, orientation: None };
-        inn.soon.lock().unwrap().extend([job(5), job(6)]);
+        inn.backlog.lock().unwrap().push_soon([job(5), job(6)]);
         inn.running.lock().unwrap().extend([(1, 320), (2, 320), (3, 320)]);
         assert!(nearest(&inn).is_none(), "three of four busy: the last one waits for shown jobs");
         inn.front.lock().unwrap().push_back(job(7));
         assert_eq!(nearest(&inn).map(|(a, _)| a.file), Some(7));
         inn.running.lock().unwrap().remove(&(3, 320));
-        assert_eq!(nearest(&inn).map(|(a, o)| (a.file, o)), Some((5, Origin::Back)));
+        assert_eq!(nearest(&inn).map(|(a, o)| (a.file, o)), Some((5, Origin::Soon)));
         let _ = std::fs::remove_dir_all(&d);
     }
 

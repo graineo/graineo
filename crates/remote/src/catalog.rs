@@ -57,7 +57,7 @@ impl Snapshot {
     /// Preview cache key as the grid of the app computes it.
     pub fn key_of(&self, z: &Row) -> u64 {
         let p = format!("{}{}", self.folder_paths.get(&z.folder).map(String::as_str).unwrap_or(""), z.name);
-        preview::cache_key_with_orientation(preview::cache_key(&p, z.size.unwrap_or(0), z.mtime.unwrap_or(0)), z.orientation)
+        preview::cache_key(&p, z.size.unwrap_or(0), z.mtime.unwrap_or(0))
     }
 }
 
@@ -394,8 +394,7 @@ pub fn preview_jpeg(image: i64, size: Size, slots: &crate::limits::Slots) -> Res
     let Some(_slot) = slots.try_enter() else { return Err(PreviewError::Busy) };
     library::platform::background_priority();
     // as the preview generator of the app does it (orientation of the library, not only of the file)
-    let (img, _) = preview::load(&path, &z.format, level).map_err(PreviewError::Failed)?;
-    let img = preview::rotate(img, preview::extra_rotation(&path, &z.format, z.orientation));
+    let (img, _) = preview::load_upright(&path, &z.format, level, z.orientation).map_err(PreviewError::Failed)?;
     let jpeg = Arc::new(encode_jpeg(&preview::downscale(img, level), 85).map_err(PreviewError::Failed)?);
     lru_put((image, level), jpeg.clone());
     Ok(jpeg)

@@ -2227,7 +2227,7 @@ Etikett:	Étiquette :
 Alle Filter zurücksetzen	Réinitialiser tous les filtres
 In der gesamten Bibliothek suchen	Rechercher dans toute la bibliothèque
 Ohne Flagge	Sans marque
-Texte in den Dateien lesen …	Lire les textes des fichiers…
+Texte in den Dateien lesen …	Lecture des textes des fichiers…
 Namen prüfen	Vérifier les noms
 graineo vergleicht jedes Gesicht mit allen anderen Fotos derselben Person. Bei diesen Gesichtern passt der eingetragene Name schlecht, vermutlich ist es jemand anderes. Du entscheidest: Name stimmt, Name ersetzen oder entfernen.	graineo compare chaque visage avec toutes les autres photos de la même personne. Pour ces visages, le nom saisi correspond mal, il s'agit probablement de quelqu'un d'autre. Vous décidez : le nom est correct, remplacer le nom ou le supprimer.
 {a} zu prüfen	{a} à vérifier
@@ -2243,7 +2243,7 @@ Ist {a}	C'est {a}
 Kein Name	Sans nom
 Gesichter aus Lightroom …	Visages depuis Lightroom…
 Gesichtsmodell …	Modèle de visages…
-Namen prüfen …	Vérifier les noms…
+Namen prüfen …	Vérification des noms…
 Gesichter: {} von {} Fotos	Visages : {} sur {} photos
 Personen	Personnes
 Gesichter automatisch erkennen	Détecter les visages automatiquement
@@ -2272,7 +2272,7 @@ Nicht benennen	Ne pas nommer
 {a} bestätigte Gesichter	{a} visages confirmés
 Nicht anzeigen	Ne pas afficher
 Fotos zeigen	Afficher les photos
-Namen vorschlagen …	Suggérer des noms…
+Namen vorschlagen …	Suggestion de noms…
 Vorschlag: {a}	Suggestion : {a}
 Ja	Oui
 {a} Gesichter ohne Namen	{a} visages sans nom
@@ -2656,9 +2656,9 @@ EXIF aus der App	EXIF de l'app
 EXIF/TIFF/GPS des Originals	EXIF/TIFF/GPS de l'original
 Original nicht lesbar	Original illisible
 Schreiben fehlgeschlagen	Échec de l'écriture
-Stichwörter übernehmen …	Importer les mots-clés…
-Sammlungen übernehmen …	Importer les collections…
-Gesichter übernehmen …	Importer les visages…
+Stichwörter übernehmen …	Import des mots-clés…
+Sammlungen übernehmen …	Import des collections…
+Gesichter übernehmen …	Import des visages…
 Gesichter nicht übernommen: {e}	Visages non importés : {e}
 abgebrochen	annulé
 {path} fehlt im Repository	{path} est absent du dépôt
@@ -3209,7 +3209,7 @@ Gespeichert in	Enregistré dans
 Bibliothek	Bibliothèque
 Begleitdateien (XMP) neben die Fotos schreiben	Écrire les fichiers annexes (XMP) à côté des photos
 Begleitdateien einlesen	Relire les fichiers annexes
-Einlesen …	Lecture…
+Einlesen …	Lire…
 {a} Fehler	{a} erreurs
 Erneut versuchen	Réessayer
 Die Datei ist beschädigt. Die volle Foveon-Verarbeitung braucht unversehrte Rohdaten; den geretteten Teil rechnet graineo selbst.	Le fichier est endommagé. Le traitement Foveon complet exige des données RAW intactes ; graineo développe lui-même la partie récupérée.
@@ -4483,8 +4483,8 @@ Steilheit der S-förmigen Tonkurve der Kamera.	Pente de la courbe des tonalités
 Entrauscht und schärft in Grund- und Detailebene.	Réduit le bruit et accentue la netteté sur les couches de base et de détail.
 Zerlegt das Bild in Grund- und Detailebene, entrauscht und schärft dabei – das ergibt den typischen Foveon-Eindruck, abgestimmt auf das Aussehen von SIGMA Photo Pro in der Grundeinstellung. Ausgeschaltet wird das Bild deutlich weicher. Luminanz und Farbe regeln das Rauschen.	Sépare l'image en couche de base et couche de détail, débruite et accentue au passage – cela donne le rendu Foveon typique, calé sur l'aspect de SIGMA Photo Pro avec ses réglages par défaut. Désactivé, l'image devient nettement plus douce. Luminance et couleur règlent le bruit.
 Schärfung auf einem Detailbild. Sie ändert nur die Helligkeit, nicht die Farbe, und hebt Foveon-Mikrodetails ohne Farbsäume hervor. Negativ nimmt die Grundschärfung zurück, etwa vor eigenem Schärfen.	Netteté sur une image de détail. Elle ne modifie que la luminosité, pas la couleur, et fait ressortir les micro-détails Foveon sans franges colorées. Négatif réduit la netteté de base, p. ex. avant d'accentuer soi-même.
-Stärke der Helligkeits-Rauschunterdrückung, in fünf Stufen.	Intensité de la réduction du bruit de luminance, en cinq niveaux.
-Stärke der Farbrausch-Unterdrückung, in fünf Stufen.	Intensité de la réduction du bruit chromatique, en cinq niveaux.
+Stärke der Helligkeits-Rauschunterdrückung, in fünf festen Stufen: Nur für sie ist die Kamera vermessen, Zwischenwerte gibt es nicht.	Intensité de la réduction du bruit de luminance, en cinq niveaux fixes : l’appareil n’est étalonné que pour eux, il n’y a pas de valeurs intermédiaires.
+Stärke der Farbrausch-Unterdrückung, in fünf festen Stufen: Nur für sie ist die Kamera vermessen, Zwischenwerte gibt es nicht.	Intensité de la réduction du bruit chromatique, en cinq niveaux fixes : l’appareil n’est étalonné que pour eux, il n’y a pas de valeurs intermédiaires.
 x3fuse-core (ältere Foveon-Generation, nicht in der Foveon-Verarbeitung)	x3fuse-core (ancienne génération Foveon, pas dans le traitement Foveon)
 Ersatzmatrix (keine Sigma-Farbkalibrierung für sd Quattro)	Matrice de remplacement (pas de calibrage couleur Sigma pour le sd Quattro)
 Nur für Merrill-Kameras (Sigma-Objektivdaten)	Uniquement pour les appareils Merrill (données d'objectif Sigma)
@@ -7741,8 +7741,8 @@ HDR: prüfe, ob die {n} Aufnahmen erreichbar sind … {s} s	HDR : vérification 
 Fehler beim Einlesen neuer Fotos: {e}	Erreur lors de la lecture des nouvelles photos : {e}
 Bildberechnung {v}	Traitement {v}
 Auf {name} umstellen	Passer au {name}
-Dieses Foto nutzt die {old}. Umstellen auf {new} rechnet Farben, Klarheit, Kontrast, Schatten und Lichter mit den neuen Verfahren; das Bild kann sich leicht ändern. Mit ⌘Z rückgängig.	Cette photo utilise le {old}. Passer au {new} calcule couleurs, clarté, contraste, ombres et hautes lumières avec les nouvelles méthodes ; l’image peut légèrement changer. ⌘Z pour annuler.
-Auf {v} umstellen	Passer au {v}
+Alle gewählten Fotos nutzen schon die {name}	Toutes les photos sélectionnées utilisent déjà le {name}
+Das Foto nutzt schon die {name}	La photo utilise déjà le {name}
 Auf {name} umgestellt (⌘Z nimmt es zurück)	Passé au {name} (⌘Z pour annuler)
 Auf {name} umgestellt; {a} übersprungen: Original nicht erreichbar	Passé au {name} ; {a} ignorées : original inaccessible
 {n} Fotos auf {name} umgestellt (⌘Z nimmt es zurück)	{n} photos passées au {name} (⌘Z pour annuler)
@@ -7989,3 +7989,10 @@ Mit begrenzter Dateigröße ohne HDR-Gain-Map	Avec une taille de fichier limité
 Grenze {a} nicht erreicht: {b} bei {c} px, Qualität {d}	Limite {a} non atteinte : {b} à {c} px, qualité {d}
 {a} · Qualität {b}	{a} · qualité {b}
  · auf {a} px verkleinert	 · réduite à {a} px
+Vorschauen pausiert: weniger als {a} GB frei	Aperçus en pause : moins de {a} Go libres
+Filter: {a}	Filtre : {a}
+· Filter: {a}	· Filtre : {a}
+1 Foto ausgeblendet · {a}	1 photo masquée · {a}
+{n} Fotos ausgeblendet · {a}	{n} photos masquées · {a}
+Filter aufheben	Effacer les filtres
+Alle Filter aufheben	Effacer tous les filtres

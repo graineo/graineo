@@ -129,6 +129,9 @@ mod held_folders_test;
 #[cfg(test)]
 #[path = "library_rows_test.rs"]
 mod rows_test;
+#[cfg(test)]
+#[path = "filter_notice_test.rs"]
+mod filter_notice_test;
 /// Status text after reading a viewed folder again (tests of the app).
 #[cfg(test)]
 pub fn view_folder_tree_text(new: usize, gone: usize) -> String {
@@ -494,6 +497,20 @@ static JOB_NOW: Mutex<Option<crate::dialog::Running>> = Mutex::new(None);
 /// The running job of the library (sync, Lightroom import, check …), if any – for the explanation of locked buttons.
 pub fn running_job() -> Option<crate::dialog::Running> {
     JOB_NOW.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Test aid for measurements (only with `GRAINEO_DATA_DIR`): `GRAINEO_PREVIEW_TRACE=<s>` writes the state of the preview
+/// queues and the activity list into the log every s seconds.
+fn preview_trace_due() -> bool {
+    static EVERY: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let Some(every) = *EVERY.get_or_init(|| crate::env::var_os("GRAINEO_DATA_DIR").and(crate::env::var("GRAINEO_PREVIEW_TRACE").ok()).and_then(|v| v.parse().ok())) else { return false };
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|t| t.elapsed().as_secs_f64() < every) {
+        return false;
+    }
+    *last = Some(std::time::Instant::now());
+    true
 }
 
 /// Maximum number of new textures per frame – keeps scrolling smooth.
@@ -1018,9 +1035,9 @@ fn row_path(folder_paths: &HashMap<i64, String>, z: &Row) -> String {
     format!("{}{}", folder_paths.get(&z.folder).map(String::as_str).unwrap_or(""), z.name)
 }
 
-/// Preview key of a row (path, size, time, orientation).
+/// Preview key of a row (path, size, time).
 fn row_key(folder_paths: &HashMap<i64, String>, z: &Row) -> u64 {
-    preview::cache_key_with_orientation(preview::cache_key(&row_path(folder_paths, z), z.size.unwrap_or(0), z.mtime.unwrap_or(0)), z.orientation)
+    preview::cache_key(&row_path(folder_paths, z), z.size.unwrap_or(0), z.mtime.unwrap_or(0))
 }
 
 /// Test aid `GRAINEO_RELOAD_TEST=<seconds>` (only with `GRAINEO_DATA_DIR`): re-read the library every n seconds, like the
@@ -2599,6 +2616,27 @@ impl LibraryView {
         row_key(&self.folder_paths, z)
     }
 
+    /// Preview key of the original image of a file (`None`: not in the library rows).
+    pub fn preview_key(&self, file: i64) -> Option<u64> {
+        self.rows.iter().position(|z| z.file == file && z.copy.is_none()).map(|i| self.key_at(i))
+    }
+
+    /// The preview store of the library (once the generator runs).
+    pub fn preview_cache(&self) -> Option<Arc<Cache>> {
+        self.generator.as_ref().map(|g| g.cache().clone())
+    }
+
+    /// Context for a repaint from a helper thread.
+    pub fn repaint_ctx(&self) -> Option<egui::Context> {
+        self.quick_ctx.clone()
+    }
+
+    /// The stored previews of these files changed on disk (turned): their textures are read again.
+    pub fn reload_previews(&mut self, files: &HashSet<i64>) {
+        self.textures.retain(|(f, _), _| !files.contains(f));
+        self.requested.retain(|(f, _)| !files.contains(f));
+    }
+
     /// Preview key of row `i`: computed by the load in the background, otherwise here.
     fn key_at(&self, i: usize) -> u64 {
         let z = &self.rows[i];
@@ -2637,6 +2675,17 @@ impl LibraryView {
         e.set_heavy_limit(if crate::jobs::idle() { 2 } else { 1 });
         // catch-up for a large backlog (new library, large import): faster while nobody works, quiet again below it
         e.set_bulk(crate::jobs::idle() && e.open_set() >= BULK_PREVIEWS);
+        if preview_trace_due() {
+            let tasks: Vec<String> = self.activities().into_iter().map(|t| t.text).collect();
+            crate::log(&format!(
+                "preview trace: {} | grid developed {} turned {} | {} | idle {}",
+                e.trace_line(),
+                crate::jobs::THUMBS_RENDERED.load(Ordering::Relaxed),
+                crate::library_turn::TURNS.load(Ordering::Relaxed),
+                tasks.join(" ; "),
+                crate::jobs::idle()
+            ));
+        }
         self.queue.extend(e.fetch());
         // at most one large preview per frame: each is up to 16 MP – converting and uploading several in one frame
         // (the large previews decoded ahead arrive together) stalled the window while paging
@@ -2832,6 +2881,7 @@ impl LibraryView {
         // the catalog's collections go into this set (empty: at the top level as in Lightroom)
         let lr_options = library::lightroom::Options { collection_set: self.lr_set_name.clone().filter(|n| !n.trim().is_empty()) };
         let running = JobRunning::new(&stop);
+        let previews = self.preview_cache();
         std::thread::spawn(move || {
             let _running = running;
             let started = std::time::Instant::now();
@@ -2880,9 +2930,14 @@ impl LibraryView {
                         let k = arg.ok_or_else(|| crate::tr("Kein Lightroom-Katalog gewählt").to_string())?;
                         let t = std::time::Instant::now();
                         let b = library::lightroom::import_with(&db, &k, &lr_options, &report)?;
+                        // turned in Lightroom since the last import: the stored previews turn along (nothing is made again)
+                        if let Some(cache) = &previews {
+                            library::preview::turn::follow_orientation(&db, cache, &b.orientation_changed);
+                        }
                         let ti = t.elapsed().as_millis();
                         let a = library::reconcile::reconcile(&db, None, &report)?;
-                        let mut v = serde_json::json!({"kind": "lightroom", "import": b.json(), "sync": a.json(), "import_duration_ms": ti});
+                        let turned: Vec<i64> = b.orientation_changed.iter().map(|c| c.0).collect();
+                        let mut v = serde_json::json!({"kind": "lightroom", "import": b.json(), "sync": a.json(), "import_duration_ms": ti, "turned_files": turned});
                         // the develop data goes into the library right away: afterwards nothing needs the catalog
                         match lightroom_handover(&db, &k, &step) {
                             Ok(u) => v["handover"] = u,
@@ -3046,6 +3101,11 @@ impl LibraryView {
         match finished? {
             Ok(v) => {
                 let quiet = v["kind"] == "sync" || v["kind"] == "index";
+                // previews turned on disk (rotation from Lightroom): read again
+                let turned: HashSet<i64> = v["turned_files"].as_array().into_iter().flatten().filter_map(|f| f.as_i64()).collect();
+                if !turned.is_empty() {
+                    self.reload_previews(&turned);
+                }
                 if v["kind"] == "rebuild" {
                     return Some(self.swap_rebuild(&v));
                 }
@@ -3966,7 +4026,22 @@ impl LibraryView {
     /// without a selection and for the single views.
     /// Context menu of a photo outside the grid (filmstrip, single image): the same entries as in the grid.
     pub fn photo_menu_for(&self, ui: &mut egui::Ui, image: i64, present: bool) -> Option<Menu> {
-        photo_menu(ui, self.browse_menu(image), self.quick_possible(image).then(|| self.quick.contains(&image)), present, self.can_paste, self.removable_collection().as_deref(), self.is_merged_image(image), self.compare_count(image))
+        photo_menu(ui, self.browse_menu(image), self.quick_possible(image).then(|| self.quick.contains(&image)), present, self.can_paste, self.removable_collection().as_deref(), self.is_merged_image(image), self.compare_count(image), self.process_update_why(image))
+    }
+
+    /// Why "Auf Bildberechnung 1.8 umstellen" for `image` (its selection, if it belongs to one: the photos the command
+    /// acts on) would change nothing: `None` while one of them has an edit of an older process version, as stored in
+    /// the library (with changes not written yet). A photo of a viewed folder is not in the library: unknown, the entry
+    /// stays active. Read only while the menu is drawn, at most once a second per selection.
+    fn process_update_why(&self, image: i64) -> Option<String> {
+        let images = if self.selection.len() > 1 && self.selection.contains(&image) { self.selection() } else { vec![image] };
+        if images.iter().any(|&i| view_folder_guard::viewed(i)) {
+            return None;
+        }
+        let rows: Vec<(i64, Option<String>)> = images.iter().filter_map(|&i| self.row_of_image(i)).map(|r| (r.file, r.copy.clone())).collect();
+        let n = rows.len();
+        let outdated = crate::process_ui::cached_outdated(&rows, || crate::process_ui::any_outdated(rows.iter().map(|(f, c)| library::store::develop(*f, c.as_deref())).collect::<Vec<_>>().iter().map(|j| j.as_deref())));
+        (!outdated).then(|| crate::process_ui::already_current(n))
     }
 
     /// How many photos "Vergleichen" on `image` would compare: the selection if the photo belongs to it, else 1.
@@ -4954,7 +5029,10 @@ impl LibraryView {
         }
         if let Some(e) = self.generator.as_ref() {
             let (small, offline) = e.open_split();
-            if !e.cache().paused() && small + offline > 0 && e.background_running() {
+            if e.cache().paused() && small + offline > 0 {
+                // never a silent stop: the title bar says why nothing moves (also outside the grid's bottom bar)
+                v.push(Task::new(Rank::Previews, crate::trf!("Vorschauen pausiert: weniger als {a} GB frei", a = e.cache().min_free >> 30)));
+            } else if small + offline > 0 && e.background_running() {
                 // offline copies (a development per RAW on another drive) are named apart: they take most of the time
                 // (tester feedback 1.7.0: an hour for 5000 photos on an external SSD, without saying why)
                 let text = match (small, offline) {
@@ -5226,7 +5304,7 @@ impl LibraryView {
                         // free space, which would clear the selection)
                         cell_hovered |= resp.contains_pointer() || resp.context_menu_opened();
                         resp.context_menu(|ui| {
-                            if let Some(m) = photo_menu(ui, self.browse_menu(z.image), (z.folder != VIEW_FOLDER).then(|| self.quick.contains(&z.image)), z.status == 0, self.can_paste, self.removable_collection().as_deref(), z.status as i64 == library::merge::STATUS_VIRTUAL, self.compare_count(z.image)) {
+                            if let Some(m) = photo_menu(ui, self.browse_menu(z.image), (z.folder != VIEW_FOLDER).then(|| self.quick.contains(&z.image)), z.status == 0, self.can_paste, self.removable_collection().as_deref(), z.status as i64 == library::merge::STATUS_VIRTUAL, self.compare_count(z.image), self.process_update_why(z.image)) {
                                 menu = Some((m, z.image));
                             }
                             if let Some(c) = self.series_menu(ui, z.image) {
@@ -7371,7 +7449,7 @@ impl LibraryView {
         egui::Area::new(egui::Id::new("test-photo-menu")).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.set_width(300.0);
-                let _ = photo_menu(ui, self.browse_menu(a), self.quick_possible(a).then(|| self.quick.contains(&a)), present, self.can_paste, self.removable_collection().as_deref(), self.is_merged_image(a), self.compare_count(a));
+                let _ = photo_menu(ui, self.browse_menu(a), self.quick_possible(a).then(|| self.quick.contains(&a)), present, self.can_paste, self.removable_collection().as_deref(), self.is_merged_image(a), self.compare_count(a), self.process_update_why(a));
             });
         });
         // the submenu "Auto anwenden ▸" beside it, as when the pointer rests on its entry
@@ -7457,8 +7535,9 @@ fn auto_menu(ui: &mut egui::Ui) -> Option<Menu> {
 /// `merged`: the photo is a merged one (HDR): its own entries come first.
 /// `selected`: photos "Vergleichen" would compare (the selection the photo belongs to; 1 = only this one).
 /// `browse`: the entry of a photo of a viewed folder (add it to the library, or show it there), at the top.
+/// `update_why`: why "Auf Bildberechnung 1.8 umstellen" is greyed (every photo it would act on is current already).
 #[allow(clippy::too_many_arguments)]
-fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>, in_quick: Option<bool>, present: bool, can_paste: bool, collection: Option<&str>, merged: bool, selected: usize) -> Option<Menu> {
+fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>, in_quick: Option<bool>, present: bool, can_paste: bool, collection: Option<&str>, merged: bool, selected: usize, update_why: Option<String>) -> Option<Menu> {
     use crate::shortcuts::display;
     let mut chosen = None;
     match &browse {
@@ -7519,7 +7598,8 @@ fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>
     // the four buttons of the auto row under the histogram for the selection, beside the other commands that change
     // the settings of several photos; "Alle vier" runs them in the order of the row
     let auto = ui.menu_button(crate::tr("Auto anwenden"), auto_menu).inner.flatten();
-    item(ui, Menu::UpdateProcess, &crate::process_ui::update_label(), String::new(), true);
+    // only while one of the photos has an older process version; otherwise greyed with the reason
+    let update = lr::menu_item_why(ui, &crate::process_ui::update_label(), "", update_why.is_none(), update_why.as_deref().unwrap_or("")).then_some(Menu::UpdateProcess);
     ui.separator();
     item(ui, Menu::Similar, crate::tr("Ähnliche Fotos"), String::new(), true);
     item(ui, Menu::Time, crate::tr("Aufnahmezeit bearbeiten …"), String::new(), true);
@@ -7540,7 +7620,7 @@ fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>
     // in a collection ⌫ only takes the photo out of it; ⌘⌫ moves it to the trash everywhere
     let trash_key = if collection.is_some() { display("trash_selected") } else { "⌫".into() };
     item(ui, Menu::Delete, crate::tr("In den Papierkorb …"), trash_key, present);
-    compare.or(auto).or(chosen)
+    compare.or(auto).or(update).or(chosen)
 }
 
 
@@ -8713,6 +8793,22 @@ impl LibraryView {
         self.filter.flags
     }
 
+    /// Photos of the selected source before any filter (camera JPEGs of a stack not counted): the "64" of "0 von 64".
+    pub fn source_total(&self) -> usize {
+        self.source_total
+    }
+
+    /// Do the filters hide every photo of a source that has some? (Then the other modules explain their empty
+    /// centre with [`crate::filter_notice::empty_state`], like the grid does.)
+    pub fn filters_hide_all(&self) -> bool {
+        self.no_matches_shown() && self.source_total > 0
+    }
+
+    /// "Filter aufheben" from any module (filmstrip ×, empty centre): the same as the reset of the filter block.
+    pub fn clear_filters(&mut self) {
+        self.reset_all_filters();
+    }
+
     /// Toggle one bit of the flag filter (0 = picked, 1 = unflagged, 2 = rejected).
     pub fn toggle_flag_filter(&mut self, n: usize) {
         self.filter.flags ^= [FLAG_PICKED, FLAG_NONE, FLAG_REJECTED][n.min(2)];
@@ -8948,7 +9044,8 @@ impl LibraryView {
         }
         let key = self.rows.iter().find(|z| z.file == file).map(|z| self.key(z));
         let cache = self.generator.as_ref().map(|e| e.cache().clone());
-        std::thread::spawn(move || {
+        // in order with turns by hand (`library_turn`): a turn queued later turns this preview, never the other way round
+        crate::library_turn::in_order(move || {
             if preview::write_developed(file, small_level, &small) {
                 // outdated: the developed large level of the previous edit, earlier small levels and every level
                 // from the camera file

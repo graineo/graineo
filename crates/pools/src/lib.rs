@@ -19,9 +19,11 @@
 //!   its parallel parts takes the next photo on top), so the first one finishes last and every photo in progress
 //!   holds its memory.
 
+pub mod adapter_select;
 pub mod gate;
 pub mod gpu;
-pub use gpu::{adapter_choice, pick_adapter, pick_chosen_adapter, request_adapter, set_adapter_choice, set_software_render, software_render, AdapterChoice, buffer_init, gpu_allowed, gpu_error, gpu_errors, gpu_fits_memory, gpu_lost, physical_memory, set_gpu_allowed, take_gpu_lost_notice, GPU_BYTES_PER_PIXEL, GPU_MEMORY_SHARE};
+pub use adapter_select::{choose_adapter, AdapterDecision, AdapterFacts, AdapterPick};
+pub use gpu::{adapter_choice, apply_compute_decision, check_adapters_at_start, no_safe_adapter, pick_adapter, pick_chosen_adapter, request_adapter, set_adapter_choice, set_software_render, software_render, AdapterChoice, buffer_init, gpu_allowed, gpu_error, gpu_errors, gpu_fits_memory, gpu_lost, physical_memory, set_discard_gpu_work, set_gpu_allowed, take_gpu_lost_notice, GPU_BYTES_PER_PIXEL, GPU_MEMORY_SHARE};
 pub use gate::{all, intent, set_intent, with_intent, Acquire, Gate, Guard, Intent, Snapshot};
 
 use std::cell::Cell;

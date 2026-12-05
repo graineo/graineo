@@ -56,6 +56,9 @@ mod _wasm_c_shim_anchors {
 // graineo addition: graphics card chosen by the host program
 mod adapter_pick;
 pub use adapter_pick::{set_adapter_pick, AdapterPick};
+// graineo addition: GPU error count of the host program (silently discarded GPU work)
+mod gpu_error_count;
+pub use gpu_error_count::{set_gpu_error_count, GpuErrorCount};
 
 // Rust NLM and BM3D denoising, called directly by the pipeline on every target.
 mod denoise;
@@ -134,7 +137,7 @@ pub use io::{
 // machinery (`x3f_delete`, `cleanup_*`, `free_camf_entry`) and the
 // directory-entry searchers (`x3f_get_*`).
 mod load;
-pub use load::{load_data, load_image_block, x3f_err, x3f_load_data, x3f_load_image_block};
+pub use load::{load_data, load_image_block, load_raw_decoded, x3f_err, x3f_load_data, x3f_load_image_block};
 
 // M6a: native Rust port of src/x3f_matrix.c — 3×3 / 3×1 matrix math,
 // color-space conversion matrices, and gamma/sRGB LUT helpers. Same
@@ -220,10 +223,8 @@ pub use color_modes::{
 };
 pub use process::get_merge_frame_controlled;
 pub use process::{
-    gpu_device_lost, spp_gpu_adapter, spp_gpu_release, spp_last_used_gpu, spp_working_image,
-    spp_working_image_ca, spp_working_image_detail, spp_working_image_sliders,
-    spp_working_image_with, spp_prepared_image, spp_mono_working_image,
-    SppPrepared, SppWorking,
+    gpu_device_lost, spp_base, spp_gpu_adapter, spp_gpu_release, spp_last_used_gpu, spp_source,
+    SppRequest, SppSource, SppTileCache, SppWorking,
 };
 pub use spp_denoise::ca::CaCorrection as SppCaCorrection;
 pub use spp_denoise::params::NoiseSliders as SppNoiseSliders;

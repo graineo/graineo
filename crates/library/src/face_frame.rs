@@ -51,7 +51,7 @@ pub fn of(db: &crate::db::Db, image: i64) -> Result<Frame, String> {
         .query_row("SELECT s.path || o.path FROM folder o JOIN root_folder s ON s.id = o.root WHERE o.id = ?1", [folder], |r| r.get(0))
         .map_err(fe)?;
     let path_text = format!("{dir}{name}");
-    let key = crate::preview::cache_key_with_orientation(crate::preview::cache_key(&path_text, size.unwrap_or(0), mtime.unwrap_or(0)), orientation);
+    let key = crate::preview::cache_key(&path_text, size.unwrap_or(0), mtime.unwrap_or(0));
     Ok(Frame { path: PathBuf::from(path_text), format, orientation, upright: upright_size(w, h, orientation), key })
 }
 
@@ -69,8 +69,7 @@ pub fn load(f: &Frame, max: u32) -> Result<RgbImage, String> {
         }
         AppleVersion::Missing => Err("bearbeitete Fassung aus Apple Fotos nicht auf diesem Mac".into()),
         AppleVersion::Original => {
-            let (img, _) = crate::preview::load(&f.path, &f.format, max)?;
-            Ok(crate::preview::rotate(img, crate::preview::extra_rotation(&f.path, &f.format, f.orientation)))
+            Ok(crate::preview::load_upright(&f.path, &f.format, max, f.orientation)?.0)
         }
     }
 }

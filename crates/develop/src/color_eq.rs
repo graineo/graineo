@@ -15,6 +15,10 @@
 //! image (large images analyse and finish each band in one go); gamut mapping and conversion back go through a table
 //! over hue, saturation and brightness (square-root axes, exact math outside it), the per-pixel conversions use
 //! branch-free approximations of pow, atan2 and sin/cos that the compiler vectorises; no GUI, no mask views.
+//! Process 3 (1.8.1) has no hard thresholds: the guided-filter slopes have no determinant limit (darktable's),
+//! the hue tables fade in on nearly neutral pixels, and the change is added to the input (`in + T(new) − T(old)`)
+//! instead of replacing it by the gamut-mapped conversion; one code more in the input moves the output by a few codes,
+//! and graphics card and processor agree to a code. Process 2 keeps the thresholds (old edits render as before).
 
 use rayon::prelude::*;
 
@@ -44,6 +48,9 @@ pub struct ColorEq {
     pub(crate) sat: [f32; ucs::LUT_ELEM],
     pub(crate) bright: [f32; ucs::LUT_ELEM],
     pub(crate) max_brightness: f32,
+    /// Continuous weighting (process 3, [`crate::process::smooth_mixer`]): no hard thresholds, the change is applied as
+    /// a difference to the input (see [`finish_band`]); off for process 2, which stays bit for bit as it was.
+    pub(crate) steady: bool,
 }
 
 fn node_positions() -> &'static [f32; NODES] {
@@ -185,7 +192,7 @@ impl ColorEq {
         let (hue, sat_t, bright_t) = (ranges_width(hue, 0.0, width, smooth), ranges_width(sat, 1.0, width, smooth), ranges_width(bright, 1.0, width, smooth));
         // overlapping wide ranges can add up beyond a single range's gain
         let max_brightness = if crate::look::hsl_widths_neutral(width) && !smooth { bright.iter().fold(1.0f32, |a, b| a.max(*b)) } else { bright_t.iter().fold(1.0f32, |a, b| a.max(*b)) };
-        Some(Self { hue, sat: sat_t, bright: bright_t, max_brightness })
+        Some(Self { hue, sat: sat_t, bright: bright_t, max_brightness, steady: smooth })
     }
 }
 
@@ -349,16 +356,41 @@ pub(crate) fn gauss_taps(sigma: f32) -> Option<Vec<f32>> {
     Some(k[r..].iter().map(|v| v / sum).collect())
 }
 
+/// Determinant below which the guided filter falls back to the local mean (slopes 0; darktable's `4·FLT_EPSILON`).
+const DET_MIN: f32 = 4.0 * f32::EPSILON;
+
 /// Inverse of a 2×2 covariance plus `eps`, times the 2-vector pairs → the guided-filter slopes.
+///
+/// Process 2 switches the slopes off below [`DET_MIN`] (darktable's limit): a chromaticity variance of about 7e-4
+/// decides between "local mean" and "nearly the pixel itself", and one code in the input (or the rounding of the
+/// graphics card) can flip it. With `steady` (process 3) there is no limit: the determinant of a covariance plus `eps`
+/// is at least `eps²` (kept so against rounding), so the slopes always follow the regression continuously.
 #[inline]
-fn slopes(cov: &[f32], eps: f32, c0: [f32; 2], c1: [f32; 2]) -> [f32; 4] {
+fn slopes(cov: &[f32], eps: f32, c0: [f32; 2], c1: [f32; 2], steady: bool) -> [f32; 4] {
     let s = [cov[0] + eps, cov[1], cov[1], cov[2] + eps];
     let det = s[0] * s[3] - s[1] * s[2];
-    if det.abs() <= 4.0 * f32::EPSILON {
+    let det = if steady {
+        det.max(eps * eps)
+    } else if det.abs() <= DET_MIN {
         return [0.0; 4];
-    }
+    } else {
+        det
+    };
     let inv = [s[3] / det, -s[1] / det, -s[2] / det, s[0] / det];
     [c0[0] * inv[0] + c0[1] * inv[1], c0[0] * inv[2] + c0[1] * inv[3], c1[0] * inv[0] + c1[1] * inv[1], c1[0] * inv[2] + c1[1] * inv[3]]
+}
+
+/// Gate of the hue tables on nearly neutral pixels (hue undefined): process 2 uses the tables above `hs·hb = 1e-6`
+/// and nothing below; process 3 fades them in over `1e-6 … 2e-6`.
+#[inline]
+fn neutral_gate(hs_hb: f32, steady: bool) -> f32 {
+    if steady {
+        (hs_hb * 1e6 - 1.0).clamp(0.0, 1.0)
+    } else if hs_hb > 1e-6 {
+        1.0
+    } else {
+        0.0
+    }
 }
 
 /// Blurred mean and covariance (UU, UV, VV) of the UV guide.
@@ -426,7 +458,7 @@ struct BandAnalysis {
     cov: Vec<f32>,
 }
 
-fn analyse_band(src: &[f32], w: usize, h: usize, roi_scale: f32, core: (usize, usize)) -> BandAnalysis {
+fn analyse_band(src: &[f32], w: usize, h: usize, roi_scale: f32, core: (usize, usize), steady: bool) -> BandAnalysis {
     let n = w * h;
     let white = ucs::y_to_l_star(1.0);
     let rad = Radii::at(roi_scale);
@@ -465,7 +497,7 @@ fn analyse_band(src: &[f32], w: usize, h: usize, roi_scale: f32, core: (usize, u
         let mut b = vec![0f32; 2 * n];
         for k in 0..n {
             let c = &cov[3 * k..3 * k + 3];
-            let s = slopes(c, 1e-5, [c[0], c[1]], [c[1], c[2]]);
+            let s = slopes(c, 1e-5, [c[0], c[1]], [c[1], c[2]], steady);
             a[4 * k..4 * k + 4].copy_from_slice(&s);
             b[2 * k] = mean[2 * k] - s[0] * mean[2 * k] - s[1] * mean[2 * k + 1];
             b[2 * k + 1] = mean[2 * k + 1] - s[2] * mean[2 * k] - s[3] * mean[2 * k + 1];
@@ -523,10 +555,15 @@ fn finish_band(eq: &ColorEq, an: &BandAnalysis, roi_scale: f32, out: &mut [f32])
     let uv = &an.uv;
     let (hh, hs, hb) = (&an.hh, &an.hs, &an.hb);
     let mut hue_c = vec![0f32; n];
-    let mut corr_s = vec![1f32; n];
+    // process 3 filters the saturation gain minus one (0 where nothing changes): the guided filter is affine, so the
+    // result is the same, but its cross covariance no longer cancels two products of about 1 (f32 rounding that the
+    // filter's 1/eps amplified into differences between processor and graphics card)
+    let gain_offset = if eq.steady { 1.0 } else { 0.0 };
+    let mut corr_s = vec![1.0 - gain_offset; n];
     let mut b_s = vec![0f32; n];
     for k in 0..n {
-        if hs[k] * hb[k] > 1e-6 {
+        let gate = neutral_gate(hs[k] * hb[k], eq.steady);
+        if gate > 0.0 {
             // the three tables at the same hue (as `ucs::lookup`)
             let x = ucs::LUT_ELEM as f32 * (hh[k] + std::f32::consts::PI) / (2.0 * std::f32::consts::PI);
             let xp = x.floor();
@@ -534,10 +571,16 @@ fn finish_band(eq: &ColorEq, an: &BandAnalysis, roi_scale: f32, out: &mut [f32])
             let j = (xp as i64 + 1).rem_euclid(ucs::LUT_ELEM as i64) as usize;
             let f = x - xp;
             let at = |t: &[f32; ucs::LUT_ELEM]| t[i] + f * (t[j] - t[i]);
-            hue_c[k] = at(&eq.hue) * an.strength[k];
-            corr_s[k] = at(&eq.sat);
-            // brightness as the legacy mixer weights it (by its strength, not again by the UCS saturation)
-            b_s[k] = (at(&eq.bright) - 1.0) * an.strength[k];
+            if eq.steady {
+                hue_c[k] = gate * at(&eq.hue) * an.strength[k];
+                corr_s[k] = gate * (at(&eq.sat) - 1.0);
+                b_s[k] = gate * (at(&eq.bright) - 1.0) * an.strength[k];
+            } else {
+                hue_c[k] = at(&eq.hue) * an.strength[k];
+                corr_s[k] = at(&eq.sat);
+                // brightness as the legacy mixer weights it (by its strength, not again by the UCS saturation)
+                b_s[k] = (at(&eq.bright) - 1.0) * an.strength[k];
+            }
         }
     }
     // guided filter of the corrections by the chromaticity; below FILTER_MIN_SIGMA (downscaled previews) the kernel
@@ -553,7 +596,7 @@ fn finish_band(eq: &ColorEq, an: &BandAnalysis, roi_scale: f32, out: &mut [f32])
             let (mu, mv) = (an.mean[2 * k], an.mean[2 * k + 1]);
             let c0 = [xc[4 * k] - mu * corr_s[k], xc[4 * k + 1] - mv * corr_s[k]];
             let c1 = [xc[4 * k + 2] - mu * b_s[k], xc[4 * k + 3] - mv * b_s[k]];
-            let s = slopes(&an.cov[3 * k..3 * k + 3], 1e-6, c0, c1);
+            let s = slopes(&an.cov[3 * k..3 * k + 3], 1e-6, c0, c1, eq.steady);
             a[4 * k..4 * k + 4].copy_from_slice(&s);
             b[2 * k] = corr_s[k] - s[0] * mu - s[1] * mv;
             b[2 * k + 1] = b_s[k] - s[2] * mu - s[3] * mv;
@@ -589,7 +632,7 @@ fn finish_band(eq: &ColorEq, an: &BandAnalysis, roi_scale: f32, out: &mut [f32])
             let (fs, fb, sat, grad, hue, h0, s0, b0) = (&fs[row..row + w], &fb[row..row + w], &an.sat[row..row + w], &an.grad[row..row + w], &hue_c[row..row + w], &hh[row..row + w], &hs[row..row + w], &hb[row..row + w]);
             let (keep, ph, ps, pb) = (&mut keep_row[..w], &mut ph_row[..w], &mut ps_row[..w], &mut pb_row[..w]);
             for x in 0..w {
-                let cs = 1.0 + (fs[x] - 1.0) * satweight(sat[x] - shift);
+                let cs = 1.0 + (fs[x] + gain_offset - 1.0) * satweight(sat[x] - shift);
                 let cb = fb[x] * (1.0 - (gradient_amp * grad[x]).clamp(0.0, 1.0)) * satweight(sat[x] - bright_shift);
                 // nothing to change (neutral tones, untouched ranges): the input stays as it was
                 keep[x] = hue[x].abs() < 1e-6 && (cs - 1.0).abs() < 1e-6 && cb.abs() < 1e-7;
@@ -598,6 +641,10 @@ fn finish_band(eq: &ColorEq, an: &BandAnalysis, roi_scale: f32, out: &mut [f32])
                 // brightness gain: darktable's linear form, limited below (strongly saturated colours would turn black)
                 pb[x] = (b0[x] * (1.0 + BRIGHT_EFFECT * cb).max(MIN_BRIGHTNESS)).max(0.0);
             }
+        }
+        if eq.steady {
+            steady_row(table, lut, white, lk, out_row, &keep_row[..w], (&ph_row[..w], &ps_row[..w], &pb_row[..w]), (&hh[row..row + w], &hs[row..row + w], &hb[row..row + w]));
+            continue;
         }
         let mut n = 0;
         for x in 0..w {
@@ -629,6 +676,48 @@ fn finish_band(eq: &ColorEq, an: &BandAnalysis, roi_scale: f32, out: &mut [f32])
             }
         }
     }
+}
+
+/// Output of one row in process 3: the mixer's change is added to the input, `out = in + T(new) − T(old)`, where `T`
+/// is the gamut mapping and conversion back of an HSB colour ([`back_steady`]). No correction gives exactly the input,
+/// and the output follows the correction continuously: process 2 writes `T(new)` instead, so a pixel jumps from the
+/// untouched input to its gamut-mapped (soft-clipped) conversion as soon as a correction appears – up to thousands of
+/// codes on saturated colours at the edge of a range – and the table's own error (tens of codes on light neutrals)
+/// shows as a step too.
+#[allow(clippy::too_many_arguments)]
+fn steady_row(table: &[[f32; 3]], lut: &[f32; ucs::LUT_ELEM], white: f32, lk: f32, out_row: &mut [f32], keep: &[bool], new: (&[f32], &[f32], &[f32]), old: (&[f32], &[f32], &[f32])) {
+    for x in 0..keep.len() {
+        if keep[x] {
+            continue;
+        }
+        let tn = back_steady(table, lut, white, lk, new.0[x], new.1[x], new.2[x]);
+        let to = back_steady(table, lut, white, lk, old.0[x], old.1[x], old.2[x]);
+        for c in 0..3 {
+            out_row[x * 3 + c] = (out_row[x * 3 + c] + tn[c] - to[c]).max(0.0);
+        }
+    }
+}
+
+/// Saturation or brightness from which process 3 blends the table into the exact conversion (smoothstep up to
+/// [`BACK_MAX`]): a hard switch at the table's edge would be a step of the table's error.
+const BACK_BLEND: f32 = 1.6;
+
+/// Encoded sRGB of an HSB colour after gamut mapping (process 3): the table, the exact conversion beyond it, blended
+/// continuously between [`BACK_BLEND`] and [`BACK_MAX`].
+#[inline]
+fn back_steady(table: &[[f32; 3]], lut: &[f32; ucs::LUT_ELEM], white: f32, lk: f32, h: f32, s: f32, b: f32) -> [f32; 3] {
+    let x = ((s.max(b) - BACK_BLEND) / (BACK_MAX - BACK_BLEND)).clamp(0.0, 1.0);
+    let t = x * x * (3.0 - 2.0 * x);
+    let exact = || back_px(h, s, b, ucs::lookup(lut, h), white, lk).map(|v| ucs::encode(v.max(0.0)));
+    if t >= 1.0 {
+        return exact();
+    }
+    let a = back_lookup(table, h, s, b).expect("inside the table");
+    if t <= 0.0 {
+        return a;
+    }
+    let e = exact();
+    [a[0] + t * (e[0] - a[0]), a[1] + t * (e[1] - a[1]), a[2] + t * (e[2] - a[2])]
 }
 
 /// Back-conversion table: hue steps over [−π, π), saturation and brightness steps on square-root axes over [0, 2].
@@ -692,7 +781,7 @@ fn back_lookup(t: &[[f32; 3]], h: f32, s: f32, b: f32) -> Option<[f32; 3]> {
 
 /// Analysis of the whole image in bands.
 struct Analysis {
-    key: (usize, usize, u32, u32),
+    key: (usize, usize, u32, u32, bool),
     bands: Vec<(usize, BandAnalysis)>,
 }
 
@@ -708,10 +797,10 @@ fn bands(h: usize, roi_scale: f32) -> Vec<(usize, usize, usize, usize)> {
         .collect()
 }
 
-fn analyse(src: &[f32], w: usize, h: usize, roi_scale: f32, key: (usize, usize, u32, u32)) -> Analysis {
+fn analyse(src: &[f32], w: usize, h: usize, roi_scale: f32, key: (usize, usize, u32, u32, bool)) -> Analysis {
     let bands = bands(h, roi_scale)
         .into_par_iter()
-        .map(|(y0, y1, e0, e1)| (y0, analyse_band(&src[e0 * w * 3..e1 * w * 3], w, e1 - e0, roi_scale, (y0 - e0, y1 - e0))))
+        .map(|(y0, y1, e0, e1)| (y0, analyse_band(&src[e0 * w * 3..e1 * w * 3], w, e1 - e0, roi_scale, (y0 - e0, y1 - e0), key.4)))
         .collect();
     Analysis { key, bands }
 }
@@ -730,9 +819,18 @@ fn hash(data: &[f32]) -> u32 {
 /// Applies the colour mixer to an encoded sRGB image (3 floats per pixel, 0 … 1 nominal), in place. `scale` = full image
 /// pixels per output pixel (the filter radii follow the image, so preview, crop and export agree).
 pub fn apply(data: &mut [f32], w: usize, h: usize, hsl: &[[f32; 3]; 8], width: &[f32; 8], smooth: bool, scale: f32) {
-    let Some(eq) = ColorEq::new(hsl, width, smooth) else {
+    apply_with(data, w, h, hsl, width, smooth, smooth, scale);
+}
+
+/// [`apply`] with the continuous weighting chosen separately (`steady`; in the app it comes with `smooth`, process 3):
+/// for the report that compares the process-3 kernel of 1.8.0 (`steady = false`) with the current one.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn apply_with(data: &mut [f32], w: usize, h: usize, hsl: &[[f32; 3]; 8], width: &[f32; 8], smooth: bool, steady: bool, scale: f32) {
+    let Some(mut eq) = ColorEq::new(hsl, width, smooth) else {
         return;
     };
+    eq.steady = steady;
     if w == 0 || h == 0 {
         return;
     }
@@ -740,7 +838,7 @@ pub fn apply(data: &mut [f32], w: usize, h: usize, hsl: &[[f32; 3]; 8], width: &
     // build the table before the band loop (never lazily inside it)
     back_table();
     let cacheable = w * h <= CACHE_PIXELS;
-    let key = (w, h, roi_scale.to_bits(), if cacheable { hash(data) } else { 0 });
+    let key = (w, h, roi_scale.to_bits(), if cacheable { hash(data) } else { 0 }, eq.steady);
     if cacheable {
         let cached = CACHE.lock().ok().and_then(|c| c.as_ref().filter(|a| a.key == key).cloned());
         let an = cached.unwrap_or_else(|| {
@@ -761,7 +859,7 @@ pub fn apply(data: &mut [f32], w: usize, h: usize, hsl: &[[f32; 3]; 8], width: &
         let outs: Vec<(usize, Vec<f32>)> = bands(h, roi_scale)
             .into_par_iter()
             .map(|(y0, y1, e0, e1)| {
-                let an = analyse_band(&data[e0 * w * 3..e1 * w * 3], w, e1 - e0, roi_scale, (y0 - e0, y1 - e0));
+                let an = analyse_band(&data[e0 * w * 3..e1 * w * 3], w, e1 - e0, roi_scale, (y0 - e0, y1 - e0), eq.steady);
                 let mut out = data[y0 * w * 3..y1 * w * 3].to_vec();
                 finish_band(&eq, &an, roi_scale, &mut out);
                 (y0, out)
@@ -782,7 +880,7 @@ pub fn timing(data: &[f32], w: usize, h: usize, hsl: &[[f32; 3]; 8], scale: f32)
     let roi_scale = (1.0 / scale.max(1e-3)).min(1.0);
     back_table();
     let t = std::time::Instant::now();
-    let an = analyse(data, w, h, roi_scale, (0, 0, 0, 0));
+    let an = analyse(data, w, h, roi_scale, (0, 0, 0, 0, eq.steady));
     let ta = t.elapsed().as_secs_f64() * 1000.0;
     let t = std::time::Instant::now();
     let _: Vec<Vec<f32>> = an
@@ -900,4 +998,182 @@ mod tests {
         let n = ColorEq::new(&hsl, &w, false).unwrap();
         assert!(n.bright.iter().zip(&a.bright).any(|(x, y)| x != y));
     }
+    /// Slider states of the continuity tests: one range each way, all ranges, and widths with overlaps and gaps.
+    fn ramp_cases() -> Vec<([[f32; 3]; 8], [f32; 8])> {
+        let mut a = [[0.0f32; 3]; 8];
+        a[0] = [0.4, -0.6, 0.3];
+        a[4] = [-0.5, 0.8, -0.4];
+        let b = [[0.6f32, 1.0, -0.8]; 8];
+        let mut c = [[0.0f32; 3]; 8];
+        c[3] = [-1.0, -1.0, 1.0];
+        c[6] = [1.0, 1.0, -1.0];
+        vec![(a, [1.0; 8]), (b, [1.0; 8]), (c, [0.4, 1.0, 1.0, 2.5, 1.0, 0.3, 3.0, 1.0])]
+    }
+
+    /// Encoded sRGB of an HSV colour (hue in degrees).
+    fn hsv_enc(h: f32, s: f32, v: f32) -> [f32; 3] {
+        let hp = h.rem_euclid(360.0) / 60.0;
+        let x = 1.0 - (hp % 2.0 - 1.0).abs();
+        let e = match hp as u32 {
+            0 => [1.0, x, 0.0],
+            1 => [x, 1.0, 0.0],
+            2 => [0.0, 1.0, x],
+            3 => [0.0, x, 1.0],
+            4 => [x, 0.0, 1.0],
+            _ => [1.0, 0.0, x],
+        };
+        e.map(|c| v * (1.0 - s + s * c))
+    }
+
+    /// The mixer on a flat 8 × 8 patch (no neighbourhood: the pointwise function of the colour).
+    fn flat(c: [f32; 3], hsl: &[[f32; 3]; 8], width: &[f32; 8], smooth: bool) -> [f32; 3] {
+        let mut d: Vec<f32> = (0..64).flat_map(|_| c).collect();
+        apply(&mut d, 8, 8, hsl, width, smooth, 1.0);
+        [d[81], d[82], d[83]]
+    }
+
+    /// Output steps (16-bit codes) along a ramp `t ∈ [t0, t1]` of `steps` steps: (step, its start t), largest first.
+    fn steps_along(ramp: &dyn Fn(f32) -> [f32; 3], (t0, t1): (f32, f32), steps: usize, hsl: &[[f32; 3]; 8], width: &[f32; 8], smooth: bool) -> Vec<(f32, f32)> {
+        let at = |i: usize| t0 + (t1 - t0) * i as f32 / steps as f32;
+        let mut prev = flat(ramp(at(0)), hsl, width, smooth);
+        let mut v = Vec::with_capacity(steps);
+        for i in 1..=steps {
+            let o = flat(ramp(at(i)), hsl, width, smooth);
+            v.push(((0..3).map(|k| (o[k] - prev[k]).abs()).fold(0f32, f32::max) * 65535.0, at(i - 1)));
+            prev = o;
+        }
+        v.sort_by(|a, b| b.0.total_cmp(&a.0));
+        v
+    }
+
+    /// Largest jump along a ramp: the four largest steps of `steps` are sampled 64 times finer; a continuous function
+    /// splits a step into small ones, a jump keeps its size in one of them. Returns (largest step, largest sub-step).
+    fn jump(ramp: &dyn Fn(f32) -> [f32; 3], steps: usize, hsl: &[[f32; 3]; 8], width: &[f32; 8], smooth: bool) -> (f32, f32, f32) {
+        let coarse = steps_along(ramp, (0.0, 1.0), steps, hsl, width, smooth);
+        let dt = 1.0 / steps as f32;
+        let (mut sub, mut at) = (0f32, 0f32);
+        for &(_, t) in coarse.iter().take(4) {
+            let fine = steps_along(ramp, (t, t + dt), 64, hsl, width, smooth);
+            if fine[0].0 > sub {
+                (sub, at) = (fine[0].0, fine[0].1);
+            }
+        }
+        (coarse[0].0, sub, at)
+    }
+
+    /// The ramps of the table: hue at several saturations and values, saturation and value at several hues.
+    fn ramps() -> Vec<(String, Box<dyn Fn(f32) -> [f32; 3]>)> {
+        let mut r: Vec<(String, Box<dyn Fn(f32) -> [f32; 3]>)> = Vec::new();
+        for s in [1.0f32, 0.9, 0.6, 0.3, 0.05] {
+            for v in [1.0f32, 0.5, 0.15] {
+                r.push((format!("hue s {s} v {v}"), Box::new(move |t| hsv_enc(360.0 * t, s, v))));
+            }
+        }
+        for h in (0..360).step_by(20).map(|h| h as f32 + 7.0) {
+            r.push((format!("saturation h {h} v 0.8"), Box::new(move |t| hsv_enc(h, t, 0.8))));
+            r.push((format!("value h {h} s 0.9"), Box::new(move |t| hsv_enc(h, 0.9, t))));
+        }
+        r
+    }
+
+    /// Continuity table (process 3): along hue, saturation and value ramps no output step survives a 64 times finer
+    /// sampling (it would be a jump); process 2 has jumps of thousands of codes at the edges of a touched range (gamut
+    /// mapping switched on by the first correction), which the table must still find.
+    #[test]
+    fn steady_mixer_is_continuous() {
+        let steps = 720;
+        let mut table = String::new();
+        let mut bad = Vec::new();
+        let mut p2_worst = 0f32;
+        for (ci, (hsl, width)) in ramp_cases().iter().enumerate() {
+            for (name, ramp) in ramps() {
+                let (step, sub, at) = jump(&*ramp, steps, hsl, width, true);
+                table += &format!("case {ci} {name:<24} P3: largest step {step:7.1} codes, finer {sub:6.2} (t {at:.4})");
+                // 64 times finer: a continuous ramp gives about 1/64 (×4 for curvature), a jump its full size
+                if sub > step / 16.0 + 1.0 {
+                    bad.push(format!("case {ci} {name}: {step:.1} → {sub:.2} codes at t {at:.5}"));
+                }
+                if ci == 0 && name.starts_with("hue") {
+                    let (step2, sub2, _) = jump(&*ramp, steps, hsl, width, false);
+                    table += &format!("   P2: {step2:7.1} → {sub2:7.1}");
+                    if sub2 > step2 / 16.0 + 1.0 {
+                        p2_worst = p2_worst.max(sub2);
+                    }
+                }
+                table += "\n";
+            }
+        }
+        eprintln!("{table}");
+        assert!(bad.is_empty(), "process 3 jumps:\n{}", bad.join("\n"));
+        // the jumps of process 2 are kept on purpose (old edits render as before); the table must still see them
+        eprintln!("largest process-2 jump: {p2_worst:.0} codes");
+        assert!(p2_worst > 1000.0, "the ramps no longer find the process-2 jumps ({p2_worst} codes): the test lost its teeth");
+    }
+
+    /// A textured picture with a tenth of its pixels one code higher: process 3 changes its output by a few codes at most
+    /// (process 2: tens, and on real photos thousands where the guided filter's hard determinant threshold flips).
+    #[test]
+    fn steady_mixer_follows_one_code() {
+        let (w, h) = (640, 480);
+        let mut seed = 12345u32;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        let mut src = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                let noise = 0.02 * (rnd() - 0.5) * ((x / 40) % 4) as f32;
+                let c = hsv_enc(360.0 * x as f32 / w as f32, (y / 60) as f32 / 7.0, 0.8);
+                src.extend(c.map(|v| ((v + noise).clamp(0.0, 1.0) * 65535.0).round() / 65535.0));
+            }
+        }
+        // one code more on a tenth of the values, and the same pixels a sixteenth of a code more
+        let picked: Vec<bool> = (0..src.len()).map(|i| i % 3 == 0 && rnd() < 0.1).collect();
+        let nudge = |amount: f32| -> Vec<f32> { src.iter().zip(&picked).map(|(v, p)| if *p { (v + amount / 65535.0).min(1.0) } else { *v }).collect() };
+        let run = |d: &[f32], hsl: &[[f32; 3]; 8], width: &[f32; 8]| {
+            let mut d = d.to_vec();
+            crate::look_gpu::cpu_only(|| apply(&mut d, w, h, hsl, width, true, 1.0));
+            d
+        };
+        let codes = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs() * 65535.0).fold(0f32, f32::max);
+        for (ci, (hsl, width)) in ramp_cases().iter().enumerate() {
+            let a = run(&src, hsl, width);
+            let one = codes(&a, &run(&nudge(1.0), hsl, width));
+            let sixteenth = codes(&a, &run(&nudge(1.0 / 16.0), hsl, width));
+            eprintln!("case {ci}: one code in → at most {one:.1} codes out, a sixteenth → {sixteenth:.2}");
+            // a gain, not a jump: a sixteenth of the input change gives about a sixteenth of the output change, above
+            // the f32 rounding of the chain (about half a code: fast pow/exp, the guided filter's 1/eps)
+            assert!(sixteenth <= one / 8.0 + 0.6, "case {ci}: {one} codes for one, {sixteenth} for a sixteenth");
+            // the strongest case (every slider at ±1, overlapping wide ranges, brightness beyond white) amplifies most
+            assert!(one <= if ci == 2 { 16.0 } else { 6.0 }, "case {ci}: {one} codes");
+        }
+    }
+
+    /// Process 2 stays bit for bit as in 1.8.0 (old edits look as before): checksum of its output on a test picture,
+    /// recorded with the 1.8.0 code.
+    #[test]
+    fn process2_unchanged() {
+        let (w, h) = (300, 200);
+        let mut src = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                let tex = 0.04 * (((x * 7 + y * 13) % 17) as f32 / 16.0 - 0.5);
+                let c = hsv_enc(360.0 * x as f32 / w as f32, y as f32 / h as f32, 0.9);
+                src.extend(c.map(|v| (v + tex).clamp(0.0, 1.0)));
+            }
+        }
+        let mut sums = Vec::new();
+        for (hsl, width) in ramp_cases() {
+            let mut d = src.clone();
+            crate::look_gpu::cpu_only(|| apply(&mut d, w, h, &hsl, &width, false, 1.0));
+            sums.push(crc32fast::hash(bytemuck::cast_slice(&d)));
+        }
+        eprintln!("process 2 checksums: {sums:08x?}");
+        assert_eq!(sums, P2_SUMS);
+    }
+
+    const P2_SUMS: [u32; 3] = [0x80f8_15da, 0x4658_eec8, 0x0b93_c8c2];
 }

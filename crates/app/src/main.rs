@@ -17,6 +17,7 @@ mod crop_bounds;
 mod crop_format;
 mod brush_wheel;
 mod strip_marks;
+mod filter_notice;
 mod favorites;
 mod slider_registry;
 mod guides_ui;
@@ -137,6 +138,7 @@ mod recipe_grid;
 mod darkroom_border;
 mod darkroom_shelf;
 mod film_previews;
+mod fill_prefetch;
 mod darkroom_dodge;
 mod media_library;
 mod navigator;
@@ -148,6 +150,7 @@ mod multi_apply;
 mod auto_multi;
 mod tone_eq_ui;
 mod on_image;
+mod photo_point;
 mod color_adjust;
 mod wb_adjust;
 mod color_band;
@@ -638,8 +641,11 @@ struct Current {
     loaded: Loaded,
     texture: Option<TextureHandle>,
     camera_jpeg: Option<TextureHandle>,
-    /// Histogram of the developed preview image (8 bit, R/G/B)
+    /// Histogram of the developed preview image as shown (8 bit, R/G/B)
     out_hist: Option<[Vec<u32>; 3]>,
+    /// The developed preview image as shown (upright, cropped): what the histogram, parade, waveform and vectorscope
+    /// evaluate (photo_point::ShownPixels)
+    shown: Option<photo_point::ShownPixels>,
     /// RGB parade or waveform of the preview image (only computed when shown)
     scope_tex: Option<TextureHandle>,
     /// RGB waveform for the header of the Develop panel (only computed when selected)
@@ -756,6 +762,8 @@ struct App {
     spp_counts: Option<(usize, develop::SppKey, develop::Linear, f32)>,
     /// SPP base of the next image is being precomputed (index, cancel)
     spp_prefetching: Option<(usize, Arc<AtomicBool>)>,
+    /// Fill Light map of the current preview computed ahead in the background
+    fill_prefetch: fill_prefetch::FillPrefetch,
     spp_seconds: Option<f32>,
     refine: Refine,
     open_generation: Arc<AtomicUsize>,
@@ -1061,10 +1069,8 @@ struct App {
     /// Values under the mouse pointer (for the line below the histogram)
     /// pointer on the photo: its place as fractions of the shown image (`hist_readout` shows the pixel's values)
     readout: Option<[f32; 2]>,
-    /// size of 5 screen points as fractions of the shown image (spatial mean of the pointer marks, scope_pointer.rs)
-    readout_span: [f32; 2],
-    /// the same place as fractions of the whole uncropped image, with the neighbourhood of 5 screen points (RAW
-    /// clipping map, raw_clip.rs)
+    /// the same place as fractions of the whole unturned, uncropped image, with the neighbourhood of 5 screen points
+    /// (the view's pixel for the readout and the marks, the RAW clipping map raw_clip.rs; photo_point.rs)
     readout_src: Option<([f32; 2], [f32; 2])>,
     /// glide of the pointer marks in the display (scope_pointer.rs)
     scope_glide: crate::scope_pointer::Glide,
@@ -1164,6 +1170,8 @@ struct App {
     pending_wide: Option<(usize, Settings)>,
     /// not yet finished in the running job (carried over into a new job that replaces it)
     thumbnails_running: std::collections::BTreeSet<i64>,
+    /// 90° turns in Develop whose render has not arrived yet: the large level is then turned, not developed again
+    develop_turn: library_turn::DevelopTurn,
 }
 
 impl App {
@@ -1230,6 +1238,7 @@ impl App {
             spp_due: None,
             spp_settle: None,
             spp_prefetching: None,
+            fill_prefetch: Default::default(),
             stress: stress::Stress::from_env(),
             edit_log: stress::EditLog::from_env(),
             spp_early: None,
@@ -1407,7 +1416,6 @@ impl App {
             fit_size: egui::Vec2::ZERO,
             view_size: egui::Vec2::ZERO,
             readout: None,
-            readout_span: [0.0; 2],
             readout_src: None,
             scope_glide: Default::default(),
             wb_picker: false,
@@ -1470,6 +1478,7 @@ impl App {
             pending_thumb: None,
             pending_wide: None,
             thumbnails_running: std::collections::BTreeSet::new(),
+            develop_turn: Default::default(),
         };
         // Export defaults from the preferences (⌘, → Export)
         let ev = library::settings::value("export");
@@ -2186,6 +2195,7 @@ impl App {
             texture: None,
             camera_jpeg: None,
             out_hist: None,
+            shown: None,
             scope_tex: None,
             wave_tex: None,
             clip_tex: None,
@@ -2320,12 +2330,14 @@ impl App {
             float_backdrop::request(ctx, index, width, height, px.clone());
         }
         if let Some(c) = self.current.as_mut().filter(|c| c.index == index) {
-            // only what the photo shows after cropping (the render holds the whole frame)
+            // histogram and scopes evaluate only what the photo shows: upright, straightened, cropped (the render holds
+            // the whole unturned frame)
             let frame = Frame::from_settings(&settings, c.loaded.full_size[0], c.loaded.full_size[1], c.loaded.cal.orientation);
-            c.out_hist = Some(if frame.is_identity() { rgb_histogram(&rgb) } else { framed_histogram(&rgb, width, height, &frame) });
+            let shown = photo_point::ShownPixels::of(view.clone().unwrap_or_else(|| std::sync::Arc::new(rgb.clone())), width, height, &frame);
+            c.out_hist = Some(shown_histogram(&shown));
             // compute parade/waveform only in the Sensor module (a few ms)
             if self.tab == Tab::Sensor {
-                let img = lr::scope_image(&rgb, width, height, self.scope);
+                let img = lr::scope_image(&shown, self.scope);
                 match &mut c.scope_tex {
                     Some(t) => t.set(img, TextureOptions::LINEAR),
                     None => c.scope_tex = Some(ctx.load_texture("scope", img, TextureOptions::LINEAR)),
@@ -2334,9 +2346,10 @@ impl App {
                 c.scope_tex = None;
             }
             // parade, waveform or vectorscope in the header of the Develop panel: on a worker (histogram_pin::request)
-            if let (true, Some(px)) = (self.tab == Tab::Develop && self.dev_scope > 0, view) {
-                histogram_pin::request(ctx, index, self.dev_scope, width, height, px);
+            if self.tab == Tab::Develop && self.dev_scope > 0 {
+                histogram_pin::request(ctx, index, self.dev_scope, shown.clone());
             }
+            c.shown = Some(shown);
             let clip = clipping_mask(&rgb, width, height);
             match &mut c.clip_tex {
                 Some(t) => t.set(clip, TextureOptions::NEAREST),
@@ -2514,14 +2527,29 @@ impl App {
             return;
         }
         if let Some((view, settings, fingerprint, own)) = d.view {
-            developed_cache::store(d.image, &view, fingerprint);
+            // a render of another rotation than the photo has now (turned meanwhile, its previews were turned): stored
+            // nowhere, it would lie over the turned previews
+            let same_turn = (settings.rotate, settings.crop) == (self.entries[index].settings.rotate, self.entries[index].settings.crop);
+            if same_turn {
+                developed_cache::store(d.image, &view, fingerprint);
+            }
             // grid and filmstrip also show the edit from now on (virtual copies share the file preview with the
             // original and are therefore left out; photos from "Browse folder" without a catalog ID only get the
             // display, nothing on disk)
-            if let (true, Some(view_rgb)) = (own, d.view_rgb) {
+            if let (true, true, Some(view_rgb)) = (own, same_turn, d.view_rgb) {
                 let file = self.entries[index].file;
                 // the large preview already shows this development: it stays (no new development at full resolution)
-                let large_current = browse::large(&self.entries[index].path, library::preview::large()) == Some(fingerprint);
+                let mut large_current = browse::large(&self.entries[index].path, library::preview::large()) == Some(fingerprint);
+                // only turned in Develop since the large level was made: turned, not developed again
+                if !large_current {
+                    if let Some((before, quarters)) = self.develop_turn.take(d.image, fingerprint) {
+                        let e = &self.entries[index];
+                        let (cache, key) = (self.lib.preview_cache(), self.lib.preview_key(file));
+                        if let (Some(cache), Some(key), true) = (cache, key, file > 0) {
+                            large_current = library_turn::turn_large_after_develop(library_turn::LargeTurn { file, key, path: e.path.clone(), quarters, cache }, before, fingerprint);
+                        }
+                    }
+                }
                 self.lib.store_developed(ctx, file, view_rgb, file > 0, large_current);
                 // the large level at full resolution, in the background once the edit rests
                 let offline = self.lib.offline_developed(file);
@@ -2584,6 +2612,7 @@ impl App {
         self.take_sidecars_ahead();
         self.poll_export_probe();
         self.take_thumbs(ctx);
+        self.take_turned_previews(ctx);
         // HDR crops converted in the background: next to the 8-bit crop of the same region and settings
         if let Some(r) = self.hdr_out.poll(ctx) {
             self.display.new_hdr_preview(ctx, r.index, r.settings, r.w, r.h, r.rgb, r.map.clone());
@@ -5130,6 +5159,12 @@ impl eframe::App for App {
         let status = if self.entries.is_empty() { crate::tr("Bereit").to_string() } else { crate::tr("Lade Ordner …").to_string() };
         self.brand.splash(&ctx, ready, &status);
         self.handle_results(&ctx);
+        if let Some(c) = self.current.as_ref() {
+            let base_pending = self.spp_pending.is_some() || self.spp_due.is_some() || self.spp_early == Some(c.index) || self.spp_counts.as_ref().is_some_and(|k| k.0 == c.index);
+            if let Some(e) = self.entries.get(c.index) {
+                self.fill_prefetch.update(&c.loaded.previews, &c.loaded.cal, &e.settings, base_pending);
+            }
+        }
         zoom::demo(self, &ctx);
         // Prepare the library per frame (grid: its keys too), then the shared image source
         self.test_sequence(&ctx);
@@ -6140,14 +6175,16 @@ impl App {
         // The "Nicht in der Bibliothek" overview has folders, not photos of the list
         // a series compared as a whole: the strip holds only its members, its header says so ("Reihe · 8 Bilder")
         let title = self.compare_shown().then(|| self.lib.compare_series_word()).flatten().map_or_else(|| self.lib.source_title(), str::to_string);
-        let count = if let Some(t) = self.lib.not_in_catalog_strip() {
-            t
-        } else if n == 1 {
-            crate::menu::i18n::fill_names(crate::tr("{a} · 1 Foto"), &[("a", &title)])
+        if let Some(t) = self.lib.not_in_catalog_strip() {
+            ui.add(egui::Label::new(egui::RichText::new(t).small()).truncate());
         } else {
-            crate::menu::i18n::fill_names(crate::tr("{a} · {b} Fotos"), &[("a", &title), ("b", &n.to_string())])
-        };
-        ui.add(egui::Label::new(egui::RichText::new(count).small()).truncate());
+            // active filters stay visible in every module ("0 von 64 · Filter: Kamera ×"), not while a series is
+            // compared as a whole (its members are shown whatever filters)
+            let parts = if self.compare_shown() { Vec::new() } else { self.lib.filter_parts() };
+            if filter_notice::strip_count(ui, &title, n, self.lib.source_total(), &parts, filmstrip_layout::HEADER_H) {
+                self.lib.clear_filters();
+            }
+        }
         if let Some(t) = self.compare_strip_note() {
             ui.label(egui::RichText::new(t).small());
         } else if !library {
@@ -7020,6 +7057,12 @@ impl App {
                         work_step::spinner_tip(ui, avail);
                     }
                 }
+                // the source has photos, the library's filters hide them all: say so, with the way out
+                None if self.entries.is_empty() && self.lib.filters_hide_all() => {
+                    if filter_notice::empty_state(ui, avail, self.lib.source_total(), &self.lib.filter_parts()) {
+                        self.lib.clear_filters();
+                    }
+                }
                 None => {
                     painter.text(avail.center(), egui::Align2::CENTER_CENTER, crate::tr("Kein Foto geöffnet"), egui::FontId::proportional(16.0), Color32::GRAY);
                 }
@@ -7768,15 +7811,15 @@ impl App {
 
         // Place of the mouse pointer → values in the display at the top of the tray (hist_readout.rs)
         self.readout = None;
+        // the one way from a point on the photo to its pixels, for every probe and loupe below (photo_point.rs)
+        let shown = photo_point::Shown::new(rect, frame);
         {
             // the colour band of the mixer marks the hue under the pointer; its pipette takes a click (color_band.rs)
             let plain = self.crop_mode.is_none() && !self.compare && !self.show_before && !self.show_camera_jpeg && !self.wb_picker && !self.measure;
-            let uv = resp.hover_pos().filter(|p| plain && rect.contains(*p)).map(|p| {
-                let u = (p - rect.min) / rect.size();
-                [u.x, u.y]
-            });
+            // (the view holds the whole unturned frame: the pointer goes through the photo's frame, photo_point.rs)
+            let uv = resp.hover_pos().filter(|p| plain && rect.contains(*p)).map(|p| shown.src_uv(p));
             let e = &self.entries[c.index];
-            let span = [crate::scope_pointer::SPAN_PT / rect.width().max(1.0), crate::scope_pointer::SPAN_PT / rect.height().max(1.0)];
+            let span = shown.src_span(crate::scope_pointer::SPAN_PT);
             color_band::photo_pointer(ui.ctx(), e.image, e.copy.as_deref(), uv, span, resp.clicked());
             if color_band::picking(ui.ctx()) {
                 badge(&painter, avail, crate::tr("Farbmischer-Pipette: Farbe im Foto anklicken · Esc beendet"), None);
@@ -7795,12 +7838,9 @@ impl App {
         let wb_test = self.wb_picker.then(|| on_image::test_pointer(rect)).flatten();
         if let Some(pos) = wb_test.or(resp.hover_pos()).filter(|p| rect.contains(*p) && self.crop_mode.is_none() && !(foreign_press && self.wb_picker)) {
             let u = (pos - rect.min) / rect.size();
-            let src = frame.to_src([u.x, u.y]);
             let p = &c.loaded.previews.sensor;
-            let (px, py) = ((src[0] / fw_px as f32 * p.lin.width as f32) as usize, (src[1] / fh_px as f32 * p.lin.height as f32) as usize);
-            if px < p.lin.width && py < p.lin.height {
+            if let Some((px, py)) = shown.pixel(pos, p.lin.width, p.lin.height) {
                 self.readout = Some([u.x, u.y]);
-                self.readout_span = [crate::scope_pointer::SPAN_PT / rect.width().max(1.0), crate::scope_pointer::SPAN_PT / rect.height().max(1.0)];
                 if self.wb_picker {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
                     let index = c.index;
@@ -7822,7 +7862,7 @@ impl App {
                     }
                     // the loupe: magnified image around the pointer with the sampled square and what a click sets
                     // each preview pixel is one flat block: all four corners sample the texel's middle (sharp, no smoothing)
-                    wb_loupe = Some(wb_picker::paint_loupe(&painter, avail, pos, (px, py), (lin.width, lin.height), side, &probe, |lp, r, x, y| {
+                    wb_loupe = Some(wb_picker::paint_loupe(&painter, avail, pos, (px, py), (lin.width, lin.height), shown.axes(), side, &probe, |lp, r, x, y| {
                         let uv = egui::pos2((x as f32 + 0.5) / lin.width as f32, (y as f32 + 0.5) / lin.height as f32);
                         let mut mesh = egui::Mesh::with_texture(tex_id);
                         mesh.add_rect_with_uv(r, egui::Rect::from_min_max(uv, uv), Color32::WHITE);
@@ -7884,31 +7924,21 @@ impl App {
         {
             // the pixel under the pointer for the tone equalizer graph (tone_eq_ui.rs): position in the whole image
             let plain = self.crop_mode.is_none() && !self.compare && !self.show_before && !self.show_camera_jpeg && !self.wb_picker;
-            let to_image = |p: egui::Pos2| {
-                let u = (p - rect.min) / rect.size();
-                let q = frame.to_src([u.x, u.y]);
-                [q[0] / fw_px.max(1) as f32, q[1] / fh_px.max(1) as f32]
-            };
-            let at = resp.hover_pos().filter(|p| plain && !foreign_press && rect.contains(*p) && avail.contains(*p)).map(to_image);
+            let at = resp.hover_pos().filter(|p| plain && !foreign_press && rect.contains(*p) && avail.contains(*p)).map(|p| shown.src_uv(p));
             // the neighbourhood of the spatial mean (scope_pointer::SPAN_PT screen points) in the same fractions
-            let span = {
-                let (a, b) = (to_image(rect.center()), to_image(rect.center() + egui::Vec2::splat(crate::scope_pointer::SPAN_PT)));
-                [(b[0] - a[0]).abs(), (b[1] - a[1]).abs()]
-            };
-            // the same place for the RAW clipping under the pointer of the display (raw_clip.rs, histogram_pin.rs)
+            let span = shown.src_span(crate::scope_pointer::SPAN_PT);
+            // the same place for the readout of the display and its RAW clipping (histogram_pin.rs, raw_clip.rs): the
+            // view and the clipping map hold the whole unturned frame, so the place is given in its fractions
             let probe_uv = match crate::hist_readout::test_pointer() {
                 Some(crate::hist_readout::TestPointer::Photo(u, v)) => Some([u, v]),
                 _ => self.readout,
             };
-            self.readout_src = probe_uv.map(|[u, v]| (to_image(rect.min + egui::vec2(u, v) * rect.size()), span));
+            self.readout_src = probe_uv.map(|[u, v]| (shown.src_uv(rect.min + egui::vec2(u, v) * rect.size()), span));
             let index = self.current.as_ref().unwrap().index;
             tone_eq_ui::photo_pointer(ui.ctx(), index, at, span);
             let pointer = resp.hover_pos().or(resp.interact_pointer_pos()).filter(|p| plain && !foreign_press && rect.contains(*p) && avail.contains(*p));
             // test aid: the stand-in pointer of GRAINEO_TONE_EQ_TEST also gets the ring (screenshots)
-            let stand_in = tone_eq_ui::test_pointer().and_then(|[u, v]| {
-                let q = frame.from_src([u * fw_px as f32, v * fh_px as f32]);
-                Some(rect.min + egui::vec2(q[0], q[1]) * rect.size()).filter(|p| plain && avail.contains(*p))
-            });
+            let stand_in = tone_eq_ui::test_pointer().map(|uv| shown.screen_of(uv)).filter(|p| plain && avail.contains(*p));
             let pointer = stand_in.or(pointer);
             let alive = plain && self.tab == Tab::Develop && !self.darkroom.active && !self.measure && !self.loupe;
             tone_eq_ui::photo_mode(ui, &resp, &painter, avail, index, pointer, at, alive, &mut self.entries[index].settings);
@@ -7916,7 +7946,7 @@ impl App {
             let real = resp.hover_pos().or(resp.interact_pointer_pos()).filter(|p| plain && !foreign_press && rect.contains(*p) && avail.contains(*p));
             let foreign_photo = self.current.as_ref().is_some_and(|c| c.loaded.previews.foreign.is_some());
             let e = &mut self.entries[index];
-            color_adjust::photo_mode(ui, &resp, &painter, avail, rect, index, (e.image, e.copy.as_deref()), real, alive, foreign_photo, &mut e.settings);
+            color_adjust::photo_mode(ui, &resp, &painter, avail, &shown, index, (e.image, e.copy.as_deref()), real, alive, foreign_photo, &mut e.settings);
         }
         if self.crop_mode.is_none() && !self.compare && !self.show_before && !self.show_camera_jpeg && !self.measure && !self.wb_picker {
             let index=self.current.as_ref().unwrap().index;
@@ -8867,10 +8897,6 @@ impl App {
         let mut cx = EditPass { app: self, auto: None };
         tray.run(ui, &mut cx);
         let auto = cx.auto;
-        // an edit computed with older kernels: offer the current ones at the end of the tray (process_ui.rs)
-        if split == ToolTab::Edit {
-            crate::process_ui::update_button(ui, &mut self.entries[index].settings, index);
-        }
         if let Some(a) = auto {
             self.run_auto(a, ui.input(|i| i.time));
         }
@@ -9063,7 +9089,7 @@ impl App {
                 ui.separator();
             }
             if develop::process::outdated(&self.entries[i].settings) {
-                if item(ui, Some(lr::Icon::ArrowsH), None, &crate::process_ui::update_label(), false) {
+                if item(ui, Some(lr::Icon::ArrowCircleUp), None, &crate::process_ui::update_label(), false) {
                     self.update_process_one(i);
                 }
             }
@@ -9590,8 +9616,12 @@ impl App {
     /// Rotate the image in 90° steps; the crop rotates with it.
     fn rotate_image(&mut self, clockwise: bool) {
         let Some(i) = self.current.as_ref().map(|c| c.index) else { return };
+        let e = &self.entries[i];
+        let before = browse::expected(&e.settings, e.stored, &e.path, e.copy.as_deref());
         // the crop turns with it (see `library_turn::turn_settings`)
         library_turn::turn_settings(&mut self.entries[i].settings, clockwise);
+        let e = &self.entries[i];
+        self.develop_turn.record(e.image, before, browse::settings_fp(&e.settings), if clockwise { 1 } else { 3 });
     }
 
     /// Upright the open photo in `mode` (buttons of the Align tool, "Persp." of the auto row under the histogram):
@@ -11059,41 +11089,15 @@ mod upright_text_tests {
     }
 }
 
-/// Histogram of the 8-bit preview image per channel.
-fn rgb_histogram(rgb: &[u8]) -> [Vec<u32>; 3] {
+/// Histogram per channel of the photo as shown (only what the frame keeps: photo_point::ShownPixels).
+fn shown_histogram(px: &photo_point::ShownPixels) -> [Vec<u32>; 3] {
     let mut h: [Vec<u32>; 3] = std::array::from_fn(|_| vec![0; 256]);
-    for p in rgb.chunks_exact(3) {
+    px.for_each(|_, p| {
         h[0][p[0] as usize] += 1;
         h[1][p[1] as usize] += 1;
         h[2][p[2] as usize] += 1;
-    }
+    });
     h
-}
-
-/// Histogram of the part of a render (`w` × `h`, the whole uncropped frame) that `frame` keeps: sampled at the
-/// render's own resolution, nearest pixel.
-fn framed_histogram(rgb: &[u8], w: usize, h: usize, frame: &Frame) -> [Vec<u32>; 3] {
-    let mut hist: [Vec<u32>; 3] = std::array::from_fn(|_| vec![0; 256]);
-    if w == 0 || h == 0 || rgb.len() < w * h * 3 {
-        return hist;
-    }
-    let k = (w as f32 / frame.sw.max(1.0)).min(h as f32 / frame.sh.max(1.0));
-    let (tw, th) = (((frame.w * k).round() as usize).max(1), ((frame.h * k).round() as usize).max(1));
-    for y in 0..th {
-        for x in 0..tw {
-            let p = frame.to_src([(x as f32 + 0.5) / tw as f32, (y as f32 + 0.5) / th as f32]);
-            if !(0.0..frame.sw).contains(&p[0]) || !(0.0..frame.sh).contains(&p[1]) {
-                continue;
-            }
-            let sx = ((p[0] / frame.sw * w as f32) as usize).min(w - 1);
-            let sy = ((p[1] / frame.sh * h as f32) as usize).min(h - 1);
-            let i = (sy * w + sx) * 3;
-            hist[0][rgb[i] as usize] += 1;
-            hist[1][rgb[i + 1] as usize] += 1;
-            hist[2][rgb[i + 2] as usize] += 1;
-        }
-    }
-    hist
 }
 
 fn histogram(ui: &mut egui::Ui, h: &[Vec<u32>; 3], height: f32, sqrt: bool) {
@@ -11431,14 +11435,94 @@ mod view_tests {
             }
         }
         let whole = Frame::from_settings(&Settings::default(), 1200, 600, 0);
-        let all = framed_histogram(&rgb, w, h, &whole);
+        let rgb = std::sync::Arc::new(rgb);
+        let all = shown_histogram(&photo_point::ShownPixels::of(rgb.clone(), w, h, &whole));
         assert_eq!((all[0][0], all[0][230]), (100 * 100, 100 * 100));
         let s = Settings { crop: [0.775, 0.5, 0.45, 1.0], ..Settings::default() };
         let cropped = Frame::from_settings(&s, 1200, 600, 0);
         assert!(!cropped.is_identity());
-        let part = framed_histogram(&rgb, w, h, &cropped);
+        let part = shown_histogram(&photo_point::ShownPixels::of(rgb, w, h, &cropped));
         assert_eq!(part[0][0], 0, "no black after cropping to the white half");
         assert!(part[0][230] > 0);
+    }
+
+    /// Timing (`cargo test … scope_timing -- --ignored --nocapture`): per render of a 2.8-MP preview the work on the UI
+    /// thread (old: histogram through the frame; new: the shown pixels once, histogram from them) and on the scope
+    /// worker (old: the whole render; new: the shown pixels), for landscape, portrait and a straightened crop.
+    #[test]
+    #[ignore]
+    fn scope_timing() {
+        // the histogram of 1.8.0, verbatim, as the reference
+        fn framed_histogram_180(rgb: &[u8], w: usize, h: usize, frame: &Frame) -> [Vec<u32>; 3] {
+            let mut hist: [Vec<u32>; 3] = std::array::from_fn(|_| vec![0; 256]);
+            let k = (w as f32 / frame.sw.max(1.0)).min(h as f32 / frame.sh.max(1.0));
+            let (tw, th) = (((frame.w * k).round() as usize).max(1), ((frame.h * k).round() as usize).max(1));
+            for y in 0..th {
+                for x in 0..tw {
+                    let p = frame.to_src([(x as f32 + 0.5) / tw as f32, (y as f32 + 0.5) / th as f32]);
+                    if !(0.0..frame.sw).contains(&p[0]) || !(0.0..frame.sh).contains(&p[1]) {
+                        continue;
+                    }
+                    let sx = ((p[0] / frame.sw * w as f32) as usize).min(w - 1);
+                    let sy = ((p[1] / frame.sh * h as f32) as usize).min(h - 1);
+                    let i = (sy * w + sx) * 3;
+                    hist[0][rgb[i] as usize] += 1;
+                    hist[1][rgb[i + 1] as usize] += 1;
+                    hist[2][rgb[i + 2] as usize] += 1;
+                }
+            }
+            hist
+        }
+        let (w, h) = (2048usize, 1365usize);
+        let rgb: Vec<u8> = (0..w * h * 3).map(|i| ((i * 2654435761usize) >> 13) as u8).collect();
+        let rgb = std::sync::Arc::new(rgb);
+        let ms = |f: &mut dyn FnMut()| {
+            let mut best = f64::MAX;
+            for _ in 0..7 {
+                let t = std::time::Instant::now();
+                f();
+                best = best.min(t.elapsed().as_secs_f64() * 1e3);
+            }
+            best
+        };
+        let cases = [
+            ("landscape", Settings::default(), 0u8),
+            ("portrait (EXIF 6)", Settings::default(), 1),
+            ("portrait, straightened crop", Settings { crop: [0.5, 0.5, 0.8, 0.8], crop_angle: 4.0, ..Settings::default() }, 1),
+        ];
+        for (name, s, cam) in cases {
+            let frame = Frame::from_settings(&s, 6000, 4000, cam);
+            let old_ui = ms(&mut || {
+                std::hint::black_box(if frame.is_identity() {
+                    // 1.8.0 without a frame: the plain per-channel count
+                    let mut hist: [Vec<u32>; 3] = std::array::from_fn(|_| vec![0; 256]);
+                    for p in rgb.chunks_exact(3) {
+                        hist[0][p[0] as usize] += 1;
+                        hist[1][p[1] as usize] += 1;
+                        hist[2][p[2] as usize] += 1;
+                    }
+                    hist
+                } else {
+                    framed_histogram_180(&rgb, w, h, &frame)
+                });
+            });
+            let new_ui = ms(&mut || {
+                let px = photo_point::ShownPixels::of(rgb.clone(), w, h, &frame);
+                std::hint::black_box(shown_histogram(&px));
+            });
+            let whole = photo_point::ShownPixels::of(rgb.clone(), w, h, &Frame::full(w, h, 0));
+            let shown = photo_point::ShownPixels::of(rgb.clone(), w, h, &frame);
+            for (kind, label) in [(2u8, "waveform"), (1, "parade"), (3, "vectorscope")] {
+                let old_w = ms(&mut || {
+                    std::hint::black_box(histogram_pin::scope_image(kind, &whole, 1));
+                });
+                let new_w = ms(&mut || {
+                    std::hint::black_box(histogram_pin::scope_image(kind, &shown, 1));
+                });
+                println!("{name}: {label} worker old {old_w:.2} ms, new {new_w:.2} ms");
+            }
+            println!("{name}: UI thread old {old_ui:.2} ms, new {new_ui:.2} ms");
+        }
     }
 
     #[test]

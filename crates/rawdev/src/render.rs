@@ -35,10 +35,10 @@ pub struct Params {
     curve: ToneCurve,
     /// finished image: instead of the sigmoid curve only contrast around middle gray (default = unchanged)
     finished: Option<f32>,
+    /// Shadows/highlights on the luminance map (processes 1 and 2; process 3 acts through the tone equalizer,
+    /// [`sh_curve`], and has 0 here)
     shadows: f32,
     highlights: f32,
-    /// Shadows/highlights zones of process 3 (1.8): narrower, leaving the midtones alone ([`tone_zones`])
-    narrow_zones: bool,
     whites: f32,
     blacks: f32,
     /// Highlight roll of a lowered Whites slider: reach in stops (0 = off) and the scene white of the curve
@@ -81,13 +81,17 @@ pub const SIGMOID_PRIMARIES: raw::tone::Primaries = raw::tone::Primaries { inset
 /// Shadows/highlights correction in EV for surroundings `u` (log2 relative to middle gray), sliders in −1…1.
 /// Processes 1 and 2: wide zones (shadows +1 lifts middle gray by 0.12 EV, highlights already act at middle gray).
 /// Process 3 (`narrow`): shadows fade out by −0.3 EV (middle gray untouched, −0.5 EV +0.04) and still lift −2 EV by 1.4 EV;
-/// highlights start above middle gray and lower bright surroundings by up to 2.5 EV (raising stays at 1.5 EV).
-/// The GPU kernel (`gpu_out.wgsl`, `equalizer`) mirrors this.
+/// highlights start at middle gray and lower bright surroundings by up to 2.5 EV (raising stays at 1.5 EV). Since
+/// 1.8.1 only the shape of [`sh_curve`] (applied through the tone equalizer's mask, slope-limited), and highlights
+/// ramp over 0 … +2.4 EV (white) instead of −0.3 … +2.0: with the slope limit the wider, earlier ramp darkened the
+/// midtones too (deep blue sky −7.5 L*, red tower −16.6 L* at Highlights −100; now −3.7 and −12.4, clouds −23 instead
+/// of −25 L*) and compressed mid-bright texture (grass at exposure +0.74, Highlights −62: kept 0.67 instead of 0.53).
+/// The GPU kernel (`gpu_out.wgsl`, `equalizer`) mirrors the wide zones.
 #[inline]
 pub fn tone_zones(shadows: f32, highlights: f32, u: f32, narrow: bool) -> f32 {
     if narrow {
         let ws = smoothstep(-9.0, -5.0, u) * (1.0 - smoothstep(-2.5, -0.3, u));
-        let wh = smoothstep(-0.3, 2.0, u);
+        let wh = smoothstep(0.0, 2.4, u);
         let gain_h = if highlights < 0.0 { 2.5 } else { 1.5 };
         1.6 * shadows * ws + gain_h * highlights * wh
     } else {
@@ -95,6 +99,68 @@ pub fn tone_zones(shadows: f32, highlights: f32, u: f32, narrow: bool) -> f32 {
         let wh = smoothstep(-0.8, 1.6, u);
         1.6 * shadows * ws + 1.5 * highlights * wh
     }
+}
+
+/// Steepest fall of the Shadows/Highlights curve of process 3 in EV per EV: where the mask follows the pixel (edges,
+/// fine detail) the output still rises by at least 0.3 EV per EV, nothing turns lighter than its brighter surroundings.
+pub const SH_MAX_FALL: f32 = 0.7;
+/// Detail limit of Shadows/Highlights of process 3 in EV ([`develop::tone_eq::ExtraCurve::with_detail_limit`]):
+/// deviations from the mask well below it (fur, foliage, texture) keep their contrast, larger ones (edges the mask
+/// bleeds across) take the pixel's own brightness.
+pub const SH_DETAIL_SIGMA: f32 = 0.4;
+
+/// Do Shadows/Highlights of this edit act through the tone equalizer's mask (process 3, a slider set)?
+pub fn sh_on_toneq(s: &Settings) -> bool {
+    develop::process::narrow_tone_zones(s) && (s.shadow != 0.0 || s.highlight != 0.0)
+}
+
+/// Shadows/Highlights of process 3 as an added curve of the tone equalizer ([`develop::tone_eq::ExtraCurve`]): the
+/// narrow zones of [`tone_zones`] over the zone brightness (0 EV = white, middle gray at log2 0.1845), every falling
+/// stretch limited to [`SH_MAX_FALL`], on the equalizer's mask with the settings [`sh_mask_settings`].
+///
+/// Method after darktable's tone equalizer (Aurélien Pierre, `src/iop/toneequal.c`, GPL-3.0): an exposure correction
+/// per brightness of an edge-preserving guided-filter mask, multiplied onto linear RGB. Inside a surface the mask is
+/// the local mean (the surface moves as one, its fine detail keeps its contrast); at an edge it follows the pixel, so
+/// neither side borrows the other's brightness and no halo forms; there the curve acts on the pixel itself, hence the
+/// slope limit (darktable warns about curves steeper than that; RapidRAW keeps its Shadows/Highlights curves monotone
+/// for the same reason). The 1.7/1.8.0 kernel used a plain blurred luminance map instead (a halo along every strong
+/// edge, e.g. a darker rim on a grey horse head against a bright sky with Highlights lowered).
+pub fn sh_curve(s: &Settings) -> Option<develop::tone_eq::ExtraCurve> {
+    if !sh_on_toneq(s) {
+        return None;
+    }
+    let (sh, hl) = (s.shadow.clamp(-1.0, 1.0) as f32, s.highlight.clamp(-1.0, 1.0) as f32);
+    let mid = raw::tone::MID_GRAY.log2();
+    // both zones are exactly 0 at −0.3 EV relative to middle gray: integrate the limited slope outwards from there
+    Some(develop::tone_eq::ExtraCurve::monotone(|z| tone_zones(sh, hl, z - mid, true), -16.0, 4.0, -0.3 + mid, SH_MAX_FALL))
+}
+
+/// Mask of Shadows/Highlights of process 3: the tone equalizer's guided filter with its default smoothing (diameter
+/// 5 % of the long edge) and the highest edge sharpness (ε = 1/64 EV²). With the equalizer's default sharpness (0.5,
+/// ε = 1/4 EV²) a grey horse head against a bright sky still kept half of the old dark rim (−3 L* next to the edge,
+/// synthetic test scene); with 1.0 it is gone (−0.5 L*). The price: texture with more than ≈ 0.1 EV of contrast is
+/// followed partly by the mask, so a strong Shadows/Highlights setting compresses it a little, like a tone curve does
+/// (fur detail kept 0.54 at Highlights −100 against 0.50 with the old map).
+pub fn sh_mask_settings() -> develop::tone_eq::ToneEq {
+    develop::tone_eq::ToneEq { edges: 1.0, ..Default::default() }
+}
+
+/// Does this edit run the tone-equalizer stage (its own sliders or "show mask", or Shadows/Highlights of process 3)?
+pub fn toneq_needed(s: &Settings) -> bool {
+    develop::tone_eq::needed(s) || sh_needed(s)
+}
+
+/// Do Shadows/Highlights of process 3 act in this view (a slider set, the developed image)?
+pub fn sh_needed(s: &Settings) -> bool {
+    s.view == develop::View::Developed && sh_on_toneq(s)
+}
+
+/// Masks of the tone-equalizer stage of an image or a part of it: the equalizer's own (its settings) and the one of
+/// Shadows/Highlights of process 3 ([`sh_mask_settings`]); each only when needed.
+#[derive(Clone, Default)]
+pub struct ToneMasks {
+    pub eq: Option<develop::tone_eq::Mask>,
+    pub sh: Option<develop::tone_eq::Mask>,
 }
 
 pub fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -175,15 +241,15 @@ impl Params {
         // finished images have no sigmoid (no white to roll towards)
         let roll_reach = if doc.finished { 0.0 } else { raw::tone::whites_roll_reach(r.whites.clamp(-1.0, 1.0)) };
         let roll_white = if roll_reach > 0.0 && !linear { curve.scene_white(raw::tone::ROLL_WHITE_LEVEL) } else { 1.0 };
+        let narrow = develop::process::narrow_tone_zones(s);
         Params {
             m,
             lum: ws_xyz[1],
             ws_srgb,
             curve,
             finished: (doc.finished || linear).then_some(c),
-            shadows: s.shadow.clamp(-1.0, 1.0) as f32,
-            highlights: s.highlight.clamp(-1.0, 1.0) as f32,
-            narrow_zones: develop::process::narrow_tone_zones(s),
+            shadows: if narrow { 0.0 } else { s.shadow.clamp(-1.0, 1.0) as f32 },
+            highlights: if narrow { 0.0 } else { s.highlight.clamp(-1.0, 1.0) as f32 },
             whites: r.whites.clamp(-1.0, 1.0),
             blacks: r.blacks.clamp(-1.0, 1.0),
             roll_reach,
@@ -199,7 +265,8 @@ impl Params {
             gray_mix: s.gray_mix,
             shadow_tint: r.calibration[6].clamp(-1.0, 1.0) * crate::calibration::shadow_ev(),
             brake: s.noise_brake.exponents().filter(|_| brake_active(s)).map(|(le, ce)| crate::gpu::GpuBrake { exposure: s.exposure as f32, luma_exp: le, chroma_exp: ce }),
-            tone_eq: develop::tone_eq::needed(s),
+            // the GPU output stage of process 3 applies the tone equalizer itself ([`crate::gpu::OutputData::toneq`])
+            tone_eq: s.tone_eq_mask || (develop::tone_eq::needed(s) && !narrow),
         }
     }
 
@@ -224,7 +291,6 @@ impl Params {
             ev: self.ev,
             shadows: self.shadows,
             highlights: self.highlights,
-            narrow_zones: self.narrow_zones,
             whites: self.whites,
             blacks: self.blacks,
             roll_reach: self.roll_reach,
@@ -240,6 +306,7 @@ impl Params {
             look_amount: self.look_amount,
             look_tetrahedral: self.look.as_ref().is_some_and(|l| l.tetrahedral()),
             haze: None,
+            toneq: None,
             brake: self.brake,
             scene: false,
         })
@@ -253,7 +320,7 @@ impl Params {
         if self.shadows != 0.0 || self.highlights != 0.0 {
             // surroundings relative to middle gray (exposure included)
             let u = m + self.ev - (raw::tone::MID_GRAY).log2();
-            ev += tone_zones(self.shadows, self.highlights, u, self.narrow_zones);
+            ev += tone_zones(self.shadows, self.highlights, u, false);
         }
         if self.whites != 0.0 {
             ev += 1.1 * self.whites * smoothstep(0.3, 2.8, x);
@@ -488,7 +555,7 @@ pub fn scene_linear(p: &Params, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32
 /// With film intensity (blend against the output without film), then texture and look stage.
 /// Do dehaze or the noise brake need the CPU preparation step ([`prepare`])?
 pub fn needs_prepare(s: &Settings) -> bool {
-    s.dehaze != 0.0 || brake_active(s) || develop::tone_eq::needed(s)
+    s.dehaze != 0.0 || brake_active(s) || toneq_needed(s)
 }
 
 /// Is the noise brake effective for these settings (any brightening by exposure, shadows or whites)?
@@ -505,7 +572,7 @@ pub fn brake_active(s: &Settings) -> bool {
 /// computed for `px` as a whole image), applied as a factor on all three channels before the output stage, i.e. right
 /// after exposure in the scene-linear chain.
 #[allow(clippy::too_many_arguments)]
-pub fn prepare(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], s: &Settings, haze: Option<&develop::dehaze::HazeField>, toneq: Option<&develop::tone_eq::Mask>, base: Option<Vec<f32>>) -> Option<Vec<[f32; 3]>> {
+pub fn prepare(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], s: &Settings, haze: Option<&develop::dehaze::HazeField>, toneq: Option<&ToneMasks>, base: Option<Vec<f32>>) -> Option<Vec<[f32; 3]>> {
     if !needs_prepare(s) {
         return None;
     }
@@ -551,11 +618,18 @@ pub fn prepare(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], 
             }
         });
     }
-    if let Some(m) = toneq_mask(doc, &out, w, h, s, toneq) {
-        let t = develop::tone_eq::Apply::new(&s.tone_eq, &m, doc.base_ev_for(s) + s.exposure as f32, false);
+    if let Some(tm) = tone_masks(&out, w, h, s, toneq) {
+        let ev = doc.base_ev_for(s) + s.exposure as f32;
+        let eq = tm.eq.as_ref().map(|m| develop::tone_eq::Apply::new(&s.tone_eq, m, ev, false));
+        let sh_settings = sh_mask_settings();
+        let sh = tm.sh.as_ref().map(|m| develop::tone_eq::Apply::new(&sh_settings, m, ev, false).with_extra(sh_curve(s)));
         out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
             for (x, v) in row.iter_mut().enumerate() {
-                let g = t.gain(x, y, *v);
+                // both gains from the same pixel (the GPU stage does the same, gpu_out.wgsl teq_gain)
+                let mut g = eq.as_ref().map_or(1.0, |t| t.gain(x, y, *v));
+                if let Some(t) = &sh {
+                    g *= t.gain(x, y, *v);
+                }
                 *v = v.map(|c| c * g);
             }
         });
@@ -565,29 +639,29 @@ pub fn prepare(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], 
 
 /// Tone equalizer mask for `px` (`w × h`): the one handed in, else computed for `px` as a whole image. `None` when the
 /// settings do not need it.
-fn toneq_mask(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, s: &Settings, toneq: Option<&develop::tone_eq::Mask>) -> Option<develop::tone_eq::Mask> {
-    let _ = doc;
-    if !develop::tone_eq::needed(s) {
+/// Masks for `px` (`w × h`): the ones handed in, else computed for `px` as a whole image. `None` when the stage does
+/// not run.
+fn tone_masks(px: &[[f32; 3]], w: usize, h: usize, s: &Settings, given: Option<&ToneMasks>) -> Option<ToneMasks> {
+    if !toneq_needed(s) {
         return None;
     }
-    let flat;
-    let data: &[f32] = match toneq {
-        Some(m) if m.grid().fits(&s.tone_eq) && (m.width, m.height) == (w, h) => &[],
-        _ => {
-            flat = px.iter().flatten().copied().collect::<Vec<f32>>();
-            &flat
-        }
+    let mut flat: Option<Vec<f32>> = None;
+    let mut one = |given: Option<&develop::tone_eq::Mask>, t: &develop::tone_eq::ToneEq| {
+        let data: &[f32] = match given {
+            Some(m) if m.grid().fits(t) && (m.width, m.height) == (w, h) => &[],
+            _ => flat.get_or_insert_with(|| px.iter().flatten().copied().collect()),
+        };
+        develop::tone_eq::mask_for(given, data, w, h, 1.0, t)
     };
-    Some(develop::tone_eq::mask_for(toneq, data, w, h, 1.0, &s.tone_eq))
+    let eq = develop::tone_eq::needed(s).then(|| one(given.and_then(|g| g.eq.as_ref()), &s.tone_eq));
+    let sh = sh_needed(s).then(|| one(given.and_then(|g| g.sh.as_ref()), &sh_mask_settings()));
+    Some(ToneMasks { eq, sh })
 }
-
-/// "Show mask" of the tone equalizer: the zones as grey steps (black = −8 EV and below, white = 0 EV), without output
-/// and look stage.
-fn toneq_mask_image(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, s: &Settings, toneq: Option<&develop::tone_eq::Mask>) -> Option<Rgb16> {
+fn toneq_mask_image(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, s: &Settings, toneq: Option<&ToneMasks>) -> Option<Rgb16> {
     if !s.tone_eq_mask {
         return None;
     }
-    let m = toneq_mask(doc, px, w, h, s, toneq)?;
+    let m = tone_masks(px, w, h, s, toneq)?.eq?;
     let t = develop::tone_eq::Apply::new(&s.tone_eq, &m, doc.base_ev_for(s) + s.exposure as f32, true);
     let mut data = vec![0u16; w * h * 3];
     data.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
@@ -605,7 +679,7 @@ pub fn render_finished(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: 
 
 /// Like [`render_finished`] with the dehaze analysis of the whole image (cropped for regions).
 #[allow(clippy::too_many_arguments)]
-pub fn render_finished_haze(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], s: &Settings, geo: Geo, haze: Option<&develop::dehaze::HazeField>, toneq: Option<&develop::tone_eq::Mask>, base: Option<Vec<f32>>) -> Rgb16 {
+pub fn render_finished_haze(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], s: &Settings, geo: Geo, haze: Option<&develop::dehaze::HazeField>, toneq: Option<&ToneMasks>, base: Option<Vec<f32>>) -> Rgb16 {
     if let Some(img) = toneq_mask_image(doc, px, w, h, s, toneq) {
         return img;
     }
@@ -731,6 +805,36 @@ mod blacks_tests {
             let s = develop::Settings { process, ..Default::default() };
             assert_eq!(develop::process::narrow_tone_zones(&s), narrow);
         }
+    }
+
+    /// The Shadows/Highlights curve of process 3 never falls faster than [`super::SH_MAX_FALL`] and equals the narrow
+    /// zones where they are gentle.
+    #[test]
+    fn sh_curve_monotone() {
+        let mid = raw::tone::MID_GRAY.log2();
+        for (sh, hl) in [(1.0, 0.0), (0.0, -1.0), (1.0, -1.0), (-0.04, -0.62), (0.3, -0.3), (-1.0, 1.0)] {
+            let s = develop::Settings { process: develop::process::CURRENT, shadow: sh, highlight: hl, ..Default::default() };
+            let c = super::sh_curve(&s).unwrap();
+            let mut worst = f32::MAX;
+            for i in 0..2000 {
+                let z = -16.0 + i as f32 * 0.01;
+                worst = worst.min((c.ev(z + 0.01) - c.ev(z)) / 0.01);
+            }
+            assert!(worst >= -super::SH_MAX_FALL - 1e-3, "{sh} {hl}: slope {worst}");
+            // around middle gray (the anchor) as the narrow zones
+            assert!((c.ev(mid) - tone_zones(sh as f32, hl as f32, 0.0, true)).abs() < 0.02, "{sh} {hl}: {}", c.ev(mid));
+            println!("shadows {sh:+.2} highlights {hl:+.2}: −2 EV {:+.2} (zones {:+.2}), +2 EV {:+.2} (zones {:+.2})", c.ev(mid - 2.0), tone_zones(sh as f32, hl as f32, -2.0, true), c.ev(mid + 2.0), tone_zones(sh as f32, hl as f32, 2.0, true));
+        }
+        // gentle settings: exactly the zones
+        let s = develop::Settings { process: develop::process::CURRENT, shadow: 0.3, highlight: -0.3, ..Default::default() };
+        let c = super::sh_curve(&s).unwrap();
+        for i in 0..80 {
+            let u = -6.0 + i as f32 * 0.1;
+            assert!((c.ev(u + mid) - tone_zones(0.3, -0.3, u, true)).abs() < 2e-3);
+        }
+        // processes 1 and 2: on the luminance map as before
+        let s = develop::Settings { process: develop::process::MODERN, shadow: 0.5, ..Default::default() };
+        assert!(super::sh_curve(&s).is_none());
     }
 
     /// Process 3: midtones stay, dark and bright zones act more strongly. Prints the table old/new.

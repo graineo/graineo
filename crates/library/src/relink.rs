@@ -105,7 +105,6 @@ pub struct Photo {
     pub old_path: String,
     pub size: Option<i64>,
     pub mtime: Option<i64>,
-    pub orientation: Option<i64>,
     pub found: Found,
     /// size and modification time in the chosen folder (if there)
     pub disk: Option<(i64, i64)>,
@@ -186,21 +185,20 @@ fn walk(dir: &Path) -> Result<HashMap<String, (i64, i64)>, String> {
     Ok(out)
 }
 
-/// Photos of a folder with its subfolders: (file, relative path of its folder in the root, name, size, mtime,
-/// orientation).
-type Row = (i64, String, String, Option<i64>, Option<i64>, Option<i64>);
+/// Photos of a folder with its subfolders: (file, relative path of its folder in the root, name, size, mtime).
+type Row = (i64, String, String, Option<i64>, Option<i64>);
 
 fn rows(db: &Db, root: i64, rel: &str) -> Result<Vec<Row>, String> {
     let mut st = db
         .conn
         .prepare(
-            "SELECT d.id, o.path, d.name, d.size, d.mtime, d.orientation
+            "SELECT d.id, o.path, d.name, d.size, d.mtime
              FROM file d JOIN folder o ON o.id = d.folder
              WHERE o.root = ?1 AND substr(o.path, 1, length(?2)) = ?2 ORDER BY d.id",
         )
         .map_err(f)?;
     let r = st
-        .query_map(params![root, rel], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+        .query_map(params![root, rel], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
         .map_err(f)?
         .collect::<rusqlite::Result<Vec<Row>>>()
         .map_err(f);
@@ -264,7 +262,7 @@ pub fn plan(db: &Db, folder: i64, target: &Path) -> Result<Plan, String> {
                 Some(_) => Found::Exact,
             };
             known.insert(rel_photo.clone());
-            Photo { file: r.0, old_path: format!("{root_path}{}{}", r.1, r.2), rel: rel_photo, size: r.3, mtime: r.4, orientation: r.5, found, disk: d }
+            Photo { file: r.0, old_path: format!("{root_path}{}{}", r.1, r.2), rel: rel_photo, size: r.3, mtime: r.4, found, disk: d }
         })
         .collect();
     let extra = disk.keys().filter(|k| !known.contains(*k) && crate::format_from_extension(k).is_some() && !k.rsplit('/').next().is_some_and(|n| n.starts_with('.'))).count();
@@ -363,8 +361,8 @@ pub fn execute(db: &Db, plan: &Plan, cache: Option<&Cache>) -> Result<Outcome, S
     if let Ok(mut st) = db.conn.prepare("SELECT s.path || o.path || d.name FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root WHERE d.id = ?1") {
         for p in plan.photos.iter().filter(|p| p.is_found()) {
             let (Some((sz, mt)), Ok(new_path)) = (p.disk, st.query_row([p.file], |r| r.get::<_, String>(0))) else { continue };
-            let old_key = preview::cache_key_with_orientation(preview::cache_key(&p.old_path, p.size.unwrap_or(0), p.mtime.unwrap_or(0)), p.orientation);
-            let new_key = preview::cache_key_with_orientation(preview::cache_key(&new_path, sz, mt), p.orientation);
+            let old_key = preview::cache_key(&p.old_path, p.size.unwrap_or(0), p.mtime.unwrap_or(0));
+            let new_key = preview::cache_key(&new_path, sz, mt);
             out.previews_moved += cache.rekey(old_key, new_key);
         }
     }

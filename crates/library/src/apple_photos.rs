@@ -141,13 +141,13 @@ pub fn outdated_preview_keys(db: &crate::db::Db) -> Vec<u64> {
     }
     let mut keys = Vec::new();
     if let Ok(mut st) = db.conn.prepare(
-        "SELECT s.path || o.path || d.name, d.name, coalesce(d.size, 0), coalesce(d.mtime, 0), d.orientation FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root WHERE s.origin = ?1",
+        "SELECT s.path || o.path || d.name, d.name, coalesce(d.size, 0), coalesce(d.mtime, 0) FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root WHERE s.origin = ?1",
     ) {
-        let rows = st.query_map([ORIGIN], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, Option<i64>>(4)?)));
+        let rows = st.query_map([ORIGIN], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)));
         if let Ok(rows) = rows {
-            for (path, name, size, mtime, orientation) in rows.flatten() {
+            for (path, name, size, mtime) in rows.flatten() {
                 if set.contains(name.split('.').next().unwrap_or_default()) {
-                    keys.push(crate::preview::cache_key_with_orientation(crate::preview::cache_key(&path, size, mtime), orientation));
+                    keys.push(crate::preview::cache_key(&path, size, mtime));
                 }
             }
         }

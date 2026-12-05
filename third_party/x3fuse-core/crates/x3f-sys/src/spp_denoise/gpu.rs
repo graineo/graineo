@@ -218,6 +218,8 @@ struct Context {
     timestamps: bool,
     /// Image buffers directly mappable (shared memory), otherwise staging + readback buffer.
     mappable: bool,
+    /// graineo: host GPU error count at the start of the current job (see `check`)
+    job_errors: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -400,7 +402,13 @@ impl Context {
             name: format!("{} ({:?})", info.name, info.backend),
             timestamps,
             mappable,
+            job_errors: crate::gpu_error_count::count(),
         })
+    }
+
+    /// graineo: start of a job; GPU errors counted by the host from now on fail it (see `check`).
+    fn begin_job(&mut self) {
+        self.job_errors = crate::gpu_error_count::count();
     }
 
     fn check(&self) -> Result<()> {
@@ -411,6 +419,11 @@ impl Context {
             .as_ref()
         {
             Some(error) => Err(gpu_error(error)),
+            // graineo: GPU work of this job was discarded (e.g. a command buffer aborted by the driver, which wgpu
+            // does not report): the buffers may hold stale data, so the job fails and the CPU computes
+            None if crate::gpu_error_count::count() != self.job_errors => {
+                Err(gpu_error("GPU work was discarded during this job"))
+            }
             None => Ok(()),
         }
     }
@@ -697,6 +710,7 @@ pub(crate) fn denoise_image(
         );
     }
     ctx.check()?;
+    ctx.begin_job();
     let view = pipeline.gpu_view();
     let p = view.params;
     let layout = TileLayout::new(size, [8, 8], [40, 40])?;
@@ -1470,17 +1484,33 @@ pub(crate) fn denoise_image(
         }
         None => &b.image,
     };
+    // graineo: the detail image "L" (i32 per pixel, value already clamped to i16) is copied in the same submission
+    // into its own readback buffer, and both are checked before `data` is overwritten: a failure found after the
+    // image had been copied into `data` would leave the CPU fallback a half-processed image (contract above).
+    let sharp_bytes = (size[0] * size[1] * 4) as u64;
+    let target = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("SPP sharpening image readback"),
+        size: sharp_bytes,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    encoder.copy_buffer_to_buffer(&b.sharp, 0, &target, 0, sharp_bytes);
     queue.submit([encoder.finish()]);
     let t_read = Instant::now();
-    let result: Result<()> = (|| {
+    let result: Result<Vec<i16>> = (|| {
         map(source, image_bytes, wgpu::MapMode::Read)?;
+        map(&target, sharp_bytes, wgpu::MapMode::Read)?;
         ctx.check()?;
         let t_mapped = Instant::now();
         let mapped = source.slice(..image_bytes).get_mapped_range().map_err(gpu_error)?;
+        let sharp_mapped = target.slice(..sharp_bytes).get_mapped_range().map_err(gpu_error)?;
         parallel_copy(
             bytemuck::cast_slice_mut(&mut data[..stride * size[1]]),
             &mapped,
         );
+        let words: &[i32] = bytemuck::cast_slice(&sharp_mapped);
+        // no rayon while the GPU lock is held (see `parallel_copy`)
+        let sharp = words.iter().map(|&v| v as i16).collect::<Vec<i16>>();
         if timing {
             eprintln!(
                 "SPP GPU   readback: wait + map {:.1} ms, copy {:.1} ms",
@@ -1488,46 +1518,11 @@ pub(crate) fn denoise_image(
                 t_mapped.elapsed().as_secs_f64() * 1e3
             );
         }
-        Ok(())
+        Ok(sharp)
     })();
     source.unmap();
-    result?;
-    // graineo: read back the detail image "L" (i32 per pixel, value already clamped to i16)
-    // via the readback buffer, which is free again after the image.
-    let t_sharp = Instant::now();
-    let sharp_bytes = (size[0] * size[1] * 4) as u64;
-    let own;
-    let target = match &b.readback {
-        Some(readback) => readback,
-        None => {
-            own = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("SPP sharpening image readback"),
-                size: sharp_bytes,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            &own
-        }
-    };
-    let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_buffer_to_buffer(&b.sharp, 0, target, 0, sharp_bytes);
-    queue.submit([encoder.finish()]);
-    let result = (|| {
-        map(target, sharp_bytes, wgpu::MapMode::Read)?;
-        ctx.check()?;
-        let mapped = target.slice(..sharp_bytes).get_mapped_range().map_err(gpu_error)?;
-        let words: &[i32] = bytemuck::cast_slice(&mapped);
-        // no rayon while the GPU lock is held (see `parallel_copy`)
-        Ok(words.iter().map(|&v| v as i16).collect::<Vec<i16>>())
-    })();
     target.unmap();
     drop(steps);
-    if timing {
-        eprintln!(
-            "SPP GPU   read back sharpening image: {:.1} ms",
-            t_sharp.elapsed().as_secs_f64() * 1e3
-        );
-    }
     if timing {
         eprintln!(
             "SPP GPU   readback: {:.1} ms · total {:.1} ms",
@@ -1584,6 +1579,7 @@ pub(crate) fn offset_fits(
         .as_mut()
         .map_err(|e| gpu_error(e.clone()))?;
     ctx.check()?;
+    ctx.begin_job();
     let device = &ctx.device;
     let queue = &ctx.queue;
     // Errors of this pass are caught here (error scope) and lead to the CPU path; they must not
@@ -1734,6 +1730,8 @@ fn offset_fits_scoped(
         recv.recv_timeout(Duration::from_secs(10))
             .map_err(|_| gpu_error("mapping failed"))?
             .map_err(gpu_error)?;
+        // graineo: work discarded without a wgpu error shows only now (see `Context::check`)
+        ctx.check()?;
         let values: Vec<f32> = bytemuck::cast_slice(&read.slice(..).get_mapped_range().map_err(gpu_error)?).to_vec();
         read.unmap();
         results.push(values);

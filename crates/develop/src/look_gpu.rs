@@ -804,7 +804,7 @@ fn mixer_tables(g: &Gpu) -> &wgpu::Buffer {
     })
 }
 
-/// Colour mixer of process 2 ([`crate::color_eq::apply`], the path of large images) on the GPU, in place on the
+/// Colour mixer of processes 2 and 3 ([`crate::color_eq::apply`], the path of large images) on the GPU, in place on the
 /// encoded float image `data` (w × h × 3), in bands of rows with the overlap the filters need. `false`: not done – the
 /// caller computes on the processor.
 pub(crate) fn color_eq(eq: &crate::color_eq::ColorEq, data: &mut [f32], w: usize, h: usize, roi_scale: f32) -> bool {
@@ -864,7 +864,7 @@ pub(crate) fn color_eq(eq: &crate::color_eq::ColorEq, data: &mut [f32], w: usize
             // mean and covariance of the guide UV, slopes of the prefilter
             gauss(&mut bt, &mut mean, 2, rad.hue);
             gauss(&mut bt, &mut cov, 3, rad.hue);
-            bt.run("eq_prefilter_slopes", p, m, &[(F1, &mean), (F2, &cov), (F3, &a), (F4, &b4)]);
+            bt.run("eq_prefilter_slopes", p.u(1, eq.steady as usize), m, &[(F1, &mean), (F2, &cov), (F3, &a), (F4, &b4)]);
             gauss(&mut bt, &mut a, 4, rad.hue);
             gauss(&mut bt, &mut b4, 2, rad.hue);
         }
@@ -876,7 +876,7 @@ pub(crate) fn color_eq(eq: &crate::color_eq::ColorEq, data: &mut [f32], w: usize
             bt.clear(&grad);
         }
         gauss(&mut bt, &mut grad, 1, rad.scharr);
-        bt.run("eq_corrections", p.u(1, guided as usize), m, &[(F1, &cs), (F2, &bs), (F3, &hsb), (F4, &uv), (F5, &ss), (F6, &eqt), (F7, &xc)]);
+        bt.run("eq_corrections", p.u(1, guided as usize).u(2, eq.steady as usize), m, &[(F1, &cs), (F2, &bs), (F3, &hsb), (F4, &uv), (F5, &ss), (F6, &eqt), (F7, &xc)]);
         if guided {
             // guided filter of the corrections by the prefiltered chromaticity
             gauss(&mut bt, &mut mean, 2, rad.par);
@@ -884,12 +884,12 @@ pub(crate) fn color_eq(eq: &crate::color_eq::ColorEq, data: &mut [f32], w: usize
             gauss(&mut bt, &mut cs, 1, rad.par);
             gauss(&mut bt, &mut bs, 1, 0.1 * rad.par);
             gauss(&mut bt, &mut xc, 4, rad.par);
-            bt.run("eq_guide_slopes", p, m, &[(F1, &cs), (F2, &bs), (F3, &xc), (F4, &mean), (F5, &cov), (F6, &a), (F7, &b4)]);
+            bt.run("eq_guide_slopes", p.u(1, eq.steady as usize), m, &[(F1, &cs), (F2, &bs), (F3, &xc), (F4, &mean), (F5, &cov), (F6, &a), (F7, &b4)]);
             gauss(&mut bt, &mut a, 4, rad.par);
             gauss(&mut bt, &mut b4, 2, rad.par);
         }
         let core = w * (y1 - y0);
-        let po = Params::new().u(0, core).u(1, w).u(2, y0 - e0).f(3, shift).f(4, bright_shift).f(5, gradient_amp).f(6, white).f(7, lk).u(8, guided as usize);
+        let po = Params::new().u(0, core).u(1, w).u(2, y0 - e0).f(3, shift).f(4, bright_shift).f(5, gradient_amp).f(6, white).f(7, lk).u(8, guided as usize).u(9, eq.steady as usize);
         let (fa, fb) = if guided { (&a, &b4) } else { (&cs, &bs) };
         bt.run("eq_output", po, core, &[(F0, &rgb), (F1, &out), (F2, fa), (F3, &ss), (F4, &grad), (F5, fb), (F6, &hsb), (F7, tables), (U0, &uv)]);
         bt.copy(&out, 0, &rb, (y0 * w * 12) as u64, (core * 12) as u64);
@@ -1030,8 +1030,28 @@ mod tests {
         let eq = crate::color_eq::ColorEq::new(&hsl, &width, true).expect("sliders set");
         assert!(color_eq(&eq, &mut gpu_out, w, h, 1.0), "GPU path not taken");
         let (worst, mean) = max_diff(&cpu, &gpu_out);
-        let big = cpu.iter().zip(&gpu_out).filter(|(a, b)| (*a - *b).abs() > 1e-3).count();
-        eprintln!("mixer with widths: max {worst:.2e}, mean {mean:.2e}, {big} values off by more than 1e-3");
-        assert!(mean < 2e-5 && big < cpu.len() / 10_000, "mixer with widths: max {worst}, mean {mean}, {big} values");
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as i32;
+        let off = cpu.iter().zip(&gpu_out).filter(|(a, b)| (q(**a) - q(**b)).abs() > 1).count();
+        eprintln!("mixer with widths (process 3): max {:.2} codes, mean {mean:.2e}, {off} 16-bit values off by more than one code", worst * 65535.0);
+        // process 3 has no hard thresholds (1.8.1): the rounding differences of the graphics card stay at a code
+        // (before 1.8.1: thousands where a threshold flipped)
+        assert!(worst * 65535.0 <= 2.0 && off <= cpu.len() / 1_000_000, "mixer with widths: max {} codes, {off} values", worst * 65535.0);
+        // process 3 with neutral widths, through the public path (the GPU takes images above the cache size); compared
+        // as the 16-bit output sees it (clamped to 0 … 1). Bright saturated colours beyond the back-conversion table
+        // (saturation or brightness above 1.6) go through the exact conversion, which is ill-conditioned near the UCS
+        // lightness limit: there the different rounding of the graphics card (fused multiply-add) shows as a few codes
+        // on a few pixels (before 1.8.1: thousands of codes wherever a threshold flipped)
+        for (hsl, width) in [(hsl, [1.0f32; 8]), ([[0.6f32, 1.0, -0.8]; 8], width)] {
+            let mut cpu = src.clone();
+            cpu_only(|| crate::color_eq::apply(&mut cpu, w, h, &hsl, &width, true, 1.0));
+            let mut via = src.clone();
+            crate::color_eq::apply(&mut via, w, h, &hsl, &width, true, 1.0);
+            let clamp = |v: &[f32]| v.iter().map(|x| x.clamp(0.0, 1.0)).collect::<Vec<f32>>();
+            let (worst, _) = max_diff(&clamp(&cpu), &clamp(&via));
+            let q = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as i32;
+            let off = cpu.iter().zip(&via).filter(|(a, b)| (q(**a) - q(**b)).abs() > 1).count();
+            eprintln!("mixer process 3 via apply: max {:.2} codes (0 … 1), {off} 16-bit values off by more than one code", worst * 65535.0);
+            assert!(worst * 65535.0 <= 8.0 && off <= cpu.len() / 20_000, "mixer process 3 via apply: max {} codes, {off} values", worst * 65535.0);
+        }
     }
 }

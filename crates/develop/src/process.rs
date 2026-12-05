@@ -17,6 +17,12 @@
 //!   `rawdev::render::tone_zones`), and texture acts on medium detail (a band between sharpening and clarity) instead
 //!   of the finest one ([`crate::local_contrast`]), and the colour noise reduction of non-Sigma RAWs keeps the
 //!   luminance per pixel (`raw::noise::apply`: small saturated blue details no longer get brighter, green ones darker).
+//!   Since 1.8.1 the colour mixer of version 3 is also continuous ([`crate::color_eq`]: no hard thresholds in the
+//!   guided filter and the neutral gate, the change added to the input), so a stage before it that rounds one code
+//!   differently (crop at 1:1, graphics card) no longer moves its output by thousands of codes.
+//!   Since 1.8.1 Shadows/Highlights of non-Sigma RAWs in version 3 act through the tone equalizer's mask (guided
+//!   filter, [`crate::tone_eq`]) as an added zone curve whose falling stretches are limited in slope
+//!   (`rawdev::render::sh_curve`): no halo along edges, no tone reversal.
 //!   A process-2 edit whose mixer is touched in 1.8 moves to 3 when neither slider is set and texture is 0 (then
 //!   nothing else differs; for a non-Sigma photo also only without colour noise reduction).
 
@@ -49,7 +55,8 @@ pub fn smooth_mixer(s: &crate::Settings) -> bool {
     s.process >= CURRENT
 }
 
-/// Do Shadows/Highlights of this edit act on the narrower zones of 1.8 (version 3 or later; non-Sigma RAWs)?
+/// Do Shadows/Highlights of this edit act on the narrower zones of 1.8 (version 3 or later; non-Sigma RAWs)? Since
+/// 1.8.1 they act through the tone equalizer's edge-preserving mask (`rawdev::render::sh_curve`).
 #[inline]
 pub fn narrow_tone_zones(s: &crate::Settings) -> bool {
     s.process >= CURRENT

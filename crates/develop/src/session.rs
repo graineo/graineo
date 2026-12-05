@@ -182,8 +182,15 @@ impl Session {
             let d = crate::damaged::fill(&mut raw, &rescue, &cal);
             (rescue, d)
         });
-        defects::replace_bad_pixels_raw(&mut raw, &cal);
-        Ok(Self { path: path.as_ref().to_path_buf(), cal: std::sync::Arc::new(cal), props, raw: std::sync::Arc::new(raw), base: None, current: None, fill_map: None, spp: std::sync::Mutex::new(None), spp_key: std::sync::atomic::AtomicU64::new(0), damage })
+        let mut before = Vec::new();
+        defects::replace_bad_pixels_raw_noting(&mut raw, &cal, &mut before);
+        let raw = std::sync::Arc::new(raw);
+        // Merrill: Sigma's base prepares from these planes instead of decoding the file again (one decoder per photo);
+        // a damaged file's filled planes are not the decoder's
+        if damage.is_none() {
+            crate::merrill_source::offer_raw(path.as_ref(), &raw, before);
+        }
+        Ok(Self { path: path.as_ref().to_path_buf(), cal: std::sync::Arc::new(cal), props, raw, base: None, current: None, fill_map: None, spp: std::sync::Mutex::new(None), spp_key: std::sync::atomic::AtomicU64::new(0), damage })
     }
 
     /// Discard large intermediate results (full resolution), keep raw data and calibration;
@@ -275,8 +282,9 @@ impl Session {
         if let Some(b) = self.spp_snapshot().filter(|b| b.key == key) {
             return Ok(b);
         }
-        // GPU if compiled in and available (otherwise CPU automatically)
-        let counts = crate::diskcache::working_key(&self.path, &key, true, &std::sync::atomic::AtomicBool::new(false))?;
+        // GPU if compiled in and available (otherwise CPU automatically); the reference way on request (checks)
+        let gpu = !s.sigma_reference;
+        let counts = crate::diskcache::working_key(&self.path, &key, gpu, &std::sync::atomic::AtomicBool::new(false))?;
         let base = std::sync::Arc::new(SppBase::new(key, counts, &self.path));
         self.install_spp_base(base.clone());
         Ok(base)
@@ -917,10 +925,76 @@ fn film_error(e: String) {
     eprintln!("film simulation: {e}");
 }
 
+/// Fill Light map of a preview: computed on first use (the Fill Light slider away from 0; the output ignores the map
+/// otherwise) or ahead of it in the background ([`Preview::compute_fill_map`], scheduled by the app once the preview is
+/// shown). Nobody ever waits for another caller's computation: a caller that finds no map computes it itself and the
+/// first one to finish is kept. The slider thus never waits behind a slow background run (at worst the map is computed
+/// twice, with the same function, so the result is the same either way).
+pub struct FillMap {
+    kind: FillKind,
+    map: std::sync::OnceLock<Vec<f32>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FillKind {
+    /// sensor preview: no map
+    None,
+    /// own pipeline ([`filllight::log_gain_map`])
+    Own,
+    /// counts of Sigma's base ([`filllight::log_gain_map_counts`])
+    Counts,
+}
+
+impl FillMap {
+    fn new(kind: FillKind) -> Self {
+        Self { kind, map: std::sync::OnceLock::new() }
+    }
+
+    /// The map of `lin` for the settings: `None` when they do not use it (Fill Light 0) or there is none.
+    fn for_settings(&self, lin: &Linear, cal: &Calibration, s: &Settings) -> Option<&[f32]> {
+        if s.fill_light == 0.0 {
+            return None;
+        }
+        self.get(lin, cal)
+    }
+
+    /// The map of `lin` (computed now if needed, without waiting for a computation already running elsewhere); `None`
+    /// for a sensor preview.
+    pub fn get(&self, lin: &Linear, cal: &Calibration) -> Option<&[f32]> {
+        if self.kind == FillKind::None {
+            return None;
+        }
+        Some(self.get_or_compute(|| match self.kind {
+            FillKind::Own => filllight::log_gain_map(lin, cal),
+            _ => filllight::log_gain_map_counts(lin),
+        }))
+    }
+
+    /// The stored map, or `compute` run here; a computation that finished meanwhile wins and ours (identical) is
+    /// dropped. Never waits for another caller.
+    fn get_or_compute(&self, compute: impl FnOnce() -> Vec<f32>) -> &[f32] {
+        if let Some(m) = self.map.get() {
+            return m;
+        }
+        let _ = self.map.set(compute());
+        self.map.get().expect("set above")
+    }
+
+    /// Does this preview have a Fill Light map at all (not a sensor preview)?
+    pub fn applies(&self) -> bool {
+        self.kind != FillKind::None
+    }
+
+    /// Has the map been computed?
+    pub fn is_computed(&self) -> bool {
+        self.map.get().is_some()
+    }
+}
+
 /// Preview data: downscaled linear image plus its own Fill Light map.
 pub struct Preview {
     pub lin: Linear,
-    pub fill_map: Vec<f32>,
+    pub fill_map: FillMap,
     pub factor: usize,
     /// Set if `lin` contains SPP counts: base key (colour mode, noise sliders)
     /// and matrix of the computation
@@ -951,8 +1025,7 @@ impl Preview {
         if s.denoise {
             denoise::denoise_scaled(&mut lin, cal, DenoiseSliders::new(s.nr_luma, s.nr_chroma), factor);
         }
-        let fill_map = filllight::log_gain_map(&lin, cal);
-        Self { lin, fill_map, factor, spp: None, rescue_rows: None, detail: None }
+        Self { lin, fill_map: FillMap::new(FillKind::Own), factor, spp: None, rescue_rows: None, detail: None }
     }
 
     /// [`Self::developed`] for the photo at `path` with the settings in effect, including the lens profile correction
@@ -966,14 +1039,13 @@ impl Preview {
         if let Some(g) = s.lens_geo_key_at(path) {
             lin = crate::lens::correct_base(path, &g, lin);
         }
-        let fill_map = filllight::log_gain_map(&lin, cal);
         let detail = crate::detail_stats::DetailRef::measure(crate::detail_stats::source_id(path, DETAIL_OWN));
-        Self { lin, fill_map, factor, spp: None, rescue_rows: None, detail }
+        Self { lin, fill_map: FillMap::new(FillKind::Own), factor, spp: None, rescue_rows: None, detail }
     }
 
     /// Sensor preview without processing.
     pub fn plain(lin: Linear, factor: usize) -> Self {
-        Self { lin, fill_map: Vec::new(), factor, spp: None, rescue_rows: None, detail: None }
+        Self { lin, fill_map: FillMap::new(FillKind::None), factor, spp: None, rescue_rows: None, detail: None }
     }
 
     /// Preview from the SPP base (counts), downscaled.
@@ -987,14 +1059,13 @@ impl Preview {
                 lin.detail = Some(std::sync::Arc::new(preview_sharp_detail(&lin, d, factor)));
             }
         }
-        let fill_map = filllight::log_gain_map_counts(&lin);
         let detail = crate::detail_stats::DetailRef::measure(crate::detail_stats::source_id(&base.path, DETAIL_SPP));
-        Self { lin, fill_map, factor, spp: Some((base.key.clone(), matrix)), rescue_rows: None, detail }
+        Self { lin, fill_map: FillMap::new(FillKind::Counts), factor, spp: Some((base.key.clone(), matrix)), rescue_rows: None, detail }
     }
 
     /// Smaller scale step of this preview (longer edge about `max_edge`, whole divisor of the size).
     /// `None`: the image is already small enough, use the original.
-    pub fn scaled(&self, cal: &Calibration, max_edge: usize) -> Option<Preview> {
+    pub fn scaled(&self, _cal: &Calibration, max_edge: usize) -> Option<Preview> {
         let k = self.lin.width.max(self.lin.height).div_ceil(max_edge.max(1));
         if k <= 1 {
             return None;
@@ -1003,16 +1074,18 @@ impl Preview {
         if let Some(d) = self.lin.detail.as_ref() {
             lin.detail = Some(std::sync::Arc::new(preview_sharp_detail(&lin, d, self.factor * k)));
         }
-        let fill_map = if self.fill_map.is_empty() {
-            Vec::new()
-        } else if self.spp.is_some() {
-            filllight::log_gain_map_counts(&lin)
-        } else {
-            filllight::log_gain_map(&lin, cal)
-        };
+        let fill_map = FillMap::new(self.fill_map.kind);
         // a smaller step reads the statistics of the canonical preview
         let detail = self.detail.map(|r| crate::detail_stats::DetailRef { canonical: false, ..r });
         Some(Self { lin, fill_map, factor: self.factor * k, spp: self.spp.clone(), rescue_rows: None, detail })
+    }
+
+    /// Compute the Fill Light map now unless it is there or this is a sensor preview (the app runs this in the
+    /// background once the preview is shown, so that the first move of the slider finds it ready).
+    pub fn compute_fill_map(&self, cal: &Calibration) {
+        if self.fill_map.applies() && !self.fill_map.is_computed() {
+            self.fill_map.get(&self.lin, cal);
+        }
     }
 
     pub fn render(&self, cal: &Calibration, s: &Settings) -> Rgb16 {
@@ -1056,7 +1129,7 @@ impl Preview {
         } else {
             s
         };
-        let map = (!self.fill_map.is_empty()).then_some(self.fill_map.as_slice());
+        let map = self.fill_map.for_settings(&self.lin, cal, s);
         match &self.spp {
             Some((_, matrix)) => crate::render_counts_wide_with_haze(&self.lin, cal, s, matrix, map, None, None),
             None => crate::render_wide(&self.lin, cal, s, map, false),
@@ -1083,13 +1156,17 @@ impl Preview {
         let s = &*s.effective();
         let k = self.lin.width.max(self.lin.height).div_ceil(max_edge.max(1)).max(1);
         let small = self.lin.downsample(k);
-        let map: Option<Vec<f32>> = (!self.fill_map.is_empty() && k > 1).then(|| {
-            (0..small.height)
-                .flat_map(|y| (0..small.width).map(move |x| (y, x)))
-                .map(|(y, x)| self.fill_map[(y * k) * self.lin.width + x * k])
-                .collect()
+        let full = self.fill_map.for_settings(&self.lin, cal, s);
+        let map: Option<Vec<f32>> = full.map(|m| {
+            if k > 1 {
+                (0..small.height)
+                    .flat_map(|y| (0..small.width).map(move |x| (y, x)))
+                    .map(|(y, x)| m[(y * k) * self.lin.width + x * k])
+                    .collect()
+            } else {
+                m.to_vec()
+            }
         });
-        let map = if k > 1 { map } else { (!self.fill_map.is_empty()).then(|| self.fill_map.clone()) };
         let scene = match &self.spp {
             Some((_, matrix)) => crate::render_counts_scene(&small, cal, s, matrix, map.as_deref()),
             None => crate::render_scene(&small, cal, s, map.as_deref()),
@@ -1119,7 +1196,7 @@ impl Preview {
         } else {
             s
         };
-        let map = (!self.fill_map.is_empty()).then_some(self.fill_map.as_slice());
+        let map = self.fill_map.for_settings(&self.lin, cal, s);
         if s.film.is_active() && s.view == View::Developed {
             if let Some(img) = crate::film::develop(&self.scene(cal, s, map), &crate::analog::film_settings(cal, s), self.geo(cal)).map_err(film_error).ok() {
                 return img;
@@ -1130,6 +1207,75 @@ impl Preview {
             Some((_, matrix)) => crate::render_counts(&self.lin, cal, s, matrix, map),
             None => render(&self.lin, cal, s, map),
         }
+    }
+}
+
+#[cfg(test)]
+mod fill_map_tests {
+    use super::*;
+    use std::sync::{mpsc, Arc};
+
+    /// A caller never waits for a computation running elsewhere (e.g. the background run): it computes itself, and the
+    /// first result stored is the one everybody gets.
+    #[test]
+    fn caller_does_not_wait_for_running_computation() {
+        let map = Arc::new(FillMap::new(FillKind::Counts));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let slow = {
+            let map = map.clone();
+            std::thread::spawn(move || {
+                map.get_or_compute(|| {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    vec![2.0; 4]
+                })
+                .to_vec()
+            })
+        };
+        started_rx.recv().unwrap();
+        // the slow computation is blocked until released: this call must return on its own
+        assert_eq!(map.get_or_compute(|| vec![1.0; 4]), &[1.0; 4]);
+        assert!(map.is_computed());
+        release_tx.send(()).unwrap();
+        // the slow one finished later and gets the stored (first) value
+        assert_eq!(slow.join().unwrap(), vec![1.0; 4]);
+    }
+
+    /// A stored map is returned as it is, without computing again.
+    #[test]
+    fn stored_map_is_reused() {
+        let map = FillMap::new(FillKind::Own);
+        assert!(!map.is_computed());
+        map.get_or_compute(|| vec![0.5; 3]);
+        assert_eq!(map.get_or_compute(|| unreachable!("computed twice")), &[0.5; 3]);
+    }
+
+    /// The map computed ahead ([`Preview::compute_fill_map`]) is bit-identical to the one computed on demand, for the
+    /// own pipeline and for Sigma's base. Needs a Merrill file without people: `GRAINEO_TEST_FILL_PHOTO`.
+    #[test]
+    fn ahead_equals_on_demand() {
+        let Some(path) = std::env::var_os("GRAINEO_TEST_FILL_PHOTO").map(PathBuf::from) else { return };
+        let session = Session::open(&path).unwrap();
+        let s = Settings::default();
+        let (small, factor) = session.preview_linear(2400);
+        let own = Preview::developed_at(small, factor, &session.cal, &s, &path);
+        own.compute_fill_map(&session.cal);
+        assert!(own.fill_map.is_computed());
+        assert!(own.fill_map.get(&own.lin, &session.cal).unwrap() == filllight::log_gain_map(&own.lin, &session.cal).as_slice());
+        let base = session.ensure_spp(&s).unwrap();
+        let spp = Preview::from_spp(&base, base.matrix(&session.cal), 2400);
+        spp.compute_fill_map(&session.cal);
+        assert!(spp.fill_map.get(&spp.lin, &session.cal).unwrap() == filllight::log_gain_map_counts(&spp.lin).as_slice());
+        // the render with Fill Light is the same whether the map was there before or not
+        let mut lit = s.clone();
+        lit.fill_light = 0.5;
+        let fresh = Preview::from_spp(&base, base.matrix(&session.cal), 2400);
+        assert!(spp.render(&session.cal, &lit).data == fresh.render(&session.cal, &lit).data);
+        // a sensor preview has none
+        let plain = Preview::plain(own.lin.clone(), factor);
+        plain.compute_fill_map(&session.cal);
+        assert!(!plain.fill_map.is_computed());
     }
 }
 

@@ -481,7 +481,7 @@ fn main() {
                     continue;
                 }
                 let path = format!("{}{}", paths.get(&z.folder).cloned().unwrap_or_default(), z.name);
-                let key = preview::cache_key_with_orientation(preview::cache_key(&path, z.size.unwrap_or(0), z.mtime.unwrap_or(0)), z.orientation);
+                let key = preview::cache_key(&path, z.size.unwrap_or(0), z.mtime.unwrap_or(0));
                 jobs.push(preview::Job { file: z.file, path: path.into(), format: z.format.clone(), key, level: preview::small(), orientation: z.orientation });
             }
             let total = jobs.len();

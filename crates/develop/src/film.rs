@@ -1256,8 +1256,12 @@ fn develop_with(scene: &Linear, fs: &FilmSettings, geo: Geo, corr: Correction) -
         // Tiny images (the 16×16 probes of the neutral balance) on the CPU: the GPU chain has a fixed latency of
         // ≈ 7–10 ms (some sixty passes), the CPU computes 16×16 in ≈ 3 ms (measured on an M1 Pro).
         if use_gpu() && w * h > TINY_ON_CPU && w * h <= gpu().map_or(0, |g| g.max_pixels()) && pools::gpu_fits_memory(w * h) {
+            let errors = pools::gpu_errors();
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pipe.process(image(), gpu().unwrap()))) {
-                Ok(out) => return out,
+                Ok(out) if pools::gpu_errors() == errors => return out,
+                // GPU work discarded by the driver (no wgpu error, see `pools::gpu_errors`): stale buffers, this
+                // image again on the CPU
+                Ok(_) => eprintln!("film: GPU work discarded ({w}×{h}), computing this image on the CPU"),
                 Err(_) => {
                     eprintln!("film: GPU computation failed ({w}×{h}), computing on the CPU from now on");
                     GPU_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);

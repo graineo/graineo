@@ -26,6 +26,8 @@ struct State {
     grab: Option<Handle>,
     /// part the stroke being painted goes into (the selected one, or the erasing part with ⌥)
     stroke_part: Option<usize>,
+    /// the stroke being painted erases (⌥ at its start)
+    stroke_erases: bool,
     /// "Auto-Maske" for the next strokes: they act only on colours like the one under their start
     auto: bool,
     /// tolerance of the auto mask (Oklab distance; `None` = start value)
@@ -1515,8 +1517,10 @@ pub fn body(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std:
                 }
             }
         }
-        // no mask: no tool of a part takes the pointer (the click selection of a new mask waits for its click)
-        if !s.click {
+        // still no mask: no tool of a part takes the pointer (the click selection of a new mask waits for its click).
+        // A mask made by a tile just now keeps the tool `create` armed (a brush paints at once, with its ring): this
+        // was cleared here before, so the first mask of a photo could not be painted until its part was clicked.
+        if !s.click && local.as_ref().is_none_or(|d| d.layers.is_empty()) {
             s.armed = false;
             s.tool = PartTool::None;
         }
@@ -1865,7 +1869,10 @@ pub fn overlay(
                 let before = layer.mask.clone();
                 let brush = s.brush.unwrap_or(BRUSH);
                 // ⌥: the stroke erases (goes into the erasing part at the end of the mask)
-                s.stroke_part = if mods.alt { eraser_part(&mut layer.mask, brush) } else { Some(s.part) };
+                // without ⌥ after an erasing stroke: on top of it (a part of its own after it), so that painting over
+                // an erased area acts as on a fresh one
+                s.stroke_erases = mods.alt;
+                s.stroke_part = if mods.alt { eraser_part(&mut layer.mask, brush) } else { paint_part(&mut layer.mask, s.part, brush) };
                 if let Some(part) = s.stroke_part.and_then(|t| mask_parts::part_mut(&mut layer.mask, t)) {
                     // ⇧-click: a straight line from the last point painted
                     let line = (mods.shift && resp.clicked()).then(|| last_point(part)).flatten();
@@ -2072,7 +2079,7 @@ pub fn overlay(
             let short = full[0].min(full[1]);
             let rx = (to_screen([q[0] + b[0] * short / full[0], q[1]]) - to_screen(q)).length();
             let ry = (to_screen([q[0], q[1] + b[0] * short / full[1]]) - to_screen(q)).length();
-            let erase = s.stroke_part.map_or(ui.input(|i| i.modifiers.alt), |t| t != s.part);
+            let erase = if s.stroke_part.is_some() { s.stroke_erases } else { ui.input(|i| i.modifiers.alt) };
             brush_ring(&painter.with_clip_rect(rect), pos, 0.5 * (rx + ry), b[1], erase);
             crate::brush_wheel::hint(&painter.with_clip_rect(rect), pos, 0.5 * (rx + ry), &crate::brush_wheel::size_pct(b[0]), Some(&crate::brush_wheel::hardness_pct(b[1])));
         }
@@ -2156,6 +2163,32 @@ fn eraser_part(mask: &mut Mask, brush: [f32; 4]) -> Option<usize> {
     }
     if !parts.push(op, new_stroke(brush)) {
         return None;
+    }
+    *mask = mask_parts::join(&parts);
+    Some(n)
+}
+
+/// The part a stroke without ⌥ goes into when part `selected` is selected. Normally that part; but when an erasing
+/// brush part (see [`eraser_part`]) comes after it, the stroke would lie under the erasing strokes and could never
+/// paint again where they erased. Then it goes into a painting brush part after the last erasing one: the last part
+/// when it is one already, otherwise a new one (`Add`, `Subtract` in a mask inverted as a whole). The parts are applied
+/// in order, so the latest of painting and erasing wins, as on a fresh area. When the tree would get too large, the
+/// selected part (as before).
+fn paint_part(mask: &mut Mask, selected: usize, brush: [f32; 4]) -> Option<usize> {
+    use crate::mask_parts;
+    let mut parts = mask_parts::split(mask);
+    let n = parts.parts.len();
+    let (erase, paint) = if parts.inverted { (Operation::Add, Operation::Subtract) } else { (Operation::Subtract, Operation::Add) };
+    let brush_with = |i: usize, op: Operation| parts.parts.get(i).is_some_and(|(o, m)| *o == Some(op) && mask_parts::is_brush(m));
+    let Some(last_erase) = (selected + 1..n).rev().find(|&i| brush_with(i, erase)) else { return Some(selected) };
+    if !parts.parts.get(selected).is_some_and(|(_, m)| mask_parts::is_brush(m)) {
+        return Some(selected);
+    }
+    if n - 1 > last_erase && brush_with(n - 1, paint) {
+        return Some(n - 1);
+    }
+    if !parts.push(paint, new_stroke(brush)) {
+        return Some(selected);
     }
     *mask = mask_parts::join(&parts);
     Some(n)
@@ -2788,11 +2821,15 @@ mod brush_view_tests {
         assert_eq!(crate::mask_parts::operations(&m), vec![None, Some(Operation::Subtract)], "one erasing part, reused");
         assert_eq!(crate::mask_parts::strokes(crate::mask_parts::part(&m, 1).unwrap()), 2, "{:?}", points_of(&m).iter().map(|p| (p.len(), p[0])).collect::<Vec<_>>());
         assert_eq!(state(&ctx, 0).part, 0, "the painting part stays selected");
-        // ⌥ let go: a normal stroke goes on into the selected part
+        // ⌥ let go: a normal stroke paints on top of the erasing part (a painting part after it); the selected part
+        // stays selected
         frame_with(&ctx, &mut local, Vec::new(), egui::Modifiers::default());
         paint(&ctx, &mut local, egui::pos2(20.0, 30.0), egui::pos2(60.0, 30.0));
         let m = local.as_ref().unwrap().layers[0].mask.clone();
-        assert_eq!(crate::mask_parts::strokes(crate::mask_parts::part(&m, 0).unwrap()), 2);
+        assert_eq!(crate::mask_parts::operations(&m), vec![None, Some(Operation::Subtract), Some(Operation::Add)]);
+        assert_eq!(crate::mask_parts::strokes(crate::mask_parts::part(&m, 0).unwrap()), 1);
+        assert_eq!(crate::mask_parts::strokes(crate::mask_parts::part(&m, 2).unwrap()), 1);
+        assert_eq!(state(&ctx, 0).part, 0);
         // weights: painted at the left, erased at x = 100 (mask x 0.45)
         let data = vec![0.5f32; 200 * 100 * 3];
         let w = masks::rasterize(masks::Image::new(200, 100, &data).unwrap(), &m).unwrap();
@@ -2802,6 +2839,106 @@ mod brush_view_tests {
         assert_eq!(eraser_part(&mut inv, BRUSH), Some(2));
         assert_eq!(crate::mask_parts::operations(&inv), vec![None, Some(Operation::Add), Some(Operation::Add)]);
         assert!(crate::mask_parts::inverted(&inv));
+    }
+
+    /// One stroke from `a` to `b` with the brush `brush` (as set in the panel), ⌥ held or not. `alt_between`: the
+    /// modifiers of the frame before the press (⌥ let go or still held between strokes).
+    fn stroke_with(ctx: &Context, local: &mut Option<Document>, brush: [f32; 4], a: egui::Pos2, b: egui::Pos2, alt: bool, alt_between: bool) {
+        let mut st = state(ctx, 0);
+        st.brush = Some(brush);
+        ctx.data_mut(|d| d.insert_temp(key(), st));
+        let m = |alt| egui::Modifiers { alt, ..Default::default() };
+        frame_with(ctx, local, vec![egui::Event::PointerMoved(a)], m(alt_between));
+        frame_with(ctx, local, vec![egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: m(alt) }], m(alt));
+        for k in 1..=8 {
+            frame_with(ctx, local, vec![egui::Event::PointerMoved(a + (b - a) * (k as f32 / 8.0))], m(alt));
+        }
+        frame_with(ctx, local, vec![egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers: m(alt) }], m(alt));
+    }
+
+    fn weights_of(m: &Mask) -> Vec<f32> {
+        let data = vec![0.5f32; 200 * 100 * 3];
+        masks::rasterize(masks::Image::new(200, 100, &data).unwrap(), m).unwrap()
+    }
+
+    /// Painting over an erased area acts as on a fresh one (tester report: "after unbrushing I can't brush over it
+    /// again"). Table of real input sequences: paint, erase with ⌥ (a larger brush, so that it takes the whole
+    /// stroke), paint again at the same place with another density and size, ⌥ let go between the strokes or still
+    /// held until the press; the result must equal the last painting stroke alone on a fresh mask. Further rows:
+    /// several rounds, and erasing last (then nothing stays).
+    #[test]
+    fn painting_over_an_erased_area_acts_as_on_a_fresh_one() {
+        let (a, b) = (egui::pos2(40.0, 60.0), egui::pos2(180.0, 60.0));
+        let eraser = [0.3, 1.0, 1.0, 1.0];
+        // (name, sequence of (brush, ⌥ for this stroke, ⌥ held in the frame before the press))
+        type Step = ([f32; 4], bool, bool);
+        let rows: Vec<(&str, Vec<Step>)> = vec![
+            ("paint erase paint, same brush", vec![([0.05, 0.6, 1.0, 1.0], false, false), (eraser, true, true), ([0.05, 0.6, 1.0, 1.0], false, false)]),
+            ("⌥ still held up to the press", vec![([0.05, 0.6, 1.0, 1.0], false, false), (eraser, true, true), ([0.05, 0.6, 1.0, 1.0], false, true)]),
+            ("density 50 % after 100 %", vec![([0.05, 0.6, 1.0, 1.0], false, false), (eraser, true, true), ([0.05, 0.6, 1.0, 0.5], false, false)]),
+            ("density 30 %, larger, softer", vec![([0.03, 0.8, 0.5, 1.0], false, false), (eraser, true, true), ([0.08, 0.3, 0.6, 0.3], false, false)]),
+            ("small brush, low flow", vec![([0.1, 0.5, 1.0, 1.0], false, false), (eraser, true, true), ([0.02, 1.0, 0.2, 1.0], false, false)]),
+            ("two rounds", vec![([0.05, 0.6, 1.0, 1.0], false, false), (eraser, true, true), ([0.05, 0.6, 1.0, 0.7], false, false), (eraser, true, false), ([0.04, 0.5, 1.0, 0.9], false, false)]),
+            ("erasing twice, then painting", vec![([0.05, 0.6, 1.0, 1.0], false, false), (eraser, true, true), (eraser, true, true), ([0.05, 0.6, 1.0, 1.0], false, false)]),
+            ("painting twice after erasing", vec![([0.05, 0.6, 1.0, 1.0], false, false), (eraser, true, true), ([0.03, 0.6, 1.0, 0.4], false, false), ([0.05, 0.6, 1.0, 1.0], false, false)]),
+        ];
+        for (name, steps) in rows {
+            let ctx = Context::default();
+            let mut local = brush_mask(&ctx);
+            for (brush, alt, between) in &steps {
+                stroke_with(&ctx, &mut local, *brush, a, b, *alt, *between);
+            }
+            let m = local.as_ref().unwrap().layers[0].mask.clone();
+            m.validate().unwrap();
+            // the same painting strokes after the last erasing one, alone on a fresh mask
+            let last_erase = steps.iter().rposition(|s| s.1).unwrap();
+            let fresh_ctx = Context::default();
+            let mut fresh = brush_mask(&fresh_ctx);
+            for (brush, _, _) in &steps[last_erase + 1..] {
+                stroke_with(&fresh_ctx, &mut fresh, *brush, a, b, false, false);
+            }
+            let (w, f) = (weights_of(&m), weights_of(&fresh.as_ref().unwrap().layers[0].mask));
+            let max = w.iter().zip(&f).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+            // the middle of the stroke: screen (110, 60) is pixel (100, 50) of the 200 × 100 photo
+            let c = 50 * 200 + 100;
+            assert!(f[c] > 0.15, "{name}: the fresh stroke paints ({})", f[c]);
+            assert!(max < 1e-4, "{name}: painted over the erased area {} instead of {} (max difference {max})", w[c], f[c]);
+            assert_eq!(state(&ctx, 0).part, 0, "{name}: the selected part stays selected");
+        }
+        // erasing last: nothing stays where it erased, whatever was painted before
+        for between in [false, true] {
+            let ctx = Context::default();
+            let mut local = brush_mask(&ctx);
+            stroke_with(&ctx, &mut local, [0.05, 0.6, 1.0, 1.0], a, b, false, false);
+            stroke_with(&ctx, &mut local, eraser, a, b, true, true);
+            stroke_with(&ctx, &mut local, [0.05, 0.6, 1.0, 1.0], a, b, false, between);
+            stroke_with(&ctx, &mut local, eraser, a, b, true, between);
+            let w = weights_of(&local.as_ref().unwrap().layers[0].mask);
+            assert!(w.iter().all(|v| *v < 1e-4), "erased last: {}", w.iter().fold(0.0f32, |m, v| m.max(*v)));
+            // round after round, the parts are reused where they can be: base, −, +, −
+            assert_eq!(crate::mask_parts::count(&local.as_ref().unwrap().layers[0].mask), 4);
+        }
+    }
+
+    /// The ring shows a "−" only while erasing: not while painting over an erased area (that stroke goes into a part
+    /// after the erasing one, which must not count as erasing).
+    #[test]
+    fn the_ring_shows_minus_only_while_erasing() {
+        let minus = |out: &egui::FullOutput| out.shapes.iter().any(|c| matches!(&c.shape, egui::Shape::LineSegment { points, stroke } if stroke.color == crate::lr::TEXT_STRONG() && (points[1].x - points[0].x - 10.0).abs() < 0.01));
+        let ctx = Context::default();
+        let mut local = brush_mask(&ctx);
+        let (a, b) = (egui::pos2(40.0, 60.0), egui::pos2(180.0, 60.0));
+        stroke_with(&ctx, &mut local, BRUSH, a, b, false, false);
+        stroke_with(&ctx, &mut local, BRUSH, a, b, true, true);
+        let none = egui::Modifiers::default();
+        frame_with(&ctx, &mut local, vec![egui::Event::PointerMoved(a)], none);
+        frame_with(&ctx, &mut local, vec![egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: none }], none);
+        let out = frame_with(&ctx, &mut local, vec![egui::Event::PointerMoved(egui::pos2(90.0, 60.0))], none);
+        assert!(state(&ctx, 0).stroke_part.is_some_and(|t| t != 0), "the stroke paints into the part after the erasing one");
+        assert!(!minus(&out), "painting: no minus");
+        frame_with(&ctx, &mut local, vec![egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers: none }], none);
+        let alt = egui::Modifiers { alt: true, ..Default::default() };
+        assert!(minus(&frame_with(&ctx, &mut local, vec![egui::Event::PointerMoved(a)], alt)));
     }
 
     /// ⇧-click: a straight line from the last point painted (the same brush goes on in the last stroke, another brush
@@ -3657,6 +3794,7 @@ mod module_tests {
     /// the chosen mask is made and computed without another click; cancelled, nothing stays.
     #[test]
     fn a_mask_tool_without_its_module_asks_first_and_starts_after_loading() {
+        let _question = super::MODULE_QUESTION_TEST.lock().unwrap_or_else(|e| e.into_inner());
         use crate::mask_list_ui::NewKind;
         use crate::module_ask::Event;
         let path = std::path::Path::new("/private/tmp/graineo-masks-module-test/a.X3F");
@@ -3678,5 +3816,139 @@ mod module_tests {
         assert!(local.is_none());
         // a tool without modules never asks
         assert!(!ask_first(&mut s, Waiting::New(NewKind::Linear), path));
+    }
+}
+
+/// Tests that ask the module question (a process-wide dialog) and tests that click through the tray, which that dialog
+/// would cover, run one at a time.
+#[cfg(test)]
+static MODULE_QUESTION_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The first mask of a photo made by a tile takes the pointer at once (tester report: "when I add a brush the cursor
+/// does not change to the brush tool; it does when I first add any other mask and then the brush"). Real input: the
+/// tray (masks card and body, as `masks_tray` draws them) and the photo in the same frames, clicks on the tiles and on
+/// "+ Neue Maske ▾", the pointer over the photo.
+#[cfg(test)]
+mod first_mask_tests {
+    use super::*;
+    use crate::mask_list_ui::NewKind;
+
+    /// The photo away from the tray and from the tooltips of its tiles (they open below a tile and may be wide).
+    const PHOTO: egui::Rect = egui::Rect { min: egui::pos2(700.0, 700.0), max: egui::pos2(900.0, 800.0) };
+
+    fn frame(ctx: &Context, local: &mut Option<Document>, events: Vec<egui::Event>) -> egui::FullOutput {
+        let path = std::path::Path::new("/nonexistent/first-mask-test.jpg");
+        let view = crate::Frame::from_settings(&develop::Settings::default(), 200, 100, 0);
+        // a steady clock of 60 frames per second (tooltips, double clicks)
+        let time = Some(ctx.cumulative_pass_nr() as f64 / 60.0);
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))), events, time, ..Default::default() };
+        crate::ui_test::run(ctx, raw, |ui| {
+            crate::retouch_ui::set_panel_open(ui.ctx(), true, true);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 900.0))), |ui| {
+                let _ = head(ui, local, 0, path, 600.0);
+                let _ = body(ui, local, 0, path);
+            });
+            let resp = ui.interact(PHOTO, egui::Id::new("first_mask_photo"), egui::Sense::click_and_drag());
+            overlay(ui, &resp, ui.painter(), PHOTO, &view, [200.0, 100.0], local, 0);
+        })
+    }
+
+    /// Where the text `label` was drawn last (the topmost: a popup comes after the tray).
+    fn text_at(out: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        fn walk(s: &egui::Shape, label: &str, found: &mut Option<egui::Pos2>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, label, found)),
+                egui::Shape::Text(t) if t.galley.text() == label => *found = Some(t.pos + t.galley.rect.center().to_vec2()),
+                _ => {}
+            }
+        }
+        let mut found = None;
+        out.shapes.iter().for_each(|c| walk(&c.shape, label, &mut found));
+        found
+    }
+
+    fn click(ctx: &Context, local: &mut Option<Document>, at: egui::Pos2) {
+        let b = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(ctx, local, vec![egui::Event::PointerMoved(at)]);
+        frame(ctx, local, vec![b(true)]);
+        frame(ctx, local, vec![b(false)]);
+    }
+
+    /// Click the tile `kind`: in the tray while there is no mask, else in the menu of "+ Neue Maske ▾".
+    fn new_mask(ctx: &Context, local: &mut Option<Document>, kind: NewKind) {
+        let out = frame(ctx, local, Vec::new());
+        if local.is_some() {
+            let menu = text_at(&out, &format!("+ {} ▾", crate::tr("Neue Maske"))).expect("the button of a new mask");
+            click(ctx, local, menu);
+        }
+        let out = frame(ctx, local, Vec::new());
+        let tile = text_at(&out, crate::tr(kind.label())).unwrap_or_else(|| panic!("tile {}", kind.label()));
+        click(ctx, local, tile);
+    }
+
+    fn ring_drawn(out: &egui::FullOutput) -> bool {
+        fn walk(s: &egui::Shape) -> bool {
+            match s {
+                egui::Shape::Vec(v) => v.iter().any(walk),
+                egui::Shape::Circle(c) => c.stroke.color == crate::lr::overlay(230),
+                _ => false,
+            }
+        }
+        out.shapes.iter().any(|c| walk(&c.shape))
+    }
+
+    #[test]
+    fn a_new_brush_paints_at_once_with_or_without_a_mask_before() {
+        let _question = super::MODULE_QUESTION_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let rows: [(&str, Option<NewKind>); 4] = [
+            ("no mask before", None),
+            ("an ellipse before", Some(NewKind::Radial)),
+            ("a gradient before", Some(NewKind::Linear)),
+            ("a brush before", Some(NewKind::Brush)),
+        ];
+        for (name, before) in rows {
+            let ctx = Context::default();
+            let mut local = None;
+            frame(&ctx, &mut local, Vec::new());
+            if let Some(k) = before {
+                new_mask(&ctx, &mut local, k);
+                assert_eq!(local.as_ref().map_or(0, |d| d.layers.len()), 1, "{name}: the mask before");
+            }
+            let n = local.as_ref().map_or(0, |d| d.layers.len());
+            new_mask(&ctx, &mut local, NewKind::Brush);
+            assert_eq!(local.as_ref().map_or(0, |d| d.layers.len()), n + 1, "{name}: a new brush mask");
+            // the pointer over the photo, a few frames later: the brush takes it, its ring is at the pointer
+            frame(&ctx, &mut local, vec![egui::Event::PointerMoved(PHOTO.center())]);
+            let out = frame(&ctx, &mut local, vec![egui::Event::PointerMoved(PHOTO.center() + egui::vec2(5.0, 0.0))]);
+            let s = state(&ctx, 0);
+            assert!(s.armed && s.tool == PartTool::Brush && s.selected == n, "{name}: armed {} tool {:?} selected {}", s.armed, s.tool, s.selected);
+            assert!(painting(&ctx), "{name}: a click or drag on the photo paints (does not zoom or pan)");
+            assert!(ring_drawn(&out), "{name}: the brush ring at the pointer");
+            // and a drag paints a stroke into the new mask
+            let (a, b) = (PHOTO.center() - egui::vec2(60.0, 0.0), PHOTO.center() + egui::vec2(60.0, 0.0));
+            let btn = |p, pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frame(&ctx, &mut local, vec![egui::Event::PointerMoved(a), btn(a, true)]);
+            for k in 1..=6 {
+                frame(&ctx, &mut local, vec![egui::Event::PointerMoved(a + (b - a) * (k as f32 / 6.0))]);
+            }
+            frame(&ctx, &mut local, vec![btn(b, false)]);
+            assert_eq!(crate::mask_parts::strokes(&local.as_ref().unwrap().layers[n].mask), 1, "{name}: one stroke painted");
+        }
+    }
+
+    /// The same for gradient and ellipse as the first mask: a drag anywhere in the photo draws it at once.
+    #[test]
+    fn a_first_gradient_or_ellipse_is_drawn_at_once() {
+        let _question = super::MODULE_QUESTION_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        for kind in [NewKind::Linear, NewKind::Radial] {
+            let ctx = Context::default();
+            let mut local = None;
+            frame(&ctx, &mut local, Vec::new());
+            new_mask(&ctx, &mut local, kind);
+            frame(&ctx, &mut local, vec![egui::Event::PointerMoved(PHOTO.center())]);
+            let s = state(&ctx, 0);
+            assert!(s.armed && s.fresh && s.tool == PartTool::Shape, "{kind:?}: armed {} fresh {}", s.armed, s.fresh);
+            assert!(painting(&ctx), "{kind:?}");
+        }
     }
 }

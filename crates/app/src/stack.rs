@@ -107,7 +107,7 @@ fn tasks(db: &library::db::Db) -> Result<Vec<RerenderTask>, String> {
             if !lightroom_edited(Path::new(&p), &z.format, raw_stems.entry(folder.to_string()).or_insert_with(|| raw_stems_in(Path::new(folder)))) {
                 continue;
             }
-            let key = preview::cache_key_with_orientation(preview::cache_key(&p, z.size.unwrap_or(0), z.mtime.unwrap_or(0)), z.orientation);
+            let key = preview::cache_key(&p, z.size.unwrap_or(0), z.mtime.unwrap_or(0));
             v.push(RerenderTask { file: z.file, path: PathBuf::from(&p), key });
         }
     }

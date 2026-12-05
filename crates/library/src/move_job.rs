@@ -251,11 +251,8 @@ pub struct Row {
 }
 
 impl Row {
-    fn key_at(&self, path: &str, size: i64, mtime: i64) -> u64 {
-        preview::cache_key_with_orientation(preview::cache_key(path, size, mtime), self.orientation)
-    }
     fn job(&self, path: &Path, level: u32) -> preview::Job {
-        preview::Job { file: self.file, path: path.to_path_buf(), format: self.format.clone(), key: self.key_at(&path.to_string_lossy(), self.size, self.mtime), level, orientation: self.orientation }
+        preview::Job { file: self.file, path: path.to_path_buf(), format: self.format.clone(), key: preview::cache_key(&path.to_string_lossy(), self.size, self.mtime), level, orientation: self.orientation }
     }
 }
 
@@ -1398,19 +1395,17 @@ fn do_dir(db: &Db, job: &mut Job, i: usize, cache: &Cache, cancel: &AtomicBool, 
     let mut kept_rows: Vec<i64> = Vec::with_capacity(plan.moves.len());
     for m in &plan.moves {
         let new_path = format!("{root_path}{folder_rel}{}", crate::nfc(&m.target_name));
-        let old_key = m.row.key_at(&m.old_path, m.row.size, m.row.mtime);
-        let existing: Option<(i64, Option<i64>)> = tx.query_row("SELECT id, orientation FROM file WHERE folder = ?1 AND name = ?2", params![folder, crate::nfc(&m.target_name)], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(f)?;
+        cur.rekey.push((preview::cache_key(&m.old_path, m.row.size, m.row.mtime), preview::cache_key(&new_path, m.size, m.mtime)));
+        let existing: Option<i64> = tx.query_row("SELECT id FROM file WHERE folder = ?1 AND name = ?2", params![folder, crate::nfc(&m.target_name)], |r| r.get(0)).optional().map_err(f)?;
         let kept = match existing {
-            Some((t, orient)) if t != m.row.file => {
+            Some(t) if t != m.row.file => {
                 merge_rows(&tx, m.row.file, t)?;
                 tx.execute("UPDATE file SET status = 0, size = ?2, mtime = ?3 WHERE id = ?1", params![t, m.size, m.mtime]).map_err(f)?;
-                cur.rekey.push((old_key, preview::cache_key_with_orientation(preview::cache_key(&new_path, m.size, m.mtime), orient)));
                 merged += 1;
                 t
             }
             _ => {
                 tx.execute("UPDATE file SET folder = ?2, name = ?3, status = 0, size = ?4, mtime = ?5 WHERE id = ?1", params![m.row.file, folder, crate::nfc(&m.target_name), m.size, m.mtime]).map_err(f)?;
-                cur.rekey.push((old_key, m.row.key_at(&new_path, m.size, m.mtime)));
                 m.row.file
             }
         };

@@ -244,7 +244,7 @@ pub fn max_buffer() -> Option<u64> {
 /// at full resolution costs 1–2 s more).
 pub fn warm_up() {
     if let Some(g) = gpu() {
-        for k in ["yuv_vor", "yuv_rueck", "nr_y_ref", "filt_h", "filt_v", "nr_v_detail", "nr_v_schrumpfen", "addieren", "umlegen", "gauss_h", "gauss_v", "luminanz", "teilen", "mal_begrenzt", "schaerfen", "vignette", "geometrie", "zuschneiden", "aus_mask_summe", "aus_box_h", "aus_box_v", "aus_pixel", "aus_szene", "aus_bb_klein", "aus_bb_box_h", "aus_bb_box_v", "aus_bb_ab", "aus_bb_basis", "xt_fuellen", "xt_gminmax", "xt_gruen", "xt_gruen2_a", "xt_gruen2_b", "xt_rb1", "xt_rb2", "xt_g22", "xt_kopie", "xt_drv", "xt_homo", "xt_h5", "xt_v5", "xt_fertig", "aus_fc_yuv", "aus_fc_median"] {
+        for k in ["yuv_vor", "yuv_rueck", "nr_y_ref", "filt_h", "filt_v", "nr_v_detail", "nr_v_schrumpfen", "addieren", "umlegen", "gauss_h", "gauss_v", "luminanz", "teilen", "mal_begrenzt", "schaerfen", "vignette", "geometrie", "zuschneiden", "aus_mask_summe", "aus_box_h", "aus_box_v", "aus_pixel", "aus_szene", "aus_pixel_teq", "aus_szene_teq", "aus_bb_klein", "aus_bb_box_h", "aus_bb_box_v", "aus_bb_ab", "aus_bb_basis", "xt_fuellen", "xt_gminmax", "xt_gruen", "xt_gruen2_a", "xt_gruen2_b", "xt_rb1", "xt_rb2", "xt_g22", "xt_kopie", "xt_drv", "xt_homo", "xt_h5", "xt_v5", "xt_fertig", "aus_fc_yuv", "aus_fc_median"] {
             let _ = g.pipeline(k);
         }
     }
@@ -810,8 +810,6 @@ pub struct OutputData {
     pub ev: f32,
     pub shadows: f32,
     pub highlights: f32,
-    /// narrow shadows/highlights zones (process 3, [`crate::render::tone_zones`])
-    pub narrow_zones: bool,
     pub whites: f32,
     /// highlight roll of a lowered Whites slider: reach in stops (0 = off) and scene white
     pub roll_reach: f32,
@@ -829,6 +827,9 @@ pub struct OutputData {
     pub look_tetrahedral: bool,
     /// Dehaze: global parameters of `develop::dehaze::Dehaze`
     pub haze: Option<develop::dehaze::Dehaze>,
+    /// Tone equalizer of process 3 including its Shadows/Highlights ([`develop::tone_eq::Apply::pack`]): then the
+    /// output kernels `aus_pixel_teq`/`aus_szene_teq` run without the luminance map (`None`: the map kernels)
+    pub toneq: Option<Vec<f32>>,
     /// Noise brake (render.rs `prepare`): the base layer is computed on the GPU from the image of this job
     pub brake: Option<GpuBrake>,
     /// Film: deliver the scene-linear sRGB (render.rs `scene_linear`) instead of the encoded 16-bit image
@@ -997,18 +998,25 @@ fn output_kernels(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: usize, 
 /// `None`: the GPU did not deliver the noise model's readback (device lost) – the CPU computes.
 fn output_kernels_with(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: usize, out_data: &OutputData, tone_buf: Option<&wgpu::Buffer>) -> Option<wgpu::Buffer> {
     let n = w * h;
-    // luminance map (doc.rs: Stufe::maske): block mean of log2(luminance), 3× box filter
     let k = (w.max(h) / 128).max(1);
     let (sw, sh) = (w.div_ceil(k), h.div_ceil(k));
-    let (g1, g2) = (g.buffer(sw * sh), g.buffer(sw * sh));
     let kl = out_data.camera_lum;
-    // work size = grid; image width/height are therefore given explicitly in p[0], p[1] (they override the work size)
-    l.dispatch_dim("aus_mask_summe", (sw, sh), &[(0, w as f32), (1, h as f32), (2, k as f32), (3, sw as f32), (4, sh as f32), (5, kl[0]), (6, kl[1]), (7, kl[2])], &[rgb, &g1]);
-    for _ in 0..3 {
-        l.dispatch_dim("aus_box_h", (sw, sh), &[], &[&g1, &g2]);
-        l.dispatch_dim("aus_box_v", (sw, sh), &[], &[&g2, &g1]);
-    }
-    l.stage_boundary("GPU Helligkeitskarte");
+    let g1 = match &out_data.toneq {
+        // process 3 with the tone equalizer: its packed mask and curves take the place of the luminance map
+        Some(packed) => g.buffer_with(packed),
+        None => {
+            // luminance map (doc.rs: Stufe::maske): block mean of log2(luminance), 3× box filter
+            let (g1, g2) = (g.buffer(sw * sh), g.buffer(sw * sh));
+            // work size = grid; image width/height are therefore given explicitly in p[0], p[1] (they override the work size)
+            l.dispatch_dim("aus_mask_summe", (sw, sh), &[(0, w as f32), (1, h as f32), (2, k as f32), (3, sw as f32), (4, sh as f32), (5, kl[0]), (6, kl[1]), (7, kl[2])], &[rgb, &g1]);
+            for _ in 0..3 {
+                l.dispatch_dim("aus_box_h", (sw, sh), &[], &[&g1, &g2]);
+                l.dispatch_dim("aus_box_v", (sw, sh), &[], &[&g2, &g1]);
+            }
+            l.stage_boundary("GPU Helligkeitskarte");
+            g1
+        }
+    };
     // tables
     // tone table (prepared by the caller for a stage kept on the GPU)
     let tone = match tone_buf {
@@ -1037,7 +1045,6 @@ fn output_kernels_with(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: us
         (8, out_data.ev),
         (9, out_data.shadows),
         (10, out_data.highlights),
-        (88, if out_data.narrow_zones { 1.0 } else { 0.0 }),
         (11, out_data.whites),
         (12, out_data.blacks),
         (13, out_data.saturation),
@@ -1078,7 +1085,7 @@ fn output_kernels_with(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: us
         }
     }
     let base_buf = brake.as_ref().map_or(&l.empty, |(_, (buf, ..))| buf).clone();
-    l.dispatch(if out_data.scene { "aus_szene" } else { "aus_pixel" }, &e, &[rgb, &g1, &tone, &looks, &base_buf, &out]);
+    l.dispatch(match (out_data.scene, out_data.toneq.is_some()) { (true, false) => "aus_szene", (true, true) => "aus_szene_teq", (false, false) => "aus_pixel", (false, true) => "aus_pixel_teq" }, &e, &[rgb, &g1, &tone, &looks, &base_buf, &out]);
     l.stage_boundary("GPU Ausgabe");
     Some(out)
 }

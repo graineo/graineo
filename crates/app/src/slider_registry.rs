@@ -455,10 +455,10 @@ fn sigma_denoise(s: &Settings, _: Option<&RawDoc>) -> bool {
     s.denoise
 }
 fn nr_luma_sigma(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
-    lr::slider(ui, "Luminanz", &mut s.nr_luma, 0.0..=1.0, 0.5, 0.25)
+    lr::slider_detents(ui, "Luminanz", &mut s.nr_luma, 0.0..=1.0, 0.5, 0.25)
 }
 fn nr_chroma_sigma(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
-    lr::slider(ui, "Farbe", &mut s.nr_chroma, 0.0..=1.0, 0.5, 0.25)
+    lr::slider_detents(ui, "Farbe", &mut s.nr_chroma, 0.0..=1.0, 0.5, 0.25)
 }
 /// Noise reduction of other cameras (`crs:` 0 … 100).
 fn crs(ui: &mut egui::Ui, label: &str, v: &mut f32, default: f32, hint: &str, on: bool) -> bool {

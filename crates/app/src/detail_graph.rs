@@ -25,6 +25,10 @@ const TOP: f32 = 2.0;
 const ROW_GAP: f32 = 3.0;
 /// Pick radius of a point: 26 pt across, far larger than the drawn point.
 const PICK: f32 = 13.0;
+/// Least horizontal distance between two points of a view on screen (the one rule that keeps every pair apart, see
+/// [`Places::spread`]): their pick areas never overlap and the drawn points (with their halos) stand side by side,
+/// whatever their values, so a press always takes the point under it.
+const POINT_GAP: f32 = 2.0 * PICK + 2.0;
 /// A press this close to a curve takes the point that shapes the curve there, if it lies within one zone.
 const CURVE_PICK: f32 = 6.0;
 const CURVE_REACH: f32 = 0.2;
@@ -33,6 +37,8 @@ const HALO: f32 = 10.0;
 /// Room every point keeps free of names (half side), and the distance of a name's middle from its point.
 const POINT_CLEAR: f32 = 6.0;
 const LABEL_OFFSET: f32 = 15.0;
+/// Least horizontal room between two names side by side (so „Foveon-Struktur“ and „Luminanz“ never read as one).
+const LABEL_GAP: f32 = 6.0;
 /// Gap between the zero line and the turned axis words.
 const WORD_GAP: f32 = 5.0;
 /// Key in `settings.json`: size step of the graph ("s", "m", "l"; missing = "m").
@@ -213,6 +219,42 @@ impl Places {
         Self::with(s, p, exact_x())
     }
 
+    /// The places of the points of `view` on a plot `width` points wide: [`Self::of`], then
+    /// [`spread`](Self::spread) so no two points (and their pick areas) overlap at any value.
+    fn on_plot(s: &Settings, p: &Photo, view: View, width: f32) -> Self {
+        let raw = Self::of(s, p);
+        let keys: Vec<Key> = points_at(s, p, view, &raw).iter().map(|q| q.key).collect();
+        raw.spread(&keys, POINT_GAP / width.max(1.0))
+    }
+
+    /// Place of point `k`.
+    fn get(&mut self, k: Key) -> &mut f32 {
+        match k {
+            Key::Clarity => &mut self.clarity,
+            Key::Texture => &mut self.texture,
+            Key::Sharpen => &mut self.sharpen,
+            Key::Structure => &mut self.structure,
+            Key::Fine => &mut self.fine,
+            Key::Luma => &mut self.luma,
+            Key::Chroma => &mut self.chroma,
+        }
+    }
+
+    /// Moves the points `keys` apart so that neighbours stand at least `gap` (0 … 1 of the axis) apart, keeping their
+    /// order (by place; at the same place by [`Key`], so sharpening stands left of the luminance noise reduction) and
+    /// inside the axis, each as near to its own place as possible (least squares). Every point of a view can reach
+    /// the height of every other (all lie on the zero line at 0), so the distance holds for every pair, not only for
+    /// points of the same curve. The curves are built from these places, so they still run through the points.
+    fn spread(mut self, keys: &[Key], gap: f32) -> Self {
+        let mut ks: Vec<(Key, f32)> = keys.iter().map(|&k| (k, *self.get(k))).collect();
+        ks.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        let raw: Vec<f32> = ks.iter().map(|q| q.1).collect();
+        for ((k, _), u) in ks.iter().zip(spread_apart(&raw, gap)) {
+            *self.get(*k) = u;
+        }
+        self
+    }
+
     /// `exact`: at the sizes the processing really works at, in pixels of the full image (taken from the processing
     /// itself, see the `band_sizes`/`level_sizes` functions); otherwise the fixed places of the overview.
     fn with(s: &Settings, p: &Photo, exact: bool) -> Self {
@@ -265,7 +307,7 @@ pub enum View {
     Color,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Clarity,
     Texture,
@@ -308,21 +350,49 @@ fn gauss(u: f32, c: f32, w: f32) -> f32 {
     (-(u - c).powi(2) / (2.0 * w * w)).exp()
 }
 
+/// Places `u` (ascending, 0 … 1) moved apart to at least `gap` between neighbours, inside 0 … 1, with the least
+/// squared shift: with y_i = x_i − i·gap the distances become y ascending, an isotonic regression of u_i − i·gap
+/// (pooling adjacent violators), clamped to the room the axis leaves. A gap the axis cannot hold for all points
+/// shrinks to an even spacing.
+fn spread_apart(u: &[f32], gap: f32) -> Vec<f32> {
+    let n = u.len();
+    if n < 2 {
+        return u.to_vec();
+    }
+    let gap = gap.min(1.0 / (n - 1) as f32);
+    // blocks of pooled values: (sum, count)
+    let mut blocks: Vec<(f32, usize)> = Vec::with_capacity(n);
+    for (i, &x) in u.iter().enumerate() {
+        blocks.push((x - i as f32 * gap, 1));
+        while blocks.len() > 1 {
+            let (s1, c1) = blocks[blocks.len() - 1];
+            let (s0, c0) = blocks[blocks.len() - 2];
+            if s0 / c0 as f32 <= s1 / c1 as f32 {
+                break;
+            }
+            blocks.pop();
+            *blocks.last_mut().unwrap() = (s0 + s1, c0 + c1);
+        }
+    }
+    let hi = 1.0 - (n - 1) as f32 * gap;
+    blocks.iter().flat_map(|&(sum, c)| std::iter::repeat_n((sum / c as f32).clamp(0.0, hi.max(0.0)), c)).enumerate().map(|(i, y)| y + i as f32 * gap).collect()
+}
+
 /// Horizontal place of the sharpening point: a larger radius moves it towards coarser detail.
 fn sharpen_u(radius: f32) -> f32 {
     (0.86 - (radius - 1.0) * 0.12).clamp(0.6, 0.92)
 }
 
 #[cfg(test)]
-fn points(s: &Settings, p: &Photo, view: View) -> Vec<Point> {
-    points_at(s, p, view, &Places::of(s, p))
+fn points(s: &Settings, p: &Photo, view: View, width: f32) -> Vec<Point> {
+    points_at(s, p, view, &Places::on_plot(s, p, view, width))
 }
 
-/// The points at the places `pl` (computed once per frame with [`Places::of`]).
+/// The points at the places `pl` (computed once per frame with [`Places::on_plot`]).
 fn points_at(s: &Settings, p: &Photo, view: View, pl: &Places) -> Vec<Point> {
     let pl = *pl;
     if view == View::Color {
-        let v = if p.sigma { s.nr_chroma as f32 * 100.0 } else { s.raw.nr_color };
+        let v = if p.sigma { sigma_nr(s.nr_chroma) } else { s.raw.nr_color };
         return vec![Point { key: Key::Chroma, u: pl.chroma, v: -v, name: "Farbe" }];
     }
     let mut out = vec![Point { key: Key::Clarity, u: pl.clarity, v: s.clarity * 100.0, name: "Klarheit" }];
@@ -335,7 +405,7 @@ fn points_at(s: &Settings, p: &Photo, view: View, pl: &Places) -> Vec<Point> {
             out.push(Point { key: Key::Structure, u: pl.structure, v: -(100.0 - s.detail_structure * 50.0).clamp(0.0, 100.0), name: crate::detail_ui::STRUCTURE_KEY });
             out.push(Point { key: Key::Fine, u: pl.fine, v: -(100.0 - s.detail_fine * 50.0).clamp(0.0, 100.0), name: crate::detail_ui::FINE_KEY });
         }
-        out.push(Point { key: Key::Luma, u: pl.luma, v: -s.nr_luma as f32 * 100.0, name: "Luminanz" });
+        out.push(Point { key: Key::Luma, u: pl.luma, v: -sigma_nr(s.nr_luma), name: "Luminanz" });
     } else {
         out.push(Point { key: Key::Luma, u: pl.luma, v: -s.raw.nr_luma, name: "Luminanz" });
     }
@@ -381,12 +451,21 @@ fn tip_name(pt: &Point) -> String {
     }
 }
 
+/// Graph units of one step of Sigma's noise sliders: the Foveon noise reduction exists only at the five steps of the
+/// camera's calibration (0, 0.25 … 1), there are no values in between (`develop::denoise`, base cache key in quarters).
+const SIGMA_NR_STEP: f32 = 25.0;
+
+/// Strength of a Sigma noise slider in graph units (0 … 100); "Off" ([`develop::NR_OFF`], below the range) shows as
+/// 0, never as a point above the zero line.
+fn sigma_nr(v: f64) -> f32 {
+    v.clamp(0.0, 1.0) as f32 * 100.0
+}
+
 /// Writes the value `v` (graph units, −100 … 100) of point `k` into the settings.
 fn set(s: &mut Settings, p: &Photo, k: Key, v: f32) {
     let up = v.clamp(-100.0, 100.0);
     let down = (-v).clamp(0.0, 100.0);
-    // Sigma's noise sliders work in quarter steps
-    let quarter = |x: f32| (x / 25.0).round() * 0.25;
+    let quarter = |x: f32| (x / SIGMA_NR_STEP).round() * SIGMA_NR_STEP / 100.0;
     match k {
         Key::Clarity => s.clarity = (up.round() / 100.0).clamp(-1.0, 1.0),
         Key::Texture => s.raw.texture = (up.round() / 100.0).clamp(-1.0, 1.0),
@@ -455,8 +534,9 @@ struct Model<'a> {
 }
 
 impl<'a> Model<'a> {
-    fn new(s: &'a Settings, p: &'a Photo, amp: f32) -> Self {
-        Model { s, p, amp, pl: Places::of(s, p) }
+    /// The model of `view` on a plot `width` points wide (the places of its points, [`Places::on_plot`]).
+    fn new(s: &'a Settings, p: &'a Photo, amp: f32, view: View, width: f32) -> Self {
+        Model { s, p, amp, pl: Places::on_plot(s, p, view, width) }
     }
 
     fn places(&self) -> Places {
@@ -486,11 +566,13 @@ impl<'a> Model<'a> {
         let s = self.s;
         let pl = self.places();
         let k: Vec<(f32, f32)> = if self.p.sigma {
-            let luma = s.nr_luma as f32 * 100.0;
+            let luma = sigma_nr(s.nr_luma);
             if s.denoise {
                 let st = (100.0 - s.detail_structure * 50.0).clamp(0.0, 100.0);
                 let fi = (100.0 - s.detail_fine * 50.0).clamp(0.0, 100.0);
-                vec![(0.0, 0.0), (pl.clarity, st * 0.15), (pl.structure, st), (pl.fine, fi), (pl.luma, luma.max(fi * 0.5)), (1.0, luma.max(fi * 0.5))]
+                // through every point: the bands act down to the fine band's middle, the luminance noise reduction
+                // on the residual finer than that (where its point stands), so the finest end follows it alone
+                vec![(0.0, 0.0), (pl.clarity, st * 0.15), (pl.structure, st), (pl.fine, fi), (pl.luma, luma), (1.0, luma)]
             } else {
                 vec![(0.0, 0.0), ((pl.luma - 0.35).max(0.0), 0.0), (pl.luma, luma), (1.0, luma)]
             }
@@ -502,7 +584,7 @@ impl<'a> Model<'a> {
     }
 
     fn csmooth(&self, u: f32) -> f32 {
-        let v = if self.p.sigma { self.s.nr_chroma as f32 * 100.0 } else { self.s.raw.nr_color };
+        let v = if self.p.sigma { sigma_nr(self.s.nr_chroma) } else { self.s.raw.nr_color };
         let c = self.places().chroma;
         through(&[(0.0, v * 0.55), (c, v), ((c + 0.45).min(0.99), v * 0.25), (1.0, 0.0)], u).clamp(0.0, 100.0)
     }
@@ -580,9 +662,17 @@ pub fn keyboard_focus(ctx: &egui::Context) -> bool {
 /// the Foveon bands in steps of 0.05.
 fn key_step(k: Key, p: &Photo) -> f32 {
     match k {
-        Key::Luma | Key::Chroma if p.sigma => 25.0,
+        Key::Luma | Key::Chroma if p.sigma => SIGMA_NR_STEP,
         Key::Fine | Key::Structure => 2.5,
         _ => 1.0,
+    }
+}
+
+/// The values (graph units) a point snaps to, when it moves in coarse steps only: Sigma's five noise steps.
+fn detents(k: Key, p: &Photo) -> Vec<f32> {
+    match k {
+        Key::Luma | Key::Chroma if p.sigma => (0..=4).map(|i| -(i as f32) * SIGMA_NR_STEP).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -690,14 +780,16 @@ fn curve_marks(line: &[Pos2]) -> Vec<Rect> {
     }).collect()
 }
 
-/// Where the name of a point at `c` goes: above or below it (`up` first), stepped away from what is already
-/// `placed` (the points themselves, names placed before), kept inside the plot `g`. The free place nearest to the point
-/// wins (above/below with the preferred side first, then beside it), so a name stays by its point; if none is free the
-/// least covered.
-fn place_label(c: Pos2, size: egui::Vec2, up: bool, g: Rect, placed: &[Rect]) -> Rect {
+/// Where the name of a point at `c` goes: above or below it (`up` first), stepped away from what is already placed,
+/// kept inside the plot `g`. `hard`: what a name must never cover (the points, names placed before); `soft`: what it
+/// avoids where there is room (the curves). The place nearest to the point that is free of both wins (above/below with
+/// the preferred side first, then beside it), so a name stays by its point; else the nearest free of `hard` that
+/// covers the least of `soft`; only if none is free of `hard`, the least covered.
+fn place_label(c: Pos2, size: egui::Vec2, up: bool, g: Rect, hard: &[Rect], soft: &[Rect]) -> Rect {
     let cx = c.x.clamp(g.left() + size.x / 2.0 + 1.0, g.right() - size.x / 2.0 - 1.0);
     let inside = |r: Rect| r.translate(egui::vec2(0.0, (g.top() + 1.0 - r.top()).max(0.0) + (g.bottom() - 1.0 - r.bottom()).min(0.0)));
-    let cover = |r: Rect| placed.iter().map(|q| q.expand(1.5).intersect(r)).filter(|i| i.is_positive()).map(|i| i.area()).sum::<f32>();
+    let area = |of: &[Rect], r: Rect| of.iter().map(|q| q.expand(1.5).intersect(r)).filter(|i| i.is_positive()).map(|i| i.area()).sum::<f32>();
+    let cover = |r: Rect| (area(hard, r), area(soft, r));
     // nearest first: right above or below (the preferred side first), then beside the point at its height (left,
     // right), then further out above and below
     let mut places = vec![(cx, c.y + if up { -LABEL_OFFSET } else { LABEL_OFFSET }), (cx, c.y + if up { LABEL_OFFSET } else { -LABEL_OFFSET })];
@@ -707,20 +799,21 @@ fn place_label(c: Pos2, size: egui::Vec2, up: bool, g: Rect, placed: &[Rect]) ->
             places.push((x, c.y));
         }
     }
-    for step in 1..8 {
+    // in steps finer than a name's height, so a free row between two names is found
+    for step in 1..16 {
         for side in [up, !up] {
             let dir = if side { -1.0 } else { 1.0 };
-            places.push((cx, c.y + dir * (LABEL_OFFSET + 10.0 * step as f32)));
+            places.push((cx, c.y + dir * (LABEL_OFFSET + 5.0 * step as f32)));
         }
     }
-    let mut best: Option<(f32, Rect)> = None;
+    let mut best: Option<((f32, f32), Rect)> = None;
     for (x, y) in places {
         let r = inside(Rect::from_center_size(Pos2::new(x, y), size));
         let k = cover(r);
-        if k <= 0.0 {
+        if k == (0.0, 0.0) {
             return r;
         }
-        if best.is_none_or(|(b, _)| k < b) {
+        if best.is_none_or(|(b, _)| k.0 < b.0 || (k.0 == b.0 && k.1 < b.1)) {
             best = Some((k, r));
         }
     }
@@ -901,7 +994,7 @@ fn plot(ui: &mut egui::Ui, s: &mut Settings, p: &Photo, view: View, id: egui::Id
 
     // interaction first (values change before drawing)
     let amp = noise_amplitude(p.iso);
-    let pl = Places::of(s, p);
+    let pl = Places::on_plot(s, p, view, g.width());
     let pts = points_at(s, p, view, &pl);
     let hovered = {
         let m = Model { s: &*s, p, amp, pl };
@@ -1043,7 +1136,7 @@ fn plot(ui: &mut egui::Ui, s: &mut Settings, p: &Photo, view: View, id: egui::Id
     }
 
     // the places are computed once per frame; again only when a value changed above (they follow the radius …)
-    let m = if changed { Model::new(s, p, amp) } else { Model { s, p, amp, pl } };
+    let m = if changed { Model::new(s, p, amp, view, g.width()) } else { Model { s, p, amp, pl } };
     let pts = points_at(s, p, view, &m.pl);
     if aid.is_some() {
         test_log(&geo, &pts);
@@ -1177,6 +1270,7 @@ fn plot(ui: &mut egui::Ui, s: &mut Settings, p: &Photo, view: View, id: egui::Id
     }
     // points, then their names: a name never covers a point (its own or another)
     let mut placed: Vec<Rect> = pts.iter().map(|q| Rect::from_center_size(geo.at(q), egui::Vec2::splat(2.0 * POINT_CLEAR))).collect();
+    let mut curve_boxes: Vec<Rect> = Vec::new();
     // nor, where there is room, a curve or a dashed line (QA 1.8.0-test.4: "Schärfen" in L, "Klarheit +67" in S lay on
     // them): their course counts as covered too
     let mut curves: Vec<&dyn Fn(f32) -> f32> = vec![n0, nf, sm];
@@ -1190,7 +1284,7 @@ fn plot(ui: &mut egui::Ui, s: &mut Settings, p: &Photo, view: View, id: egui::Id
             curves.push(&threshold);
         }
     }
-    placed.extend(curves.iter().flat_map(|f| curve_marks(&line(*f))));
+    curve_boxes.extend(curves.iter().flat_map(|f| curve_marks(&line(*f))));
     for pt in &pts {
         let lo = lower(pt.key);
         let c = geo.at(pt);
@@ -1211,6 +1305,14 @@ fn plot(ui: &mut egui::Ui, s: &mut Settings, p: &Photo, view: View, id: egui::Id
                 painter.circle_filled(c, rad, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 110));
             }
             painter.circle_stroke(c, rad, Stroke::new(if hot || held { 2.2 } else if can { 1.6 } else { 1.0 }, col));
+            if can && (hot || held || selected == Some(pt.key)) {
+                for v in detents(pt.key, p) {
+                    // the steps the point snaps to: short ticks left of it, the current one longer and in its colour
+                    let on = (v - pt.v).abs() < 0.5;
+                    let x1 = c.x - HALO - 2.0;
+                    painter.hline(egui::Rangef::new(x1 - if on { 7.0 } else { 5.0 }, x1), y(v), Stroke::new(1.0, if on { col } else { dim }));
+                }
+            }
         } else {
             painter.circle(c, rad, if held { col } else { lr::PANEL() }, Stroke::new(if hot { 2.0 } else { 1.4 }, col));
         }
@@ -1235,8 +1337,8 @@ fn plot(ui: &mut egui::Ui, s: &mut Settings, p: &Photo, view: View, id: egui::Id
         };
         let galley = painter.layout_no_wrap(text, small.clone(), ink);
         let up = if lo { pt.v < -70.0 } else { pt.v <= 60.0 };
-        let r = place_label(geo.at(pt), galley.size(), up, g, &placed);
-        placed.push(r);
+        let r = place_label(geo.at(pt), galley.size(), up, g, &placed, &curve_boxes);
+        placed.push(r.expand2(egui::vec2(LABEL_GAP, 0.0)));
         crate::ui_overlap::text(painter.layer_id(), r);
         // a quiet backing in the panel's ground keeps the name legible where a curve or an area runs through it
         let ground = lr::PANEL();
@@ -1401,6 +1503,9 @@ fn test_log(geo: &Geo, pts: &[Point]) {
 mod tests {
     use super::*;
 
+    /// Plot width for tests without a drawn plot (about the width of the graph in the panel).
+    const TEST_WIDTH: f32 = 260.0;
+
     #[test]
     fn points_round_trip_through_the_settings() {
         let mut s = Settings::default();
@@ -1411,7 +1516,7 @@ mod tests {
         set(&mut s, &p, Key::Luma, -40.0);
         set(&mut s, &p, Key::Chroma, -55.0);
         assert_eq!((s.clarity, s.raw.texture, s.sharpen, s.raw.nr_luma, s.raw.nr_color), (0.37, -0.2, 1.2, 40.0, 55.0));
-        let v = |k: Key| points(&s, &p, if k == Key::Chroma { View::Color } else { View::Luminance }).into_iter().find(|q| q.key == k).unwrap().v;
+        let v = |k: Key| points(&s, &p, if k == Key::Chroma { View::Color } else { View::Luminance }, TEST_WIDTH).into_iter().find(|q| q.key == k).unwrap().v;
         assert_eq!((v(Key::Clarity).round(), v(Key::Sharpen).round(), v(Key::Luma), v(Key::Chroma)), (37.0, 60.0, -40.0, -55.0));
         // upper points never go below their range, lower ones never above zero
         set(&mut s, &p, Key::Sharpen, -30.0);
@@ -1423,10 +1528,10 @@ mod tests {
     fn sigma_points_use_the_band_and_quarter_steps() {
         let mut s = Settings::default();
         let p = Photo { sigma: true, ..Default::default() };
-        let names: Vec<Key> = points(&s, &p, View::Luminance).iter().map(|q| q.key).collect();
+        let names: Vec<Key> = points(&s, &p, View::Luminance, TEST_WIDTH).iter().map(|q| q.key).collect();
         assert_eq!(names, [Key::Clarity, Key::Sharpen, Key::Structure, Key::Fine, Key::Luma]);
         // default detail 1.0 sits at −50, Sigma's noise reduction 0.5 at −50
-        let fine = points(&s, &p, View::Luminance).into_iter().find(|q| q.key == Key::Fine).unwrap();
+        let fine = points(&s, &p, View::Luminance, TEST_WIDTH).into_iter().find(|q| q.key == Key::Fine).unwrap();
         assert_eq!(fine.v, -50.0);
         set(&mut s, &p, Key::Luma, -62.0);
         assert_eq!(s.nr_luma, 0.5);
@@ -1442,12 +1547,12 @@ mod tests {
     fn noise_points_drag_the_noise_fields() {
         let s = Settings::default();
         for p in [Photo { sigma: true, ..Default::default() }, Photo { texture: true, ..Default::default() }] {
-            assert!(points(&s, &p, View::Luminance).iter().chain(points(&s, &p, View::Color).iter()).all(|q| draggable(q.key, &p)));
+            assert!(points(&s, &p, View::Luminance, TEST_WIDTH).iter().chain(points(&s, &p, View::Color, TEST_WIDTH).iter()).all(|q| draggable(q.key, &p)));
             let off = Photo { noise_off: true, ..p };
-            let movable: Vec<Key> = points(&s, &off, View::Luminance).iter().map(|q| q.key).filter(|k| draggable(*k, &off)).collect();
+            let movable: Vec<Key> = points(&s, &off, View::Luminance, TEST_WIDTH).iter().map(|q| q.key).filter(|k| draggable(*k, &off)).collect();
             let expect: &[Key] = if p.sigma { &[Key::Clarity, Key::Sharpen] } else { &[Key::Clarity, Key::Texture, Key::Sharpen] };
             assert_eq!(movable, expect);
-            assert!(points(&s, &off, View::Color).iter().all(|q| !draggable(q.key, &off)));
+            assert!(points(&s, &off, View::Color, TEST_WIDTH).iter().all(|q| !draggable(q.key, &off)));
         }
         // same fields as the sliders: other cameras raw.nr_luma / raw.nr_color, Sigma nr_luma / nr_chroma
         let mut s = Settings::default();
@@ -1472,7 +1577,7 @@ mod tests {
         let s0 = Settings { sharpen: 1.5, sharpen_noise: 0.0, ..Default::default() };
         let s1 = Settings { sharpen_noise: 1.0, ..s0.clone() };
         let p = Photo { iso: Some(3200.0), ..Default::default() };
-        let (m0, m1) = (Model::new(&s0, &p, noise_amplitude(p.iso)), Model::new(&s1, &p, noise_amplitude(p.iso)));
+        let (m0, m1) = (Model::new(&s0, &p, noise_amplitude(p.iso), View::Luminance, TEST_WIDTH), Model::new(&s1, &p, noise_amplitude(p.iso), View::Luminance, TEST_WIDTH));
         assert!(m1.gain(0.9) < m0.gain(0.9) * 0.8);
         assert!((m1.gain(0.1) - m0.gain(0.1)).abs() <= m0.gain(0.1).abs() * 0.01 + 1e-6, "coarse detail has hardly any noise to spare");
         assert!(noise_amplitude(Some(100.0)) < noise_amplitude(Some(3200.0)));
@@ -1492,7 +1597,7 @@ mod tests {
         let g = Rect::from_min_max(Pos2::new(0.0, 4.0), Pos2::new(300.0, 154.0));
         // "grob → fein" at the bottom right, a lower point right above it
         let caption = Rect::from_min_max(Pos2::new(240.0, 141.0), Pos2::new(298.0, 152.0));
-        let r = place_label(Pos2::new(270.0, 130.0), egui::vec2(90.0, 10.0), false, g, &[caption]);
+        let r = place_label(Pos2::new(270.0, 130.0), egui::vec2(90.0, 10.0), false, g, &[caption], &[]);
         assert!(!r.expand(1.0).intersects(caption), "{r:?}");
         assert!(g.expand(2.0).contains_rect(r));
     }
@@ -1527,7 +1632,7 @@ mod tests {
     }
 
     fn place(geo: &Geo, s: &Settings, p: &Photo, view: View, k: Key) -> Pos2 {
-        geo.at(points(s, p, view).iter().find(|q| q.key == k).unwrap())
+        geo.at(points(s, p, view, geo.g.width()).iter().find(|q| q.key == k).unwrap())
     }
 
     /// The hollow rings of the section "Rauschen" drag like the own points (1.8: the user took them for display only),
@@ -1563,6 +1668,161 @@ mod tests {
         assert_eq!(s.raw.nr_luma, before);
     }
 
+    /// Value of point `k` and of its curve at the point's place (graph units, smoothing negative).
+    fn point_and_curve(s: &Settings, p: &Photo, k: Key) -> (f32, f32) {
+        let view = if k == Key::Chroma { View::Color } else { View::Luminance };
+        let pt = points(s, p, view, TEST_WIDTH).into_iter().find(|q| q.key == k).unwrap();
+        let m = Model::new(s, p, noise_amplitude(p.iso), view, TEST_WIDTH);
+        let curve = if lower(k) { -if k == Key::Chroma { m.csmooth(pt.u) } else { m.smooth(pt.u) } } else { m.raw_gain(pt.u) };
+        (pt.v, curve)
+    }
+
+    /// Every smoothing point lies on its curve, whatever the other points do (user 05.12.2026: the Sigma luminance
+    /// point went on to 0 while the curve stopped at half the fine band's smoothing), for Sigma and other cameras.
+    #[test]
+    fn the_smoothing_curve_runs_through_its_points() {
+        let sigma = Photo { sigma: true, ..Default::default() };
+        let raw = Photo { texture: true, ..Default::default() };
+        for denoise in [true, false] {
+            for fine in [0.0, 0.5, 1.0, 2.0] {
+                for nr in [develop::NR_OFF, 0.0, 0.25, 0.5, 0.75, 1.0] {
+                    let mut s = Settings { denoise, detail_fine: fine, nr_luma: nr, nr_chroma: nr, ..Default::default() };
+                    s.raw.nr_luma = (nr.max(0.0) * 100.0) as f32;
+                    s.raw.nr_color = s.raw.nr_luma;
+                    for (p, k) in [(&sigma, Key::Luma), (&sigma, Key::Chroma), (&raw, Key::Luma), (&raw, Key::Chroma)] {
+                        let (v, c) = point_and_curve(&s, p, k);
+                        assert!((v - c).abs() < 0.01, "{k:?} sigma {} denoise {denoise} fine {fine} nr {nr}: point {v}, curve {c}", p.sigma);
+                        // a smoothing point never stands above the zero line ("Off" shows as 0)
+                        assert!(v <= 0.0, "{k:?} nr {nr}: {v}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// No two points of a view overlap, at any value (user 05.12.2026: „Schärfen“ and „Luminanz“ at 0 lay on top of
+    /// each other, a press took either): for Sigma (with and without the Foveon bands), other cameras with and without
+    /// texture, both views and axes, narrow to wide plots and every point at its minimum, 0 and maximum, the pick
+    /// areas of every pair stay apart, every point stays inside the plot and lies on its curve.
+    #[test]
+    fn no_two_points_overlap_at_any_value() {
+        let photos = [
+            Photo { sigma: true, ..Default::default() },
+            Photo { texture: true, long_edge: 6000.0, ..Default::default() },
+            Photo { long_edge: 3000.0, ..Default::default() },
+        ];
+        // graph units per point: minimum, 0, maximum (smoothing points: none … full)
+        let ends = |k: Key| -> [f32; 3] { if lower(k) { [-100.0, -50.0, 0.0] } else if k == Key::Sharpen { [0.0, 50.0, 100.0] } else { [-100.0, 0.0, 100.0] } };
+        let mut cases = 0;
+        for exact in [false, true] {
+            TEST_AXES.with(|a| a.set((exact, false)));
+            for p in &photos {
+                for denoise in [true, false] {
+                    for radius in [0.5, 1.0, 3.0] {
+                        for detail in [0.0, 100.0] {
+                            let mut base = Settings { denoise, sharpen_radius: radius, ..Default::default() };
+                            base.raw.nr_luma_detail = detail;
+                            base.raw.nr_color_detail = detail;
+                            for view in [View::Luminance, View::Color] {
+                                let keys: Vec<Key> = points(&base, p, view, TEST_WIDTH).iter().map(|q| q.key).collect();
+                                // every combination of the ends of every point
+                                for combo in 0..3usize.pow(keys.len() as u32) {
+                                    let mut s = base.clone();
+                                    let mut c = combo;
+                                    for &k in &keys {
+                                        set(&mut s, p, k, ends(k)[c % 3]);
+                                        c /= 3;
+                                    }
+                                    for width in [150.0, TEST_WIDTH, 420.0] {
+                                        let geo = Geo::new(Rect::from_min_size(Pos2::ZERO, egui::vec2(width + 34.0, 400.0)), 30.0, 1);
+                                        let w = geo.g.width();
+                                        let pts = points(&s, p, view, w);
+                                        let m = Model::new(&s, p, noise_amplitude(p.iso), view, w);
+                                        for (i, a) in pts.iter().enumerate() {
+                                            assert!((0.0..=1.0).contains(&a.u), "{:?} outside: {}", a.key, a.u);
+                                            let curve = match a.key {
+                                                Key::Chroma => -m.csmooth(a.u),
+                                                k if lower(k) => -m.smooth(a.u),
+                                                _ => m.raw_gain(a.u),
+                                            };
+                                            assert!((a.v - curve).abs() < 0.01, "{:?} off its curve: point {} curve {} (sigma {} exact {exact} width {w})", a.key, a.v, curve, p.sigma);
+                                            for b in &pts[i + 1..] {
+                                                let d = (geo.at(a) - geo.at(b)).length();
+                                                assert!(d >= 2.0 * PICK, "{:?} and {:?} {d} apart (sigma {} exact {exact} radius {radius} width {w})", a.key, b.key, p.sigma);
+                                            }
+                                        }
+                                        cases += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        TEST_AXES.with(|a| a.set((false, false)));
+        assert!(cases > 1000, "{cases}");
+    }
+
+    /// The spreading keeps the order and the places that are far enough apart, moves crowded ones symmetrically and
+    /// stays inside the axis.
+    #[test]
+    fn spreading_moves_only_crowded_points() {
+        assert_eq!(spread_apart(&[0.1, 0.5, 0.9], 0.1), [0.1, 0.5, 0.9]);
+        let v = spread_apart(&[0.2, 0.5, 0.5], 0.1);
+        assert!((v[0] - 0.2).abs() < 1e-6 && (v[1] - 0.45).abs() < 1e-6 && (v[2] - 0.55).abs() < 1e-6, "{v:?}");
+        let v = spread_apart(&[0.9, 0.98, 1.0], 0.1);
+        assert!((v[2] - 1.0).abs() < 1e-6 && (v[1] - 0.9).abs() < 1e-6 && (v[0] - 0.8).abs() < 1e-6, "{v:?}");
+        // more points than room: even spacing over the whole axis
+        let v = spread_apart(&[0.5; 5], 0.5);
+        assert!(v.windows(2).all(|w| (w[1] - w[0] - 0.25).abs() < 1e-6) && v[0].abs() < 1e-6, "{v:?}");
+    }
+
+    /// Dragging the Sigma luminance point up past 0 (user 05.12.2026): it snaps through the quarter steps and stays at
+    /// 0 at the border while the pointer goes on; point, value and curve agree in every frame.
+    #[test]
+    fn sigma_noise_point_holds_at_the_border() {
+        let ctx = egui::Context::default();
+        let p = Photo { sigma: true, iso: Some(100.0), ..Default::default() };
+        let mut s = Settings { nr_luma: 0.5, detail_fine: 1.0, ..Default::default() };
+        let geo = frame(&ctx, &mut s, &p, View::Luminance, vec![], 0.5);
+        let from = place(&geo, &s, &p, View::Luminance, Key::Luma);
+        let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let mut t = 1.0;
+        let mut send = |s: &mut Settings, e: Vec<egui::Event>| {
+            t += 0.05;
+            frame(&ctx, s, &p, View::Luminance, e, t)
+        };
+        send(&mut s, vec![egui::Event::PointerMoved(from)]);
+        send(&mut s, vec![button(from, true)]);
+        // up to the very top of the plot (far beyond 0), in small moves
+        let top = geo.g.top() - 20.0;
+        let mut seen = Vec::new();
+        for i in 1..=40 {
+            let at = Pos2::new(from.x, from.y + (top - from.y) * i as f32 / 40.0);
+            let g = send(&mut s, vec![egui::Event::PointerMoved(at)]);
+            let (v, c) = point_and_curve(&s, &p, Key::Luma);
+            assert!((v - c).abs() < 0.01, "frame {i}: point {v}, curve {c}");
+            assert_eq!(v, -(s.nr_luma as f32) * 100.0);
+            // the ring is drawn at its value, never at the pointer beyond the border
+            assert!((place(&g, &s, &p, View::Luminance, Key::Luma).y - g.y(v)).abs() < 0.01);
+            if seen.last() != Some(&s.nr_luma) {
+                seen.push(s.nr_luma);
+            }
+        }
+        send(&mut s, vec![button(Pos2::new(from.x, top), false)]);
+        assert_eq!(seen, [0.5, 0.25, 0.0], "only the quarter steps, ending at 0");
+        assert_eq!(s.nr_luma, 0.0);
+    }
+
+    #[test]
+    fn sigma_noise_detents_are_the_five_steps() {
+        let p = Photo { sigma: true, ..Default::default() };
+        assert_eq!(detents(Key::Luma, &p), [0.0, -25.0, -50.0, -75.0, -100.0]);
+        assert_eq!(detents(Key::Chroma, &p), detents(Key::Luma, &p));
+        assert!(detents(Key::Luma, &Photo::default()).is_empty() && detents(Key::Fine, &p).is_empty());
+    }
+
     /// A press on the curve between two points takes the nearer one (within one zone) and moves it by the drag.
     #[test]
     fn a_press_on_the_curve_takes_the_nearer_point() {
@@ -1571,14 +1831,14 @@ mod tests {
         let mut s = Settings { clarity: 0.3, sharpen: 0.0, sharpen_noise: 0.0, ..Default::default() };
         s.raw.texture = 0.3;
         let geo = frame(&ctx, &mut s, &p, View::Luminance, vec![], 0.5);
-        let m = Model::new(&s, &p, noise_amplitude(p.iso));
+        let m = Model::new(&s, &p, noise_amplitude(p.iso), View::Luminance, geo.g.width());
         // u = 0.24: on the curve, nearer clarity (0.16) than texture (0.48)
         let u = 0.24;
         let at = Pos2::new(geo.x(u), geo.y(m.gain(u)));
-        assert_eq!(target(&geo, &points(&s, &p, View::Luminance), &m, View::Luminance, at, true), Some(Key::Clarity));
-        assert_eq!(target(&geo, &points(&s, &p, View::Luminance), &m, View::Luminance, at, false), None, "a double-click needs the point itself");
+        assert_eq!(target(&geo, &points(&s, &p, View::Luminance, geo.g.width()), &m, View::Luminance, at, true), Some(Key::Clarity));
+        assert_eq!(target(&geo, &points(&s, &p, View::Luminance, geo.g.width()), &m, View::Luminance, at, false), None, "a double-click needs the point itself");
         // far off the curve: nothing
-        assert_eq!(target(&geo, &points(&s, &p, View::Luminance), &m, View::Luminance, at + egui::vec2(0.0, -30.0), true), None);
+        assert_eq!(target(&geo, &points(&s, &p, View::Luminance, geo.g.width()), &m, View::Luminance, at + egui::vec2(0.0, -30.0), true), None);
         let before = s.raw.texture;
         drag(&ctx, &mut s, &p, View::Luminance, at, -15.0);
         assert!(s.clarity > 0.3 + 0.1, "clarity {}", s.clarity);
@@ -1597,7 +1857,7 @@ mod tests {
         let g = Rect::from_min_max(Pos2::new(30.0, 2.0), Pos2::new(300.0, 172.0));
         let c = Pos2::new(80.0, 12.0);
         let point = Rect::from_center_size(c, egui::Vec2::splat(2.0 * POINT_CLEAR));
-        let r = place_label(c, egui::vec2(60.0, 12.0), true, g, &[point]);
+        let r = place_label(c, egui::vec2(60.0, 12.0), true, g, &[point], &[]);
         assert!(!r.intersects(point) && g.contains_rect(r), "{r:?}");
     }
 
@@ -1610,12 +1870,25 @@ mod tests {
         let point = Rect::from_center_size(c, egui::Vec2::splat(2.0 * POINT_CLEAR));
         let size = egui::vec2(60.0, 12.0);
         // a line right where the name would go first (above the point)
-        let free = place_label(c, size, true, g, &[point]);
+        let free = place_label(c, size, true, g, &[point], &[]);
         let y = free.center().y;
-        let mut placed = vec![point];
-        placed.extend(curve_marks(&[Pos2::new(g.left(), y), Pos2::new(g.right(), y)]));
-        let r = place_label(c, size, true, g, &placed);
-        assert!(placed.iter().all(|q| !q.intersects(r)), "{r:?} on the line at {y}");
+        let line = curve_marks(&[Pos2::new(g.left(), y), Pos2::new(g.right(), y)]);
+        let r = place_label(c, size, true, g, &[point], &line);
+        assert!(line.iter().chain([&point]).all(|q| !q.intersects(r)), "{r:?} on the line at {y}");
+    }
+
+    /// Where curves run everywhere, a name still never lands on another name or a point (QA 05.12.2026: Sigma with
+    /// every smoothing point at full strength and clarity −100, „Klarheit“ lay on „Foveon-Feindetail“).
+    #[test]
+    fn names_never_cover_names_even_among_curves() {
+        let g = Rect::from_min_max(Pos2::new(30.0, 2.0), Pos2::new(300.0, 172.0));
+        let size = egui::vec2(80.0, 12.0);
+        let c = Pos2::new(150.0, 150.0);
+        let point = Rect::from_center_size(c, egui::Vec2::splat(2.0 * POINT_CLEAR));
+        let curves: Vec<Rect> = (0..12).flat_map(|i| curve_marks(&[Pos2::new(g.left(), 10.0 + 14.0 * i as f32), Pos2::new(g.right(), 10.0 + 14.0 * i as f32)])).collect();
+        let first = place_label(c, size, true, g, &[point], &curves);
+        let second = place_label(c + egui::vec2(20.0, 0.0), size, true, g, &[point, first], &curves);
+        assert!(!second.intersects(first.expand(1.0)) && !second.intersects(point), "{first:?} {second:?}");
     }
 
     /// Click and double-click on the curve beside a point (no drag): nothing changes; a double-click on the point
@@ -1627,7 +1900,7 @@ mod tests {
         let mut s = Settings { clarity: 0.3, sharpen: 0.0, sharpen_noise: 0.0, ..Default::default() };
         s.raw.texture = 0.3;
         let geo = frame(&ctx, &mut s, &p, View::Luminance, vec![], 0.5);
-        let m = Model::new(&s, &p, noise_amplitude(p.iso));
+        let m = Model::new(&s, &p, noise_amplitude(p.iso), View::Luminance, geo.g.width());
         let u = 0.24;
         let at = Pos2::new(geo.x(u), geo.y(m.gain(u)));
         let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
@@ -1660,14 +1933,15 @@ mod tests {
         TEST_AXES.with(|a| a.set((true, false)));
         let s = Settings { sharpen: 0.5, sharpen_radius: 2.2, ..Default::default() };
         let raw = Photo { texture: true, long_edge: 6000.0, ..Default::default() };
-        let u = |p: &Photo, k: Key, view: View| points(&s, p, view).into_iter().find(|q| q.key == k).unwrap().u;
+        // the places themselves, before they are spread apart on a plot
+        let u = |p: &Photo, k: Key, view: View| points_at(&s, p, view, &Places::of(&s, p)).into_iter().find(|q| q.key == k).unwrap().u;
         let clarity = develop::local_contrast::band_sizes(6000.0).0;
         assert!((u(&raw, Key::Clarity, View::Luminance) - px_u(clarity)).abs() < 1e-5);
         assert!((u(&raw, Key::Texture, View::Luminance) - px_u(texture_radius(6000.0))).abs() < 1e-5);
         // texture (process 3, medium detail) reaches coarser than sharpening at 1 px (measured with gratings: half of
         // its boost down to periods of 22 px at 3000, 45 px at 6000 px long edge; sharpening at 1 px: 7.4 px)
         let one = Settings { sharpen: 0.5, sharpen_radius: 1.0, ..Default::default() };
-        let at = |k: Key| points(&one, &raw, View::Luminance).into_iter().find(|q| q.key == k).unwrap().u;
+        let at = |k: Key| points_at(&one, &raw, View::Luminance, &Places::of(&one, &raw)).into_iter().find(|q| q.key == k).unwrap().u;
         assert!(at(Key::Texture) < at(Key::Sharpen), "texture right of the sharpening at 1 px");
         assert!((5.5..6.6).contains(&texture_radius(6000.0)), "{}", texture_radius(6000.0));
         // the sharpening works at the rounded radius (2 px here), not at the slider value

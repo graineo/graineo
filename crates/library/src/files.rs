@@ -7,6 +7,102 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Runs a rename or delete of `path`, retrying briefly while another program holds the file.
+///
+/// Windows: an image viewer, thumbnailer, indexer, virus scanner or cloud client that opens a freshly written file
+/// without delete sharing makes `MoveFileEx`/`DeleteFile` fail with "access denied" or "sharing violation" until it
+/// lets go – usually within a fraction of a second. Without the retry an export kept its unfinished side file
+/// (`.<process>-<counter>-<time>-NAME.jpg`) and its metadata step failed. Every other error returns at once; on other
+/// systems nothing is retried (renames there do not depend on other open handles).
+pub fn retry_while_busy<T>(path: &Path, mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut wait = std::time::Duration::from_millis(10);
+    let mut waited = std::time::Duration::ZERO;
+    loop {
+        let r = match busy_test::take(path) {
+            Some(e) => Err(e),
+            None => op(),
+        };
+        match r {
+            Err(e) if is_busy(&e) && waited < BUSY_BUDGET => {
+                std::thread::sleep(wait);
+                waited += wait;
+                wait = (wait * 2).min(std::time::Duration::from_millis(250));
+            }
+            r => return r,
+        }
+    }
+}
+
+/// How long [`retry_while_busy`] waits at most for another program to release a file.
+const BUSY_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Is `e` the error of a file another program holds open (Windows), not a real failure?
+fn is_busy(e: &std::io::Error) -> bool {
+    if busy_test::is_simulated(e) {
+        return true;
+    }
+    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// Test aid: makes the next operations on files in a folder fail as if another program held them (the Windows case
+/// of [`retry_while_busy`]), so the export path can be checked on every system.
+pub mod busy_test {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    #[derive(Debug)]
+    struct Simulated;
+
+    impl std::fmt::Display for Simulated {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("file in use by another program (simulated)")
+        }
+    }
+
+    impl std::error::Error for Simulated {}
+
+    /// Folder, failures per file, failures already given per file.
+    static FOLDERS: Mutex<Vec<(PathBuf, u32, Vec<(PathBuf, u32)>)>> = Mutex::new(Vec::new());
+
+    /// From now on, every file directly in `dir` fails its first `times` renames/deletes as held by another program.
+    pub fn hold(dir: &Path, times: u32) {
+        let mut f = FOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+        f.retain(|(d, ..)| d != dir);
+        f.push((dir.to_path_buf(), times, Vec::new()));
+    }
+
+    /// Ends [`hold`] for `dir`.
+    pub fn release(dir: &Path) {
+        FOLDERS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, ..)| d != dir);
+    }
+
+    pub(super) fn take(path: &Path) -> Option<std::io::Error> {
+        let mut f = FOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, times, given) = f.iter_mut().find(|(d, ..)| path.parent() == Some(d.as_path()))?;
+        let n = match given.iter_mut().find(|(p, _)| p == path) {
+            Some((_, n)) => n,
+            None => {
+                given.push((path.to_path_buf(), 0));
+                &mut given.last_mut()?.1
+            }
+        };
+        (*n < *times).then(|| {
+            *n += 1;
+            std::io::Error::other(Simulated)
+        })
+    }
+
+    pub(super) fn is_simulated(e: &std::io::Error) -> bool {
+        e.get_ref().is_some_and(|i| i.is::<Simulated>())
+    }
+}
+
+/// Removes the file `p`, retrying while another program holds it ([`retry_while_busy`]).
+pub fn remove_file(p: &Path) -> std::io::Result<()> {
+    retry_while_busy(p, || std::fs::remove_file(p))
+}
+
 /// Writes `content` atomically to `target`: create the side file exclusively (`create_new`, follows no link),
 /// write to disk, then rename over `target`. On errors `target` stays unchanged
 /// and the side file is removed.
@@ -67,10 +163,10 @@ fn write_atomic_with(target: &Path, content: &[u8], sync: bool) -> std::io::Resu
         };
         let r = f.write_all(content).and_then(|_| if sync { f.sync_all() } else { Ok(()) }).and_then(|_| {
             drop(f);
-            std::fs::rename(&tmp, target)
+            retry_while_busy(target, || std::fs::rename(&tmp, target))
         });
         if r.is_err() {
-            let _ = std::fs::remove_file(&tmp);
+            let _ = remove_file(&tmp);
         }
         return r;
     }
@@ -169,8 +265,12 @@ pub fn side_copy_with_sum(source: &Path, target: &Path, bytes: &mut dyn FnMut(u6
 /// Renames `from` to `by_key` without ever replacing anything existing (no link, no empty folder either).
 /// If `by_key` already exists – or appears at the same moment – `AlreadyExists` is returned and nothing changes.
 /// macOS: `renamex_np` with `RENAME_EXCL` (atomic). File systems without this support (e.g. some network drives):
-/// files via a hard link, else check and rename.
+/// files via a hard link, else check and rename. A file another program holds open is retried ([`retry_while_busy`]).
 pub fn rename_no_replace(from: &Path, by_key: &Path) -> std::io::Result<()> {
+    retry_while_busy(from, || rename_no_replace_once(from, by_key))
+}
+
+fn rename_no_replace_once(from: &Path, by_key: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -209,7 +309,7 @@ pub fn rename_no_replace(from: &Path, by_key: &Path) -> std::io::Result<()> {
     #[allow(unreachable_code)]
     if std::fs::symlink_metadata(from).is_ok_and(|m| m.is_file()) {
         match std::fs::hard_link(from, by_key) {
-            Ok(()) => return std::fs::remove_file(from),
+            Ok(()) => return remove_file(from),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
             Err(_) => {}
         }
@@ -224,9 +324,20 @@ pub fn rename_no_replace(from: &Path, by_key: &Path) -> std::io::Result<()> {
 pub fn place_sibling_file(tmp: &Path, target: &Path) -> std::io::Result<()> {
     let r = rename_no_replace(tmp, target);
     if r.is_err() {
-        let _ = std::fs::remove_file(tmp);
+        let _ = remove_file(tmp);
     }
     r
+}
+
+/// Flush a folder's entries to disk, so names just given to files there survive a power cut. Best effort: some file
+/// systems (SMB shares) refuse it, and Windows cannot open a folder as a file; there it does nothing.
+pub fn sync_dir_best_effort(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 #[cfg(test)]

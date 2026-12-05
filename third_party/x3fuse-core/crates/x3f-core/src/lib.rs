@@ -42,9 +42,12 @@ pub use x3f_sys::merrill_new;
 pub use x3f_sys::{set_highlight_hook, HighlightHook, HighlightInput};
 // graineo addition: graphics card chosen by the application
 pub use x3f_sys::{set_adapter_pick, AdapterPick};
+// graineo addition: GPU error count of the application (silently discarded GPU work)
+pub use x3f_sys::{set_gpu_error_count, GpuErrorCount};
 /// graineo addition: diagnostics of the SPP GPU noise reduction.
 pub use x3f_sys::{
-    gpu_device_lost, spp_gpu_adapter, spp_gpu_release, spp_last_used_gpu, SppCaCorrection, SppNoiseSliders, SppPrepared, SppWorking,
+    gpu_device_lost, spp_gpu_adapter, spp_gpu_release, spp_last_used_gpu, SppCaCorrection, SppNoiseSliders, SppRequest, SppSource,
+    SppTileCache, SppWorking,
 };
 // graineo addition: BM3D only on the colour
 pub use x3f_sys::{chroma_bm3d_rgb, ChromaBm3dInfo, Control};
@@ -769,131 +772,43 @@ impl Reader {
         })
     }
 
-    /// graineo addition (not part of x3fuse-core): Merrill SPP working image after
-    /// preprocessing, noise reduction, colour matrix and ColorDQ, before tone curve and
-    /// output matrix. RGB counts (f32, interleaved), width and height of the active area.
-    /// Requires loaded CAMF, RAW, property and thumbnail sections.
-    /// `cancel` aborts the computation cooperatively (result is then `Err`).
-    pub fn spp_working_image(
+    /// graineo addition: installs RAW planes decoded elsewhere (the application's own reader) instead of reading and
+    /// decoding the RAW section ([`Self::load_raw`]). `fill(samples, columns, rows, row_stride)` writes the interleaved
+    /// samples exactly as the TRUE decoder would; it returns `false` when it cannot (other size). `Ok(false)`: nothing
+    /// installed (other RAW type than Merrill, section already loaded, `fill` declined) – load it with
+    /// [`Self::load_raw`].
+    pub fn load_raw_with(
+        &mut self,
+        mut fill: impl FnMut(&mut [u16], usize, usize, usize) -> bool,
+    ) -> Result<bool, Error> {
+        // SAFETY: self.x3f is valid; the section is only touched through it.
+        Ok(unsafe { sys::load_raw_decoded(self.x3f.as_ptr(), &mut fill) }?)
+    }
+
+    /// graineo addition: the preparation of a Merrill photo for [`Self::spp_base`], to be kept between computations
+    /// (see [`SppSource`]); `gpu`: as the graphics card path prepares. Requires loaded CAMF, RAW, property and
+    /// thumbnail sections.
+    pub fn spp_source(
         &self,
-        color_mode: Option<ColorMode>,
+        gpu: bool,
         cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<(Vec<f32>, usize, usize), Error> {
+    ) -> Result<SppSource, Error> {
         // SAFETY: the reader owns the parsed data set exclusively for this call.
-        Ok(unsafe {
-            sys::spp_working_image(self.x3f.as_ptr(), color_mode, sys::Control::new(cancel))
-        }?)
+        Ok(unsafe { sys::spp_source(self.x3f.as_ptr(), gpu, sys::Control::new(cancel)) }?)
     }
 
-    /// graineo addition: like [`Self::spp_working_image`], but the noise reduction
-    /// runs on the GPU (wgpu) if the feature `spp-gpu` is enabled and a GPU is
-    /// available; otherwise automatically on the CPU. The result deviates slightly
-    /// (f32 rounding, PSNR ≫ 55 dB) from the bit-exact CPU version.
-    /// Whether the GPU was actually used is reported by [`spp_last_used_gpu`].
-    pub fn spp_working_image_gpu(
+    /// graineo addition (not part of x3fuse-core): the Merrill SPP working image after preparation, noise
+    /// reduction, colour matrix and ColorDQ (or the monochrome one), before tone curve and output matrix: RGB counts
+    /// (f32, interleaved) of the active area with the detail image "L" of the sharpening, see [`SppRequest`].
+    /// Requires loaded CAMF, property and thumbnail sections and, without a kept preparation, the RAW section.
+    /// `cancel` aborts the computation cooperatively (result is then `Err`).
+    pub fn spp_base(
         &self,
-        color_mode: Option<ColorMode>,
-        cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<(Vec<f32>, usize, usize), Error> {
-        // SAFETY: as above.
-        Ok(unsafe {
-            sys::spp_working_image_with(
-                self.x3f.as_ptr(),
-                color_mode,
-                sys::Control::new(cancel),
-                true,
-            )
-        }?)
-    }
-
-    /// graineo addition: like [`Self::spp_working_image_gpu`] (`gpu = true`) or
-    /// [`Self::spp_working_image`] (`gpu = false`, bit-exact CPU), plus the position of the
-    /// SPP noise sliders luminance and colour (0…1 in quarter steps, 0.5 = middle position).
-    pub fn spp_working_image_sliders(
-        &self,
-        color_mode: Option<ColorMode>,
-        gpu: bool,
-        sliders: SppNoiseSliders,
-        cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<(Vec<f32>, usize, usize), Error> {
-        // SAFETY: as above.
-        Ok(unsafe {
-            sys::spp_working_image_sliders(
-                self.x3f.as_ptr(),
-                color_mode,
-                sys::Control::new(cancel),
-                gpu,
-                sliders,
-            )
-        }?)
-    }
-
-    /// graineo addition: like [`Self::spp_working_image_sliders`], additionally with the
-    /// detail image "L" of the sharpening and the sharpening base (SPP sharpness slider).
-    pub fn spp_working_image_detail(
-        &self,
-        color_mode: Option<ColorMode>,
-        gpu: bool,
-        sliders: SppNoiseSliders,
+        request: SppRequest<'_>,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<SppWorking, Error> {
-        // SAFETY: as above.
-        Ok(unsafe {
-            sys::spp_working_image_detail(
-                self.x3f.as_ptr(),
-                color_mode,
-                sys::Control::new(cancel),
-                gpu,
-                sliders,
-            )
-        }?)
-    }
-
-    /// graineo addition: like [`Self::spp_working_image_detail`], plus an optional
-    /// correction of chromatic aberration as in SPP (`None` = bit-identical without).
-    pub fn spp_working_image_ca(
-        &self,
-        color_mode: Option<ColorMode>,
-        gpu: bool,
-        sliders: SppNoiseSliders,
-        ca: Option<&SppCaCorrection>,
-        cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<SppWorking, Error> {
-        // SAFETY: as above.
-        Ok(unsafe {
-            sys::spp_working_image_ca(
-                self.x3f.as_ptr(),
-                color_mode,
-                sys::Control::new(cancel),
-                gpu,
-                sliders,
-                ca,
-            )
-        }?)
-    }
-
-    /// graineo addition: preprocessed SPP image before the noise reduction (camera-space
-    /// counts of the active area), input of the monochrome path.
-    pub fn spp_prepared_image(
-        &self,
-        sliders: SppNoiseSliders,
-        cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<SppPrepared, Error> {
-        // SAFETY: as above.
-        Ok(unsafe { sys::spp_prepared_image(self.x3f.as_ptr(), sys::Control::new(cancel), sliders) }?)
-    }
-
-    /// graineo addition: monochrome working image (grey counts in all three channels after
-    /// Sigma's monochrome noise reduction and base sharpening, before the tone curve) with
-    /// the B/W mixer `mix`; detail image for the sharpness slider in `sharp_l`.
-    pub fn spp_mono_working_image(
-        &self,
-        sliders: SppNoiseSliders,
-        mix: [f64; 3],
-        cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<SppWorking, Error> {
-        // SAFETY: as above.
-        Ok(unsafe { sys::spp_mono_working_image(self.x3f.as_ptr(), sys::Control::new(cancel), sliders, mix) }?)
+        // SAFETY: the reader owns the parsed data set exclusively for this call.
+        Ok(unsafe { sys::spp_base(self.x3f.as_ptr(), request, sys::Control::new(cancel)) }?)
     }
 
     /// Dump as DNG (LinearRaw with DNG-specific tags).

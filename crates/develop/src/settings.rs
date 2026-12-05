@@ -761,6 +761,12 @@ pub struct Settings {
     /// not applied (doubling and shrinking exclude each other)
     #[serde(skip)]
     pub output_upscale: bool,
+    /// Never saved: compute Sigma's Merrill base the bit-exact reference way (noise reduction on the processor) instead
+    /// of the application's choice (graphics card where usable). For checks that need one fixed way
+    /// (`graineo-dev develop --reference`, used by `scripts/check.sh`); the base key does not tell the two ways apart,
+    /// so a session keeps to one of them.
+    #[serde(skip)]
+    pub sigma_reference: bool,
 }
 
 /// HDR rendition of a photo: how far its highlights may shine above SDR white on an HDR display (gain map). The
@@ -1328,6 +1334,7 @@ impl Default for Settings {
             output_filter: Default::default(),
             output_sharpen: Default::default(),
             output_upscale: false,
+            sigma_reference: false,
         }
     }
 }

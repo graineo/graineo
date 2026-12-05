@@ -42,6 +42,7 @@ pub fn prefs_switch_merrill(ui: &mut egui::Ui, toggle: impl FnOnce(&mut egui::Ui
         library::settings::set(KEY_MERRILL, serde_json::json!(on));
         develop::highlight_rebuild::set_enabled_merrill(on);
         develop::quattro::forget_all();
+        develop::merrill_source::forget_all();
     }
 }
 

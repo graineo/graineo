@@ -227,10 +227,10 @@ impl LibraryView {
     /// the originals), faces with Vision (macOS). Results arrive one by one.
     fn compare_measure(&self, images: &[i64]) -> std::sync::mpsc::Receiver<(i64, Hint)> {
         let (tx, rx) = std::sync::mpsc::channel();
-        let tasks: Vec<(i64, String, i64, i64, Option<i64>)> = images
+        let tasks: Vec<(i64, String, i64, i64)> = images
             .iter()
             .filter_map(|b| self.index.get(b).map(|&i| &self.rows[i]))
-            .map(|z| (z.file, row_path(&self.folder_paths, z), z.size.unwrap_or(0), z.mtime.unwrap_or(0), z.orientation))
+            .map(|z| (z.file, row_path(&self.folder_paths, z), z.size.unwrap_or(0), z.mtime.unwrap_or(0)))
             .collect();
         let path = self.db.as_ref().map(|d| d.path.clone());
         let cache = self.generator.as_ref().map(|g| g.cache().clone());
@@ -240,7 +240,7 @@ impl LibraryView {
             let db = path.and_then(|p| Db::open(&p).ok());
             let files: Vec<i64> = tasks.iter().map(|t| t.0).collect();
             let stored = db.as_ref().map(|d| sq::load(&d.conn, &files)).unwrap_or_default();
-            for (file, p, size, mtime, orientation) in tasks {
+            for (file, p, size, mtime) in tasks {
                 let signature = db.as_ref().and_then(|d| d.conn.query_row("SELECT signature FROM image_quality WHERE file = ?1", [file], |r| r.get::<_, Option<Vec<u8>>>(0)).ok().flatten());
                 // focus area from the file header (a few milliseconds; nothing on an unreachable drive)
                 let area = raw::focus::read(std::path::Path::new(&p)).and_then(|info| {
@@ -253,7 +253,7 @@ impl LibraryView {
                 // the preview may still be on its way: try for a while
                 let mut img = None;
                 for _ in 0..40 {
-                    img = cache.as_ref().and_then(|c| crate::series_job::preview_for(c, file, &p, size, mtime, orientation));
+                    img = cache.as_ref().and_then(|c| crate::series_job::preview_for(c, file, &p, size, mtime));
                     if img.is_some() {
                         break;
                     }
@@ -748,7 +748,7 @@ impl LibraryView {
     pub fn compare_sharpness(&self, image: i64, rect: [f32; 4]) -> Option<f32> {
         let z = &self.rows[*self.index.get(&image)?];
         let cache = self.generator.as_ref()?.cache().clone();
-        let img = crate::series_job::preview_for(&cache, z.file, &row_path(&self.folder_paths, z), z.size.unwrap_or(0), z.mtime.unwrap_or(0), z.orientation)?;
+        let img = crate::series_job::preview_for(&cache, z.file, &row_path(&self.folder_paths, z), z.size.unwrap_or(0), z.mtime.unwrap_or(0))?;
         Some(laplacian_energy(&img, rect))
     }
 }
@@ -794,13 +794,12 @@ pub struct PreviewSource {
     pub path: String,
     pub size: i64,
     pub mtime: i64,
-    pub orientation: Option<i64>,
 }
 
 impl PreviewSource {
     /// The developed preview (1024 px), upright and cropped like the photo in the grid.
     pub fn read(&self) -> Option<image::RgbImage> {
-        crate::series_job::preview_for(&self.cache, self.file, &self.path, self.size, self.mtime, self.orientation)
+        crate::series_job::preview_for(&self.cache, self.file, &self.path, self.size, self.mtime)
     }
 }
 
@@ -808,6 +807,6 @@ impl LibraryView {
     pub fn compare_preview_source(&self, image: i64) -> Option<PreviewSource> {
         let z = &self.rows[*self.index.get(&image)?];
         let cache = self.generator.as_ref()?.cache().clone();
-        Some(PreviewSource { cache, file: z.file, path: row_path(&self.folder_paths, z), size: z.size.unwrap_or(0), mtime: z.mtime.unwrap_or(0), orientation: z.orientation })
+        Some(PreviewSource { cache, file: z.file, path: row_path(&self.folder_paths, z), size: z.size.unwrap_or(0), mtime: z.mtime.unwrap_or(0) })
     }
 }

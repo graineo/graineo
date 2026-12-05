@@ -731,3 +731,30 @@ A release about the everyday feel: a new color grading wheel, depth masks, more 
 - The panel sections were rebuilt internally, so opening, closing, Solo mode, dragging and the ⋮ menu work the same way in every panel.
 
 Thanks to everyone in the forum who reported issues and ideas – many of the changes above started there.
+
+## 1.8.1 · Faster Sigma Editing, Natural Shadows & Highlights, Fixes from the Forum
+
+A maintenance release with a lot of speed for Sigma files and many fixes reported in the forum.
+
+### Speed
+- **Sigma Merrill edits much faster:** changing noise reduction, Foveon detail or color mode now takes about 0.2 s instead of 0.6–0.8 s; switching back and forth between photos about 0.25 s instead of 0.7–0.9 s. Photos already opened before open about a fifth faster. Results are exactly the same as before.
+- **Rotating in the library is instant:** previews are turned instead of developed again – also after a large import, where portrait photos were developed twice.
+
+### Image
+- **Shadows and Highlights without halos** (Processing 1.8, raw files other than Sigma): no more dark or bright fringes along edges, e.g. a gray horse in front of a bright sky. 1.8 edits that use Shadows/Highlights may change slightly at edges.
+- **Color mixer (Processing 1.8) steadier:** no jumps on tiny differences in the photo, preview and export match. 1.8 edits with the color mixer may change slightly at fine color edges.
+
+### Fixes
+- Brush: a new brush is active right away even as the first mask (also gradients); painting over an erased area works again.
+- Colors on the photo (C), white balance on the photo (W), waveform, parade and vectorscope now follow rotated and cropped photos.
+- Detail graph: the noise curve passes through its points again; Sigma noise sliders show their five fixed steps (0.25, 0.75 instead of "0.2", "0.8"); overlapping points are moved apart.
+- Active library filters are visible in every module ("0 of 64 · Filter: Camera ✕") instead of an empty "No photo open".
+- Previews after large imports: grid thumbnails come before offline copies, the remaining count is correct.
+- Search models download again on macOS.
+- Import with "Move": originals go to the Trash only after their copies are in the library.
+- Windows export: metadata and file names are correct even when another program briefly opens the fresh file.
+- Graphics drivers that silently drop work no longer lead to wrong images; graineo recomputes on the processor.
+- Linux: NVK on older NVIDIA cards is avoided when another GPU is present.
+- Processing can be switched to 1.8 from an icon in the Edit header.
+
+Thanks to everyone in the forum who reported these.

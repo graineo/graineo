@@ -162,12 +162,13 @@ fn hue_colour(hue: f32) -> Color32 {
     Color32::from_rgb(((r + m) * 255.0) as u8, ((g + m) * 255.0) as u8, ((b + m) * 255.0) as u8)
 }
 
-/// The mode on the shown photo, called every frame it is drawn. `image`: the photo's rect on screen (the colour is
-/// read from the shown view, `crate::photo_copy::view_of`), `pointer`: the pointer over it, `alive`: the plain
+/// The mode on the shown photo, called every frame it is drawn. `shown`: the photo on screen (the colour is read from
+/// the developed view, `crate::photo_copy::view_of`, at the place `crate::photo_point` maps the pointer to: the view
+/// holds the whole unturned frame), `pointer`: the pointer over it, `alive`: the plain
 /// developed photo in Develop (else the mode ends, as it does for another photo).
 /// `foreign`: a non-Sigma photo ([`develop::process::mixer_touched`]).
 #[allow(clippy::too_many_arguments)]
-pub fn photo_mode(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter, area: egui::Rect, image: egui::Rect, index: usize, view: (i64, Option<&str>), pointer: Option<egui::Pos2>, alive: bool, foreign: bool, s: &mut Settings) {
+pub fn photo_mode(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter, area: egui::Rect, shown: &crate::photo_point::Shown, index: usize, view: (i64, Option<&str>), pointer: Option<egui::Pos2>, alive: bool, foreign: bool, s: &mut Settings) {
     let ctx = ui.ctx();
     if let Some(m) = on_image::test_mode_due(ctx).and_then(|m| m.strip_prefix("color")) {
         let steps = match m { ":sat" => 2, ":lum" => 3, _ => 1 };
@@ -183,11 +184,11 @@ pub fn photo_mode(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter,
         return;
     }
     m.pass = ctx.cumulative_pass_nr();
-    let pointer = on_image::test_pointer(image).or(pointer);
+    let pointer = on_image::test_pointer(shown.rect).or(pointer);
     let colour = pointer.and_then(|p| {
-        let uv = (p - image.min) / image.size();
+        let [u, v] = shown.src_uv(p);
         let (w, h, px) = crate::photo_copy::view_of(view.0, view.1)?;
-        mean_colour(w, h, &px, uv.x, uv.y)
+        mean_colour(w, h, &px, u, v)
     });
     let hue = colour.map(color_band::hue_chroma).filter(|(_, c)| *c >= MIN_CHROMA).map(|(h, _)| h);
     let smooth = develop::process::smooth_mixer(s);

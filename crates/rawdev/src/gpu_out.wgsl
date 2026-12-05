@@ -396,7 +396,7 @@ fn kamera_look(cc: vec3<f32>) -> vec3<f32> {
 // 51 white point, 52 signed strength, 53 lower bound of the transmission, 84..86 white renormalisation, 87 exponent of the haze share,
 // 54 noise brake on, 55/56 exponents of luminance/colour detail, 57 exposure slider (EV), 58 factor of the base
 // layer (1 or 2), 59/60 its width/height, 61 offset of the camera look in d, 88 narrow shadows/highlights zones (process 3).
-// a = RGB (camera), b = map (grid), c = tone curve, d = standard look + camera look, e = noise-brake base layer,
+// a = RGB (camera), b = map (grid; for the _teq entry points the packed tone equalizer), c = tone curve, d = standard look + camera look, e = noise-brake base layer,
 // f = output
 
 // exposure correction (EV) of the equalizer (render.rs Params::equalizer): xl = log2 luminance of the pixel relative
@@ -424,6 +424,70 @@ fn equalizer(xl: f32, mk: f32) -> f32 {
         if (p[12] < 0.0) { ev -= log2(1.0 + r); } else { ev += log2(0.5 * (1.0 + sqrt(1.0 + 4.0 * r))); }
     }
     return ev;
+}
+
+// ---- tone equalizer (develop/src/tone_eq.rs Apply::gain, packed by Apply::pack) ----
+// b = [offset of the second pack (0 = none), first pack, second pack]: the tone equalizer's own sliders and/or
+// Shadows/Highlights of process 3 (each with its own mask, render.rs ToneMasks); both gains from the same pixel.
+// Header of a pack at o, indices as tone_eq.rs PACK_*: 0 gw, 1 gh, 2 cell, 3 log2 white, 4 brightness floor, 5 x0,
+// 6 y0, 7 step, 8 exposure offset, 9 compensation on, 10 mask exposure, 11 mask contrast, 12 amount, 13 offset of a,
+// 14 offset of b, 15 offset of the fine-adjustment table (0 = none), 16 its length, 17 offset of the added table
+// (0 = none), 18 its length, 19 its lower end in EV (offsets relative to o). Tables: 512 entries per EV.
+fn teq_table(off: u32, len: u32, t: f32) -> f32 {
+    let tt = clamp(t, 0.0, f32(len - 1u));
+    let i = min(u32(tt), len - 2u);
+    let f = tt - f32(i);
+    return b[off + i] + f * (b[off + i + 1u] - b[off + i]);
+}
+fn teq_coeff(off: u32, gw: i32, x0: i32, x1: i32, y0: i32, y1: i32, tx: f32, ty: f32) -> f32 {
+    let top = b[off + u32(y0 * gw + x0)] * (1.0 - tx) + b[off + u32(y0 * gw + x1)] * tx;
+    let bottom = b[off + u32(y1 * gw + x0)] * (1.0 - tx) + b[off + u32(y1 * gw + x1)] * tx;
+    return top * (1.0 - ty) + bottom * ty;
+}
+fn teq_ev(o: u32, x: i32, y: i32, cam: vec3<f32>) -> f32 {
+    let gw = i32(b[o]);
+    let gh = i32(b[o + 1u]);
+    let cell = b[o + 2u];
+    // brightness: Euclidean norm, grey keeps its value (tone_eq.rs brightness)
+    let lb = log2(max(sqrt((cam.x * cam.x + cam.y * cam.y + cam.z * cam.z) * (1.0 / 3.0)), b[o + 4u]));
+    let fx = clamp((b[o + 5u] + (f32(x) + 0.5) * b[o + 7u]) / cell - 0.5, 0.0, f32(gw - 1));
+    let fy = clamp((b[o + 6u] + (f32(y) + 0.5) * b[o + 7u]) / cell - 0.5, 0.0, f32(gh - 1));
+    let x0 = i32(fx);
+    let y0 = i32(fy);
+    let x1 = min(x0 + 1, gw - 1);
+    let y1 = min(y0 + 1, gh - 1);
+    let tx = fx - f32(x0);
+    let ty = fy - f32(y0);
+    let ca = teq_coeff(o + u32(b[o + 13u]), gw, x0, x1, y0, y1, tx, ty);
+    let cb = teq_coeff(o + u32(b[o + 14u]), gw, x0, x1, y0, y1, tx, ty);
+    let raw_zone = ca * lb + cb - b[o + 3u] + b[o + 8u];
+    var zone = raw_zone;
+    if (b[o + 9u] > 0.5) { zone = (raw_zone + b[o + 10u] + 4.0) * b[o + 11u] - 4.0; }
+    var ev = 0.0;
+    if (b[o + 15u] > 0.0) { ev += teq_table(o + u32(b[o + 15u]), u32(b[o + 16u]), (clamp(zone, -8.0, 0.0) + 8.0) * 512.0); }
+    let a = b[o + 12u];
+    if (a != 0.0) {
+        // main slider (tone_eq.rs balance_ev)
+        let pe = lb - b[o + 3u] + b[o + 8u];
+        if (a > 0.0) {
+            if (pe < -1.0 && zone < -1.0) { ev += a * (1.0 - sm(-4.5, -1.0, zone)) * (1.0 - sm(-4.0, -1.0, pe)); }
+        } else {
+            if (pe > -7.0 && zone > -6.5) { ev += a * sm(-6.5, -3.0, zone) * sm(-7.0, -4.0, pe); }
+        }
+    }
+    if (b[o + 17u] > 0.0) { ev += teq_table(o + u32(b[o + 17u]), u32(b[o + 18u]), (raw_zone - b[o + 19u]) * 512.0); }
+    return ev;
+}
+fn teq_gain(x: i32, y: i32, cam: vec3<f32>) -> f32 {
+    var g = 1.0;
+    let e1 = teq_ev(1u, x, y, cam);
+    if (e1 != 0.0) { g = exp2(e1); }
+    let o2 = u32(b[0]);
+    if (o2 > 0u) {
+        let e2 = teq_ev(o2, x, y, cam);
+        if (e2 != 0.0) { g = g * exp2(e2); }
+    }
+    return g;
 }
 
 // ---- dehaze (develop/src/dehaze.rs, same operations) ----
@@ -505,7 +569,7 @@ fn scene_m(cam: vec3<f32>) -> vec3<f32> {
 }
 // Scene-linear pixel in the working space (render.rs Params::scene): dehaze, luminance map, noise brake, matrix,
 // exposure and equalizer. Shared by the encoded output (aus_pixel) and the scene output for the film (aus_szene).
-fn scene_pixel(x: i32, y: i32, w: i32, h: i32) -> vec3<f32> {
+fn scene_pixel(x: i32, y: i32, w: i32, h: i32, teq: bool) -> vec3<f32> {
     let i = u32(y * w + x);
     let cam0 = vec3<f32>(a[3u * i], a[3u * i + 1u], a[3u * i + 2u]);
     var cam = cam0;
@@ -535,6 +599,7 @@ fn scene_pixel(x: i32, y: i32, w: i32, h: i32) -> vec3<f32> {
     let gc = b[u32(y1 * sw + x0)] * (1.0 - tx) + b[u32(y1 * sw + x1)] * tx;
     let glatt = ga * (1.0 - ty) + gc * ty;
     let mk = glatt + 0.35 * clamp(lp - glatt, -2.0, 2.0);
+    // (the _teq kernels have no map in b; there mk is never used: Shadows/Highlights p[9], p[10] are 0 in process 3)
     // noise brake (render.rs prepare, lift.rs Brake::apply): the base layer receives the full brightening of
     // the pixel, luminance detail gain^p[55], colour detail gain^p[56]; pre-shrunk by the gain that follows
     if (brake) {
@@ -549,6 +614,12 @@ fn scene_pixel(x: i32, y: i32, w: i32, h: i32) -> vec3<f32> {
             let q = gb * base + vec3<f32>(gl * dy) + gc * (dl - vec3<f32>(dy));
             cam = q / gb;
         }
+    }
+    // tone equalizer of process 3 with its Shadows/Highlights (render.rs prepare, tone_eq.rs Apply::gain): after
+    // dehaze and noise brake, on the camera RGB. `teq` is a constant of the entry point (aus_pixel/aus_szene: false,
+    // aus_pixel_teq/aus_szene_teq: true), so the kernels of processes 1 and 2 keep exactly their arithmetic
+    if (teq) {
+        cam = cam * teq_gain(x, y, cam);
     }
     // scene: matrix, exposure, equalizer
     var v = scene_m(cam);
@@ -579,14 +650,17 @@ fn roll_pull(t: f32, reach: f32) -> f32 {
 
 // Film (render.rs scene_linear): linear sRGB of the scene, negative parts cut, as f32 bits in f (three per pixel)
 @compute @workgroup_size(16, 16)
-fn aus_szene(@builtin(global_invocation_id) g: vec3<u32>) {
+fn aus_szene(@builtin(global_invocation_id) g: vec3<u32>) { scene_out(g, false); }
+@compute @workgroup_size(16, 16)
+fn aus_szene_teq(@builtin(global_invocation_id) g: vec3<u32>) { scene_out(g, true); }
+fn scene_out(g: vec3<u32>, teq: bool) {
     let w = i32(p[0]);
     let h = i32(p[1]);
     let x = i32(g.x);
     let y = i32(g.y);
     if (x >= w || y >= h) { return; }
     let i = u32(y * w + x);
-    let v = scene_pixel(x, y, w, h);
+    let v = scene_pixel(x, y, w, h, teq);
     let s = vec3<f32>(
         p[33] * v.x + p[34] * v.y + p[35] * v.z,
         p[36] * v.x + p[37] * v.y + p[38] * v.z,
@@ -597,14 +671,17 @@ fn aus_szene(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 
 @compute @workgroup_size(16, 16)
-fn aus_pixel(@builtin(global_invocation_id) g: vec3<u32>) {
+fn aus_pixel(@builtin(global_invocation_id) g: vec3<u32>) { pixel_out(g, false); }
+@compute @workgroup_size(16, 16)
+fn aus_pixel_teq(@builtin(global_invocation_id) g: vec3<u32>) { pixel_out(g, true); }
+fn pixel_out(g: vec3<u32>, teq: bool) {
     let w = i32(p[0]);
     let h = i32(p[1]);
     let x = i32(g.x);
     let y = i32(g.y);
     if (x >= w || y >= h) { return; }
     let i = u32(y * w + x);
-    let v = scene_pixel(x, y, w, h);
+    let v = scene_pixel(x, y, w, h, teq);
     // tone curve per channel with hue preservation
     var pd = desaturate_negative(v);
     // primaries handling (process 2): working → rendering in p[66..75], back in p[75..84]

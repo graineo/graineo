@@ -554,6 +554,8 @@ fn prepare(path: &Path, quick: bool) -> Result<Prepared, String> {
     // dp Quattro and sd Quattro (sd Quattro H with the first stage): the base sharpening is shared with the local
     // contrast of the colour stage below ISO 800 (`defer_sharpen`)
     let spp_neutralize = !file.is_classic() && (!sd_quattro_h || stage1) && crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_HL").map_or(true, |v| v != "rec");
+    // the GPU noise reduction of the preparation fails on silently discarded GPU work (see `install_gpu_hooks`)
+    crate::install_gpu_hooks();
     let mut opts = x3f_core::SceneLinearOptions {
         // No reconstruction of blown layers here: highlights glide to neutral below (`own_highlights`)
         highlight_recovery: false,

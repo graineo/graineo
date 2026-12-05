@@ -13,14 +13,16 @@
 //! for every kind of display (key [`SIZE_KEY`]), so switching between histogram and vectorscope never changes the
 //! height. Pinned, the step is the upper limit: a low window still shrinks the display as before.
 //!
-//! The parade, waveform and vectorscope images are computed off the frame by one worker ([`request`]) from the pixels
-//! of the current view (`photo_copy`); a change of the kind or of the vectorscope zoom therefore needs no new render.
+//! The parade, waveform and vectorscope images are computed off the frame by one worker ([`request`]) from the photo
+//! as shown (upright, straightened, cropped: `photo_point::ShownPixels`, the same pixels as the histogram); a change of
+//! the kind or of the vectorscope zoom therefore needs no new render.
 
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use eframe::egui;
 
+use crate::photo_point::ShownPixels;
 use crate::{lr, vectorscope, App};
 
 /// Key in `settings.json`.
@@ -133,9 +135,7 @@ struct Request {
     index: usize,
     kind: u8,
     zoom: u8,
-    width: usize,
-    height: usize,
-    rgb: Arc<Vec<u8>>,
+    px: ShownPixels,
     ctx: egui::Context,
 }
 
@@ -143,12 +143,12 @@ fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Image of a display kind (1 parade, 2 waveform, 3 vectorscope) from 8-bit RGB.
-pub fn scope_image(kind: u8, rgb: &[u8], width: usize, height: usize, zoom: u8) -> egui::ColorImage {
+/// Image of a display kind (1 parade, 2 waveform, 3 vectorscope) of the photo as shown.
+pub fn scope_image(kind: u8, px: &ShownPixels, zoom: u8) -> egui::ColorImage {
     match kind {
-        1 => lr::scope_image(rgb, width, height, lr::Scope::Parade),
-        2 => lr::scope_image(rgb, width, height, lr::Scope::RgbWaveform),
-        _ => vectorscope::image(rgb, zoom),
+        1 => lr::scope_image(px, lr::Scope::Parade),
+        2 => lr::scope_image(px, lr::Scope::RgbWaveform),
+        _ => vectorscope::image(px, zoom),
     }
 }
 
@@ -176,11 +176,11 @@ fn publish(st: &mut State, job: u64, index: usize, img: egui::ColorImage) -> boo
 
 /// Compute the image of display `kind` for photo `index` off the frame; the result is picked up by [`take`]. A newer
 /// request supersedes an older one that has not started yet.
-pub fn request(ctx: &egui::Context, index: usize, kind: u8, width: usize, height: usize, rgb: Arc<Vec<u8>>) {
+pub fn request(ctx: &egui::Context, index: usize, kind: u8, px: ShownPixels) {
     let zoom = vectorscope::zoom();
     let mut st = state();
     let job = begin(&mut st, (index, kind, zoom));
-    st.next = Some(Request { job, index, kind, zoom, width, height, rgb, ctx: ctx.clone() });
+    st.next = Some(Request { job, index, kind, zoom, px, ctx: ctx.clone() });
     if !st.working {
         st.working = true;
         drop(st);
@@ -211,7 +211,7 @@ fn work() {
                 }
             }
         };
-        let img = scope_image(r.kind, &r.rgb, r.width, r.height, r.zoom);
+        let img = scope_image(r.kind, &r.px, r.zoom);
         if publish(&mut state(), r.job, r.index, img) {
             r.ctx.request_repaint();
         }
@@ -276,13 +276,12 @@ impl App {
         self.histogram_head(ui, display_height())
     }
 
-    /// Compute the image of the selected display again from the current view (kind or zoom changed, or none yet);
-    /// without a view (nothing rendered yet) the next render does it.
+    /// Compute the image of the selected display again from the photo as shown (kind or zoom changed, or none yet);
+    /// without one (nothing rendered yet) the next render does it.
     fn refresh_scope(&mut self, ctx: &egui::Context) {
         let Some(c) = &self.current else { return };
-        let Some(e) = self.entries.get(c.index) else { return };
-        match crate::photo_copy::view_of(e.image, e.copy.as_deref()) {
-            Some((w, h, px)) => request(ctx, c.index, self.dev_scope, w, h, px),
+        match &c.shown {
+            Some(px) => request(ctx, c.index, self.dev_scope, px.clone()),
             None => self.rendered_for = None,
         }
     }
@@ -395,26 +394,28 @@ impl App {
 
     /// The readout box of the display: pointer in the display → its tone value, on the photo → the pixel's R G B.
     /// The pixel under the pointer on the photo (or the test position of `GRAINEO_HIST_TEST="photo=u,v"`): mean
-    /// R G B (0–255) of [`crate::scope_pointer::SPAN_PT`] screen points around it, and its column u (0–1).
+    /// R G B (0–255) of [`crate::scope_pointer::SPAN_PT`] screen points around it, and its column (0–1) in the photo as
+    /// shown (the pixels the waveform is computed from).
     fn pointer_probe(&self) -> Option<(crate::scope_pointer::Probe, f32)> {
         use crate::hist_readout::{self as hr, TestPointer};
-        let (u, v) = match hr::test_pointer() {
-            Some(TestPointer::Photo(u, v)) => (u, v),
+        match hr::test_pointer() {
             Some(TestPointer::Display(_)) => return None,
+            Some(TestPointer::Photo(..)) => {}
             None => {
-                let [u, v] = self.readout?;
-                (u, v)
+                self.readout?;
             }
-        };
+        }
+        // the place in the whole unturned image (the view holds that, not the shown crop; photo_point.rs)
+        let ([u, v], span) = self.readout_src?;
         let c = self.current.as_ref()?;
         let e = self.entries.get(c.index)?;
         let (w, h, px) = crate::photo_copy::view_of(e.image, e.copy.as_deref())?;
-        let mut p = crate::scope_pointer::probe(w, h, &px, u, v, self.readout_span)?;
+        let mut p = crate::scope_pointer::probe(w, h, &px, u, v, span)?;
         // RAW clipping in the same neighbourhood, once the map of the photo is there (raw_clip.rs)
-        if let Some(([su, sv], span)) = self.readout_src {
-            p.raw_clipped = crate::raw_clip::at(&e.path, su, sv, span).unwrap_or([false; 3]);
-        }
-        Some((p, u))
+        p.raw_clipped = crate::raw_clip::at(&e.path, u, v, span).unwrap_or([false; 3]);
+        // the column of the waveform and parade: where the place lies in the photo as shown
+        let column = c.shown.as_ref().map_or(u, |s| s.column_of([u, v]));
+        Some((p, column))
     }
 
     /// The readout box of the display: pointer in the display → its tone value, on the photo → the pixel's R G B
@@ -444,6 +445,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::tray_pin::from_value;
+    use std::sync::Arc;
 
     #[test]
     fn the_setting_is_off_unless_stored_as_true() {
@@ -516,6 +518,82 @@ mod tests {
         assert!(SIZES[2] - 8.0 <= width, "{width}");
     }
 
+    /// Rows of a parade/waveform image lit in the columns `cols` (fractions of a lane `lane` of `lanes`).
+    fn lit_rows(img: &egui::ColorImage, lanes: usize, lane: usize, cols: std::ops::Range<f32>) -> Vec<usize> {
+        let [w, h] = img.size;
+        let lw = w / lanes;
+        let (x0, x1) = (lane * lw + (cols.start * lw as f32) as usize, lane * lw + (cols.end * lw as f32) as usize);
+        (0..h).filter(|&y| (x0..x1).any(|x| img.pixels[y * w + x].a() > 0)).collect()
+    }
+
+    /// Parade, waveform and vectorscope evaluate the photo as shown, like the histogram: upright (camera orientation
+    /// and the user's quarter turns), straightened and cropped. The render holds the whole unturned sensor frame; the
+    /// expected column brightness comes from the photo as it stands on screen. (Before 1.8.1 the scopes read the
+    /// render as stored: a portrait photo showed sensor columns, a crop did not count.)
+    #[test]
+    fn scopes_show_the_upright_cropped_photo() {
+        use develop::{geometry::Frame, Settings};
+        // render of the whole frame (half the size of the photo), sensor rows: top half `top`, bottom half `bottom`
+        // (or sensor columns: left `top`, right `bottom`)
+        let (fw, fh, w, h) = (480usize, 320usize, 240usize, 160usize);
+        let picture = |split_rows: bool, a: u8, b: u8| -> Vec<u8> {
+            (0..w * h).flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                let first = if split_rows { y < h / 2 } else { x < w / 2 };
+                [if first { a } else { b }; 3]
+            }).collect()
+        };
+        const BRIGHT: u8 = 220;
+        const DARK: u8 = 30;
+        let rows = lr::SCOPE_ROWS;
+        let row = |v: u8| (rows - 1) - (v as usize * rows / 256);
+        // (case, sensor rows split, top/left value, bottom/right value, settings, camera quarter turns,
+        //  shown left value, shown right value)
+        let s0 = Settings::default();
+        let crop_right = Settings { crop: [0.75, 0.5, 0.5, 1.0], ..Settings::default() };
+        let tilted = Settings { crop: [0.5, 0.5, 0.7, 0.7], crop_angle: 6.0, ..Settings::default() };
+        let user_turn = Settings { rotate: 1, ..Settings::default() };
+        let cases: [(&str, bool, u8, u8, Settings, u8, u8, u8); 7] = [
+            ("landscape, no frame", false, BRIGHT, DARK, s0.clone(), 0, BRIGHT, DARK),
+            // EXIF 6 (turn clockwise): the sensor bottom becomes the left of the photo
+            ("EXIF 6", true, DARK, BRIGHT, s0.clone(), 1, BRIGHT, DARK),
+            // EXIF 8 (turn counter-clockwise): the sensor top becomes the left
+            ("EXIF 8", true, BRIGHT, DARK, s0.clone(), 3, BRIGHT, DARK),
+            ("user quarter turn", true, DARK, BRIGHT, user_turn, 0, BRIGHT, DARK),
+            ("EXIF 6, crop to the right half", true, DARK, BRIGHT, crop_right.clone(), 1, DARK, DARK),
+            ("landscape, crop to the right half", false, BRIGHT, DARK, crop_right, 0, DARK, DARK),
+            ("EXIF 6, straightened crop", true, DARK, BRIGHT, tilted, 1, BRIGHT, DARK),
+        ];
+        let mut failures = Vec::new();
+        for (name, split_rows, a, b, s, cam, left, right) in cases {
+            let frame = Frame::from_settings(&s, fw, fh, cam);
+            let px = ShownPixels::of(Arc::new(picture(split_rows, a, b)), w, h, &frame);
+            for (kind, lanes) in [(2u8, 1usize), (1, 3)] {
+                let img = scope_image(kind, &px, 1);
+                for lane in 0..lanes {
+                    for (cols, want) in [(0.02..0.3, left), (0.7..0.98, right)] {
+                        let got = lit_rows(&img, lanes, lane, cols.clone());
+                        if got != vec![row(want)] {
+                            failures.push(format!("{name}: kind {kind} lane {lane} columns {cols:?}: lit rows {got:?}, want [{}]", row(want)));
+                        }
+                    }
+                }
+            }
+        }
+        // vectorscope: red on the left, blue on the right of the sensor; cropped to the left half, only red remains
+        let red_blue: Vec<u8> = (0..w * h).flat_map(|i| if i % w < w / 2 { [220u8, 30, 30] } else { [30, 30, 220] }).collect();
+        let lit = |img: &egui::ColorImage| img.pixels.iter().map(|c| c.a() > 0).collect::<Vec<_>>();
+        let only = |c: [u8; 3]| lit(&scope_image(3, &ShownPixels::plain(4, 4, c.repeat(16)), 1));
+        let crop_left = Settings { crop: [0.25, 0.5, 0.5, 1.0], ..Settings::default() };
+        for (name, s, cam, want) in [("crop to the left half", crop_left.clone(), 0u8, [220u8, 30, 30]), ("EXIF 6, crop to the top half", Settings { crop: [0.5, 0.25, 1.0, 0.5], ..Settings::default() }, 1, [220, 30, 30]), ("EXIF 6, crop to the bottom half", Settings { crop: [0.5, 0.75, 1.0, 0.5], ..Settings::default() }, 1, [30, 30, 220])] {
+            let px = ShownPixels::of(Arc::new(red_blue.clone()), w, h, &Frame::from_settings(&s, fw, fh, cam));
+            if lit(&scope_image(3, &px, 1)) != only(want) {
+                failures.push(format!("vectorscope, {name}: not only {want:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
     /// One test for the shared result slot (the statics must not be used by two tests at once).
     #[test]
     fn an_older_result_never_replaces_a_newer_one_and_the_newest_request_is_computed() {
@@ -543,16 +621,16 @@ mod tests {
         }
         // through the worker: many requests in a row, the last one is what stays
         let ctx = egui::Context::default();
-        let pictures: Vec<Arc<Vec<u8>>> = (0..12u8).map(|k| Arc::new(vec![k * 20, 100, 255 - k * 20].repeat(64 * 64))).collect();
+        let pictures: Vec<ShownPixels> = (0..12u8).map(|k| ShownPixels::plain(64, 64, vec![k * 20, 100, 255 - k * 20].repeat(64 * 64))).collect();
         for p in &pictures {
-            request(&ctx, 9, 3, 64, 64, p.clone());
+            request(&ctx, 9, 3, p.clone());
         }
         let t = std::time::Instant::now();
         while pending() {
             assert!(t.elapsed() < std::time::Duration::from_secs(10), "the newest request was not computed");
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        let want = scope_image(3, &pictures[11], 64, 64, vectorscope::zoom());
+        let want = scope_image(3, &pictures[11], vectorscope::zoom());
         assert_eq!(take(9).map(|i| i.pixels), Some(want.pixels));
         // nothing is left waiting
         assert!(state().next.is_none());

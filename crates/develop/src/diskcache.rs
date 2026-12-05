@@ -29,8 +29,9 @@ use crate::{Linear, SppKey};
 /// Version of the computing method of the base. Increase on every change that alters a stored base (x3fuse-core,
 /// colour mode, noise reduction, Quattro/Classic preparation): entries of another version are never used and are
 /// removed. Guard: the reference checksums of the Sigma development (`crates/graineo-dev/reference/sigma.txt`) carry
-/// this version and a digest of their checksums in a header line; changed checksums without a new version fail the
-/// test `reference_values_carry_the_compute_path_version` and `scripts/check.sh`.
+/// this version and a digest of their base checksums (`spphash` lines) in a header line; changed checksums without a new
+/// version fail the test `reference_values_carry_the_compute_path_version` and `scripts/check.sh`. The checks compute
+/// the reference way; a change to the graphics-card way that alters stored bases must count this up by itself.
 ///
 /// History: 1.0 and earlier keyed on the program file (empty after every update); 9 = 1.0.1 (Quattro highlights
 /// changed, so the bases of 1.0 must not be reused); 10 = Quattro highlights with the saturation level per layer
@@ -210,10 +211,21 @@ pub fn working_key(path: &Path, key: &SppKey, gpu: bool, cancel: &AtomicBool) ->
             return Ok(lin);
         }
     }
+    let errors = pools::gpu_errors();
     let lin = if key.ai > 0 {
         crate::ai_denoise::working(path, key, cancel, &|k| working_key(path, k, gpu, cancel))?
     } else {
         crate::spp::working_key(path, key, gpu, cancel)?
+    };
+    // Stored only when no GPU error was counted meanwhile (also GPU work the driver discarded silently, see
+    // `pools::gpu_errors`): the GPU paths then compute on the processor, but a base is kept on disk for good and
+    // must never carry a stale GPU buffer, so a doubtful one is not stored (computed again next time).
+    let entry = match entry {
+        Some((file, _)) if pools::gpu_errors() != errors => {
+            log(|| format!("disk cache: not stored, GPU error during the computation ({})", file.display()));
+            None
+        }
+        entry => entry,
     };
     if let Some((file, text)) = entry {
         let detail_bytes = lin.detail.as_ref().map_or(0, |d| d.l.len() * 2);
@@ -871,7 +883,8 @@ mod tests {
         let lines: String = text
             .lines()
             .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            // the bases only: color/mono lines also depend on the output stage, which is not stored
+            .filter(|l| l.starts_with("spphash "))
             .map(|l| l.split_whitespace().take(3).collect::<Vec<_>>().join(" ") + "\n")
             .collect();
         hash64(&lines)

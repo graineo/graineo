@@ -27,9 +27,9 @@ fn color_mode(name: Option<&str>) -> Option<ColorMode> {
     })
 }
 
-fn open(path: &Path) -> Result<Reader, String> {
+/// The file with its camera data (directory, embedded JPEG, properties, CAMF), without the RAW section.
+fn open_meta(path: &Path) -> Result<Reader, String> {
     let t = std::time::Instant::now();
-    let timing = std::env::var_os("X3F_SPP_TIMING").is_some();
     crate::merrill_highlights::install();
     let mut r = Reader::open(path).map_err(|e| e.to_string())?;
     let t_open = t.elapsed();
@@ -38,17 +38,19 @@ fn open(path: &Path) -> Result<Reader, String> {
     let t_jpeg = t.elapsed();
     let _ = r.load_property_list();
     r.load_camf().map_err(|e| e.to_string())?;
-    let t_camf = t.elapsed();
+    if std::env::var_os("X3F_SPP_TIMING").is_some() {
+        eprintln!("SPP load file: {:.0?} (open {t_open:.0?}, JPEG {:.0?}, PROP+CAMF {:.0?})", t.elapsed(), t_jpeg - t_open, t.elapsed() - t_jpeg);
+    }
+    Ok(r)
+}
+
+/// The file with its camera data and the decoded RAW section (developing with x3fuse-core's own output).
+fn open(path: &Path) -> Result<Reader, String> {
+    let mut r = open_meta(path)?;
+    let t = std::time::Instant::now();
     r.load_raw().map_err(|e| e.to_string())?;
-    if timing {
-        eprintln!(
-            "SPP load + decode file: {:.0?} (open {:.0?}, JPEG {:.0?}, PROP+CAMF {:.0?}, RAW {:.0?})",
-            t.elapsed(),
-            t_open,
-            t_jpeg - t_open,
-            t_camf - t_jpeg,
-            t.elapsed() - t_camf
-        );
+    if std::env::var_os("X3F_SPP_TIMING").is_some() {
+        eprintln!("SPP decode RAW: {:.0?}", t.elapsed());
     }
     Ok(r)
 }
@@ -110,40 +112,84 @@ pub fn write_dng(path: &Path, out: &Path, mode: Option<&str>, xmp: Option<String
 
 /// SPP working image (via our addition to x3fuse-core): RGB counts after Sigma's
 /// preprocessing, noise reduction, colour matrix of the colour mode and ColorDQ, before
-/// tone curve and gamma. Basis for [`crate::render_counts`] (≈ 3 s, full resolution).
+/// tone curve and gamma, with neutral sliders. Basis for [`crate::render_counts`] (full resolution). Merrill: on the
+/// processor (bit-exact), on the graphics card only with `X3F_SPP_GPU=1` (measurements); the fingerprint of
+/// `graineo-dev spphash`.
 pub fn working(path: &Path, mode: Option<&str>) -> Result<crate::Linear, String> {
-    working_cancellable(path, mode, &std::sync::atomic::AtomicBool::new(false))
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    if crate::quattro::is_prepared(path) {
+        return quattro_working(path, mode, &cancel);
+    }
+    let gpu = std::env::var("X3F_SPP_GPU").is_ok_and(|v| v != "0" && !v.is_empty());
+    let request = MerrillRequest { mode, gpu, sliders: x3f_core::SppNoiseSliders::NEUTRAL, ca: None, mono_mix: None };
+    let w = merrill_base(path, &request, &cancel)?;
+    Ok(crate::Linear { mono: false, haze: None, toneq: None, width: w.width, height: w.height, data: w.data, detail: None })
 }
 
-/// Like [`working`], cancellable via `cancel`.
-pub fn working_cancellable(
-    path: &Path,
-    mode: Option<&str>,
-    cancel: &std::sync::atomic::AtomicBool,
-) -> Result<crate::Linear, String> {
-    if crate::quattro::is_prepared(path) {
-        return quattro_working(path, mode, cancel);
-    }
-    let r = open(path)?;
-    let (data, width, height) = with_fallback_color_mode(mode, |m| r.spp_working_image(Some(m), cancel).map_err(|e| e.to_string()))?;
-    Ok(crate::Linear { mono: false, haze: None, toneq: None, width, height, data, detail: None })
+/// What [`merrill_base`] computes (see `x3f_core::SppRequest`).
+struct MerrillRequest<'a> {
+    mode: Option<&'a str>,
+    gpu: bool,
+    sliders: x3f_core::SppNoiseSliders,
+    ca: Option<&'a x3f_core::SppCaCorrection>,
+    mono_mix: Option<[f64; 3]>,
 }
 
-/// Like [`working_cancellable`], but the noise reduction runs on the GPU
-/// (feature `spp-gpu`); without a GPU automatically on the CPU. The result deviates minimally
-/// (f32 rounding) from the bit-exact CPU version. Whether the GPU was used:
-/// [`last_used_gpu`].
-pub fn working_gpu_cancellable(
-    path: &Path,
-    mode: Option<&str>,
-    cancel: &std::sync::atomic::AtomicBool,
-) -> Result<crate::Linear, String> {
-    if crate::quattro::is_prepared(path) {
-        return quattro_working(path, mode, cancel);
+thread_local! {
+    /// Did the last [`merrill_base`] on this thread start from a kept preparation?
+    static LAST_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Did the last Merrill base on this thread start from a kept preparation ([`crate::merrill_source`])? Such a base
+/// is no measure of the whole computation (the app's self-measurement skips it). Ask on the same thread right after.
+pub fn last_was_kept() -> bool {
+    LAST_KEPT.with(|k| k.get())
+}
+
+/// The one way to Sigma's working image of a Merrill photo: the file's camera data, the kept preparation of the photo
+/// ([`crate::merrill_source`], computed on first use from the session's decoded planes or the file), the noise
+/// reduction (on the processor with the kept tile stand), the colour matrix and ColorDQ or the monochrome path.
+/// Records the weight of the own highlight rebuild for the photo ([`crate::highlight_post`]).
+fn merrill_base(path: &Path, request: &MerrillRequest<'_>, cancel: &std::sync::atomic::AtomicBool) -> Result<x3f_core::SppWorking, String> {
+    // the GPU paths of x3fuse-core fail on silently discarded GPU work and take the processor (see `install_gpu_hooks`)
+    crate::install_gpu_hooks();
+    let mut r = open_meta(path)?;
+    let mono = request.mono_mix.is_some();
+    // the monochrome path prepares as the processor path does
+    let gpu_fits = request.gpu && !mono;
+    let kept = crate::merrill_source::prepared(path, &mut r, gpu_fits, cancel)?;
+    LAST_KEPT.with(|k| k.set(!kept.computed));
+    // the tile stand serves the processor noise reduction only
+    let mut tiles = (!request.gpu && !mono).then(|| kept.take_tiles());
+    let run = |m: x3f_core::ColorMode, tiles: Option<&mut x3f_core::SppTileCache>| {
+        let req = x3f_core::SppRequest {
+            color_mode: (!mono).then_some(m),
+            gpu: request.gpu,
+            sliders: request.sliders,
+            ca: request.ca,
+            mono_mix: request.mono_mix,
+            source: Some(&kept.prepared.source),
+            tiles,
+        };
+        r.spp_base(req, cancel).map_err(|e| e.to_string())
+    };
+    // Without a selected colour mode, "as shot" applies; a camera set to black and white or sepia has no mode in
+    // Sigma's processing: then "Standard" (see [`with_fallback_color_mode`])
+    let chosen = color_mode(request.mode);
+    let mut w = run(chosen.unwrap_or(ColorMode::AsShot), tiles.as_mut());
+    if matches!(&w, Err(e) if chosen.is_none() && !mono && e.contains("as-shot monochrome and sepia")) {
+        w = run(ColorMode::Standard, tiles.as_mut());
     }
-    let r = open(path)?;
-    let (data, width, height) = with_fallback_color_mode(mode, |m| r.spp_working_image_gpu(Some(m), cancel).map_err(|e| e.to_string()))?;
-    Ok(crate::Linear { mono: false, haze: None, toneq: None, width, height, data, detail: None })
+    if let Some(tiles) = tiles {
+        kept.keep_tiles(tiles);
+    }
+    let w = w?;
+    if !mono {
+        if let Some(wt) = crate::merrill_highlights::weight_of(&kept.prepared.highlight, w.width, w.height) {
+            crate::highlight_post::remember(path, wt);
+        }
+    }
+    Ok(w)
 }
 
 /// SPP working image for a base key (colour mode + noise sliders, see
@@ -167,14 +213,13 @@ pub fn working_key(
     if crate::quattro::is_prepared(path) {
         return quattro_working_nr(path, key, cancel);
     }
-    let r = open(path)?;
     let s = key.sliders();
     // Black and white: grey base from the preprocessed layers (see crate::mono)
     if key.mono {
         let sliders = x3f_core::SppNoiseSliders { luma: s.luma, chroma: s.chroma, texture: [1.0, 1.0] };
         let mix = if key.mono_mix == [0; 3] { [0.33, 0.33, 0.34] } else { key.mono_mix.map(|m| f64::from(m) / 1000.0) };
-        let w = r.spp_mono_working_image(sliders, mix, cancel).map_err(|e| e.to_string())?;
-        return Ok(crate::mono::base(w));
+        let request = MerrillRequest { mode: None, gpu: false, sliders, ca: None, mono_mix: Some(mix) };
+        return Ok(crate::mono::base(merrill_base(path, &request, cancel)?));
     }
     // highlight sliders of the Merrill rebuild away from the middle: on the kept base, no new development
     // ([`crate::highlight_post`])
@@ -192,14 +237,9 @@ pub fn working_key(
     }
     // Lens correction (CA) as in SPP; off or without a profile → `None`, bit-identical as before.
     let ca = crate::lens::correction(path, &key.ca);
-    crate::merrill_highlights::clear_capture();
-    let w = with_fallback_color_mode(key.mode.as_deref(), |m| {
-        let sliders = x3f_core::SppNoiseSliders { luma: s.luma, chroma: s.chroma, texture: key.texture_gains() };
-        r.spp_working_image_ca(Some(m), gpu, sliders, ca.as_ref(), cancel).map_err(|e| e.to_string())
-    })?;
-    if let Some(wt) = crate::merrill_highlights::take_capture(w.width, w.height) {
-        crate::highlight_post::remember(path, wt);
-    }
+    let sliders = x3f_core::SppNoiseSliders { luma: s.luma, chroma: s.chroma, texture: key.texture_gains() };
+    let request = MerrillRequest { mode: key.mode.as_deref(), gpu, sliders, ca: ca.as_ref(), mono_mix: None };
+    let w = merrill_base(path, &request, cancel)?;
     // Detail image "L" for the sharpness slider (Δ relative to sharpness 0, see crate::sharpness)
     let detail = crate::sharpness::SharpDetail { l: w.sharp_l, base: w.sharpen_base, scale: 1.0 };
     let mut data = w.data;

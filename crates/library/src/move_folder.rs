@@ -55,7 +55,7 @@ pub struct Photo {
 impl Photo {
     /// Key of its previews (same formula as the library view).
     pub fn key_at(&self, path: &str) -> u64 {
-        preview::cache_key_with_orientation(preview::cache_key(path, self.size, self.mtime), self.orientation)
+        preview::cache_key(path, self.size, self.mtime)
     }
 
     pub fn key(&self) -> u64 {

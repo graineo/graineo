@@ -681,6 +681,9 @@ fn measure_sigma(ctx: &mut Ctx, photo: &mut Photo, fam: Family, path: &Path, gpu
         }
         if prepared {
             develop::quattro::forget(path);
+        } else {
+            // Merrill: time the whole base, not one from the kept preparation
+            develop::merrill_source::forget(path);
         }
         let label = match fam {
             Family::Quattro => "open (app path, incl. Quattro preparation prepared_quick)",
@@ -715,6 +718,7 @@ fn measure_sigma(ctx: &mut Ctx, photo: &mut Photo, fam: Family, path: &Path, gpu
         }
         let lin = {
             let _off = GpuOff::new();
+            develop::merrill_source::forget(path);
             if prepared {
                 // the processor run starts from the same quick preparation as after opening, computed on the processor
                 develop::quattro::forget(path);

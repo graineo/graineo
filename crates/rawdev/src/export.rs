@@ -159,9 +159,7 @@ pub fn write_gain_map(path: &Path, scene: &(Vec<f32>, usize, usize), headroom: f
     }
     let sample = |mw: usize, mh: usize| Some(gainmap::resample(lum, sw, sh, mw, mh));
     let Some((out, info)) = gainmap::add_to_jpeg(&jpeg, &sample, headroom, 90)? else { return Ok(None) };
-    let tmp = path.with_extension("gainmap.tmp");
-    std::fs::write(&tmp, &out).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    library::files::write_atomic(path, &out).map_err(|e| e.to_string())?;
     Ok(Some(info))
 }
 

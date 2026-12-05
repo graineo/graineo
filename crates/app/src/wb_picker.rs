@@ -14,6 +14,7 @@
 //! The rendering itself is never recomputed while hovering: the loupe shows the current image, the numbers say what
 //! the click will set.
 
+use crate::photo_point::Axes;
 use eframe::egui::{self, Color32};
 
 use crate::jobs::Loaded;
@@ -333,17 +334,24 @@ impl LoupeGrid {
         LoupeGrid { cell: dev / ppp, measured }
     }
 
-    /// Top-left corner (points, on a device pixel) of the preview pixel `(x, y)` when pixel `(cx, cy)` sits in the middle of `lens`.
-    pub fn corner(&self, lens: egui::Rect, ppp: f32, cx: usize, cy: usize, x: i64, y: i64) -> egui::Pos2 {
+    /// Top-left corner (points, on a device pixel) of the cell `d` on screen (`[0, 0]`: the clicked pixel in the
+    /// middle of `lens`; one step right / down is one cell right / down on screen).
+    pub fn corner(&self, lens: egui::Rect, ppp: f32, d: [i64; 2]) -> egui::Pos2 {
         let snap = |v: f32| (v * ppp).round() / ppp;
         let o = egui::pos2(snap(lens.center().x - self.cell / 2.0), snap(lens.center().y - self.cell / 2.0));
-        o + egui::vec2((x - cx as i64) as f32, (y - cy as i64) as f32) * self.cell
+        o + egui::vec2(d[0] as f32, d[1] as f32) * self.cell
     }
 
-    /// The measured square on screen: exactly the outer edges of its pixels.
-    pub fn frame(&self, lens: egui::Rect, ppp: f32, cx: usize, cy: usize) -> egui::Rect {
-        let [x0, y0, x1, y1] = self.measured;
-        egui::Rect::from_min_max(self.corner(lens, ppp, cx, cy, x0 as i64, y0 as i64), self.corner(lens, ppp, cx, cy, x1 as i64, y1 as i64))
+    /// The measured square on screen: exactly the outer edges of its pixels. `(cx, cy)`: the clicked pixel, `axes`:
+    /// how the preview lies on screen (`crate::photo_point::Shown::axes`).
+    pub fn frame(&self, lens: egui::Rect, ppp: f32, cx: usize, cy: usize, axes: Axes) -> egui::Rect {
+        let [x0, y0, x1, y1] = self.measured.map(|v| v as i64);
+        let (cx, cy) = (cx as i64, cy as i64);
+        let a = axes.to_screen([x0 - cx, y0 - cy]);
+        let b = axes.to_screen([x1 - 1 - cx, y1 - 1 - cy]);
+        let lo = [a[0].min(b[0]), a[1].min(b[1])];
+        let hi = [a[0].max(b[0]) + 1, a[1].max(b[1]) + 1];
+        egui::Rect::from_min_max(self.corner(lens, ppp, lo), self.corner(lens, ppp, hi))
     }
 
     /// Range of preview pixels (relative to the centre pixel) that touch the lens: `(dx, dy)` from `-n` to `n`.
@@ -353,11 +361,12 @@ impl LoupeGrid {
 }
 
 /// Paint the loupe next to the pointer `m` inside `area`: the preview pixels around the sampled pixel (`px`, `py` of
-/// the `w` × `h` preview) as sharp blocks (no smoothing), the measured square as a thin frame on the pixel edges and
-/// the clicked pixel marked in its middle. `draw_cell(painter, rect, x, y)` paints preview pixel `(x, y)` flat into
+/// the `w` × `h` preview) as sharp blocks (no smoothing), laid out as the photo stands on screen (`axes`: the preview
+/// is the unturned sensor image, `crate::photo_point::Shown::axes`), the measured square as a thin frame on the pixel
+/// edges and the clicked pixel marked in its middle. `draw_cell(painter, rect, x, y)` paints preview pixel `(x, y)` flat into
 /// `rect`. `side`: edge of the measured square in preview pixels.
 #[allow(clippy::too_many_arguments)]
-pub fn paint_loupe(painter: &egui::Painter, area: egui::Rect, m: egui::Pos2, (px, py): (usize, usize), (w, h): (usize, usize), side: usize, probe: &Probe, mut draw_cell: impl FnMut(&egui::Painter, egui::Rect, usize, usize)) -> egui::Rect {
+pub fn paint_loupe(painter: &egui::Painter, area: egui::Rect, m: egui::Pos2, (px, py): (usize, usize), (w, h): (usize, usize), axes: Axes, side: usize, probe: &Probe, mut draw_cell: impl FnMut(&egui::Painter, egui::Rect, usize, usize)) -> egui::Rect {
     let size = egui::vec2(LENS.x, LENS.y + 3.0 * LINE + PAD);
     // below right of the pointer, flipped at the edges of the image area (never under the pointer)
     let gap = 22.0;
@@ -373,21 +382,22 @@ pub fn paint_loupe(painter: &egui::Painter, area: egui::Rect, m: egui::Pos2, (px
     let (nx, ny) = grid.reach(LENS);
     for dy in -ny..=ny {
         for dx in -nx..=nx {
-            let (x, y) = (px as i64 + dx, py as i64 + dy);
+            let o = axes.to_image([dx, dy]);
+            let (x, y) = (px as i64 + o[0], py as i64 + o[1]);
             if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 {
                 continue;
             }
-            let c = grid.corner(lens, ppp, px, py, x, y);
+            let c = grid.corner(lens, ppp, [dx, dy]);
             draw_cell(&lp, egui::Rect::from_min_size(c, egui::vec2(grid.cell, grid.cell)), x as usize, y as usize);
         }
     }
     // the measured square: thin light line with a dark rim, outside of the measured pixels (visible on any colour)
-    let sq = grid.frame(lens, ppp, px, py);
+    let sq = grid.frame(lens, ppp, px, py, axes);
     let hair = 1.0 / ppp;
     lp.rect_stroke(sq, 0.0, egui::Stroke::new(hair, crate::lr::overlay(235)), egui::StrokeKind::Outside);
     lp.rect_stroke(sq.expand(hair), 0.0, egui::Stroke::new(hair, Color32::from_black_alpha(200)), egui::StrokeKind::Outside);
     // the clicked pixel: a small dot in its middle
-    let dot = egui::Rect::from_center_size(grid.corner(lens, ppp, px, py, px as i64, py as i64) + egui::vec2(grid.cell, grid.cell) / 2.0, egui::vec2(grid.cell * 0.34, grid.cell * 0.34).max(egui::vec2(2.0, 2.0)));
+    let dot = egui::Rect::from_center_size(grid.corner(lens, ppp, [0, 0]) + egui::vec2(grid.cell, grid.cell) / 2.0, egui::vec2(grid.cell * 0.34, grid.cell * 0.34).max(egui::vec2(2.0, 2.0)));
     lp.rect_filled(dot, 0.0, crate::lr::overlay(235));
     lp.rect_stroke(dot, 0.0, egui::Stroke::new(hair, Color32::from_black_alpha(220)), egui::StrokeKind::Outside);
     let (values, (state, color)) = lines(probe, side);
@@ -432,13 +442,13 @@ mod tests {
                 // the square plus the margin fits the lens height
                 assert!(g.cell * (side + 2 * LENS_MARGIN) as f32 <= lens.y + 1e-3 || g.cell * ppp <= 2.0);
                 let l = egui::Rect::from_min_size(egui::pos2(10.3, 20.7), lens);
-                let f = g.frame(l, ppp, 100, 100);
+                let f = g.frame(l, ppp, 100, 100, Axes::UPRIGHT);
                 assert!((f.width() - side as f32 * g.cell).abs() < 1e-3 && (f.height() - side as f32 * g.cell).abs() < 1e-3);
                 for v in [f.min.x, f.min.y, f.max.x, f.max.y] {
                     assert!(((v * ppp) - (v * ppp).round()).abs() < 1e-3, "frame edge on a device pixel: {v}");
                 }
                 // the clicked pixel is centred in the lens
-                let c = g.corner(l, ppp, 100, 100, 100, 100) + egui::vec2(g.cell, g.cell) / 2.0;
+                let c = g.corner(l, ppp, [0, 0]) + egui::vec2(g.cell, g.cell) / 2.0;
                 assert!((c.x - l.center().x).abs() <= 0.5 / ppp + 1e-3 && (c.y - l.center().y).abs() <= 0.5 / ppp + 1e-3);
             }
         }
@@ -446,8 +456,16 @@ mod tests {
         let g = LoupeGrid::new(lens, 1.0, 9, 1, 0, 400, 300);
         assert_eq!(g.measured, [0, 0, 6, 5]);
         let l = egui::Rect::from_min_size(egui::Pos2::ZERO, lens);
-        let f = g.frame(l, 1.0, 1, 0);
+        let f = g.frame(l, 1.0, 1, 0, Axes::UPRIGHT);
         assert!((f.width() - 6.0 * g.cell).abs() < 1e-3 && (f.height() - 5.0 * g.cell).abs() < 1e-3);
+        // a quarter turn (portrait photo): the clipped square turns with the photo, 5 wide and 6 high on screen, and
+        // still covers exactly the measured pixels (x 0..6 lies down, y 0..5 to the left of the clicked pixel)
+        let turned = Axes { right: [0, -1], down: [1, 0] };
+        let f = g.frame(l, 1.0, 1, 0, turned);
+        assert!((f.width() - 5.0 * g.cell).abs() < 1e-3 && (f.height() - 6.0 * g.cell).abs() < 1e-3, "{f:?}");
+        let centre = g.corner(l, 1.0, [0, 0]);
+        assert!((f.right() - (centre.x + g.cell)).abs() < 1e-3, "y 0 is the clicked row: the frame ends right of it");
+        assert!((f.top() - (centre.y - g.cell)).abs() < 1e-3, "x 0 is one pixel above the clicked one on screen");
         let g = LoupeGrid::new(lens, 1.0, 9, 399, 299, 400, 300);
         assert_eq!(g.measured, [395, 295, 400, 300]);
     }

@@ -31,6 +31,12 @@
 //! in two minutes, so there is no restart loop. Reaching the end is said once in the title bar
 //! ([`take_software_notice`]), not in a dialog.
 //!
+//! **Mesa NVK on older NVIDIA cards** (Linux, forum report: Quadro M2000M, Maxwell, NVK's shader compiler aborted)
+//! is handled before this chain: the adapter rule of `gpu_adapter` / `pools::adapter_select` lets the window take
+//! another adapter, or Mesa's OpenGL driver of the card when there is no other (the first step that would otherwise
+//! take two crashed starts to reach), and keeps the computations on the processor. Only when OpenGL also runs on NVK
+//! (Zink) the window still tries NVK, and this chain moves on as for any driver crash.
+//!
 //! **Variables set for wgpu** (`WGPU_BACKEND`, Mesa's on Linux) are named in `GRAINEO_INTERNAL_GPU_ENV`; a graineo
 //! started by this one (self-restart after a lost device, update, backup view) removes them first, so it takes its
 //! own step of the chain instead of inheriting the previous one as "set from outside".

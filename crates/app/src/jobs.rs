@@ -241,8 +241,9 @@ pub(crate) fn auto_for_file(autos: &[crate::hist_block::Auto], path: &PathBuf, s
         let hist = (a == crate::hist_block::Auto::Curve).then(|| {
             let r = render_cached(&mut StageCache::default(), &l.previews, &l.cal, &s, 640, true);
             let img = develop::geometry::apply(r.img, &s, r.orientation);
-            let (_, _, rgb) = shrink_to_target(&img, r.ratio, 640);
-            crate::rgb_histogram(&rgb)
+            // already upright and cropped (geometry::apply): taken as shown
+            let (w, h, rgb) = shrink_to_target(&img, r.ratio, 640);
+            crate::shown_histogram(&crate::photo_point::ShownPixels::plain(w, h, rgb))
         });
         let src = crate::hist_block::AutoSource { previews: &l.previews, cal: &l.cal, full_size: l.full_size, out_hist: hist.as_ref() };
         match crate::hist_block::auto_settings(a, &src, &s) {
@@ -968,25 +969,14 @@ pub(crate) fn header_rotation(path: &PathBuf) -> u8 {
     x3f::read_header_rotation(path).map_or(0, |deg| develop::geometry::quarters_from_degrees(deg as i32))
 }
 
-/// Rotates an RGB image by `q` quarter turns clockwise.
+/// Rotates an RGB image by `q` quarter turns clockwise ([`library::preview::rotate`], the one pixel rotation).
 pub(crate) fn rotate_rgb(w: usize, h: usize, rgb: Vec<u8>, q: u8) -> (usize, usize, Vec<u8>) {
     if q % 4 == 0 {
         return (w, h, rgb);
     }
-    let (ow, oh) = if q % 2 == 1 { (h, w) } else { (w, h) };
-    let mut out = vec![0u8; rgb.len()];
-    for y in 0..oh {
-        for x in 0..ow {
-            let (sx, sy) = match q % 4 {
-                1 => (y, h - 1 - x),
-                2 => (w - 1 - x, h - 1 - y),
-                _ => (w - 1 - y, x),
-            };
-            let (si, di) = ((sy * w + sx) * 3, (y * ow + x) * 3);
-            out[di..di + 3].copy_from_slice(&rgb[si..si + 3]);
-        }
-    }
-    (ow, oh, out)
+    let Some(img) = image::RgbImage::from_raw(w as u32, h as u32, rgb) else { return (0, 0, Vec::new()) };
+    let img = library::preview::rotate(img, q);
+    (img.width() as usize, img.height() as usize, img.into_raw())
 }
 
 /// Thread pool for the SPP base (half the cores – the fast preview has priority by its larger pool). Priority as the
@@ -1676,7 +1666,9 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
             crate::work_step::stage_here(if gpu { crate::tr("Rauschminderung (Grafikkarte)") } else { crate::tr("Rauschminderung (Prozessor)") });
             // computing time without the wait at the gate, for the operating mode's self-measurement (`perf_mode`)
             let probe = crate::perf_mode::Probe::start();
-            let (result, hit) = spp_pool().install(|| (develop::diskcache::working_key(&path, &mode, true, &cancel), develop::diskcache::last_was_hit()));
+            let (result, hit, kept) = spp_pool().install(|| {
+                (develop::diskcache::working_key(&path, &mode, true, &cancel), develop::diskcache::last_was_hit(), develop::spp::last_was_kept())
+            });
             if !hit && result.is_ok() {
                 crate::perf_mode::simulate_slow(probe.seconds());
             }
@@ -1686,6 +1678,9 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 let mp = (counts.width * counts.height) as f64 / 1e6;
                 let skip = if hit {
                     Some("cache hit")
+                } else if kept && !mode.prepared {
+                    // Merrill from the kept preparation: only the noise reduction, not the whole base
+                    Some("preparation kept")
                 } else if mode.ai > 0 {
                     // the neural denoising is no measure of the Foveon pipeline's speed
                     Some("with AI denoise")
@@ -2155,12 +2150,12 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                             let _ = publish_side_file(&side_top, &companion(published));
                         }
                         Err(_) => {
-                            let _ = std::fs::remove_file(&side_top);
+                            let _ = library::files::remove_file(&side_top);
                         }
                     }
                 }
                 if result.is_err() {
-                    let _ = std::fs::remove_file(&out);
+                    let _ = library::files::remove_file(&out);
                 }
                 if let Ok((_, target)) = &result {
                     take_in_library(db.as_ref(), Some(target), image);
@@ -2966,6 +2961,50 @@ mod export_safety_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// Forum report (Windows, 1.8.0): with an image viewer open on the export folder, exports lost their metadata and
+    /// some stayed under their side-file name (`.<process>-<counter>-<time>-NAME.jpg`): the viewer opened the fresh
+    /// file, and Windows refuses to rename or replace a file another program holds. Simulated here on every system
+    /// (`library::files::busy_test`): every file in the export folder is "held" for its first three renames/deletes.
+    /// Each format must still end under its own name, with the shooting data and the stars, and leave no side file.
+    #[test]
+    fn export_survives_a_viewer_holding_the_fresh_file() {
+        use develop::export::Metadata;
+        use develop::size_fit::{SizeLimit, SizeUnit};
+        let root = tmp("export-held");
+        let source = root.join("camera.jpg");
+        let (w, h) = (320usize, 200usize);
+        let data: Vec<u16> = (0..w * h).flat_map(|i| [(i * 37 % 65536) as u16, 30000, (i * 11 % 40000) as u16]).collect();
+        develop::export::write_jpeg(&develop::Rgb16 { width: w, height: h, data }, &source, 95).unwrap();
+        let shot = library::export_meta::Shot { make: Some("FUJIFILM".into()), model: Some("X-T5".into()), date: Some("2025:06:01 10:20:30".into()), ..Default::default() };
+        library::export_meta::write_own(&source, &library::export_meta::OwnFields { fields: library::imageio::ExportFields { shot: Some(shot), ..Default::default() }, width: w as u32, height: h as u32 }).unwrap();
+        let meta = crate::sidecar::Meta { rating: 4, ..Default::default() };
+        let limit = SizeLimit { on: true, amount: 20.0, unit: SizeUnit::Kb };
+        let cases = [
+            ("jpeg", Format::Jpeg { quality: 92 }, "jpg", SizeLimit::default()),
+            ("jpeg-limited", Format::Jpeg { quality: 92 }, "jpg", limit),
+            ("tiff", Format::Tiff16, "tif", SizeLimit::default()),
+            ("png", Format::Png16, "png", SizeLimit::default()),
+            ("webp", Format::WEBP_DEFAULT, "webp", SizeLimit::default()),
+        ];
+        for (name, format, ext, file_size_limit) in cases {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            library::files::busy_test::hold(&dir, 3);
+            let options = develop::export::Options { metadata: Metadata::All, file_size_limit, ..Default::default() };
+            let messages = std::sync::Mutex::new(Vec::new());
+            run_inner(Job::Export { items: vec![(source.clone(), Settings::default(), 0, meta.clone())], format, engine: Engine::Own, dir: dir.clone(), gain_map: false, allow_missing_profiles: false, as_print: false, color_space: graineo_color::Space::Srgb, options, names: Default::default() }, &|r| if let JobResult::ExportProgress { message, .. } = r { messages.lock().unwrap().push(message) });
+            library::files::busy_test::release(&dir);
+            let files: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            assert_eq!(files, [format!("camera.{ext}")], "{name}: {:?}", messages.lock().unwrap());
+            let out = dir.join(format!("camera.{ext}"));
+            let header = library::exif_header::read(&out).unwrap_or_else(|| panic!("{name}: no EXIF"));
+            assert_eq!(header.props.camera.as_deref(), Some("X-T5"), "{name}");
+            let rating = if cfg!(target_os = "macos") { library::imageio::read_metadata(&out, "xmp:Rating") } else { String::from_utf8_lossy(&std::fs::read(&out).unwrap()).contains("xmp:Rating=\"4\"").then(|| "4".to_string()) };
+            assert_eq!(rating.as_deref(), Some("4"), "{name}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// A photo of a browsed folder (not in the library: negative id) exported as JPEG keeps the shooting data of the
     /// original on every platform; checked with the own header reader, which works everywhere (on Windows and Linux
     /// the export writes them with the own writer, not with ImageIO).
@@ -3751,7 +3790,8 @@ mod session_lock_tests {
         let session = Arc::new(Mutex::new(Session::open(&path).unwrap()));
         let new = install_spp_with_preview(&session, key.clone(), counts);
         assert_eq!(old.lin.data, new.lin.data);
-        assert_eq!(old.fill_map, new.fill_map);
+        let cal = session.lock().unwrap().cal.clone();
+        assert_eq!(old.fill_map.get(&old.lin, &cal), new.fill_map.get(&new.lin, &cal));
         assert!(session.lock().unwrap().has_spp_for(&settings));
     }
 

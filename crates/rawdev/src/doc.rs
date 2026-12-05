@@ -40,8 +40,9 @@ pub struct Stage {
     haze: std::sync::OnceLock<develop::dehaze::HazeField>,
     /// base layer for the noise brake (interleaved RGB) – computed on demand
     brake_base: std::sync::OnceLock<Vec<f32>>,
-    /// tone equalizer analysis of this stage for the last mask setting – computed on demand
-    toneq: Mutex<Option<Arc<develop::tone_eq::Grid>>>,
+    /// tone equalizer analyses of this stage for the last two mask settings (the equalizer's own and the one of
+    /// Shadows/Highlights, [`crate::render::sh_mask_settings`]) – computed on demand
+    toneq: Mutex<Vec<Arc<develop::tone_eq::Grid>>>,
     /// GPU output renders of this stage so far, and the stage kept on the GPU from the second one on (slider moves on
     /// the preview; a stage rendered only once – preloading, thumbnails – does not occupy GPU memory)
     gpu_renders: std::sync::atomic::AtomicU32,
@@ -58,7 +59,7 @@ impl Stage {
             mask: std::sync::OnceLock::new(),
             haze: std::sync::OnceLock::new(),
             brake_base: std::sync::OnceLock::new(),
-            toneq: Mutex::new(None),
+            toneq: Mutex::new(Vec::new()),
             gpu_renders: std::sync::atomic::AtomicU32::new(0),
             gpu_resident: Mutex::new(None),
         }
@@ -96,16 +97,21 @@ impl Stage {
         })
     }
 
-    /// Tone equalizer analysis of the whole stage for the mask setting of `s` (see `develop::tone_eq`); the values are
+    /// Tone equalizer analysis of the whole stage for the mask setting `t` (see `develop::tone_eq`); the values are
     /// linear camera RGB, white = 1 before the exposure.
-    pub fn toneq(&self, s: &Settings) -> Arc<develop::tone_eq::Grid> {
+    pub fn toneq(&self, t: &develop::tone_eq::ToneEq) -> Arc<develop::tone_eq::Grid> {
         let mut g = self.toneq.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(grid) = g.as_ref().filter(|g| g.fits(&s.tone_eq)) {
-            return grid.clone();
+        if let Some(i) = g.iter().position(|g| g.fits(t)) {
+            let grid = g.remove(i);
+            g.push(grid.clone());
+            return grid;
         }
         let flat: Vec<f32> = self.px.iter().flatten().copied().collect();
-        let grid = Arc::new(develop::tone_eq::Grid::analyze(&flat, self.w, self.h, 1.0, &s.tone_eq));
-        *g = Some(grid.clone());
+        let grid = Arc::new(develop::tone_eq::Grid::analyze(&flat, self.w, self.h, 1.0, t));
+        if g.len() >= 2 {
+            g.remove(0);
+        }
+        g.push(grid.clone());
         grid
     }
 
@@ -408,14 +414,7 @@ pub struct Merged {
     pub pending: bool,
 }
 
-pub(crate) fn quarters(o: u16) -> u8 {
-    match o {
-        6 | 5 => 1,
-        3 | 4 => 2,
-        8 | 7 => 3,
-        _ => 0,
-    }
-}
+pub(crate) use library::preview::exif_quarters as quarters;
 
 /// Non-Sigma RAW (extension)?
 pub fn is_raw(p: &Path) -> bool {
@@ -1432,11 +1431,47 @@ impl RawDoc {
 
     /// Tone equalizer mask for a rectangle of a stage of size `w × h`: always from the preview stage (one analysis for
     /// preview, crops and export), resampled to the rectangle.
-    pub fn toneq_for(&self, s: &Settings, w: usize, h: usize, region: [usize; 4]) -> Option<develop::tone_eq::Mask> {
-        develop::tone_eq::needed(s).then(|| develop::tone_eq::Mask::resample(self.preview_stage(s).toneq(s), w, h, region))
+    pub fn toneq_for(&self, s: &Settings, w: usize, h: usize, region: [usize; 4]) -> Option<crate::render::ToneMasks> {
+        if !crate::render::toneq_needed(s) {
+            return None;
+        }
+        let st = self.preview_stage(s);
+        let mask = |t: &develop::tone_eq::ToneEq| develop::tone_eq::Mask::resample(st.toneq(t), w, h, region);
+        Some(crate::render::ToneMasks {
+            eq: develop::tone_eq::needed(s).then(|| mask(&s.tone_eq)),
+            sh: crate::render::sh_needed(s).then(|| mask(&crate::render::sh_mask_settings())),
+        })
     }
 
     /// Dehaze parameters for the GPU output stage (same analysis as [`Self::haze_for`]).
+    /// Tone equalizer of process 3 (with its Shadows/Highlights, [`crate::render::sh_curve`]) for the GPU output stage
+    /// of a whole stage of size `w × h`, packed ([`develop::tone_eq::Apply::pack`]); `None` when it changes nothing
+    /// (processes 1 and 2 never get here: [`crate::render::Params::gpu_data`] leaves their tone equalizer to the CPU).
+    fn gpu_toneq(&self, s: &Settings, w: usize, h: usize) -> Option<Vec<f32>> {
+        if !develop::process::narrow_tone_zones(s) || s.tone_eq_mask {
+            return None;
+        }
+        let tm = self.toneq_for(s, w, h, [0, 0, w, h])?;
+        let ev = self.base_ev_for(s) + s.exposure as f32;
+        let sh_settings = crate::render::sh_mask_settings();
+        let packs: Vec<Vec<f32>> = [
+            tm.eq.as_ref().map(|m| develop::tone_eq::Apply::new(&s.tone_eq, m, ev, false)),
+            tm.sh.as_ref().map(|m| develop::tone_eq::Apply::new(&sh_settings, m, ev, false).with_extra(crate::render::sh_curve(s))),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|t| t.active())
+        .map(|t| t.pack())
+        .collect();
+        // layout of gpu_out.wgsl teq_gain: [offset of the second pack (0 = none), first pack, second pack]
+        let first = packs.first()?;
+        let mut v = vec![if packs.len() > 1 { (1 + first.len()) as f32 } else { 0.0 }];
+        for p in &packs {
+            v.extend_from_slice(p);
+        }
+        Some(v)
+    }
+
     fn gpu_haze(&self, s: &Settings) -> Option<develop::dehaze::Dehaze> {
         if s.dehaze == 0.0 {
             return None;
@@ -1729,7 +1764,11 @@ impl RawDoc {
         let s = &*eff;
         let scale = self.full_size[0] as f32 / st.w as f32;
         // the steps before the equalizer, with the equalizer itself left out (same settings otherwise)
+        // (Shadows/Highlights of process 3 act through the equalizer as well: left out too)
         let mut before = develop::Settings { tone_eq: develop::tone_eq::ToneEq { amount: 0.0, zones: [0.0; develop::tone_eq::ZONES], ..s.tone_eq.clone() }, ..s.clone() };
+        if develop::process::narrow_tone_zones(&before) {
+            (before.shadow, before.highlight) = (0.0, 0.0);
+        }
         if scale > 1.5 && crate::render::brake_active(&before) {
             before.noise_brake = develop::NoiseBrake::Off;
         }
@@ -1738,7 +1777,7 @@ impl RawDoc {
         let base = crate::render::brake_active(&before).then(|| st.brake_base().to_vec());
         let prepared = crate::render::prepare(self, &st.px, st.w, st.h, mask, &before, haze.as_ref(), None, base);
         let px: &[[f32; 3]] = prepared.as_deref().unwrap_or(&st.px);
-        let m = develop::tone_eq::Mask::resample(st.toneq(s), st.w, st.h, [0, 0, st.w, st.h]);
+        let m = develop::tone_eq::Mask::resample(st.toneq(&s.tone_eq), st.w, st.h, [0, 0, st.w, st.h]);
         let t = develop::tone_eq::Apply::new(&s.tone_eq, &m, self.base_ev_for(s) + s.exposure as f32, false);
         let sink = develop::tone_eq::HistSink::new();
         sink.add_image(&t, st.w, st.h, |x, y| px[y * st.w + x]);
@@ -1836,6 +1875,7 @@ impl RawDoc {
         let out_data = |se: &Settings, scene: bool| -> Option<crate::gpu::OutputData> {
             let mut o = crate::render::Params::new(self, se).gpu_data(self.lum())?;
             o.haze = self.gpu_haze(se);
+            o.toneq = self.gpu_toneq(se, st.w, st.h);
             o.scene = scene;
             if geo.scale > 1.5 {
                 o.brake = None;
@@ -1927,6 +1967,7 @@ impl RawDoc {
         };
         let Some(mut out_data) = crate::render::Params::new(self, se).gpu_data(self.lum()) else { return Ok(None) };
         out_data.haze = self.gpu_haze(se);
+        out_data.toneq = self.gpu_toneq(se, w, h);
         out_data.scene = se.film.is_active();
         let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / w as f32, camera: self.orientation, detail: self.detail_for(se, Some((w, h))) };
         let Some((developed, resident)) = crate::gpu::full(&b.px, w, h, &job, &out_data) else { return Ok(None) };
@@ -1962,6 +2003,7 @@ impl RawDoc {
         out_data.haze = self.gpu_haze(se);
         out_data.scene = se.film.is_active();
         let (w, h) = (r.w, r.h);
+        out_data.toneq = self.gpu_toneq(se, w, h);
         let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / w as f32, camera: self.orientation, detail: self.detail_for(se, Some((w, h))) };
         let t = std::time::Instant::now();
         let developed = crate::gpu::output_resident(&r, &out_data)?;
@@ -2012,6 +2054,7 @@ impl RawDoc {
         };
         let Some(mut out_data) = crate::render::Params::new(self, se).gpu_data(self.lum()) else { return Ok(None) };
         out_data.haze = self.gpu_haze(se);
+        out_data.toneq = self.gpu_toneq(se, w, h);
         out_data.scene = se.film.is_active();
         let geo = Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / w as f32, camera: self.orientation, detail: self.detail_for(se, Some((w, h))) };
         let Some((developed, resident)) = crate::gpu::full_mosaic(m, &job, &out_data) else { return Ok(None) };

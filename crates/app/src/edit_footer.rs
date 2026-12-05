@@ -1,7 +1,7 @@
 //! Quick actions of the editing trays (Edit, Film & Look, Crop, Retouch, Presets, Merge). Since 1.7 they sit as icon
 //! buttons in the tray's header (design): copy and paste the development settings, "Reset all settings" with its "▾"
-//! menu (camera defaults; also a right click on the reset button). Until 1.6 they were a footer below the scroll area.
-//! The same for Sigma photos and every other format.
+//! menu (camera defaults, the update to the current process version; also a right click on the reset button). Until
+//! 1.6 they were a footer below the scroll area. The same for Sigma photos and every other format.
 
 use std::sync::atomic::Ordering;
 
@@ -18,7 +18,8 @@ pub fn shown_in(t: ToolTab) -> bool {
 impl App {
     /// The buttons in the header of the editing trays (1.7, design): copy, paste, reset all with its "▾" menu (camera
     /// defaults), added right to left before the collapse button. `enabled`: the shown photo is the active one. `peek`:
-    /// with the eye left of "reset all" (tray Edit): held down, the photo shows "before" (compare_view.rs `Peek`).
+    /// with the eye left of "reset all" (tray Edit): held down, the photo shows "before" (compare_view.rs `Peek`); there
+    /// also the symbol of the update to the current process version while the photo needs it (process_ui.rs).
     pub(crate) fn edit_head_buttons(&mut self, ui: &mut egui::Ui, enabled: bool, peek: bool) {
         let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
         let mut reset_camera = false;
@@ -53,6 +54,9 @@ impl App {
         let k = lr::ghost_icon_button(ui, lr::Icon::Copy, lr::ICON_BUTTON, 15.0, false, enabled);
         lr::hover_tip(ui, &k, &lr::with_shortcut("Einstellungen kopieren", "copy_settings"));
         let copy = k.clicked() && enabled;
+        // Edit: an edit computed with older kernels shows the update as the leftmost symbol (process_ui.rs); the
+        // buttons are laid out from the right, so it never moves the others
+        let update = peek && crate::process_ui::head_button(ui, &self.entries[index].settings, enabled);
         // test hooks for screenshots (own data folder only): GRAINEO_DIALOG=reset-menu shows the menu open,
         // GRAINEO_DIALOG=camera-default opens "Set as default for …" once
         let hook = if crate::env::var_os("GRAINEO_DATA_DIR").is_some() { crate::env::var("GRAINEO_DIALOG").ok() } else { None };
@@ -73,6 +77,7 @@ impl App {
             }
         }
         let mut reset_menu = false;
+        let mut update_menu = false;
         popup.show(|ui| {
             ui.set_min_width(260.0);
             // each entry its own symbol of the same family: ↺ reset, ✓ set, camera = back to its default, sliders = manage
@@ -95,8 +100,13 @@ impl App {
             if lr::menu_item_icon(ui, lr::Icon::Sliders, crate::tr("Kamera-Standards verwalten …"), true) {
                 crate::prefs::open_section("Kamera-Standards");
             }
+            ui.separator();
+            update_menu = crate::process_ui::menu_entry(ui, &self.entries[index].settings);
         });
         let reset = reset || reset_menu;
+        if (update || update_menu) && enabled {
+            self.update_process_one(index);
+        }
         if reset_camera {
             self.reset_to_camera_default();
         }

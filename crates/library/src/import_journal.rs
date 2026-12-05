@@ -3,8 +3,12 @@
 //! journal has no end line; the app then offers to import the rest ([`unfinished`]).
 //!
 //! Every finished copy is complete on its own (it appears under its name only after the verified read-back), so the
-//! journal only has to say which files are still missing. Lines are appended and flushed; a torn last line (crash
-//! while writing) is ignored when reading.
+//! journal only has to say which files are still missing. With "move" a file is finished only once its original is
+//! disposed of (line `disposed`, written after the copy was entered in the library): a file copied but not disposed
+//! of is offered again, its copy is found in the target by its checksum, entered, and only then its original goes.
+//! Resuming never disposes of an original by the journal alone. The end line is written once the copies are entered;
+//! a run whose copies did not reach the library has none and is offered again. Lines are appended and flushed; a torn
+//! last line (crash while writing) is ignored when reading.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -73,6 +77,11 @@ impl Journal {
         self.line(json!({"kind": "done", "src": source.to_string_lossy(), "dst": target.to_string_lossy()}));
     }
 
+    /// "Move": the original `source` is in the Trash (its copy is entered in the library).
+    pub fn disposed(&self, source: &Path) {
+        self.line(json!({"kind": "disposed", "src": source.to_string_lossy()}));
+    }
+
     pub fn failed(&self, source: &Path, why: &str) {
         self.line(json!({"kind": "error", "src": source.to_string_lossy(), "why": why}));
     }
@@ -92,13 +101,33 @@ pub struct Unfinished {
     pub started: i64,
     pub settings: Value,
     pub planned: Vec<Planned>,
+    /// copied and verified
     pub done: HashSet<PathBuf>,
+    /// "move": originals in the Trash
+    pub disposed: HashSet<PathBuf>,
 }
 
 impl Unfinished {
-    /// Planned files that are not finished yet (and still exist).
+    fn moving(&self) -> bool {
+        self.settings["mode"] == "move"
+    }
+
+    fn finished_file(&self, p: &Path) -> bool {
+        if self.moving() {
+            self.disposed.contains(p)
+        } else {
+            self.done.contains(p)
+        }
+    }
+
+    /// Planned files that are not finished yet ("move": whose original is still in the source).
     pub fn rest(&self) -> Vec<Planned> {
-        self.planned.iter().filter(|p| !self.done.contains(&p.path)).cloned().collect()
+        self.planned.iter().filter(|p| !self.finished_file(&p.path)).cloned().collect()
+    }
+
+    /// How many planned files are finished.
+    pub fn finished(&self) -> usize {
+        self.planned.iter().filter(|p| self.finished_file(&p.path)).count()
     }
 }
 
@@ -117,13 +146,18 @@ fn read(path: &Path) -> Option<(Unfinished, bool)> {
                 .collect()
         })
         .unwrap_or_default();
-    let mut u = Unfinished { path: path.to_path_buf(), started: first["time"].as_i64().unwrap_or(0), settings: first["settings"].clone(), planned, done: HashSet::new() };
+    let mut u = Unfinished { path: path.to_path_buf(), started: first["time"].as_i64().unwrap_or(0), settings: first["settings"].clone(), planned, done: HashSet::new(), disposed: HashSet::new() };
     let mut ended = false;
     for l in lines {
         match l["kind"].as_str() {
             Some("done") => {
                 if let Some(s) = l["src"].as_str() {
                     u.done.insert(PathBuf::from(s));
+                }
+            }
+            Some("disposed") => {
+                if let Some(s) = l["src"].as_str() {
+                    u.disposed.insert(PathBuf::from(s));
                 }
             }
             Some("end") => ended = true,
@@ -144,7 +178,7 @@ pub fn unfinished_in(dir: &Path) -> Vec<Unfinished> {
         // a journal of this process belongs to a run that is still going
         .filter(|p| !p.to_string_lossy().ends_with(&own))
         .filter_map(|p| read(&p))
-        .filter(|(u, ended)| !ended && u.planned.len() > u.done.len())
+        .filter(|(u, ended)| !ended && u.finished() < u.planned.len())
         .map(|(u, _)| u)
         .collect();
     v.sort_by(|a, b| b.started.cmp(&a.started));
@@ -200,6 +234,18 @@ mod tests {
         assert_eq!(u[0].rest().iter().map(|p| p.path.clone()).collect::<Vec<_>>(), vec![planned[1].path.clone(), planned[2].path.clone()]);
         dismiss(&u[0]);
         assert!(unfinished_in(&dir).is_empty());
+        // "move": a copied file whose original was not disposed of (crash before entering) is offered again
+        let j = Journal::start_in(&dir, json!({"mode": "move"}), &planned);
+        j.done(&planned[0].path, Path::new("/ziel/a.JPG"));
+        j.done(&planned[1].path, Path::new("/ziel/b.JPG"));
+        j.disposed(&planned[0].path);
+        let crashed = dir.join("2-1.jsonl");
+        std::fs::rename(j.path(), &crashed).unwrap();
+        let u = unfinished_in(&dir);
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0].finished(), 1);
+        assert_eq!(u[0].rest().iter().map(|p| p.path.clone()).collect::<Vec<_>>(), vec![planned[1].path.clone(), planned[2].path.clone()]);
+        dismiss(&u[0]);
         // a finished run is never offered
         let j = Journal::start_in(&dir, json!({}), &planned);
         j.finish(false);

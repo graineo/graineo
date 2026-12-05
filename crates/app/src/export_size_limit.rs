@@ -133,10 +133,11 @@ pub(crate) fn write(
     }
 }
 
-/// Write the whole file and check it reached the disk (as the other export writers do).
+/// Write the whole file and check it reached the disk (as the other export writers do). The second round rewrites the
+/// file of the first, which an image viewer may still hold (Windows): waits briefly for it.
 fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut f = std::io::BufWriter::new(library::files::retry_while_busy(path, || std::fs::File::create(path))?);
     f.write_all(bytes)?;
     f.flush()?;
     f.into_inner().map_err(|e| e.into_error())?.sync_all()

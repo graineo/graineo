@@ -288,6 +288,13 @@ pub(crate) fn classify(db: &Db, out: &mut [Candidate], pool: Option<&rayon::Thre
     }
 }
 
+/// The originals of one copied photo (RAW, JPEG, XMP) and its verified copies in the target.
+#[derive(Debug, Clone)]
+pub(crate) struct Disposal {
+    originals: Vec<PathBuf>,
+    copies: Vec<PathBuf>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Report {
     pub copied: usize,
@@ -303,8 +310,11 @@ pub struct Report {
     pub source_files: Vec<PathBuf>,
     /// SHA-256 of each copied file (same order as `target_files`)
     pub sums: Vec<String>,
-    /// originals moved to the Trash after the verified copy ("move"), counted per photo (RAW+JPEG = one)
+    /// originals moved to the Trash after the verified copy was entered in the library ("move"), counted per photo
+    /// (RAW+JPEG = one)
     pub moved: usize,
+    /// "move": photos whose copies are all verified, waiting for [`dispose_entered`]
+    pub(crate) disposal: Vec<Disposal>,
     /// the originals went to a trash on the card or a drive whose space is only freed when that trash is emptied
     pub trash_on_volume: bool,
     /// cancelled by the user
@@ -509,7 +519,7 @@ pub struct State {
 }
 
 pub fn import(candidates: &[Candidate], target: &Path, backup: Option<&Path>, cancel: &AtomicBool, progress: &dyn Fn(State)) -> Report {
-    import_with(candidates, target, true, backup, None, cancel, progress)
+    import_with(candidates, target, true, backup, cancel, progress)
 }
 
 /// Sidecars of a photo next to it (XMP): `NAME.xmp` and `NAME.EXT.xmp`.
@@ -552,18 +562,10 @@ pub fn photos(candidates: &[Candidate]) -> Vec<Vec<&Candidate>> {
 
 /// Copy (and with `dispose` move): each photo with its XMP sidecars verified into the target folder
 /// (`by_date`: subfolders `YYYY/YYYY-MM-DD`), optionally also into the backup folder. With `dispose`
-/// (move) the originals of a photo go to the Trash only after all its copies are verified – never before
-/// and never on an error. Otherwise the source is only read.
-pub fn import_with(
-    candidates: &[Candidate],
-    target: &Path,
-    by_date: bool,
-    backup: Option<&Path>,
-    dispose: Option<&dyn Fn(&[PathBuf]) -> Result<(), String>>,
-    cancel: &AtomicBool,
-    progress: &dyn Fn(State),
-) -> Report {
-    copy_photos(candidates, target, by_date, backup, dispose, None, None, cancel, progress)
+/// Copy only: the source is only read. Moving needs the library (originals go only once their copies are entered,
+/// see [`dispose_entered`]), so it runs through [`run_import`].
+pub fn import_with(candidates: &[Candidate], target: &Path, by_date: bool, backup: Option<&Path>, cancel: &AtomicBool, progress: &dyn Fn(State)) -> Report {
+    copy_photos(candidates, target, by_date, backup, false, None, None, cancel, progress)
 }
 
 /// What one attempt at a photo produced (merged into the report only once it is final).
@@ -636,7 +638,7 @@ fn copy_photos(
     target: &Path,
     by_date: bool,
     backup: Option<&Path>,
-    dispose: Option<&dyn Fn(&[PathBuf]) -> Result<(), String>>,
+    moving: bool,
     journal: Option<&Journal>,
     src: Option<&dyn crate::import_source::Source>,
     cancel: &AtomicBool,
@@ -782,6 +784,7 @@ fn copy_photos(
             break a;
         };
         let all_ok = attempt.error.is_empty();
+        let copies: Vec<PathBuf> = attempt.copies.iter().map(|c| c.1.clone()).collect();
         for (src, dst, sum, size) in attempt.copies {
             if let Some(j) = journal {
                 j.done(&src, &dst);
@@ -809,31 +812,55 @@ fn copy_photos(
             s.second = b.backed_up;
             s.errors = b.error.len();
         });
-        // move: only when every file of the photo (both halves, XMP, second copy) is verified
-        if let (Some(remove_fn), true) = (dispose, all_ok) {
-            let mut files: Vec<PathBuf> = Vec::new();
+        // move: only when every file of the photo (both halves, XMP, second copy) is verified; the originals go later,
+        // once the copies are entered in the library (`dispose_entered`)
+        if moving && all_ok {
+            let mut originals: Vec<PathBuf> = Vec::new();
             // RAW and JPEG of a photo share `NAME.xmp`: list it once (a second trash move of the same file would fail
             // and report the photo as not moved)
             for k in group {
                 for f in std::iter::once(k.path.clone()).chain(sidecar_xmp(&k.path)) {
-                    if !files.contains(&f) {
-                        files.push(f);
+                    if !originals.contains(&f) {
+                        originals.push(f);
                     }
                 }
             }
-            match remove_fn(&files) {
-                Ok(()) => {
-                    b.moved += 1;
-                    set(&|s| s.trashed = b.moved);
-                }
-                Err(e) => b.error.push(format!("Original nicht in den Papierkorb gelegt: {e}")),
-            }
+            b.disposal.push(Disposal { originals, copies });
         }
     }
     set(&|s| s.file = groups.len().saturating_sub(1));
     notify(true);
     b.duration_ms = t.elapsed().as_millis();
     b
+}
+
+/// "Move": the one place where originals leave the source – after their copies are verified (`copy_photos`) **and**
+/// entered in the library (`register`, committed). A photo with a copy not in the library keeps its originals (named
+/// in the report). The target folders are flushed first, so a copy's name survives a power cut. `trashed`: photos
+/// disposed of so far.
+fn dispose_entered(db: &Db, b: &mut Report, dispose: &dyn Fn(&[PathBuf]) -> Result<(), String>, journal: Option<&Journal>, trashed: &dyn Fn(usize)) {
+    let mut synced: HashSet<PathBuf> = HashSet::new();
+    for d in std::mem::take(&mut b.disposal) {
+        if let Some(c) = d.copies.iter().find(|c| db.image_to_path(c).is_none()) {
+            b.error.push(format!("Original nicht in den Papierkorb gelegt, Kopie nicht in der Bibliothek: {}", c.display()));
+            continue;
+        }
+        for dir in d.copies.iter().filter_map(|c| c.parent()) {
+            if synced.insert(dir.to_path_buf()) {
+                crate::files::sync_dir_best_effort(dir);
+            }
+        }
+        match dispose(&d.originals) {
+            Ok(()) => {
+                if let Some(j) = journal {
+                    d.originals.iter().for_each(|f| j.disposed(f));
+                }
+                b.moved += 1;
+                trashed(b.moved);
+            }
+            Err(e) => b.error.push(format!("Original nicht in den Papierkorb gelegt: {e}")),
+        }
+    }
 }
 
 /// Dispose of the originals of a moved photo: on a network drive into its own trash folder (`network_trash`, the
@@ -1401,6 +1428,15 @@ fn import_core(
 ) -> Outcome {
     use crate::not_in_catalog::with_retry;
     let mut e = Outcome::default();
+    // the last progress (the originals of "move" go after the copying, the count goes on from there)
+    let last = std::cell::Cell::new(State::default());
+    let progress = |s: State| {
+        last.set(s);
+        progress(s);
+    };
+    // the journal ends only once the copies are entered (and the originals of "move" disposed of): a run whose copies
+    // did not reach the library is offered again after the next start
+    let mut journal: Option<Journal> = None;
     // only the chosen folders, in every mode (moving never touches a photo of a folder left out)
     let all_candidates = candidates;
     let only_chosen: Vec<Candidate>;
@@ -1425,25 +1461,27 @@ fn import_core(
                 e.catalog_error = Some("kein Zielordner gewählt".into());
                 return e;
             };
-            let remove_fn: Option<&dyn Fn(&[PathBuf]) -> Result<(), String>> = (opt.mode == Mode::MoveFiles).then_some(dispose);
-            let journal = opt.journal.then(|| {
+            journal = opt.journal.then(|| {
                 let planned: Vec<Planned> = candidates.iter().filter(|k| !k.duplicate).map(|k| Planned { path: k.path.clone(), size: k.size, format: k.format.clone(), tag: k.tag.clone() }).collect();
                 match journal_dir {
                     Some(d) => Journal::start_in(d, opt.to_json(), &planned),
                     None => Journal::start(opt.to_json(), &planned),
                 }
             });
-            e.copy_file = copy_photos(candidates, target, opt.by_date, opt.backup.as_deref(), remove_fn, journal.as_ref(), src, cancel, progress);
-            if let Some(j) = &journal {
-                j.finish(e.copy_file.cancelled);
-            }
+            e.copy_file = copy_photos(candidates, target, opt.by_date, opt.backup.as_deref(), opt.mode == Mode::MoveFiles, journal.as_ref(), src, cancel, &progress);
             e.copy_file.target_files.clone()
+        }
+    };
+    let kept = |e: &mut Outcome| {
+        if !e.copy_file.disposal.is_empty() {
+            e.notes.push(format!("Originale nicht in den Papierkorb gelegt ({} Fotos): Kopien nicht in der Bibliothek eingetragen", e.copy_file.disposal.len()));
         }
     };
     let db = match db() {
         Ok(d) => d,
         Err(x) => {
             e.catalog_error = Some(x);
+            kept(&mut e);
             return e;
         }
     };
@@ -1467,8 +1505,15 @@ fn import_core(
         Ok(n) => e.added = n,
         Err(x) => {
             e.catalog_error = Some(x);
+            kept(&mut e);
             return e;
         }
+    }
+    if opt.mode == Mode::MoveFiles {
+        dispose_entered(&db, &mut e.copy_file, dispose, journal.as_ref(), &|n| progress(State { trashed: n, ..last.get() }));
+    }
+    if let Some(j) = &journal {
+        j.finish(e.copy_file.cancelled);
     }
     let found: Vec<(PathBuf, i64)> = paths.iter().filter_map(|p| db.image_to_path(p).map(|i| (p.clone(), i))).collect();
     let mut ids: Vec<i64> = found.iter().map(|(_, i)| *i).collect();
@@ -1804,6 +1849,114 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// "Move" from `card` into `target`, without date folders, collection or journal.
+    fn move_options(card: &Path, target: &Path) -> Options {
+        Options { mode: Mode::MoveFiles, source: Some(card.to_path_buf()), target: Some(target.to_path_buf()), by_date: false, collection: CollectionTarget::Nothing, journal: false, ..Options::default() }
+    }
+
+    /// Ersatz trash in the test folder (never the real one): moves the files there and counts them.
+    fn ersatz_trash(trash: &Path) -> impl Fn(&[PathBuf]) -> Result<(), String> + '_ {
+        std::fs::create_dir_all(trash).unwrap();
+        move |files: &[PathBuf]| {
+            for f in files {
+                std::fs::rename(f, trash.join(f.file_name().unwrap())).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+    }
+
+    /// Normal "move": the originals go to the Trash only after their copies are entered, the journal says so and ends.
+    #[test]
+    fn move_disposes_originals_after_the_copies_are_entered() {
+        let dir = tmp("verschieben-eingetragen");
+        let card = dir.join("Karte");
+        std::fs::create_dir_all(&card).unwrap();
+        std::fs::write(card.join("A.CR3"), content(1, 900)).unwrap();
+        std::fs::write(card.join("A.JPG"), content(2, 700)).unwrap();
+        std::fs::write(card.join("B.JPG"), content(3, 800)).unwrap();
+        let target = dir.join("Ziel");
+        let trash = dir.join("Ersatz-Papierkorb");
+        let journal = dir.join("journal");
+        let dbp = dir.join("library.sqlite");
+        let open = || Db::open(&dbp).map_err(|e| e.to_string());
+        // the originals must still be there when the copies are entered: the trash checks that the library has them
+        let dispose = |files: &[PathBuf]| -> Result<(), String> {
+            let db = open()?;
+            for f in files {
+                let copy = target.join(f.file_name().unwrap());
+                assert!(db.image_to_path(&copy).is_some(), "{} disposed of before its copy was entered", f.display());
+            }
+            ersatz_trash(&trash)(files)
+        };
+        let k = list(&card);
+        let trashed = std::sync::Mutex::new(0usize);
+        let opt = Options { journal: true, ..move_options(&card, &target) };
+        let e = run_import_in(&open, &k, &opt, &dispose, &AtomicBool::new(false), &|s| *trashed.lock().unwrap() = s.trashed, Some(&journal));
+        assert!(e.catalog_error.is_none() && e.copy_file.error.is_empty(), "{e:?}");
+        assert_eq!((e.copy_file.copied, e.copy_file.moved, e.added), (3, 2, 3), "{e:?}");
+        assert_eq!(*trashed.lock().unwrap(), 2, "progress counts the photos in the Trash");
+        for n in ["A.CR3", "A.JPG", "B.JPG"] {
+            assert!(!card.join(n).exists() && trash.join(n).exists(), "{n}");
+            assert!(open().unwrap().image_to_path(&target.join(n)).is_some(), "{n}");
+        }
+        let text = std::fs::read_to_string(std::fs::read_dir(&journal).unwrap().next().unwrap().unwrap().path()).unwrap();
+        assert_eq!(text.matches("\"disposed\"").count(), 3, "{text}");
+        assert!(crate::import_journal::unfinished_in(&journal).is_empty(), "the run ended");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A crash between copying and entering (here: the library cannot be opened): the originals stay untouched, the
+    /// copies are verified in the target, the journal has no end. Resuming finds the copies again (no second copy),
+    /// enters them and only then disposes of the originals.
+    #[test]
+    fn move_keeps_originals_until_the_copies_are_entered() {
+        let dir = tmp("verschieben-absturz");
+        let card = dir.join("Karte");
+        std::fs::create_dir_all(&card).unwrap();
+        std::fs::write(card.join("A.CR3"), content(4, 900)).unwrap();
+        std::fs::write(card.join("A.JPG"), content(5, 700)).unwrap();
+        std::fs::write(card.join("A.xmp"), b"<xmp/>").unwrap();
+        std::fs::write(card.join("B.JPG"), content(6, 800)).unwrap();
+        let target = dir.join("Ziel");
+        let trash = dir.join("Ersatz-Papierkorb");
+        let journal = dir.join("journal");
+        let dbp = dir.join("library.sqlite");
+        let k = list(&card);
+        let opt = Options { journal: true, ..move_options(&card, &target) };
+        let broken = || -> Result<Db, String> { Err("Bibliothek gesperrt (Test)".into()) };
+        let e = run_import_in(&broken, &k, &opt, &ersatz_trash(&trash), &AtomicBool::new(false), &|_| {}, Some(&journal));
+        assert_eq!((e.copy_file.copied, e.copy_file.moved), (3, 0), "{e:?}");
+        assert!(e.catalog_error.is_some(), "{e:?}");
+        assert!(e.notes.iter().any(|n| n.contains("Originale nicht in den Papierkorb gelegt (2 Fotos)")), "{:?}", e.notes);
+        for n in ["A.CR3", "A.JPG", "A.xmp", "B.JPG"] {
+            assert!(card.join(n).exists() && !trash.join(n).exists(), "{n} must stay on the card");
+            assert!(target.join(n).exists(), "{n} copied");
+        }
+        // after the "crash" (a journal of another process): the files whose originals are still there are offered
+        let path = std::fs::read_dir(&journal).unwrap().next().unwrap().unwrap().path();
+        std::fs::rename(&path, journal.join("1-1.jsonl")).unwrap();
+        let u = crate::import_journal::unfinished_in(&journal);
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0].finished(), 0);
+        let rest: HashSet<PathBuf> = u[0].rest().into_iter().map(|p| p.path).collect();
+        assert_eq!(rest.len(), 3);
+        crate::import_journal::dismiss(&u[0]);
+        // "Rest importieren" with a working library
+        let open = || Db::open(&dbp).map_err(|e| e.to_string());
+        let k = scan(&open().unwrap(), &card);
+        let k: Vec<Candidate> = k.into_iter().filter(|c| rest.contains(&c.path)).collect();
+        let e = run_import_in(&open, &k, &opt, &ersatz_trash(&trash), &AtomicBool::new(false), &|_| {}, Some(&journal));
+        assert!(e.catalog_error.is_none() && e.copy_file.error.is_empty(), "{e:?}");
+        assert_eq!(e.copy_file.moved, 2, "{e:?}");
+        for n in ["A.CR3", "A.JPG", "A.xmp", "B.JPG"] {
+            assert!(!card.join(n).exists() && trash.join(n).exists(), "{n}");
+        }
+        assert!(!target.join("A-1.CR3").exists() && !target.join("B-1.JPG").exists(), "the copies were found again, not made twice");
+        assert!(open().unwrap().image_to_path(&target.join("B.JPG")).is_some());
+        assert!(crate::import_journal::unfinished_in(&journal).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Moving RAW+JPEG: if one half cannot be copied, neither original is disposed of (ersatz trash, never the real one).
     #[test]
     fn move_disposes_only_when_every_copy_of_the_photo_is_verified() {
@@ -1828,7 +1981,8 @@ mod tests {
             Ok(())
         };
         let target = dir.join("Ziel");
-        let b = import_with(&k, &target, false, None, Some(&dispose), &AtomicBool::new(false), &|_| {});
+        let open = || Db::open(&dir.join("library.sqlite")).map_err(|e| e.to_string());
+        let b = run_import_in(&open, &k, &move_options(&card, &target), &dispose, &AtomicBool::new(false), &|_| {}, None).copy_file;
         std::fs::set_permissions(card.join("B.JPG"), std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(b.moved, 1, "{b:?}");
         assert_eq!(disposed.lock().unwrap().iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>(), vec!["A.CR3", "A.JPG"]);
@@ -1859,7 +2013,8 @@ mod tests {
             disposed.lock().unwrap().extend(files.iter().cloned());
             Ok(())
         };
-        let b = import_with(&k, &target, false, None, Some(&dispose), &AtomicBool::new(false), &|_| {});
+        let open = || Db::open(&dir.join("library.sqlite")).map_err(|e| e.to_string());
+        let b = run_import_in(&open, &k, &move_options(&card, &target), &dispose, &AtomicBool::new(false), &|_| {}, None).copy_file;
         assert!(b.error.is_empty(), "{:?}", b.error);
         assert_eq!(std::fs::read(target.join("A.xmp")).unwrap(), b"<alt/>", "the other photo's XMP stays");
         assert_eq!(std::fs::read(target.join("A-1.xmp")).unwrap(), b"<neu/>");
@@ -1923,7 +2078,7 @@ mod tests {
         let pulled = std::sync::atomic::AtomicBool::new(false);
         let back = std::sync::Mutex::new(None);
         // after the first photo the drive goes away (folder gone) and comes back a second later
-        let b = import_with(&k, &target, false, None, None, &AtomicBool::new(false), &|s| {
+        let b = import_with(&k, &target, false, None, &AtomicBool::new(false), &|s| {
             if s.waiting {
                 waited.store(true, Ordering::Relaxed);
             }

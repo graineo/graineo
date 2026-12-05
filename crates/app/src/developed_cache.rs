@@ -52,6 +52,14 @@ pub fn discard(image_id: i64) {
     }
 }
 
+/// The photo was turned by hand (`quarters` clockwise): a stored view of the state before (`before` fingerprint)
+/// is turned along and counts for the state after; any other one is outdated anyway and stays as it is.
+pub fn turn(image_id: i64, quarters: u8, before: u64, after: u64) {
+    if image_id > 0 && crate::browse::developed(image_id) == Some(before) && library::preview::turn::turn_file(&path(image_id), quarters) {
+        crate::browse::set_developed(image_id, after);
+    }
+}
+
 /// Most recently stored view, if any.
 pub fn load(image_id: i64) -> Option<ColorImage> {
     if image_id <= 0 {

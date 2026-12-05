@@ -168,6 +168,9 @@ pub struct Report {
     pub not_taken: NotTaken,
     /// rating changed in Lightroom and in graineo – the own value stays
     pub conflicts: Vec<String>,
+    /// files whose orientation changed (a rotation in Lightroom since the last import): (file, orientation before);
+    /// their stored previews are turned afterwards ([`crate::preview::turn::follow_orientation`])
+    pub orientation_changed: Vec<(i64, Option<i64>)>,
     /// own changes the import left as they were although Lightroom has something else (values, places, names)
     /// or did not bring back (removed in graineo)
     pub own_kept: usize,
@@ -1170,8 +1173,8 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
     let old_files = state_load(&tx, "file").map_err(error)?;
     let mut state_files: Vec<(i64, serde_json::Value)> = Vec::with_capacity(files.len());
     {
-        let mut find_lr = tx.prepare_cached("SELECT id, folder, name FROM file WHERE lr_id = ?1").map_err(error)?;
-        let mut find_name = tx.prepare_cached("SELECT id, folder, name FROM file WHERE folder = ?1 AND name = ?2").map_err(error)?;
+        let mut find_lr = tx.prepare_cached("SELECT id, folder, name, orientation FROM file WHERE lr_id = ?1").map_err(error)?;
+        let mut find_name = tx.prepare_cached("SELECT id, folder, name, orientation FROM file WHERE folder = ?1 AND name = ?2").map_err(error)?;
         // do not recreate entries removed in graineo (deleted or file was missing)
         let removed: std::collections::HashSet<i64> = {
             let mut st = tx.prepare("SELECT lr_id FROM removed_lr_file").map_err(error)?;
@@ -1204,18 +1207,22 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
             *b.per_format.entry(format.to_string()).or_default() += 1;
             let (camera, capture, width, height, orient) =
                 m.map_or((None, None, None, None, None), |m| (m.camera.clone(), m.capture.clone(), m.width, m.height, m.orientation.as_deref().and_then(orientation_from_lightroom)));
-            let row = |r: &rusqlite::Row| -> rusqlite::Result<(i64, i64, String)> { Ok((r.get(0)?, r.get(1)?, r.get(2)?)) };
-            let existing: Option<(i64, i64, String)> = match find_lr.query_row([d.id], row).optional().map_err(error)? {
+            let row = |r: &rusqlite::Row| -> rusqlite::Result<(i64, i64, String, Option<i64>)> { Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)) };
+            let existing: Option<(i64, i64, String, Option<i64>)> = match find_lr.query_row([d.id], row).optional().map_err(error)? {
                 Some(v) => Some(v),
                 None => find_name.query_row(params![fid, d.name], row).optional().map_err(error)?,
             };
             let id = match existing {
-                Some((id, own_folder, own_name)) => {
+                Some((id, own_folder, own_name, orientation_before)) => {
                     // place: moved or renamed in graineo → stays (files moved by a job: `moved_files`, see the statement)
                     let old = old_files.get(&d.id).and_then(|v| Some((*folder_id.get(&v.get(0)?.as_i64()?)?, v.get(1)?.as_str()?.to_string())));
                     let ((folder_now, name_now), kept) = merge((own_folder, own_name), old, (fid, d.name.clone()));
                     b.own_kept += usize::from(kept);
                     upd.execute(params![id, folder_now, name_now, format, camera, capture, width, height, orient, d.sidecar, d.id]).map_err(error)?;
+                    // turned in Lightroom since the last import: the stored previews turn along (`preview::turn`)
+                    if orient.is_some() && orient != orientation_before {
+                        b.orientation_changed.push((id, orientation_before));
+                    }
                     id
                 }
                 None => {

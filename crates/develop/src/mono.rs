@@ -1,6 +1,6 @@
 //! Black and white matching Sigma's monochrome output (Merrill).
 //!
-//! The grey base is computed by x3fuse-core (`spp_mono_working_image`, after x3fuse-core PR #34):
+//! The grey base is computed by x3fuse-core (`spp_base` with a B/W mix, after x3fuse-core PR #34):
 //! the preprocessed layers are mixed to one grey plane before any colour noise reduction (mixer
 //! weighted by the white balance), the plane is
 //! smoothed with a histogram bilateral filter, single-pixel extremes are clamped, the result is

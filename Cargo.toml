@@ -5,7 +5,7 @@ exclude = ["third_party"]
 
 [workspace.package]
 edition = "2021"
-version = "1.8.0"
+version = "1.8.1"
 license = "GPL-3.0-only"
 
 [profile.release]
@@ -16,5 +16,8 @@ debug = 1
 
 # egui-wgpu with a float (wide-gamut) window surface and the photo shader of the display, see
 # third_party/egui-wgpu/MODIFICATIONS.md
+# wgpu-hal: Metal command buffers that end with an error are counted instead of counting as done, see
+# third_party/wgpu-hal/MODIFICATIONS.md
 [patch.crates-io]
 egui-wgpu = { path = "third_party/egui-wgpu" }
+wgpu-hal = { path = "third_party/wgpu-hal" }

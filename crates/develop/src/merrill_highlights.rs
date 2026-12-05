@@ -20,7 +20,7 @@ use std::cell::RefCell;
 
 /// Weight of the rebuilt areas (valid rectangle: width, height, values) of the last hook call on this thread: `None`
 /// before a call, `Some(None)` when nothing was rebuilt.
-type Capture = Option<Option<(usize, usize, Vec<f32>)>>;
+pub type Capture = Option<Option<(usize, usize, std::sync::Arc<Vec<f32>>)>>;
 
 thread_local! {
     static CAPTURE: RefCell<Capture> = const { RefCell::new(None) };
@@ -34,8 +34,20 @@ pub fn clear_capture() {
 /// The weight of the hook call since [`clear_capture`] in the coordinates of a working image of `width × height`
 /// (the active area: the valid rectangle shrunk evenly on both sides). `None`: the hook did not run (rebuild off).
 pub fn take_capture(width: usize, height: usize) -> Option<Option<crate::highlight_post::Weight>> {
-    let c = CAPTURE.with(|c| c.borrow_mut().take())?;
-    Some(c.and_then(|(w, h, v)| {
+    weight_of(&take_raw(), width, height)
+}
+
+/// The capture of the hook call since [`clear_capture`] as it is (kept with a preparation, see
+/// [`crate::merrill_source`]), cleared on this thread.
+pub fn take_raw() -> Capture {
+    CAPTURE.with(|c| c.borrow_mut().take())
+}
+
+/// [`take_capture`] of a kept capture.
+pub fn weight_of(capture: &Capture, width: usize, height: usize) -> Option<Option<crate::highlight_post::Weight>> {
+    let c = capture.as_ref()?;
+    Some(c.as_ref().and_then(|(w, h, v)| {
+        let (w, h) = (*w, *h);
         let (ox, oy) = (w.checked_sub(width)? / 2, h.checked_sub(height)? / 2);
         let mut data = vec![0f32; width * height];
         data.par_chunks_mut(width).enumerate().for_each(|(y, row)| row.copy_from_slice(&v[(y + oy) * w + ox..(y + oy) * w + ox + width]));
@@ -173,7 +185,7 @@ fn hook(input: &mut x3f_core::HighlightInput<'_>) -> bool {
             wv[i as usize] = wv[i as usize].max(wt);
         }
     }
-    CAPTURE.with(|c| *c.borrow_mut() = Some(weight.map(|v| (w, h, v))));
+    CAPTURE.with(|c| *c.borrow_mut() = Some(weight.map(|v| (w, h, std::sync::Arc::new(v)))));
     if std::env::var_os("X3F_HL_DEBUG").is_some() {
         eprintln!(
             "Merrill highlight rebuild: levels {level:?}, top {:?}, middle {:?}, {:.2?} (prepare {t_prep:.2?}, rebuild {:.2?}, neutral {:.2?})",

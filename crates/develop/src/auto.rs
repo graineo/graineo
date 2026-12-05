@@ -195,14 +195,14 @@ fn probe<'a>(preview: &Preview, cal: &'a Calibration, s: &Settings) -> Option<Pr
     }
     // Average the Fill Light map (logarithm) block by block
     let mut map = vec![0f32; w * h];
-    if preview.fill_map.len() == src.width * src.height {
+    if let Some(fill) = preview.fill_map.get(&preview.lin, cal).filter(|m| m.len() == src.width * src.height) {
         let n = (factor * factor) as f32;
         for y in 0..h {
             for x in 0..w {
                 let mut acc = 0f32;
                 for yy in 0..factor {
                     let row = (y0 + y * factor + yy) * src.width + x0 + x * factor;
-                    acc += preview.fill_map[row..row + factor].iter().sum::<f32>();
+                    acc += fill[row..row + factor].iter().sum::<f32>();
                 }
                 map[y * w + x] = acc / n;
             }

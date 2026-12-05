@@ -1,6 +1,7 @@
-//! Process version of an edit in the interface ([`develop::process`]): the button that moves an edit computed with older
-//! kernels to the current ones (end of the Edit tray; for a selection in the library's context menu), and the fine
-//! adjustment of the colour grading that only the current kernels have.
+//! Process version of an edit in the interface ([`develop::process`]): moving an edit computed with older kernels to the
+//! current ones (a symbol in the header of the Edit tray and an entry of its menu ⋮, shown/active only while needed; for
+//! a selection the library's context menu), and the fine adjustment of the colour grading that only the current
+//! kernels have.
 
 use develop::{GradeFine, Settings};
 
@@ -27,13 +28,49 @@ pub fn update_label() -> String {
     crate::trf!("Auf {name} umstellen", name = display_name(develop::process::CURRENT))
 }
 
-/// Tooltip of the hint at the end of the Edit tray for an edit of version `process`.
-pub fn hint_tip(process: u8) -> String {
-    crate::trf!(
-        "Dieses Foto nutzt die {old}. Umstellen auf {new} rechnet Farben, Klarheit, Kontrast, Schatten und Lichter mit den neuen Verfahren; das Bild kann sich leicht ändern. Mit ⌘Z rückgängig.",
-        old = display_name(process),
-        new = version_label(develop::process::CURRENT)
-    )
+/// Why the update is greyed out: `n` photos (1: the photo shown) all use the current kernels already.
+pub fn already_current(n: usize) -> String {
+    let name = display_name(develop::process::CURRENT);
+    if n > 1 {
+        crate::trf!("Alle gewählten Fotos nutzen schon die {name}", name = name)
+    } else {
+        crate::trf!("Das Foto nutzt schon die {name}", name = name)
+    }
+}
+
+/// Process version of a stored edit (JSON of `graineo:DevelopSettings` / the library): only the field is read; an
+/// edit without it is version 1 ([`develop::process::legacy`]).
+pub fn stored_process(json: &str) -> Option<u8> {
+    #[derive(serde::Deserialize)]
+    struct Stored {
+        #[serde(default = "develop::process::legacy")]
+        process: u8,
+    }
+    serde_json::from_str::<Stored>(json).ok().map(|s| s.process)
+}
+
+/// Would the update change one of these photos (their stored edits, `None`: no edit of their own, which starts on the
+/// current kernels)?
+pub fn any_outdated<'a>(stored: impl IntoIterator<Item = Option<&'a str>>) -> bool {
+    stored.into_iter().flatten().filter_map(stored_process).any(|p| p < develop::process::CURRENT)
+}
+
+/// [`any_outdated`] for the photos `key` (file and copy), computed by `compute` at most once a second while the key
+/// stays the same (a context menu is drawn every frame; a large selection would read every stored edit each time).
+pub fn cached_outdated(key: &[(i64, Option<String>)], compute: impl FnOnce() -> bool) -> bool {
+    use std::hash::{Hash, Hasher};
+    thread_local!(static LAST: std::cell::Cell<Option<(u64, std::time::Instant, bool)>> = const { std::cell::Cell::new(None) });
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut h);
+    let k = h.finish();
+    if let Some((lk, at, v)) = LAST.with(|l| l.get()) {
+        if lk == k && at.elapsed() < std::time::Duration::from_secs(1) {
+            return v;
+        }
+    }
+    let v = compute();
+    LAST.with(|l| l.set(Some((k, std::time::Instant::now(), v))));
+    v
 }
 
 /// The edit moved to the current kernels; everything else stays.
@@ -41,30 +78,21 @@ pub fn updated(s: &Settings) -> Settings {
     Settings { process: develop::process::CURRENT, ..s.clone() }
 }
 
-/// Quiet one-line hint at the end of the Edit tray ("Bildberechnung 1.7 · Auf 1.8 umstellen"), only while the photo has an
-/// older process version. The update is one step in the history (named by [`crate::history::Hint::process`]), so ⌘Z takes
-/// it back.
-pub fn update_button(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
+/// Symbol in the header of the Edit tray, only while the photo has an older process version: nothing is allocated
+/// otherwise, and as the header lays out its buttons from the right, the others keep their places. Returns the click;
+/// the update is one step in the history ([`crate::App::update_process_one`], ⌘Z takes it back).
+pub fn head_button(ui: &mut egui::Ui, s: &Settings, enabled: bool) -> bool {
     if !develop::process::outdated(s) {
-        return;
+        return false;
     }
-    ui.add_space(lr::SUBHEAD_GAP);
-    let clicked = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let tip = hint_tip(s.process);
-            let l = ui.add(egui::Label::new(egui::RichText::new(display_name(s.process)).color(lr::TEXT_DIM())).selectable(false).sense(egui::Sense::hover()));
-            lr::hover_tip(ui, &l, &tip);
-            ui.add(egui::Label::new(egui::RichText::new("·").color(lr::TEXT_DIM())).selectable(false));
-            let r = lr::link_text(ui, egui::RichText::new(crate::trf!("Auf {v} umstellen", v = version_label(develop::process::CURRENT))), lr::TEXT());
-            lr::hover_tip(ui, &r, &tip);
-            r.clicked()
-        })
-        .inner;
-    if clicked {
-        crate::history::hint(index, crate::history::Hint::process());
-        *s = updated(s);
-    }
+    let r = lr::ghost_icon_button(ui, lr::Icon::ArrowCircleUp, lr::ICON_BUTTON, 15.0, false, enabled);
+    lr::hover_tip(ui, &r, &update_label());
+    r.clicked() && enabled
+}
+
+/// Entry of the menu ⋮ in the header of the editing trays: greyed while the photo uses the current kernels already.
+pub fn menu_entry(ui: &mut egui::Ui, s: &Settings) -> bool {
+    lr::menu_item_icon_why(ui, lr::Icon::ArrowCircleUp, &update_label(), develop::process::outdated(s), &already_current(1))
 }
 
 /// "Feineinstellung" of the colour grading (closed at first): brilliance and saturation per tonal range, transition.
@@ -162,6 +190,66 @@ mod tests {
         let sigma = crate::sidecar::reset(develop::View::Developed, std::path::Path::new("a.X3F"));
         assert_eq!(sigma.process, develop::process::CURRENT);
         assert_eq!(rawdev::lightroom::LIGHTROOM_PROCESS, develop::process::LEGACY);
+    }
+
+    /// Room the symbol of the Edit header takes for an edit of process version `process` (drawn the way the header
+    /// draws its buttons, from the right), and whether a click went through.
+    fn head_symbol(process: u8, click: bool) -> (f32, bool) {
+        let ctx = eframe::egui::Context::default();
+        crate::lr::apply_theme(&ctx);
+        let s = Settings { process, ..Settings::default() };
+        let screen = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(320.0, 100.0));
+        let (mut width, mut clicked) = (0.0, false);
+        // where the symbol lies (measured in the first frame): pointer there, pressed, released
+        let mut at = eframe::egui::Pos2::ZERO;
+        for frame in 0..5 {
+            let at_now = at;
+            let button = |pressed| eframe::egui::Event::PointerButton { pos: at_now, button: eframe::egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            let events = match frame {
+                1 if click => vec![eframe::egui::Event::PointerMoved(at_now)],
+                2 if click => vec![button(true)],
+                3 if click => vec![button(false)],
+                _ => vec![],
+            };
+            let input = eframe::egui::RawInput { time: Some(frame as f64 * 0.05), screen_rect: Some(screen), events, ..Default::default() };
+            crate::ui_test::run(&ctx, input, |ui| {
+                ui.with_layout(eframe::egui::Layout::right_to_left(eframe::egui::Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let (right, top) = (ui.cursor().right(), ui.cursor().top());
+                    clicked |= head_button(ui, &s, true);
+                    width = right - ui.cursor().right();
+                    at = eframe::egui::pos2(right - lr::ICON_BUTTON / 2.0, top + lr::ICON_BUTTON / 2.0);
+                });
+            });
+        }
+        (width, clicked)
+    }
+
+    /// 1.8.0 drew the hint after the sections of the Edit tray, where the column of cards (1.8) no longer showed it: an
+    /// older edit now gets the symbol in the header, a current one takes no room there (the other buttons stay put).
+    #[test]
+    fn head_symbol_only_for_older_process_versions() {
+        for p in [develop::process::LEGACY, develop::process::MODERN] {
+            let (w, clicked) = head_symbol(p, true);
+            assert!(w >= lr::ICON_BUTTON - 0.5, "process {p}: symbol shown ({w})");
+            assert!(clicked, "process {p}: a click updates");
+        }
+        let (w, clicked) = head_symbol(develop::process::CURRENT, true);
+        assert_eq!(w, 0.0, "current process: nothing allocated");
+        assert!(!clicked);
+    }
+
+    /// The library's context menu is active only while one photo it acts on has an older stored edit.
+    #[test]
+    fn stored_edits_decide_whether_the_update_is_offered() {
+        assert_eq!(stored_process(r#"{"exposure":0.2}"#), Some(develop::process::LEGACY));
+        assert_eq!(stored_process(r#"{"readerFormat":3,"process":3,"exposure":0.2}"#), Some(develop::process::CURRENT));
+        assert_eq!(stored_process("kaputt"), None);
+        let current = r#"{"process":3}"#;
+        assert!(!any_outdated([None, Some(current)]), "unedited and current photos: nothing to do");
+        assert!(any_outdated([Some(current), Some(r#"{"process":2}"#)]));
+        assert!(any_outdated([None, Some("{}")]));
+        assert!(already_current(1).contains("1.8") && already_current(4).contains("1.8") && already_current(1) != already_current(4));
     }
 
     /// Updating changes only the process version; an edit already current is left out of the command (no empty step).

@@ -9,10 +9,16 @@ license.workspace = true
 rayon = "1"
 # GPU buffers filled without a panic (gpu::buffer_init); same wgpu as develop, rawdev and masks
 wgpu = { version = "30", features = ["wgsl"] }
+# listing the adapters once at the start (adapter_select)
+pollster = "0.4"
 
 # physical memory (GPU only when a job fits a share of it, see gpu::gpu_fits_memory)
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# failed Metal command buffers (patched wgpu-hal, third_party/wgpu-hal/MODIFICATIONS.md), see gpu::gpu_errors
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu-hal = { version = "30", features = ["metal"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }

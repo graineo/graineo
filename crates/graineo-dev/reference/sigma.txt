@@ -8,8 +8,9 @@
 # 1.5 (Quattro noise): capture ISO 400–3200 on the new high-ISO path (outlier repair of the stored values, first stage
 # on their grid, own brightness smoothing of the top layer): sdQ_SDIM0461 (ISO 400) and sdQ_SDQ_0604 (ISO 800) change
 # on purpose; Quattro ISO ≤ 200 and ≥ 6400, Merrill and Classic unchanged.
-# Disk cache: when checksums change, the base changes – increase COMPUTE_PATH_VERSION (crates/develop/src/diskcache.rs) and
-# write its value and the digest the test `reference_values_carry_the_compute_path_version` names here.
+# Disk cache: when spphash checksums change, the base changes – increase COMPUTE_PATH_VERSION (crates/develop/src/diskcache.rs)
+# and write its value and the digest the test `reference_values_carry_the_compute_path_version` names here (it covers
+# the spphash lines only; color/mono also depend on the output stage, which is not stored).
 # 21.11.2026 (claude/quattro-nr2): Quattro high-ISO path with the maker's outlier repair, grid brightness share and
 # from ISO 6400 on (unbinned): sdQ_SDIM0461 (ISO 400, spphash and color) and sdQ_SDQ_0604 (ISO 800, spphash; the binned
 # color output keeps its previous path) change; Merrill, Classic and Quattro ISO <= 200 unchanged.
@@ -59,14 +60,17 @@
 # the local contrast below ISO 800 and on the high-ISO path in f32: sdQ_SDIM0260, sdQ_SDIM0461, dp0q _SDI0263 and
 # dp2q SDIM4388 change (spphash and color; ΔE00 against before: mean ≤ 0.00007, 99.9th percentile ≤ 0.026, max ≤ 1.01 on
 # single pixels); Merrill, Classic, sdQ ISO 800 and ISO 6400 unchanged.
-# compute-path-version: 27 digest: d1daff63b82137c3
+# 05.12.2026 (fix/check-referenzweg): check.sh develops color/mono the reference way (`develop --reference`, noise
+# reduction on the processor); the Merrill colour lines were values of the graphics-card way: DP2M5418, DP2M5412 and
+# archiv_DP3M_DP3M0089 change, the bases (spphash) do not. The header digest now covers the spphash lines only.
+# compute-path-version: 27 digest: fba23f0505b1b4e0
 
 # Merrill
 spphash DP2M5418.X3F eec84657f928a2db
 spphash DP2M5412.X3F e082cfa9fd4fea0d
-color DP2M5418.X3F 0019ffd565f74191
+color DP2M5418.X3F f87f856177062d50
 mono DP2M5418.X3F 5384d6fd357ae6a6
-color DP2M5412.X3F e40c4d81c364dbbb
+color DP2M5412.X3F 05b02140ce927e05
 mono DP2M5412.X3F b5c5d7542e447f34
 # Quattro
 spphash archiv_sdQ_SDIM0260.X3F 9d67c640c3a8d5c6
@@ -94,6 +98,6 @@ color sd14_pixls_20120818-SDIM4579.X3F f126b70b7af8fb2d
 color sd15_pixls__SDI5651.X3F 464dec303daa0a14
 color sd9_pixls_RAW_SIGMA_SD9_SRGB.X3F 53ade61cbe8222ec
 spphash archiv_DP3M_DP3M0089.X3F e24a756018ed9108
-color archiv_DP3M_DP3M0089.X3F a999c689c8f124db
+color archiv_DP3M_DP3M0089.X3F 6b45da60e3ee13c9
 spphash archiv_DP2M_DP2M1149.X3F 4e343580d6f4b3d0
 color archiv_DP2M_DP2M1149.X3F 973a20b4f661e3e1

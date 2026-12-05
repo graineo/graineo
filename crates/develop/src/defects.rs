@@ -62,6 +62,12 @@ fn repair_own(around: &[Option<[f32; 3]>; 8], neighbors: &[[f32; 3]]) -> Option<
 /// the values are converted for that and the result is written back as raw values.
 /// Returns the number of replaced pixels.
 pub fn replace_bad_pixels_raw(raw: &mut RawImage, cal: &Calibration) -> usize {
+    replace_bad_pixels_raw_noting(raw, cal, &mut Vec::new())
+}
+
+/// [`replace_bad_pixels_raw`], noting every changed pixel with its value before (index, value per plane; in the
+/// order of the changes): the decoded planes as they were can be restored from it ([`crate::merrill_source`]).
+pub fn replace_bad_pixels_raw_noting(raw: &mut RawImage, cal: &Calibration, before: &mut Vec<(usize, [u16; 3])>) -> usize {
     let g = cal.wb_gain.map(|v| v as f32);
     let black = cal.black.map(|v| v as f32);
     let (w, h) = (raw.columns as i32, raw.rows as i32);
@@ -93,6 +99,7 @@ pub fn replace_bad_pixels_raw(raw: &mut RawImage, cal: &Calibration) -> usize {
         let new = repair_own(&around, &neighbors);
         if let Some(new) = new {
             let i = y as usize * raw.columns + x as usize;
+            before.push((i, raw.pixel(y as usize, x as usize)));
             for c in 0..3 {
                 raw.planes[c][i] = (new[c] / g[c] + black[c]).round().clamp(0.0, 65535.0) as u16;
             }

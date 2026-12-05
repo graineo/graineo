@@ -122,6 +122,8 @@ pub struct Ticket {
     facets: bool,
     settled: u64,
     quick_sent: Option<u64>,
+    /// the preview store, until its keys of before 1.8.1 are moved ([`library::preview::legacy_keys`])
+    previews: Option<Arc<library::preview::Cache>>,
 }
 
 impl Ticket {
@@ -143,7 +145,18 @@ impl Ticket {
         let quick_id = db.quick_id();
         let quick = (quick_id, quick_id.map(|id| db.images_of_collection(id).unwrap_or_default().into_iter().collect()).unwrap_or_default());
         let facet_keywords = self.facets.then(|| super::library_facets_job::read_assignments(db));
-        let keys = rows.iter().map(|z| (z.file, super::row_key(&folder_paths, z))).collect();
+        let keys: Vec<(i64, u64)> = rows.iter().map(|z| (z.file, super::row_key(&folder_paths, z))).collect();
+        // once after the update to 1.8.1: previews under keys with the orientation move to the plain key before the
+        // grid asks for them (otherwise every photo in portrait format would be made again)
+        if let Some(cache) = &self.previews {
+            let photos = rows.iter().zip(&keys).map(|(z, &(_, key))| library::preview::legacy_keys::Photo {
+                key,
+                orientation: z.orientation,
+                from_lightroom: z.from_lightroom,
+                upright: library::face_frame::upright_size(z.width, z.height, z.orientation),
+            });
+            library::preview::legacy_keys::adopt(cache, photos);
+        }
         let mut stats = Stats::default();
         stats.add(&rows);
         let dates = dates_of(&rows);
@@ -216,7 +229,8 @@ impl LibraryView {
     /// Starting point for a load in another thread (job): see [`Ticket::load`], then [`Self::adopt_load`].
     pub fn load_ticket(&self) -> Ticket {
         let pending = self.quick_pending.load(Ordering::SeqCst) > 0;
-        Ticket { counter: self.loader.counter.clone(), facets: self.facets.is_some() || self.facets_job.is_some(), settled: self.loader.rating_settled, quick_sent: (!pending).then_some(self.loader.quick_sent) }
+        let previews = self.preview_cache().filter(|c| !library::preview::legacy_keys::done(c));
+        Ticket { counter: self.loader.counter.clone(), facets: self.facets.is_some() || self.facets_job.is_some(), settled: self.loader.rating_settled, quick_sent: (!pending).then_some(self.loader.quick_sent), previews }
     }
 
     /// Re-read everything from the database (after import/sync, …) – in the background; the result is adopted in a later

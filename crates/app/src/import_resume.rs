@@ -65,7 +65,7 @@ impl LibraryView {
             "Import unterbrochen",
             dialog::WIDTH,
             |ui| {
-                dialog::text(ui, &crate::trf!("Der letzte Import wurde unterbrochen: {a} von {b} fertig.", a = dialog::number(u.done.len()), b = photos(u.planned.len())));
+                dialog::text(ui, &crate::trf!("Der letzte Import wurde unterbrochen: {a} von {b} fertig.", a = dialog::number(u.finished()), b = photos(u.planned.len())));
                 if from_camera {
                     dialog::hint(ui, crate::tr("Quelle: Kamera – bitte anschließen und einschalten, das Import-Fenster wartet auf sie."));
                 } else if let Some(q) = &opt.source {

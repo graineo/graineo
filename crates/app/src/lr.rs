@@ -1371,6 +1371,8 @@ thread_local! {
     static NAME_END: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
     /// Set by [`slider_plain_log_f32`] for the next slider: its track runs logarithmically.
     static SLIDER_LOG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by [`slider_detents`] for the next slider: it takes its steps only (ticks on the track, no fine ⌥ steps).
+    static SLIDER_DETENTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set by [`slider_gradient_multi`] for the next slider: colour stops of its track (evenly spaced).
     static SLIDER_STOPS: std::cell::RefCell<Vec<Color32>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -1435,6 +1437,15 @@ pub fn slider_plain_log_f32(ui: &mut egui::Ui, label: &str, value: &mut f32, ran
     SLIDER_LOG.with(|c| c.set(*range.start() > 0.0));
     let changed = slider_plain_f32(ui, label, value, range, default, step);
     SLIDER_LOG.with(|c| c.set(false));
+    changed
+}
+
+/// [`slider`] that takes nothing but its steps (a setting that exists only at these values, e.g. Sigma's five noise
+/// steps): a tick on the track at every step, ⌥ does not refine, typed values snap to the nearest step.
+pub fn slider_detents(ui: &mut egui::Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, default: f64, step: f64) -> bool {
+    SLIDER_DETENTS.with(|c| c.set(true));
+    let changed = slider(ui, label, value, range, default, step);
+    SLIDER_DETENTS.with(|c| c.set(false));
     changed
 }
 
@@ -1626,7 +1637,9 @@ fn slider_full(
     let x_of = |v: f64| track_rect.left() + track_rect.width() * track_t(v, lo, hi, log).clamp(0.0, 1.0) as f32;
     let v_of = |x: f32| track_v(((x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0) as f64, lo, hi, log);
     let quantize = |v: f64, q: f64| ((v / q).round() * q).clamp(lo, hi);
-    let alt = ui.input(|i| i.modifiers.alt);
+    let detents = SLIDER_DETENTS.with(|c| c.take()) && step > 0.0;
+    // ⌥ refines (a tenth of the step), except on a slider that has its steps only
+    let alt = ui.input(|i| i.modifiers.alt) && !detents;
     // Only real operation counts as a change (double-click, click, drag, typing, arrow keys). A value outside
     // `range` (e.g. an as-shot temperature of 50000 K on a 2000…12000 K slider) is shown at the end of the track
     // and kept as it is: drawing never changes it.
@@ -1706,6 +1719,14 @@ fn slider_full(
     if lo < default && default < hi && grad.is_none() {
         painter.line_segment([egui::pos2(x0, y - 4.0), egui::pos2(x0, y + 4.0)], Stroke::new(1.0, SLIDER_RAIL().gamma_multiply(dim)));
     }
+    if detents {
+        // the steps the knob snaps to: small ticks below the rail
+        let n = ((hi - lo) / step).round() as i32;
+        for i in 0..=n {
+            let tx = x_of(lo + step * i as f64);
+            painter.line_segment([egui::pos2(tx, y + 2.0), egui::pos2(tx, y + 5.0)], Stroke::new(1.0, SLIDER_RAIL().gamma_multiply(dim)));
+        }
+    }
     if changed && grad.is_none() {
         let fill = if enabled { if lit { TEXT_STRONG() } else { SLIDER_FILL() } } else { gray(0x5c) };
         painter.rect_filled(egui::Rect::from_min_max(egui::pos2(x0.min(x), y - 0.5), egui::pos2(x0.max(x), y + 0.5)), 0.0, fill);
@@ -1770,6 +1791,9 @@ fn slider_full(
             .custom_parser(|t| t.trim().replace('−', "-").replace(',', ".").parse::<f64>().ok()),
     );
     operated |= field.changed();
+    if detents && field.changed() {
+        *value = quantize(*value, step);
+    }
     value_edge(field.rect.right() - FIELD_PAD);
     // the field's background as egui paints it on hover (widget rect grown by the hover expansion)
     crate::ui_overlap::fill(ui.layer_id(), field.rect.expand(child.visuals().widgets.hovered.expansion).intersect(child.clip_rect()), field.id);
@@ -2015,14 +2039,18 @@ pub fn localized(dv: egui::DragValue<'_>) -> egui::DragValue<'_> {
     .custom_parser(|t| t.trim().replace('\u{2212}', "-").replace(',', ".").parse::<f64>().ok())
 }
 
+/// Decimals a slider shows: as many as its step needs to be exact (0.25 → 2: "0.25", never "0.2"; 0.05 → 2; 5 → 0),
+/// at least two below 0.1, at most three.
 fn decimals(step: f64) -> usize {
-    if step >= 1.0 {
-        0
-    } else if step >= 0.1 {
-        1
-    } else {
-        2
+    if step <= 0.0 {
+        return 2;
     }
+    let exact = (0..3).find(|&d| {
+        let x = step * 10f64.powi(d as i32);
+        (x - x.round()).abs() < 1e-6
+    });
+    let exact = exact.unwrap_or(3);
+    if step < 0.1 { exact.max(2) } else { exact }
 }
 
 /// Toggle made of adjoining segments (e.g. Color | Black & White): shared frame,
@@ -3141,40 +3169,38 @@ impl Scope {
 }
 
 const SCOPE_COLS: usize = 384;
-const SCOPE_ROWS: usize = 128;
+pub(crate) const SCOPE_ROWS: usize = 128;
 
-/// Waveform or RGB parade of the 8-bit preview image as an image (column = image column,
+/// Waveform or RGB parade of the photo as shown (8 bit) as an image (column = column of the shown photo,
 /// height = tone value, brightness = frequency). One pass over the pixels, a few ms.
-pub fn scope_image(rgb: &[u8], width: usize, height: usize, scope: Scope) -> egui::ColorImage {
+pub fn scope_image(px: &crate::photo_point::ShownPixels, scope: Scope) -> egui::ColorImage {
     let (cols, rows) = (SCOPE_COLS, SCOPE_ROWS);
     let parade = scope == Scope::Parade;
     let rgb_wave = scope == Scope::RgbWaveform;
     // Count grid: waveform has one (luminance), parade three side by side (cols/3 columns each)
     let lane = if parade { cols / 3 } else { cols };
     let mut counts = vec![[0u32; 3]; cols * rows];
-    if width > 0 && height > 0 {
+    let width = px.width;
+    if width > 0 {
         let col_of: Vec<usize> = (0..width).map(|x| x * lane / width).collect();
         let row = |v: u8| (rows - 1) - (v as usize * rows / 256);
-        for y in 0..height {
-            let line = &rgb[y * width * 3..(y + 1) * width * 3];
-            for (x, p) in line.chunks_exact(3).enumerate() {
-                let c = col_of[x];
-                if parade || rgb_wave {
-                    let off = |k: usize| if parade { k * lane } else { 0 };
-                    for k in 0..3 {
-                        counts[row(p[k]) * cols + off(k) + c][k] += 1;
-                    }
-                } else {
-                    // Luma Rec. 709 on the display values, as in video editors
-                    let l = (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32 + 0.5) as u8;
-                    let cell = &mut counts[row(l) * cols + c];
-                    cell[0] += 1;
+        px.for_each(|x, p| {
+            let c = col_of[x];
+            if parade || rgb_wave {
+                let off = |k: usize| if parade { k * lane } else { 0 };
+                for k in 0..3 {
+                    counts[row(p[k]) * cols + off(k) + c][k] += 1;
                 }
+            } else {
+                // Luma Rec. 709 on the display values, as in video editors
+                let l = (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32 + 0.5) as u8;
+                let cell = &mut counts[row(l) * cols + c];
+                cell[0] += 1;
             }
-        }
+        });
     }
     // mean occupancy per cell as the scale → bright traces even for large images
-    let mean = (width as f32 * height as f32 / (lane as f32 * rows as f32)).max(1.0);
+    let mean = (px.count() as f32 / (lane as f32 * rows as f32)).max(1.0);
     let lum = |n: u32| ((n as f32 / mean).sqrt() * 0.32).min(1.0);
     let tint: [[f32; 3]; 3] = [[1.0, 0.32, 0.30], [0.35, 1.0, 0.40], [0.38, 0.55, 1.0]];
     // computed on a worker: the chosen theme of the interface decides the look of the image
@@ -3778,6 +3804,8 @@ pub enum Icon {
     Clipboard,
     DotsSixVertical,
     ArrowSquareOut,
+    /// Phosphor "arrow-circle-up": move an edit to the current process version (Edit tray header, menus)
+    ArrowCircleUp,
     ArrowSquareIn,
     /// Phosphor "push-pin-slash" and "arrow-counter-clockwise": menu entries of the section headers
     PushPinSlash,
@@ -3899,6 +3927,7 @@ impl Icon {
             Icon::Clipboard => '\u{e198}',
             Icon::DotsSixVertical => '\u{e1fc}',
             Icon::ArrowSquareOut => '\u{e5de}',
+            Icon::ArrowCircleUp => '\u{e030}',
             Icon::ArrowSquareIn => '\u{e5dc}',
             Icon::PushPinSlash => '\u{e3e4}',
             Icon::ArrowCounterClockwise => '\u{e038}',
@@ -5335,6 +5364,24 @@ mod tests {
         assert_eq!(t(0.999, 2, false, false), "1");
     }
 
+    /// A slider shows as many decimals as its step needs (user 05.12.2026: Sigma's noise steps 0.25/0.75 read "0.2"
+    /// and "0.8"); every step value reads back exactly.
+    #[test]
+    fn slider_decimals_fit_the_step() {
+        assert_eq!([decimals(1.0), decimals(5.0), decimals(0.1), decimals(0.5), decimals(0.25), decimals(0.05), decimals(0.01), decimals(0.005), decimals(0.001), decimals(2.5)], [0, 0, 1, 1, 2, 2, 2, 3, 3, 1]);
+        for (step, lo, hi) in [(0.25, 0.0, 1.0), (0.25, -2.0, 3.0), (0.05, 0.0, 2.0), (0.005, 0.0, 2.0), (2.5, 0.0, 100.0)] {
+            let n = ((hi - lo) / step) as i32;
+            for i in 0..=n {
+                let v: f64 = lo + step * i as f64;
+                let shown = slider_value_text(v, decimals(step), lo < 0.0, false);
+                assert!((shown.parse::<f64>().unwrap() - v).abs() < 1e-9, "step {step}: {v} shown as {shown}");
+            }
+        }
+        assert_eq!(slider_value_text(0.25, decimals(0.25), false, false), "0.25");
+        assert_eq!(slider_value_text(0.75, decimals(0.25), false, false), "0.75");
+        assert_eq!(slider_value_text(0.5, decimals(0.25), false, false), "0.50");
+    }
+
     use super::*;
 
     /// Dragging the histogram to the right makes the image brighter in all three areas (positive slider value).
@@ -5812,6 +5859,25 @@ pub fn menu_item_icon(ui: &mut egui::Ui, icon: Icon, text: &str, enabled: bool) 
     // PLACEHOLDER: the text takes the button's own colour (hover, disabled)
     job.append(text, 8.0, egui::TextFormat { font_id: font, color: Color32::PLACEHOLDER, valign: egui::Align::Center, ..Default::default() });
     let clicked = ui.add_enabled(enabled, egui::Button::new(job)).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+/// [`menu_item_icon`] that, while disabled, tells why: `why` as a tooltip ([`hover_tip`], as [`menu_item_why`]).
+pub fn menu_item_icon_why(ui: &mut egui::Ui, icon: Icon, text: &str, enabled: bool, why: &str) -> bool {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::default();
+    job.append(&icon.glyph().to_string(), 0.0, egui::TextFormat { font_id: icon_font(font.size + 1.0), color: TEXT_DIM(), valign: egui::Align::Center, ..Default::default() });
+    job.append(text, 8.0, egui::TextFormat { font_id: font, color: Color32::PLACEHOLDER, valign: egui::Align::Center, ..Default::default() });
+    let resp = ui.add_enabled(enabled, egui::Button::new(job));
+    if !enabled && !why.is_empty() {
+        // a disabled widget reports no hover: a hover area of its own over the same place
+        let probe = ui.interact(resp.rect, resp.id.with("warum"), egui::Sense::hover());
+        hover_tip(ui, &probe, why);
+    }
+    let clicked = resp.clicked();
     if clicked {
         ui.close();
     }

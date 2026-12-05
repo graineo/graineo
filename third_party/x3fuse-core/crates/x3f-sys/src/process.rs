@@ -38,7 +38,7 @@ use crate::highlight_recovery::{channel_reliability, LocalRecovery, SensorReliab
 use crate::sysabi as libc;
 
 mod spp;
-pub use spp::{SppPrepared, SppWorking};
+pub use spp::{SppSource, SppTileCache, SppWorking};
 
 // ----------------------------------------------------------------------
 // CAMERAID constants — bindgen drops them because `src/x3f_io.h` uses
@@ -8579,89 +8579,42 @@ mod tests {
     }
 }
 
-/// graineo addition (not part of x3fuse-core): SPP working image before the tone curve,
-/// see `spp::working`. Expects loaded CAMF, RAW, PROP and thumbnail sections.
-///
-/// # Safety
-/// `x3f` must be a valid, loaded Merrill data set.
-pub unsafe fn spp_working_image(
-    x3f: *mut x3f_t,
-    color_mode: Option<crate::ColorMode>,
-    control: Control<'_>,
-) -> crate::Result<(Vec<f32>, usize, usize)> {
-    unsafe { spp_working_image_with(x3f, color_mode, control, spp::gpu_requested_by_env()) }
+/// graineo addition: what [`spp_base`] computes. One request for every kind of SPP working image (colour or
+/// monochrome, processor or graphics card, noise sliders, Foveon detail, CA correction), with an optional kept
+/// preparation and tile stand of the photo.
+pub struct SppRequest<'a> {
+    /// Colour mode; `None`: the legacy matrix of the as-shot setting (no colour mode resolved)
+    pub color_mode: Option<crate::ColorMode>,
+    /// Noise reduction on the graphics card (feature `spp-gpu`; without one, or for parameters it does not support,
+    /// automatically on the processor – [`spp_last_used_gpu`] tells which). The result deviates minimally (f32
+    /// rounding) from the bit-exact processor result.
+    pub gpu: bool,
+    /// Noise sliders luminance and colour (0…1 in quarter steps, 0.5 = SPP's middle position) and Foveon detail gains
+    pub sliders: crate::SppNoiseSliders,
+    /// Chromatic aberration correction as in SPP (`None` = without, bit-identical to the result before it existed)
+    pub ca: Option<&'a crate::SppCaCorrection>,
+    /// Monochrome working image with this B/W mix (`m_ColorMixing`, SPP default 0.33/0.33/0.34) instead of colour
+    pub mono_mix: Option<[f64; 3]>,
+    /// The kept preparation of the photo ([`spp_source`]), made the same way (`gpu`; monochrome: processor)
+    pub source: Option<&'a SppSource>,
+    /// The kept tile stand of the photo for the processor noise reduction (filled or used, see [`spp::SppTileCache`])
+    pub tiles: Option<&'a mut SppTileCache>,
 }
 
-/// graineo addition: like [`spp_working_image`], noise reduction optionally on
-/// the GPU (`gpu = true`; requires the feature `spp-gpu`, otherwise or without a GPU
-/// automatic fallback to the CPU). Whether the GPU was used: [`spp_last_used_gpu`].
+/// graineo addition (not part of x3fuse-core): the SPP working image of a Merrill photo before the tone curve and
+/// output matrix – RGB counts (f32, interleaved) of the active area after Sigma's preparation, noise reduction,
+/// colour matrix and ColorDQ (colour), or grey counts after Sigma's monochrome noise reduction and base sharpening
+/// (monochrome), with the detail image "L" of the sharpening. Expects loaded CAMF, PROP and thumbnail sections and,
+/// without `request.source`, the loaded RAW section.
 ///
 /// # Safety
 /// `x3f` must be a valid, loaded Merrill data set.
-pub unsafe fn spp_working_image_with(
-    x3f: *mut x3f_t,
-    color_mode: Option<crate::ColorMode>,
-    control: Control<'_>,
-    gpu: bool,
-) -> crate::Result<(Vec<f32>, usize, usize)> {
-    unsafe {
-        spp_working_image_sliders(
-            x3f,
-            color_mode,
-            control,
-            gpu,
-            crate::SppNoiseSliders::NEUTRAL,
-        )
-    }
-}
-
-/// graineo addition: like [`spp_working_image_with`], with the position of the
-/// SPP noise sliders luminance and colour (0…1, 0.5 = middle position = previous result).
-///
-/// # Safety
-/// `x3f` must be a valid, loaded Merrill data set.
-pub unsafe fn spp_working_image_sliders(
-    x3f: *mut x3f_t,
-    color_mode: Option<crate::ColorMode>,
-    control: Control<'_>,
-    gpu: bool,
-    sliders: crate::SppNoiseSliders,
-) -> crate::Result<(Vec<f32>, usize, usize)> {
-    let w = unsafe { spp_working_image_detail(x3f, color_mode, control, gpu, sliders) }?;
-    Ok((w.data, w.width, w.height))
-}
-
-/// graineo addition: like [`spp_working_image_sliders`], additionally with the
-/// detail image "L" of the sharpening and the sharpening base (for the SPP sharpness slider).
-///
-/// # Safety
-/// `x3f` must be a valid, loaded Merrill data set.
-pub unsafe fn spp_working_image_detail(
-    x3f: *mut x3f_t,
-    color_mode: Option<crate::ColorMode>,
-    control: Control<'_>,
-    gpu: bool,
-    sliders: crate::SppNoiseSliders,
-) -> crate::Result<SppWorking> {
-    unsafe { spp_working_image_ca(x3f, color_mode, control, gpu, sliders, None) }
-}
-
-/// graineo addition: like [`spp_working_image_detail`], plus an optional correction of
-/// chromatic aberration as in SPP (`None` = without, bit-identical to the previous result).
-/// With a correction the noise reduction always runs on the CPU.
-///
-/// # Safety
-/// `x3f` must be a valid, loaded Merrill data set.
-pub unsafe fn spp_working_image_ca(
-    x3f: *mut x3f_t,
-    color_mode: Option<crate::ColorMode>,
-    control: Control<'_>,
-    gpu: bool,
-    sliders: crate::SppNoiseSliders,
-    ca: Option<&crate::SppCaCorrection>,
-) -> crate::Result<SppWorking> {
+pub unsafe fn spp_base(x3f: *mut x3f_t, request: SppRequest<'_>, control: Control<'_>) -> crate::Result<SppWorking> {
     let wb = unsafe { x3f_get_wb(x3f) };
-    let resolved = match color_mode {
+    if let Some(mix) = request.mono_mix {
+        return unsafe { spp::mono_working(x3f, wb, control, request.sliders, mix, request.source) };
+    }
+    let resolved = match request.color_mode {
         Some(mode) => Some(unsafe { crate::resolve_color_mode(x3f, mode) }?),
         None => None,
     };
@@ -8673,37 +8626,24 @@ pub unsafe fn spp_working_image_ca(
             true,
             control,
             resolved.as_ref(),
-            gpu,
-            sliders,
-            ca,
+            request.gpu,
+            request.sliders,
+            request.ca,
+            request.source,
+            request.tiles,
         )
     }
 }
 
-/// graineo addition: monochrome working image of the as-shot white balance (see
-/// `spp::mono_working`): grey counts after Sigma's monochrome noise reduction and base
-/// sharpening, before the tone curve.
+/// graineo addition: the preparation of a Merrill photo for [`spp_base`] (see [`spp::SppSource`]); `gpu`: as the
+/// graphics card path prepares (row offset fits there), otherwise as the processor path and the monochrome path.
+/// Expects loaded CAMF, RAW, PROP and thumbnail sections.
 ///
 /// # Safety
 /// `x3f` must be a valid, loaded Merrill data set.
-pub unsafe fn spp_mono_working_image(
-    x3f: *mut x3f_t,
-    control: Control<'_>,
-    sliders: crate::SppNoiseSliders,
-    mix: [f64; 3],
-) -> crate::Result<SppWorking> {
+pub unsafe fn spp_source(x3f: *mut x3f_t, gpu: bool, control: Control<'_>) -> crate::Result<SppSource> {
     let wb = unsafe { x3f_get_wb(x3f) };
-    unsafe { spp::mono_working(x3f, wb, control, sliders, mix) }
-}
-
-/// graineo addition: preprocessed SPP image before the noise reduction (see [`SppPrepared`]).
-pub unsafe fn spp_prepared_image(
-    x3f: *mut x3f_t,
-    control: Control<'_>,
-    sliders: crate::SppNoiseSliders,
-) -> crate::Result<SppPrepared> {
-    let wb = unsafe { x3f_get_wb(x3f) };
-    unsafe { spp::prepared(x3f, wb, control, sliders) }
+    unsafe { spp::source(x3f, wb, gpu, control) }
 }
 
 /// graineo addition: did the last SPP noise reduction (process-wide) run on the GPU?

@@ -394,6 +394,77 @@ impl Curve {
     }
 }
 
+/// Header of [`Apply::pack`]: indices of its values.
+pub const PACK_GW: usize = 0;
+pub const PACK_GH: usize = 1;
+pub const PACK_CELL: usize = 2;
+pub const PACK_LOG_WHITE: usize = 3;
+pub const PACK_FLOOR: usize = 4;
+pub const PACK_X0: usize = 5;
+pub const PACK_Y0: usize = 6;
+pub const PACK_STEP: usize = 7;
+pub const PACK_OFFSET: usize = 8;
+pub const PACK_COMP: usize = 9;
+pub const PACK_COMP_E: usize = 10;
+pub const PACK_COMP_C: usize = 11;
+pub const PACK_AMOUNT: usize = 12;
+pub const PACK_A: usize = 13;
+pub const PACK_B: usize = 14;
+pub const PACK_CURVE: usize = 15;
+pub const PACK_CURVE_LEN: usize = 16;
+pub const PACK_EXTRA: usize = 17;
+pub const PACK_EXTRA_LEN: usize = 18;
+pub const PACK_EXTRA_LO: usize = 19;
+pub const PACK_HEADER: usize = 20;
+/// Table resolution of [`ExtraCurve`] (entries per EV, as the fine adjustment).
+pub const EXTRA_PER_EV: usize = LUT_PER_EV;
+
+/// An added correction in EV over the uncompensated zone brightness (mask EV + exposure, 0 = white), as a table over
+/// `lo … lo + len / EXTRA_PER_EV` EV (clamped outside). Built with [`ExtraCurve::monotone`], so the result stays
+/// monotone where the mask follows the pixel (at edges).
+#[derive(Clone, Debug)]
+pub struct ExtraCurve {
+    lut: Vec<f32>,
+    lo: f32,
+}
+
+impl ExtraCurve {
+    /// Table of `f` (correction in EV over zone EV) on `lo … hi`, with every falling stretch limited to a slope of
+    /// `-max_fall` (0 < max_fall < 1) and integrated outwards from `anchor` (where the limited curve equals `f`).
+    ///
+    /// Why: at an edge the guided-filter mask follows the pixel (a → 1), so there the correction acts as a curve on
+    /// the pixel's own brightness. A correction falling faster than 1 EV per EV would make brighter pixels come out
+    /// darker than slightly darker ones (tone reversal: light outlines, dark railings turning lighter than the sky).
+    /// With the slope limited the output rises at least by `1 − max_fall` per EV everywhere; inside a surface the mask
+    /// is the local mean and the curve acts as before.
+    pub fn monotone(f: impl Fn(f32) -> f32, lo: f32, hi: f32, anchor: f32, max_fall: f32) -> Self {
+        let n = ((hi - lo) * EXTRA_PER_EV as f32).ceil() as usize + 1;
+        let step = 1.0 / EXTRA_PER_EV as f32;
+        let at = |i: usize| lo + i as f32 * step;
+        let raw: Vec<f32> = (0..n).map(|i| f(at(i))).collect();
+        let k0 = (((anchor - lo) * EXTRA_PER_EV as f32).round() as usize).min(n - 1);
+        let mut lut = vec![0f32; n];
+        lut[k0] = raw[k0];
+        for i in k0 + 1..n {
+            lut[i] = lut[i - 1] + (raw[i] - raw[i - 1]).max(-max_fall * step);
+        }
+        for i in (0..k0).rev() {
+            // going down: a fall towards brighter (raw[i+1] < raw[i]) is limited
+            lut[i] = lut[i + 1] - (raw[i + 1] - raw[i]).max(-max_fall * step);
+        }
+        Self { lut, lo }
+    }
+
+    /// Correction in EV at zone brightness `ev` (clamped to the table), interpolated.
+    #[inline]
+    pub fn ev(&self, ev: f32) -> f32 {
+        let t = ((ev - self.lo) * EXTRA_PER_EV as f32).clamp(0.0, (self.lut.len() - 1) as f32);
+        let i = (t as usize).min(self.lut.len() - 2);
+        let f = t - i as f32;
+        self.lut[i] + f * (self.lut[i + 1] - self.lut[i])
+    }
+}
+
 #[inline]
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
@@ -503,6 +574,8 @@ pub struct Apply<'a> {
     curve: Option<Curve>,
     amount: f32,
     offset: f32,
+    /// Added correction over the uncompensated zone brightness (Shadows/Highlights of non-Sigma RAWs, process 3)
+    extra: Option<ExtraCurve>,
     /// Show the mask instead of the image ("Maske zeigen")
     pub show: bool,
 }
@@ -511,7 +584,18 @@ impl<'a> Apply<'a> {
     /// `exposure`: exposure in EV acting after this stage (slider plus base exposure of the pipeline).
     pub fn new(t: &ToneEq, mask: &'a Mask, exposure: f32, show: bool) -> Self {
         let comp = (!t.mask_neutral()).then(|| t.mask_compensation());
-        Self { mask, comp, curve: t.zones_active().then(|| Curve::new(&t.zones)), amount: t.amount, offset: exposure, show }
+        Self { mask, comp, curve: t.zones_active().then(|| Curve::new(&t.zones)), amount: t.amount, offset: exposure, extra: None, show }
+    }
+
+    /// With an added correction over the uncompensated zone brightness (mask EV + exposure, see [`ExtraCurve`]).
+    pub fn with_extra(mut self, extra: Option<ExtraCurve>) -> Self {
+        self.extra = extra;
+        self
+    }
+
+    /// Does this render change anything?
+    pub fn active(&self) -> bool {
+        self.curve.is_some() || self.amount != 0.0 || self.extra.is_some()
     }
 
     /// Zone brightness of pixel (x, y) in EV (0 = white after exposure), with the mask compensation.
@@ -527,12 +611,65 @@ impl<'a> Apply<'a> {
     /// Linear gain of pixel (x, y) with colour `p`.
     #[inline]
     pub fn gain(&self, x: usize, y: usize, p: [f32; 3]) -> f32 {
-        let zone = self.zone_ev(x, y, p);
+        let raw = self.mask.ev(x, y, p) + self.offset;
+        let zone = match self.comp {
+            Some((e, c)) => compensate(raw, e, c),
+            None => raw,
+        };
         let mut ev = self.curve.as_ref().map_or(0.0, |c| c.ev(zone));
         if self.amount != 0.0 {
             ev += balance_ev(self.amount, self.mask.pixel_ev(p) + self.offset, zone);
         }
+        if let Some(x) = &self.extra {
+            ev += x.ev(raw);
+        }
         if ev == 0.0 { 1.0 } else { ev.exp2() }
+    }
+
+    /// Everything [`Self::gain`] needs as one flat array, for the GPU output stage of non-Sigma RAWs
+    /// (`rawdev/src/gpu_out.wgsl`, `teq_gain`, which mirrors [`Self::gain`]). Layout: a header of [`PACK_HEADER`]
+    /// values (indices `PACK_*`), then the coefficient grids a and b, the fine-adjustment table and the added table.
+    pub fn pack(&self) -> Vec<f32> {
+        let g = &*self.mask.grid;
+        let n = g.gw * g.gh;
+        let curve = self.curve.as_ref().map_or(&[][..], |c| &c.lut[..]);
+        let extra = self.extra.as_ref().map_or(&[][..], |c| &c.lut[..]);
+        let mut v = vec![0f32; PACK_HEADER];
+        let (comp_on, e, c) = self.comp.map_or((0.0, 0.0, 1.0), |(e, c)| (1.0, e, c));
+        let a_off = PACK_HEADER;
+        let b_off = a_off + n;
+        let curve_off = b_off + n;
+        let extra_off = curve_off + curve.len();
+        let header: [(usize, f32); PACK_HEADER] = [
+            (PACK_GW, g.gw as f32),
+            (PACK_GH, g.gh as f32),
+            (PACK_CELL, g.cell as f32),
+            (PACK_LOG_WHITE, g.white.log2()),
+            (PACK_FLOOR, g.white * FLOOR_EV.exp2()),
+            (PACK_X0, self.mask.x0),
+            (PACK_Y0, self.mask.y0),
+            (PACK_STEP, self.mask.step),
+            (PACK_OFFSET, self.offset),
+            (PACK_COMP, comp_on),
+            (PACK_COMP_E, e),
+            (PACK_COMP_C, c),
+            (PACK_AMOUNT, self.amount.clamp(-MAX_EV, MAX_EV)),
+            (PACK_A, a_off as f32),
+            (PACK_B, b_off as f32),
+            (PACK_CURVE, if curve.is_empty() { 0.0 } else { curve_off as f32 }),
+            (PACK_CURVE_LEN, curve.len() as f32),
+            (PACK_EXTRA, if extra.is_empty() { 0.0 } else { extra_off as f32 }),
+            (PACK_EXTRA_LEN, extra.len() as f32),
+            (PACK_EXTRA_LO, self.extra.as_ref().map_or(0.0, |x| x.lo)),
+        ];
+        for (i, val) in header {
+            v[i] = val;
+        }
+        v.extend_from_slice(&g.a);
+        v.extend_from_slice(&g.b);
+        v.extend_from_slice(curve);
+        v.extend_from_slice(extra);
+        v
     }
 
     /// Grey value 0 … 1 (display-encoded) for "show mask": the nine zones as even steps from black (−8 EV and

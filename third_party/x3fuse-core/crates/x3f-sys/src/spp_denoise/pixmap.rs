@@ -394,8 +394,17 @@ pub fn bilateral_filter_rgb(
         destination[o..o + 3].copy_from_slice(&out);
         Ok(())
     })?;
-    let half = params.filter_size as usize / 2;
-    if params.filter_size >= 2 {
+    replicate_border(source, source_stride, size, params.filter_size);
+    Ok(())
+}
+
+/// The side effect of [`bilateral_filter_rgb`] on its source: the border of half the filter size takes the values
+/// of the nearest inner row/column. graineo: on its own for a kept tile stand (`SppTileCache`), which skips the
+/// filter but must leave the tile as the filter does.
+pub(crate) fn replicate_border(source: &mut [f32], source_stride: usize, size: [usize; 2], filter_size: u32) {
+    let [width, height] = size;
+    let half = filter_size as usize / 2;
+    if filter_size >= 2 {
         let row = 3 * width;
         for y in (0..half).chain(height - half..height) {
             let from = if y < half { half } else { height - half - 1 };
@@ -412,7 +421,6 @@ pub fn bilateral_filter_rgb(
             }
         }
     }
-    Ok(())
 }
 
 /// Parameters for the whole-image native RGB bilateral filter.

@@ -186,8 +186,8 @@ fn merge_into_existing_folders_with_duplicates() {
     assert_eq!(e.count("C.jpg"), 2, "both C stay");
     // previews under the new keys (small + offline copy)
     let (small, large) = (preview::small(), preview::large());
-    let mut st = e.db.conn.prepare("SELECT s.path||o.path||d.name, d.size, d.mtime, d.orientation FROM file d JOIN folder o ON o.id=d.folder JOIN root_folder s ON s.id=o.root WHERE s.name='Fotos' AND d.name IN ('A.jpg','B.jpg','D.jpg','E.jpg')").unwrap();
-    let keys: Vec<u64> = st.query_map([], |r| Ok(preview::cache_key_with_orientation(preview::cache_key(&r.get::<_, String>(0)?, r.get(1)?, r.get(2)?), r.get(3)?))).unwrap().map(Result::unwrap).collect();
+    let mut st = e.db.conn.prepare("SELECT s.path||o.path||d.name, d.size, d.mtime FROM file d JOIN folder o ON o.id=d.folder JOIN root_folder s ON s.id=o.root WHERE s.name='Fotos' AND d.name IN ('A.jpg','B.jpg','D.jpg','E.jpg')").unwrap();
+    let keys: Vec<u64> = st.query_map([], |r| Ok(preview::cache_key(&r.get::<_, String>(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
     assert_eq!(keys.len(), 4);
     for k in keys {
         assert!(e.cache.has(k, small) && e.cache.has(k, large));

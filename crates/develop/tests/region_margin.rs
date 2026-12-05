@@ -57,14 +57,27 @@ fn cases() -> Vec<(&'static str, Settings)> {
             s.clarity = 0.6;
             s.vignette = -0.5
         })),
-        // not with the colour mixer: it turns a difference of one code in its input (rounding of an earlier stage)
-        // into hundreds in places (the same with the whole image computed twice through different stages)
+        // the colour mixer after stages that round differently in a crop: continuous since 1.8.1 (process 3), so one
+        // code in its input stays a few codes in its output
+        ("sharpen + colour mixer", with(&|s| {
+            s.sharpen = 1.5;
+            s.sharpen_radius = 2.0;
+            s.sharpen_method = develop::detail_sharpen::Method::HaloFree;
+            s.hsl[0] = [0.4, -0.6, 0.3];
+            s.hsl[4] = [-0.5, 0.8, -0.4]
+        })),
+        ("clarity + colour mixer", with(&|s| {
+            s.clarity = 1.0;
+            s.hsl = [[0.6, 1.0, -0.8]; 8]
+        })),
         ("all together", with(&|s| {
             s.clarity = 0.7;
             s.raw.texture = 0.6;
             s.sharpen = 1.0;
             s.glow.amount = 0.5;
-            s.defringe_green_amount = 0.6
+            s.defringe_green_amount = 0.6;
+            s.hsl[0] = [0.4, -0.6, 0.3];
+            s.hsl[4] = [-0.5, 0.8, -0.4]
         })),
         ("fill light (control)", with(&|s| s.fill_light = 1.0)),
         ("dehaze (control)", with(&|s| s.dehaze = 0.5)),
@@ -78,10 +91,12 @@ fn regions([w, h]: [usize; 2]) -> Vec<[usize; 4]> {
 
 /// Allowed difference in 16-bit codes: rounding (1); running f32 sums of the look blur start at the crop instead of the
 /// image edge (the halo-free sharpening amplifies them over its steps), the tiles of the guided filter of the skin
-/// weights start at the crop.
+/// weights start at the crop. The colour mixer after such a stage passes the difference of its input on with a small
+/// gain (process 3 is continuous since 1.8.1; before, one code there became thousands).
 fn tolerance(label: &str) -> i32 {
     match label {
-        l if l.starts_with("sharpen halo-free") || l == "all together" || l.starts_with("texture") => 4,
+        l if l.ends_with("+ colour mixer") || l == "all together" => 6,
+        l if l.starts_with("sharpen halo-free") || l.starts_with("texture") => 4,
         "skin tones" => 10,
         _ => 1,
     }

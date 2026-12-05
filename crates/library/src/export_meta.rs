@@ -346,14 +346,10 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Replaces `target` by `data` via a side file.
+/// Replaces `target` by `data` via a side file ([`crate::files::write_atomic`]: waits briefly while another program
+/// holds the file, as an image viewer does with a freshly exported JPEG on Windows).
 fn replace_file(target: &Path, data: &[u8]) -> Result<(), String> {
-    let tmp = target.with_file_name(format!(".{}.meta", target.file_name().unwrap_or_default().to_string_lossy()));
-    std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, target).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })
+    crate::files::write_atomic(target, data).map_err(|e| e.to_string())
 }
 
 /// Is an XMP tag (prefix:name) of the original allowed into the export? Shooting data only;

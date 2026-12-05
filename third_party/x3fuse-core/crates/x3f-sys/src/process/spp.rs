@@ -625,6 +625,7 @@ fn prefilter(
     Ok(filtered)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn denoise_image(
     data: &mut [f32],
     stride: usize,
@@ -633,6 +634,7 @@ fn denoise_image(
     noise: &NoiseParams,
     pipeline: &Pipeline,
     control: Control<'_>,
+    kept: Option<&mut SppTileCache>,
 ) -> crate::Result<Vec<i16>> {
     use crate::spp_denoise::pipeline::TileInput;
     use crate::spp_denoise::tiling::{copy_image_to_tile, TileLayout};
@@ -648,7 +650,26 @@ fn denoise_image(
     };
     let layout = TileLayout::new(size, [8, 8], [40, 40])?;
     let reduced_size = sub_size(size, noise.scale);
-    let filtered = if f64::from(noise.scale) <= 0.54 {
+    // graineo addition: smoothed tiles kept from an earlier call with the same smoothing (see `SppTileCache`)
+    let count = layout.grid[0] * layout.grid[1];
+    let mut none: Vec<Option<Vec<f32>>> = Vec::new();
+    let caching = kept.is_some();
+    let slots: &mut [Option<Vec<f32>>] = match kept {
+        Some(kept) => {
+            let key = pipeline.smoothing_key(size);
+            if kept.key != key || kept.tiles.len() != count {
+                kept.key = key;
+                kept.tiles = (0..count).map(|_| None).collect();
+            }
+            &mut kept.tiles
+        }
+        None => {
+            none.resize_with(count, || None);
+            &mut none
+        }
+    };
+    let all_kept = caching && slots.iter().all(Option::is_some);
+    let filtered = if f64::from(noise.scale) <= 0.54 && !all_kept {
         Some(prefilter(
             data,
             stride,
@@ -672,8 +693,9 @@ fn denoise_image(
     let halo = layout
         .halo
         .map(|h| (h as f64 * f64::from(noise.scale)) as usize);
-    let process_tile = |(index, tile): (usize, &mut [f32])| -> crate::Result<Vec<i16>> {
+    let process_tile = |(index, (tile, slot)): (usize, (&mut [f32], &mut Option<Vec<f32>>))| -> crate::Result<Vec<i16>> {
         control.check()?;
+        let slot = caching.then_some(slot);
         let begin = clock.elapsed().as_secs_f64();
         let tile_row = index / layout.grid[0];
         let first = if tile_row == 0 { active[1] } else { 0 };
@@ -685,7 +707,8 @@ fn denoise_image(
             layout.tile[1]
         };
         let extracted;
-        let input = if let Some(filtered) = &filtered {
+        let reuse = slot.as_deref().is_some_and(Option::is_some);
+        let input = if let (false, Some(filtered)) = (reuse, &filtered) {
             let mut tile = zeroed(sub_tile[0] * sub_tile[1] * 3)?;
             copy_image_to_tile(
                 filtered,
@@ -719,6 +742,7 @@ fn denoise_image(
             input,
             control,
             origin,
+            slot,
         )?;
         let mut sharp: Vec<i16> = zeroed(layout.core[0] * layout.core[1])?;
         for y in 0..layout.core[1] {
@@ -738,6 +762,7 @@ fn denoise_image(
         use rayon::prelude::*;
         tiles
             .par_chunks_mut(layout.samples)
+            .zip(slots.par_iter_mut())
             .enumerate()
             .map(process_tile)
             .collect::<crate::Result<_>>()?
@@ -745,6 +770,7 @@ fn denoise_image(
     #[cfg(target_arch = "wasm32")]
     let sharp_tiles: Vec<_> = tiles
         .chunks_mut(layout.samples)
+        .zip(slots.iter_mut())
         .enumerate()
         .map(process_tile)
         .collect::<crate::Result<_>>()?;
@@ -819,6 +845,7 @@ fn denoise_dispatch(
     pipeline: &Pipeline,
     control: Control<'_>,
     gpu: bool,
+    kept: Option<&mut SppTileCache>,
 ) -> crate::Result<Vec<i16>> {
     use std::sync::atomic::Ordering;
     LAST_USED_GPU.store(false, Ordering::Relaxed);
@@ -837,7 +864,7 @@ fn denoise_dispatch(
         #[cfg(not(all(feature = "spp-gpu", not(target_arch = "wasm32"))))]
         eprintln!("SPP GPU not compiled in (feature `spp-gpu`), computing on the CPU");
     }
-    denoise_image(data, stride, size, active, noise, pipeline, control)
+    denoise_image(data, stride, size, active, noise, pipeline, control, kept)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -856,6 +883,8 @@ pub(crate) unsafe fn working(
     gpu: bool,
     sliders: NoiseSliders,
     ca: Option<&crate::spp_denoise::ca::CaCorrection>,
+    source: Option<&SppSource>,
+    kept: Option<&mut SppTileCache>,
 ) -> crate::Result<SppWorking> {
     control.check()?;
     let t_setup = std::time::Instant::now();
@@ -930,12 +959,8 @@ pub(crate) unsafe fn working(
         sensor_scale,
         gain.map(|v| v as f32),
     )?;
-    let mut area = x3f_area16_t::default();
-    if unsafe { x3f_image_area(x3f, &mut area) } == 0 {
-        return Err(crate::Error::InvalidData("missing SPP image"));
-    }
+    let size = unsafe { image_size(x3f, source) }?;
     let mut pipeline = pipeline;
-    let size = [area.columns as usize, area.rows as usize];
     let (active, keep, _) = unsafe { merrill_rects(x3f) }?;
     // graineo addition: CA correction as in SPP (prepared on ActiveImageArea); the GPU
     // version shifts the same tiles (`ca_shift`).
@@ -958,18 +983,22 @@ pub(crate) unsafe fn working(
             last = std::time::Instant::now();
         }
     };
-    // graineo: on the GPU path the patch fits of the offset correction run on the GPU as well
-    let mut prepared = crate::cr_offset::with_gpu(gpu, || unsafe {
-        crate::process::merrill_prepare_float(
-            x3f,
-            wb,
-            apply_sgain,
-            fix_bad,
-            Some(noise.despeckle),
-            control,
-            &mut observe,
-        )
-    })?;
+    // graineo: on the GPU path the patch fits of the offset correction run on the GPU as well; a kept preparation
+    // (`SppSource`) is copied instead of computed
+    let mut prepared = match source {
+        Some(source) => source.copy_for(gpu)?,
+        None => crate::cr_offset::with_gpu(gpu, || unsafe {
+            crate::process::merrill_prepare_float(
+                x3f,
+                wb,
+                apply_sgain,
+                fix_bad,
+                Some(noise.despeckle),
+                control,
+                &mut observe,
+            )
+        })?,
+    };
     if std::env::var_os("X3F_SPP_PARAMS").is_some() {
         eprintln!("SPP noise parameters: {noise:?}");
     }
@@ -983,6 +1012,7 @@ pub(crate) unsafe fn working(
         &pipeline,
         control,
         gpu,
+        kept,
     )?;
     if timing {
         eprintln!(
@@ -1011,67 +1041,95 @@ pub(crate) unsafe fn working(
     })
 }
 
-/// graineo addition: preprocessed image of the SPP pipeline (black level, gains, white balance,
-/// defects, highlights, despeckle) before any noise reduction, as camera-space counts (f32 RGB,
-/// interleaved) of the active area. Input of the monochrome path, which mixes the layers before
-/// filtering (see `develop::mono`).
-pub struct SppPrepared {
-    pub data: Vec<f32>,
-    pub width: usize,
-    pub height: usize,
-    /// ISO factor CaptureISO/SensorISO of the noise parameters
-    pub iso_gain: f32,
-    /// Estimated ISO used for the noise parameters
-    pub iso: f32,
-    /// Noise scaling of the luminance filter (noise parameter, incl. the luminance slider step)
-    pub noise_scaling: f32,
+/// graineo addition: the preprocessed image of the whole sensor area (black level, gains, white balance, defects,
+/// highlights, despeckle, row offsets) before the noise reduction, as [`working`] and [`mono_working`] compute it
+/// first. None of the noise sliders, the Foveon detail, the colour mode, the CA correction or the black-and-white mix
+/// changes it, so the application keeps it per photo and hands it to every later computation (`source`), which then
+/// starts from a copy (bit-identical to computing it). `gpu_fits`: the row offset fits ran on the graphics card (the
+/// preparation of the GPU path; the processor's is the bit-exact reference and the one of the monochrome path).
+pub struct SppSource {
+    prepared: MerrillPreparedFloat,
+    gpu_fits: bool,
 }
 
-/// graineo addition: [`working`] up to and including the preprocessing, see [`SppPrepared`].
-pub(crate) unsafe fn prepared(
-    x3f: *mut x3f_t,
-    wb: *mut libc::c_char,
-    control: Control<'_>,
-    sliders: NoiseSliders,
-) -> crate::Result<SppPrepared> {
-    control.check()?;
-    let gain = unsafe { merrill_request_gain(x3f, wb, control) }
-        .ok_or(crate::Error::InvalidData("unsupported SPP request gains"))?;
-    let exif = unsafe { merrill_exif(x3f, control) }?;
-    let noise = unsafe { noise_params(x3f, gain, &exif, sliders) }?;
+impl SppSource {
+    /// Memory held (bytes).
+    pub fn bytes(&self) -> usize {
+        self.prepared.data.len() * std::mem::size_of::<f32>()
+    }
+
+    /// Did the row offset fits run on the graphics card?
+    pub fn gpu_fits(&self) -> bool {
+        self.gpu_fits
+    }
+
+    /// A working copy for a computation on the graphics card (`gpu`) or the processor; the preparation must have been
+    /// made the same way.
+    fn copy_for(&self, gpu: bool) -> crate::Result<MerrillPreparedFloat> {
+        if self.gpu_fits != gpu {
+            return Err(crate::Error::InvalidData("SPP preparation made for the other path"));
+        }
+        let p = &self.prepared;
+        Ok(MerrillPreparedFloat { data: p.data.clone(), width: p.width, height: p.height, row_stride: p.row_stride })
+    }
+}
+
+/// graineo addition: smoothed tiles of the processor noise reduction (the state after the bilateral filter, edge map
+/// and local mean of every tile, or after the whole-image prefilter, see `Pipeline::process_tile`), kept by the
+/// application for one photo. A later call whose smoothing parameters are the same (`Pipeline::smoothing_key`:
+/// only the colour slider changes them) computes only the stages after the smoothing – luminance slider, Foveon
+/// detail, colour mode and CA correction act there. Bit-identical to computing the tiles anew.
+#[derive(Default)]
+pub struct SppTileCache {
+    key: u64,
+    tiles: Vec<Option<Vec<f32>>>,
+}
+
+impl SppTileCache {
+    /// Memory held (bytes).
+    pub fn bytes(&self) -> usize {
+        self.tiles.iter().flatten().map(|t| t.len() * std::mem::size_of::<f32>()).sum()
+    }
+}
+
+/// Size of the sensor area: of the kept preparation, otherwise of the loaded RAW section.
+unsafe fn image_size(x3f: *mut x3f_t, source: Option<&SppSource>) -> crate::Result<[usize; 2]> {
+    if let Some(s) = source {
+        return Ok([s.prepared.width, s.prepared.height]);
+    }
     let mut area = x3f_area16_t::default();
     if unsafe { x3f_image_area(x3f, &mut area) } == 0 {
         return Err(crate::Error::InvalidData("missing SPP image"));
     }
-    let size = [area.columns as usize, area.rows as usize];
-    let (active, keep, _) = unsafe { merrill_rects(x3f) }?;
-    let active = active_in_keep(active, keep, size)?;
-    let mut observe = |_: &'static str, _: &[f32], _: String| {};
-    let prepared = unsafe {
-        crate::process::merrill_prepare_float(
-            x3f,
-            wb,
-            true,
-            true,
-            Some(noise.despeckle),
-            control,
-            &mut observe,
-        )
-    }?;
-    let (width, height) = (active[2] - active[0], active[3] - active[1]);
-    let mut data = Vec::with_capacity(width * height * 3);
-    for y in 0..height {
-        let from = (active[1] + y) * prepared.row_stride + active[0] * 3;
-        data.extend_from_slice(&prepared.data[from..from + width * 3]);
-    }
-    Ok(SppPrepared {
-        data,
-        width,
-        height,
-        iso_gain: noise.iso_gain,
-        iso: noise.iso,
-        noise_scaling: noise.noise_scaling,
-    })
+    Ok([area.columns as usize, area.rows as usize])
+}
+
+/// graineo addition: the preparation of [`working`] (`gpu`: row offset fits on the graphics card, as the GPU path
+/// does) on its own, to be kept, see [`SppSource`]. Expects loaded CAMF, RAW, PROP and thumbnail sections.
+pub(crate) unsafe fn source(
+    x3f: *mut x3f_t,
+    wb: *mut libc::c_char,
+    gpu: bool,
+    control: Control<'_>,
+) -> crate::Result<SppSource> {
+    control.check()?;
+    let gain = unsafe { merrill_request_gain(x3f, wb, control) }
+        .ok_or(crate::Error::InvalidData("unsupported SPP request gains"))?;
+    let exif = unsafe { merrill_exif(x3f, control) }?;
+    // the despeckle strength does not depend on the sliders
+    let noise = unsafe { noise_params(x3f, gain, &exif, NoiseSliders::NEUTRAL) }?;
+    let timing = std::env::var_os("X3F_SPP_TIMING").is_some();
+    let mut last = std::time::Instant::now();
+    let mut observe = |stage: &'static str, _: &[f32], _: String| {
+        if timing {
+            eprintln!("SPP {stage}: {:.0?}", last.elapsed());
+            last = std::time::Instant::now();
+        }
+    };
+    let prepared = crate::cr_offset::with_gpu(gpu, || unsafe {
+        crate::process::merrill_prepare_float(x3f, wb, true, true, Some(noise.despeckle), control, &mut observe)
+    })?;
+    Ok(SppSource { prepared, gpu_fits: gpu })
 }
 
 /// graineo addition: monochrome working image as in [`render_monochrome`] (Stage2
@@ -1086,6 +1144,7 @@ pub(crate) unsafe fn mono_working(
     control: Control<'_>,
     sliders: NoiseSliders,
     mix: [f64; 3],
+    source: Option<&SppSource>,
 ) -> crate::Result<SppWorking> {
     use crate::spp_denoise::mono::{self, sharpen_bnw};
     control.check()?;
@@ -1125,25 +1184,25 @@ pub(crate) unsafe fn mono_working(
         color_mixing: mix,
         white_balance: mono_white_balance(&parts),
     };
-    let mut area = x3f_area16_t::default();
-    if unsafe { x3f_image_area(x3f, &mut area) } == 0 {
-        return Err(crate::Error::InvalidData("missing SPP image"));
-    }
-    let size = [area.columns as usize, area.rows as usize];
+    let size = unsafe { image_size(x3f, source) }?;
     let (active, keep, _) = unsafe { merrill_rects(x3f) }?;
     let active = active_in_keep(active, keep, size)?;
     let mut observe = |_: &'static str, _: &[f32], _: String| {};
-    let prepared = unsafe {
-        crate::process::merrill_prepare_float(
-            x3f,
-            wb,
-            true,
-            true,
-            Some(noise.despeckle),
-            control,
-            &mut observe,
-        )
-    }?;
+    // graineo: a kept preparation (processor fits, see `SppSource`) is copied instead of computed
+    let prepared = match source {
+        Some(source) => source.copy_for(false)?,
+        None => unsafe {
+            crate::process::merrill_prepare_float(
+                x3f,
+                wb,
+                true,
+                true,
+                Some(noise.despeckle),
+                control,
+                &mut observe,
+            )
+        }?,
+    };
     let stride = prepared.row_stride;
     let mut work = prepared.data.clone();
     let mut sharp: Vec<i16> = zeroed(size[0] * size[1])?;
@@ -1305,6 +1364,7 @@ pub(super) unsafe fn render(
         &pipeline,
         control,
         gpu_requested_by_env(),
+        None,
     )?);
     let rect = if crop {
         active

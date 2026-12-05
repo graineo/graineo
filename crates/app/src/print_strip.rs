@@ -494,12 +494,10 @@ impl App {
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let source = self.lib.source_title();
-                let count = if n == 1 {
-                    crate::menu::i18n::fill_names(crate::tr("{a} · 1 Foto"), &[("a", &source)])
-                } else {
-                    crate::menu::i18n::fill_names(crate::tr("{a} · {b} Fotos"), &[("a", &source), ("b", &n.to_string())])
-                };
-                ui.add(egui::Label::new(egui::RichText::new(count).small()).truncate());
+                // the same count as the main filmstrip, with the active filters and their ×
+                if crate::filter_notice::strip_count(ui, &source, n, self.lib.source_total(), &self.lib.filter_parts(), filmstrip_layout::HEADER_H) {
+                    self.lib.clear_filters();
+                }
                 if sel_n > 1 {
                     ui.label(egui::RichText::new(crate::trf!("· {a} ausgewählt", a = sel_n)).small());
                 }

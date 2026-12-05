@@ -1,4 +1,4 @@
-//! Shadows/Highlights zones per process version (`rawdev::render::tone_zones`).
+//! Shadows/Highlights per process version (`rawdev::render::tone_zones`; process 3 through the tone equalizer's mask).
 //! GPU against CPU for processes 1–3: `GRAINEO_BENCH_RAW=<file> cargo test -p rawdev --release --test tone_zones -- --ignored --nocapture`
 //! Before/after images (process 2 | process 3, PPM): `GRAINEO_TONE_ZONES_OUT=<dir> GRAINEO_BENCH_RAW=<file> … tone_zones_images`
 
@@ -36,8 +36,17 @@ fn tone_zones_gpu_matches_cpu() {
     }
     let doc = rawdev::RawDoc::open(std::path::Path::new(&p), &|| true).unwrap().unwrap();
     for process in [develop::process::LEGACY, develop::process::MODERN, develop::process::CURRENT] {
-        for (sh, hl) in [(1.0, 0.0), (-1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (1.0, -1.0)] {
-            let s = settings(process, sh, hl);
+        for (sh, hl, eq) in [(1.0, 0.0, false), (-1.0, 0.0, false), (0.0, -1.0, false), (0.0, 1.0, false), (1.0, -1.0, false), (0.5, -0.5, true)] {
+            let mut s = settings(process, sh, hl);
+            if eq {
+                // the tone equalizer's own sliders on top (process 3: on the GPU as well, gpu_out.wgsl teq_gain)
+                s.tone_eq.zones = [1.0, 1.0, 0.8, 0.5, 0.2, 0.0, -0.3, -0.6, -1.0];
+                s.tone_eq.amount = 0.4;
+                s.tone_eq.mask_exposure = 0.5;
+            }
+            if eq && process != develop::process::CURRENT {
+                continue;
+            }
             let st = doc.preview_stage(&s);
             let cpu = doc.render_stage(&st, &s);
             let Some(gpu) = doc.render_stage_gpu(&st, &s) else { panic!("GPU path refused") };
@@ -50,7 +59,7 @@ fn tone_zones_gpu_matches_cpu() {
                 de_max = de_max.max(d);
                 de_sum += d as f64;
             }
-            println!("process {process} shadows {sh:+} highlights {hl:+}: ΔE00 GPU/CPU mean {:.4}, largest {:.3}", de_sum / n as f64, de_max);
+            println!("process {process} shadows {sh:+} highlights {hl:+} equalizer {eq}: ΔE00 GPU/CPU mean {:.4}, largest {:.3}", de_sum / n as f64, de_max);
             assert!(de_sum / (n as f64) < 0.05);
         }
     }

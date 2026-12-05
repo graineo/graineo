@@ -583,3 +583,37 @@ leaves the step out):
 - 2026-11-30 (graineo): `crates/x3f-sys/src/load.rs`, `allocate_image`: image planes above 400 million pixels
   (`parse::MAX_PIXELS`, the same ceiling as graineo's image reader) are rejected as invalid data before allocating.
   `Input::read_alloc` was already bounded by the remaining section bytes and `MAX_ALLOCATION` (1 GiB); unchanged.
+
+## Merrill base: one decoder, kept preparation and tile stand (December 2026)
+
+- 2026-12-04 (graineo): one entry for the SPP working image. `crates/x3f-sys/src/process.rs`: `spp_base(x3f,
+  SppRequest, control)` replaces `spp_working_image`, `spp_working_image_with`, `spp_working_image_sliders`,
+  `spp_working_image_detail`, `spp_working_image_ca`, `spp_mono_working_image` and `spp_prepared_image` (colour or
+  monochrome, processor or graphics card, sliders, Foveon detail, CA correction in one request structure);
+  `x3f-core` `Reader::spp_base` likewise replaces the seven methods. `SppPrepared` is gone (unused).
+- 2026-12-04 (graineo): kept preparation. `process/spp.rs`: new `SppSource` (the preprocessed image of the whole
+  sensor area before the noise reduction, made with the row offset fits on the processor or the graphics card) and
+  `source()`/`spp_source()` (`Reader::spp_source`); `working` and `mono_working` take an optional source and then
+  start from a copy of it instead of preparing again (size from the source; the RAW section is not needed then).
+  Same arithmetic, bit-identical.
+- 2026-12-04 (graineo): kept tile stand. `process/spp.rs`: new `SppTileCache`; `denoise_image` keeps the smoothed
+  tile of every tile (after the bilateral filter, edge map and local mean, or the upsampled whole-image prefilter)
+  and reuses it while `Pipeline::smoothing_key` (all parameters the smoothing reads) stays the same – the whole-image
+  prefilter is then skipped as well. `spp_denoise/pipeline.rs`, `process_tile`: optional slot for the stand;
+  `spp_denoise/pixmap.rs`: the border replication the bilateral filter does on its source moved into
+  `replicate_border`, which a reused stand applies too. Processor path only; bit-identical.
+- 2026-12-04 (graineo): `crates/x3f-sys/src/load.rs`, `load_raw_decoded` (`Reader::load_raw_with`): installs Merrill
+  RAW planes decoded by the application instead of reading and decoding the RAW section again (other types, an
+  already loaded section or a declining fill: nothing installed, the caller loads as before).
+
+## GPU work discarded without a wgpu error (December 2026)
+
+- 2026-12-05 (graineo): `crates/x3f-sys/src/gpu_error_count.rs` (new, `set_gpu_error_count`, re-exported by
+  `x3f-core`): the host program installs its GPU error count, which also counts command buffers the driver aborted
+  silently (wgpu reports nothing then and the buffers keep old contents). `spp_denoise/gpu.rs`: `Context::begin_job`
+  at the start of `denoise_image` and `offset_fits`; `Context::check` fails the job when the count moved, so the
+  existing CPU fallbacks compute (noise reduction, row offset fits); `offset_fits` checks once more after its last
+  mapping. `denoise_image` now copies the detail image "L" in the same submission as the image into its own readback
+  buffer and checks both before `data` is overwritten (the contract "`data` only overwritten on success" held only
+  while no failure could show after the image copy). `denoise/gpu.rs`, `with_gpu`: a job during which the count moved
+  returns an error (CPU fallback of the NLM/BM3D paths). GPU arithmetic unchanged.
