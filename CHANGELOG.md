@@ -758,3 +758,65 @@ A maintenance release with a lot of speed for Sigma files and many fixes reporte
 - Processing can be switched to 1.8 from an icon in the Edit header.
 
 Thanks to everyone in the forum who reported these.
+
+## 1.9.0 · Import in the Background, Best Photos, RAW+JPEG Pairs
+
+### Import
+- **Import keeps running in the background.** Close the window and carry on; photos appear in the library as they arrive. Progress is in the header; pause, resume, cancel and queue further imports in the activity list.
+- **Interruptions are handled:** memory card pulled, NAS gone, camera off or graineo quit – the import carries on later where it stopped.
+- **Memory cards that are already imported are recognized almost at once.**
+- **Moving is safer:** originals go to the Trash only after the copy has been verified and entered in the library.
+- **Folder pattern by date**, e.g. `{YYYY}/{MM}`, with a preview of the target path. New Creator field.
+
+### Library
+- **Best Photos:** sorts the selection or view by aesthetics, with Top 20, Top 50 and "per series". Three scorers: Personal (learns from your own stars and flags), General and TOPIQ (optional modules).
+- **Aesthetics** also as a sort order, a filter, on the thumbnail and in the search (`aesthetic:>=80`).
+- **RAW+JPEG pairs:** a pair is one thumbnail and shows either the RAW or the camera JPEG (⌥R). Ratings and keywords apply to the pair; delete and move take both files. Export chooses the version.
+- **Choose your metadata fields:** ready-made sets or your own list, including creator, copyright, title, description and IPTC location. Title, description, creator and copyright can be edited in place, for several photos at once, and go into the export.
+- **Sort and filter from the filmstrip,** in every module.
+- **Disk space at a glance** (Settings → Storage): size per kind of data, with "Clear". The cache limit now defaults to "Auto" (10 % of the drive, 5–50 GB) instead of unlimited; a size you chose yourself is kept.
+- Exposure compensation in the metadata; ⇧-click on an Auto button runs all four Auto functions.
+
+### Image
+- **Processing 1.9** for new edits: Shadows and Highlights keep fine texture in grass and foliage. Nikon raws start closer to the camera's JPEG. Existing edits stay unchanged and can be switched.
+- **Sigma Merrill:** 16-bit exports with much finer tonal steps.
+- **X-Trans:** false-color suppression is the same on screen and in the export.
+- **Your own camera profiles (DCP) on every system** (Settings → Develop).
+- **Canon EOS R1** is supported.
+- "Amount" in Detail is now called "Sharpening".
+
+### Speed
+- **Sigma Merrill** shows its first image noticeably sooner.
+- **Sigma Quattro:** full quality noticeably sooner, most of all at high ISO.
+
+### Interface
+- **Clicking the photo remembers your zoom level;** a second click fits again.
+- When loading takes longer than two seconds, a line next to the spinner says what graineo is waiting for.
+- Stars have more contrast.
+- **Windows and Linux:** the menu sits behind a ☰ button; colors are converted to the display's profile and are no longer oversaturated on wide-gamut monitors.
+
+### Windows and Linux
+- Very large images (around 200 MP) need far less memory.
+- Linux reads TIFF; new HEIC decoder.
+
+### Background work
+- Library sync resumes where it stopped after an interruption.
+- On battery, mass work pauses automatically; a button in the activity list finishes it anyway.
+
+### Safety
+- The library is converted at first start, with a backup beforehand. **1.8 cannot open the converted library.**
+- "Move to …" between drives puts the source in the Trash instead of deleting it.
+- Security fixes.
+
+### Fixes
+- Returning to a photo could hang for up to 40 seconds.
+- After removing folders, opening a photo could briefly show a different one.
+- Flags in a browsed folder disappeared after a while.
+- Import sometimes stored the size of the preview instead of the photo; existing libraries are repaired once.
+- Photos dropped on the Dock icon while graineo was not running were lost.
+- Dialogs never grow taller than the window.
+- Damaged TIFF files no longer hold up previews.
+- Export presets remember "Limit file size".
+- Windows: "View with graineo" selected the wrong photo; "Report a Problem …" opens the browser again.
+
+Thanks to everyone in the forum and on GitHub who reported issues and ideas.

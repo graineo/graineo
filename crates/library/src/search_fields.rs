@@ -39,7 +39,7 @@ const fn f(id: &'static str, short: &'static str, aliases: &'static [&'static st
 use FieldKind::{Date, Number, Text, Word};
 
 /// All fields in the order of the help card and of the suggestions for a bare ":".
-pub const FIELD_DEFS: [FieldDef; 27] = [
+pub const FIELD_DEFS: [FieldDef; 33] = [
     f("camera", "cam", &["kamera", "appareil", "camara", "カメラ"], Text),
     f("lens", "ln", &["objektiv", "objectif", "objetivo", "レンズ"], Text),
     f("aperture", "ap", &["blende", "f", "ouverture", "apertura", "絞り"], Number),
@@ -63,6 +63,13 @@ pub const FIELD_DEFS: [FieldDef; 27] = [
     f("flag", "fg", &["markierung", "pick", "drapeau", "bandera", "フラグ"], Word),
     f("format", "fmt", &["formato", "形式", "フォーマット"], Text),
     f("name", "fn", &["dateiname", "filename", "nom", "nombre", "名前", "ファイル名"], Text),
+    f("aesthetic", "ae", &["ästhetik", "asthetik", "aesthetik", "esthetique", "estetica", "美しさ"], Number),
+    // the rank of one scorer, or of the scorers together (`aesthetic::choice`); plain `aesthetic` is the scorer in use
+    f("aesthetic.personal", "ae.p", &["ästhetik.persönlich", "aesthetik.persoenlich"], Number),
+    f("aesthetic.general", "ae.g", &["ästhetik.allgemein", "aesthetik.allgemein"], Number),
+    f("aesthetic.topiq", "ae.t", &["ästhetik.topiq", "aesthetik.topiq"], Number),
+    f("aesthetic.any", "ae.any", &["ästhetik.einer", "aesthetik.einer"], Number),
+    f("aesthetic.all", "ae.all", &["ästhetik.alle", "aesthetik.alle"], Number),
     f("ai", "", &["ki", "ia"], Word),
     f("has", "", &["hat", "avec", "con", "あり"], Word),
     f("no", "", &["ohne", "without", "sans", "sin", "なし"], Word),

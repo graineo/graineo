@@ -138,6 +138,17 @@ pub fn log_gain_map_counts(counts: &Linear) -> Vec<f32> {
     gain_from_log_luma(l, counts.width, counts.height)
 }
 
+/// Like [`log_gain_map_counts`] with luminance `Y = weights · rgb` (reference of `analysis_gpu::FillMap` for other
+/// weights than the counts' ones).
+pub fn log_gain_map_weights(lin: &Linear, weights: [f32; 3]) -> Vec<f32> {
+    let l: Vec<f32> = lin
+        .data
+        .par_chunks(3)
+        .map(|p| 1024.0 * ((weights[0] * p[0] + weights[1] * p[1] + weights[2] * p[2]).clamp(0.0, 32767.0) + 30.0).ln())
+        .collect();
+    gain_from_log_luma(l, lin.width, lin.height)
+}
+
 fn gain_from_log_luma(l: Vec<f32>, w: usize, h: usize) -> Vec<f32> {
     let b = pyramid_filter(Plane { w, h, v: l.clone() });
 
@@ -169,6 +180,11 @@ impl FillLightCurve {
         }
         let s = 1.33 * amount;
         Self { s, k: 1.0 / (1024.0 * (s.abs() + 1.0 / 16.0).powf(0.25)) }
+    }
+
+    /// `s` and `k` of [`Self::factor`] (for the graphics card's copy of it).
+    pub fn params(&self) -> [f32; 2] {
+        [self.s, self.k]
     }
 
     #[inline]

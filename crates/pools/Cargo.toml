@@ -11,6 +11,10 @@ rayon = "1"
 wgpu = { version = "30", features = ["wgsl"] }
 # listing the adapters once at the start (adapter_select)
 pollster = "0.4"
+# resident images and stages (gpu_image, gpu_stage)
+bytemuck = "1.25"
+# cache folder of the driver's pipeline cache (gpu_device::pipeline_cache)
+sysdirs = { path = "../sysdirs" }
 
 # physical memory (GPU only when a job fits a share of it, see gpu::gpu_fits_memory)
 [target.'cfg(unix)'.dependencies]
@@ -22,6 +26,10 @@ wgpu-hal = { version = "30", features = ["metal"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+# the shader of the example stage is checked to parse and validate (gpu_stage)
+naga = { version = "30", features = ["wgsl-in"] }
 
 [features]
 # Measurement only (macOS): wgpu's Vulkan backend through the Vulkan loader, so the window can draw with lavapipe

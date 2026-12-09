@@ -209,8 +209,50 @@ pub fn display_path(p: &std::path::Path) -> String {
     simplify(p).display().to_string()
 }
 
+/// Full path of a system program that graineo starts (`curl`, `tar`): never looked up in the working or program
+/// folder or an arbitrary `PATH` entry. Windows: `%SystemRoot%\\System32\\<program>.exe` (Windows searches the
+/// program folder first); macOS: `/usr/bin/<program>`; Linux: the first of `/usr/bin`, `/bin`, `/usr/local/bin` that
+/// has it (else `/usr/bin/<program>`, which then fails to start).
+pub fn system_program(program: &str) -> PathBuf {
+    if std::path::Path::new(program).is_absolute() {
+        return PathBuf::from(program);
+    }
+    #[cfg(windows)]
+    {
+        let root = std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        root.join("System32").join(format!("{program}.exe"))
+    }
+    #[cfg(not(windows))]
+    {
+        let dirs: &[&str] = if cfg!(target_os = "macos") { &["/usr/bin"] } else { &["/usr/bin", "/bin", "/usr/local/bin"] };
+        dirs.iter().map(|d| PathBuf::from(d).join(program)).find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("/usr/bin").join(program))
+    }
+}
+
+/// [`system_program`] as a command, without a console window on Windows.
+pub fn system_command(program: &str) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut c = std::process::Command::new(system_program(program));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn system_programs_have_a_fixed_path() {
+        let p = super::system_program("curl");
+        assert!(p.is_absolute(), "{}", p.display());
+        #[cfg(target_os = "macos")]
+        assert_eq!(p, std::path::Path::new("/usr/bin/curl"));
+        #[cfg(windows)]
+        assert!(p.ends_with("System32/curl.exe"));
+    }
+
     use super::*;
 
     #[test]

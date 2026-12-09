@@ -578,7 +578,7 @@ pub const F64: bool = cfg!(feature = "film-f64");
 
 fn gpu() -> Option<&'static dyn ComputeBackend> {
     static GPU: OnceLock<Option<Box<dyn ComputeBackend>>> = OnceLock::new();
-    GPU.get_or_init(|| {
+    pools::wait::gpu_setup(&GPU, "film", || {
         spektrafilm_gpu::wgpu_backend::WgpuBackend::new().map(|b| Box::new(b) as Box<dyn ComputeBackend>)
     })
     .as_deref()
@@ -591,7 +591,7 @@ fn use_gpu() -> bool {
     !F64
         && !GPU_FAILED.load(std::sync::atomic::Ordering::Relaxed)
         && !FORCE_CPU.load(std::sync::atomic::Ordering::Relaxed)
-        && std::env::var_os("GRAINEO_FILM_CPU").is_none()
+        && pools::exec::stage(pools::Stage::Film)
         && pools::gpu_allowed()
         && gpu().is_some()
 }
@@ -1236,6 +1236,22 @@ fn timing() -> bool {
     *T.get_or_init(|| std::env::var_os("GRAINEO_FILM_TIMING").is_some())
 }
 
+/// The card for one film computation on the GPU: the card's turn ([`pools::card`], taken on the film worker inside
+/// the film gate: gates before the turn) and the job's estimated need ([`pools::GPU_BYTES_PER_PIXEL`]) in the shared
+/// device's memory book. spektrafilm computes on a device of its own, so the book only counts the job next to the
+/// other paths (and makes room among their resting buffers first); the turn keeps it from competing with them. `None`:
+/// no turn within its patience or no room – the processor computes. The job is not cut into slices (it runs inside
+/// spektrafilm), so a higher job waits for the whole film computation.
+fn film_card(purpose: pools::card::Purpose, pixels: usize) -> Option<(pools::card::Turn, Option<pools::gpu_ledger::Booking>)> {
+    let turn = pools::card::turn_as(purpose, "film")?;
+    // only a device that is open already (a film-only session opens none for this)
+    let booking = match pools::gpu_device::opened() {
+        Some(dev) => Some(dev.ledger.book(pools::gpu_ledger::Class::Work, (pixels as u64).saturating_mul(pools::GPU_BYTES_PER_PIXEL))?),
+        None => None,
+    };
+    Some((turn, booking))
+}
+
 /// Images up to this many pixels compute the film on the CPU (see [`develop_with`]).
 const TINY_ON_CPU: usize = 32 * 32;
 
@@ -1249,13 +1265,15 @@ fn develop_with(scene: &Linear, fs: &FilmSettings, geo: Geo, corr: Correction) -
     let image = || ImageBuf::from_data(w as u32, h as u32, scene.data.iter().map(|&v| from_f32(v)).collect::<Vec<Scalar>>());
     // One film computation at a time, the visible one first (see `with_film_gate`)
     let t_img = std::time::Instant::now();
+    // the purpose of this thread's job: the film worker that computes it takes the card's turn with it
+    let purpose = pools::card::purpose();
     let out = with_film_gate(|| {
         // The GPU computes images up to its size limit in one piece (≈ 67 MP) and while the job fits a quarter
         // of the memory (`pools::gpu_fits_memory`); larger ones (e.g. 100-MP exports) on the CPU. A GPU failure (device lost, out of memory, driver error) costs this one
         // computation on the CPU instead of the export, and the film stays on the CPU from then on.
         // Tiny images (the 16×16 probes of the neutral balance) on the CPU: the GPU chain has a fixed latency of
         // ≈ 7–10 ms (some sixty passes), the CPU computes 16×16 in ≈ 3 ms (measured on an M1 Pro).
-        if use_gpu() && w * h > TINY_ON_CPU && w * h <= gpu().map_or(0, |g| g.max_pixels()) && pools::gpu_fits_memory(w * h) {
+        if let Some(_card) = (use_gpu() && w * h > TINY_ON_CPU && w * h <= gpu().map_or(0, |g| g.max_pixels()) && pools::gpu_fits_memory(w * h)).then(|| film_card(purpose, w * h)).flatten() {
             let errors = pools::gpu_errors();
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pipe.process(image(), gpu().unwrap()))) {
                 Ok(out) if pools::gpu_errors() == errors => return out,

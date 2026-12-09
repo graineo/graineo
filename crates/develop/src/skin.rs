@@ -99,6 +99,10 @@ pub fn weight(l: f32, c: f32, h: f32) -> f32 {
 /// chroma block on each side).
 const SMOOTH_RADIUS: f32 = 0.005;
 
+/// The skin-tone region for the GPU version of [`weight`]: hue low, high, fade; chroma grey, full, high, zero;
+/// lightness black, dark, light, white.
+pub(crate) const REGION: [f32; 11] = [HUE_LO, HUE_HI, HUE_FADE, C_GREY, C_FULL, C_HIGH, C_ZERO, L_BLACK, L_DARK, L_LIGHT, L_WHITE];
+
 /// Smoothing radius in output pixels for a full image of `full_w × full_h` rendered at `scale` full-image pixels per
 /// output pixel.
 pub fn smooth_radius(full_w: usize, full_h: usize, scale: f32) -> usize {

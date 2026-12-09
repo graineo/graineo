@@ -13,52 +13,26 @@
 //!    bottom layer clipped as well, or every layer at its clip level), by the share of such pixels in a 9 × 9 window. The pixel glides towards
 //!    its bottom layer (neutral at its level).
 //!
-//! Without the rebuild the frontend's own steps run unchanged (the hook returns `false`).
+//! Without the rebuild the frontend's own steps run unchanged (the hook returns `None`). The hook is handed to the
+//! preparation as a parameter ([`crate::merrill_source`]); its weight comes back with the preparation.
 
 use rayon::prelude::*;
-use std::cell::RefCell;
 
-/// Weight of the rebuilt areas (valid rectangle: width, height, values) of the last hook call on this thread: `None`
-/// before a call, `Some(None)` when nothing was rebuilt.
-pub type Capture = Option<Option<(usize, usize, std::sync::Arc<Vec<f32>>)>>;
+/// Weight of the rebuilt areas of a preparation: `None` when the hook did not run (rebuild off), `Some(None)` when
+/// nothing was rebuilt (see [`x3f_core::HighlightCapture`]).
+pub type Capture = x3f_core::HighlightCapture;
 
-thread_local! {
-    static CAPTURE: RefCell<Capture> = const { RefCell::new(None) };
-}
-
-/// Clears the weight of the last call (before developing a photo on this thread).
-pub fn clear_capture() {
-    CAPTURE.with(|c| *c.borrow_mut() = None);
-}
-
-/// The weight of the hook call since [`clear_capture`] in the coordinates of a working image of `width × height`
-/// (the active area: the valid rectangle shrunk evenly on both sides). `None`: the hook did not run (rebuild off).
-pub fn take_capture(width: usize, height: usize) -> Option<Option<crate::highlight_post::Weight>> {
-    weight_of(&take_raw(), width, height)
-}
-
-/// The capture of the hook call since [`clear_capture`] as it is (kept with a preparation, see
-/// [`crate::merrill_source`]), cleared on this thread.
-pub fn take_raw() -> Capture {
-    CAPTURE.with(|c| c.borrow_mut().take())
-}
-
-/// [`take_capture`] of a kept capture.
+/// The weight of a capture in the coordinates of a working image of `width × height` (the active area: the valid
+/// rectangle shrunk evenly on both sides). `None`: the hook did not run (rebuild off).
 pub fn weight_of(capture: &Capture, width: usize, height: usize) -> Option<Option<crate::highlight_post::Weight>> {
     let c = capture.as_ref()?;
-    Some(c.as_ref().and_then(|(w, h, v)| {
+    Some(c.as_ref().and_then(|x3f_core::HighlightWeight { width: w, height: h, data: v }| {
         let (w, h) = (*w, *h);
         let (ox, oy) = (w.checked_sub(width)? / 2, h.checked_sub(height)? / 2);
         let mut data = vec![0f32; width * height];
         data.par_chunks_mut(width).enumerate().for_each(|(y, row)| row.copy_from_slice(&v[(y + oy) * w + ox..(y + oy) * w + ox + width]));
         Some(crate::highlight_post::Weight { width, height, data })
     }))
-}
-
-/// Registers the hook in the frontend (once; the hook itself checks whether the rebuild is on).
-pub fn install() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| x3f_core::set_highlight_hook(Some(hook)));
 }
 
 /// Percentile of the marked values taken as the clip level of a layer.
@@ -68,15 +42,16 @@ const NEUTRAL_WIDTH: f64 = 1000.0;
 /// Radius of the window of step 3 (pixels).
 const NEUTRAL_RADIUS: usize = 4;
 
-fn hook(input: &mut x3f_core::HighlightInput<'_>) -> bool {
+/// The hook handed to the preparation ([`x3f_core::Reader::spp_source`]); it checks itself whether the rebuild is on.
+pub fn hook(input: &mut x3f_core::HighlightInput<'_>) -> Capture {
     if !crate::highlight_rebuild::enabled_merrill() {
-        return false;
+        return None;
     }
     let t0 = std::time::Instant::now();
     let [left, top, right, bottom] = input.valid;
     let (w, h) = (right + 1 - left, bottom + 1 - top);
     if w < 4 || h < 4 {
-        return false;
+        return None;
     }
     let (stride, width) = (input.row_stride, input.width);
     let bits = |x: usize, y: usize| input.clipped[(y + top) * width + x + left];
@@ -107,8 +82,7 @@ fn hook(input: &mut x3f_core::HighlightInput<'_>) -> bool {
                 })
                 .reduce(|| f32::NEG_INFINITY, f32::max);
             if (max_lo as f64) <= input.threshold {
-                CAPTURE.with(|c| *c.borrow_mut() = Some(None));
-                return true;
+                return Some(None);
             }
         }
     }
@@ -185,7 +159,7 @@ fn hook(input: &mut x3f_core::HighlightInput<'_>) -> bool {
             wv[i as usize] = wv[i as usize].max(wt);
         }
     }
-    CAPTURE.with(|c| *c.borrow_mut() = Some(weight.map(|v| (w, h, std::sync::Arc::new(v)))));
+    let capture = Some(weight.map(|v| x3f_core::HighlightWeight { width: w, height: h, data: std::sync::Arc::new(v) }));
     if std::env::var_os("X3F_HL_DEBUG").is_some() {
         eprintln!(
             "Merrill highlight rebuild: levels {level:?}, top {:?}, middle {:?}, {:.2?} (prepare {t_prep:.2?}, rebuild {:.2?}, neutral {:.2?})",
@@ -196,7 +170,7 @@ fn hook(input: &mut x3f_core::HighlightInput<'_>) -> bool {
             t0.elapsed() - t_rebuild
         );
     }
-    true
+    capture
 }
 
 /// Step 3: does pixel `px` (layers bottom, middle, top; clip bits `bits`) carry nothing measurable? Its bottom layer is

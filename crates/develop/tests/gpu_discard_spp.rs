@@ -54,14 +54,12 @@ fn discarded_gpu_work_takes_the_processor_and_is_not_cached() {
     // SAFETY: set before any thread of this test binary reads the environment
     unsafe { std::env::set_var("GRAINEO_CACHE_DIR", &cache) };
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let key = develop::SppKey::default();
+    // GPU work goes the fast way
+    let key = develop::SppKey::default().with_engine(develop::SppEngine::Fast);
     let wait = || develop::diskcache::wait_for_memory(std::time::Duration::from_secs(60));
 
-    // reference: photo B on the processor (bit-exact path)
-    let cpu_b = develop::spp::working_key(&b, &key, false, &cancel).expect("CPU base B");
-
     // photo A on the GPU: the GPU buffers now hold A's data, A's base goes into the cache
-    develop::diskcache::working_key(&a, &key, true, &cancel).expect("GPU base A");
+    develop::diskcache::working_key(&a, &key, &cancel).expect("GPU base A");
     if !develop::spp::last_used_gpu() {
         eprintln!("no GPU used, skipped");
         return;
@@ -73,11 +71,16 @@ fn discarded_gpu_work_takes_the_processor_and_is_not_cached() {
     // photo B while the driver discards every GPU job
     let errors = pools::gpu_errors();
     pools::set_discard_gpu_work(true);
-    let res = develop::diskcache::working_key(&b, &key, true, &cancel);
+    let res = develop::diskcache::working_key(&b, &key, &cancel);
     let used_gpu = develop::spp::last_used_gpu();
     pools::set_discard_gpu_work(false);
     wait();
     let base_b = res.expect("base B");
+
+    // what the GPU work falls back to: the fast way with the reference tile stage on the processor (not the reference
+    // way, whose row offset differs). After the error the card is no longer used, so photo B again gives that base.
+    let cpu_b = develop::spp::working_key(&b, &key, &cancel).expect("CPU base B");
+    assert!(!develop::spp::last_used_gpu(), "the GPU is still used after its error; no processor base to compare with");
 
     let wrong = base_b.data.iter().zip(&cpu_b.data).filter(|(x, y)| x != y).count();
     let stored_after = cache_files(&cache);

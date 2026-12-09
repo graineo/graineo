@@ -148,10 +148,10 @@ pub fn run(file: &str, out: &str, spec: Option<&str>) -> Result<()> {
     let key_off = develop::SppKey { mode: None, nr: (2, 2), ca: CaKey::default(), ..Default::default() };
     let key_on = develop::SppKey { ca, ..key_off.clone() };
     let t = Instant::now();
-    let off = develop::spp::working_key(path, &key_off, false, &cancel).map_err(anyhow::Error::msg)?;
+    let off = develop::spp::working_key(path, &key_off.with_engine(develop::SppEngine::Reference), &cancel).map_err(anyhow::Error::msg)?;
     let t_off = t.elapsed();
     let t = Instant::now();
-    let on = develop::spp::working_key(path, &key_on, false, &cancel).map_err(anyhow::Error::msg)?;
+    let on = develop::spp::working_key(path, &key_on.with_engine(develop::SppEngine::Reference), &cancel).map_err(anyhow::Error::msg)?;
     let t_on = t.elapsed();
     println!("SPP base (CPU) without correction {t_off:.2?}, with {t_on:.2?}");
     let diff = off.data.iter().zip(&on.data).filter(|(a, b)| a != b).count();

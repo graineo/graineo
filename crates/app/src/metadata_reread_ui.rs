@@ -74,6 +74,8 @@ impl LibraryView {
             return;
         }
         let Some(path) = self.db.as_ref().map(|d| d.path.clone()) else { return };
+        // the fields of METADATEN read from the files are read again as well (the cache keeps no modification time)
+        self.file_meta.forget_all();
         let c = ctx.clone();
         RUNNING.store(true, Ordering::Relaxed);
         DONE.store(0, Ordering::Relaxed);

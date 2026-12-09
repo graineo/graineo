@@ -47,7 +47,6 @@ enum Stage {
 pub struct Start {
     stage: Stage,
     ctx: egui::Context,
-    hwnd: Option<isize>,
     brand: Brand,
     /// progress bar as shown (never backwards, creeps ahead within a step)
     shown: f32,
@@ -60,12 +59,11 @@ impl Start {
             return Box::new(crate::App::new(cc));
         };
         crate::photo_display::init(cc);
-        let hwnd = crate::native_window_handle(cc);
         crate::lr::apply_theme(&cc.egui_ctx);
         crate::prefs::apply_scale(&cc.egui_ctx);
         crate::theme::load(&cc.egui_ctx);
         cc.egui_ctx.on_end_pass("frame-watch", std::sync::Arc::new(|_| crate::frame_watch::end()));
-        Box::new(Self { stage: Stage::Converting(run), ctx: cc.egui_ctx.clone(), hwnd, brand: Brand::new(), shown: 0.0, last: None })
+        Box::new(Self { stage: Stage::Converting(run), ctx: cc.egui_ctx.clone(), brand: Brand::new(), shown: 0.0, last: None })
     }
 
     fn step_text(step: MigrationStep) -> String {
@@ -168,7 +166,7 @@ impl eframe::App for Start {
             match result {
                 Ok(()) => {
                     crate::start_library_background();
-                    self.stage = Stage::Ready(Box::new(crate::App::new_in(&self.ctx, self.hwnd)));
+                    self.stage = Stage::Ready(Box::new(crate::App::new_in(&self.ctx)));
                     ctx.request_repaint();
                 }
                 Err(error) => {

@@ -135,6 +135,12 @@ impl LibraryView {
         self.view_lib.only_new
     }
 
+    /// How many photos of the viewed folder have no library entry (each file once).
+    pub fn view_new_count(&self) -> usize {
+        let mut seen: HashSet<i64> = HashSet::new();
+        self.rows.iter().filter(|z| z.folder == VIEW_FOLDER && !self.view_lib.shadowed.contains(&z.file) && seen.insert(z.file)).count()
+    }
+
     /// "Alle" / "Nicht in der Bibliothek".
     pub fn set_view_only_new(&mut self, on: bool) {
         if self.view_lib.only_new != on {

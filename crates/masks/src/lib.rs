@@ -1508,3 +1508,8 @@ mod long_brush_tests {
         );
     }
 }
+
+/// Hands this crate's GPU path to the warm-up list ([`pools::gpu_warm`]).
+pub fn register_gpu_warm_up() {
+    pools::gpu_warm::register(&[&gpu::WARM]);
+}

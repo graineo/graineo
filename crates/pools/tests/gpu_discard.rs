@@ -17,6 +17,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
 const N: u64 = 4096;
 
+/// The discard hook and the error count are process-wide: the tests of this binary must not run at the same time
+/// (a job of the other test, submitted while the hook is on, would be dropped and counted).
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -79,6 +83,7 @@ fn bytemuck_u32(v: &[u32]) -> &[u8] {
 
 #[test]
 fn discarded_gpu_work_is_counted_before_the_wait_returns() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(g) = gpu() else {
         eprintln!("no GPU, skipped");
         return;
@@ -108,6 +113,7 @@ fn discarded_gpu_work_is_counted_before_the_wait_returns() {
 /// after a warm-up. Compare with a build against upstream wgpu-hal (the check adds < 1 ms per job, measured ≈ µs).
 #[test]
 fn normal_job_cost() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(g) = gpu() else {
         eprintln!("no GPU, skipped");
         return;

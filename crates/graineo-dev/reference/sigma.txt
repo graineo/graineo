@@ -60,10 +60,16 @@
 # the local contrast below ISO 800 and on the high-ISO path in f32: sdQ_SDIM0260, sdQ_SDIM0461, dp0q _SDI0263 and
 # dp2q SDIM4388 change (spphash and color; ΔE00 against before: mean ≤ 0.00007, 99.9th percentile ≤ 0.026, max ≤ 1.01 on
 # single pixels); Merrill, Classic, sdQ ISO 800 and ISO 6400 unchanged.
+# 05.12.2026 (claude/merrill-schnellweg): GPU shaders of the Merrill noise reduction without wgpu's loop counters; stored
+# bases of the fast way change (ΔE00 against before: max 0.19 on single pixels, criterion "visually indistinguishable"
+# met), hence version 28. spphash (the reference) unchanged.
 # 05.12.2026 (fix/check-referenzweg): check.sh develops color/mono the reference way (`develop --reference`, noise
 # reduction on the processor); the Merrill colour lines were values of the graphics-card way: DP2M5418, DP2M5412 and
 # archiv_DP3M_DP3M0089 change, the bases (spphash) do not. The header digest now covers the spphash lines only.
-# compute-path-version: 27 digest: fba23f0505b1b4e0
+# 05.12.2026 (claude/merrill-momente): row offset fits of the Merrill fast way over row moments (no acceptance decision
+# changed on five files, row offsets within 0.001 counts); stored bases of the fast way change, hence version 29.
+# spphash and color/mono (the reference) unchanged.
+# compute-path-version: 29 digest: fba23f0505b1b4e0
 
 # Merrill
 spphash DP2M5418.X3F eec84657f928a2db

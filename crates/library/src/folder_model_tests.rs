@@ -291,7 +291,7 @@ fn migration_of_the_user_state() {
     let _ = run70;
     let db = Db::open(&path).unwrap();
     assert_eq!(db.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(), crate::db::VERSION);
-    assert!(path.parent().unwrap().join("backups/library-before-schema-21.sqlite").exists(), "backup before the migration");
+    assert!(path.parent().unwrap().join(format!("backups/library-before-schema-{}.sqlite", crate::db::VERSION)).exists(), "backup before the migration");
     // nested root folders merged; Downloads and 2026-08-14 remain
     let mut names: Vec<String> = db.roots().unwrap().into_iter().map(|r| r.name).collect();
     names.sort();

@@ -62,7 +62,7 @@ pub fn active(s: &crate::Settings) -> bool {
 }
 
 /// Base radius in full image pixels (the middle of the three scales).
-fn radius_full(g: &Glow, full_w: usize, full_h: usize) -> f32 {
+pub(crate) fn radius_full(g: &Glow, full_w: usize, full_h: usize) -> f32 {
     let size = g.size.clamp(0.0, 1.0);
     full_w.max(full_h) as f32 * (0.003 + 0.025 * size * size)
 }
@@ -90,7 +90,7 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 }
 
 /// Strength at amount 1 (tuned on lamps and backlit leaves: a clear halo, the lamp itself keeps its brightness).
-const GAIN: f32 = 1.5;
+pub(crate) const GAIN: f32 = 1.5;
 
 /// Glow on encoded sRGB values (interleaved RGB, `w × h`); `geo` gives the scale, so preview and export match.
 /// Pixels without glow keep their exact values.
@@ -130,8 +130,9 @@ pub fn apply_encoded(data: &mut [f32], w: usize, h: usize, s: &crate::Settings, 
         // screen blend in linear light: monotone in the pixel's own value, so no dark rim at the edge of a bright
         // area; white stays white, a large bright surface is lifted only a little
         let d = a * spread[i] * (1.0 - lin[i].clamp(0.0, 1.0));
+        // d ≥ 0: a value below 0 (extended, wide-gamut look) is lifted continuously, never clipped
         if d != 0.0 {
-            *v = encode((lin[i] + d).max(0.0));
+            *v = encode(lin[i] + d);
         }
     });
 }

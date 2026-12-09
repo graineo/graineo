@@ -155,7 +155,20 @@ pub fn prepare_scene_linear(
     input: &Path,
     options: &SceneLinearOptions,
     cancel: &AtomicBool,
+    on_stage: impl FnMut(ConversionStage),
+) -> Result<SceneLinearImage, Error> {
+    prepare_scene_linear_with_raw(input, options, cancel, on_stage, |_| {})
+}
+
+/// graineo addition: [`prepare_scene_linear`], handing the reader with its decoded RAW section to `on_raw` before the
+/// preparation (single-frame files only, not called for an X3I), so the caller can read the stored values
+/// ([`Reader::get_image`]) without decoding the file a second time. Reading images does not change the RAW section.
+pub fn prepare_scene_linear_with_raw(
+    input: &Path,
+    options: &SceneLinearOptions,
+    cancel: &AtomicBool,
     mut on_stage: impl FnMut(ConversionStage),
+    on_raw: impl FnOnce(&Reader),
 ) -> Result<SceneLinearImage, Error> {
     let control = Control::new(cancel)
         .with_denoise_backend(options.denoise_backend)
@@ -291,6 +304,10 @@ pub fn prepare_scene_linear(
             },
             color_mode_calibration,
         });
+    }
+    if middle.is_none() {
+        on_raw(&reader);
+        control.check()?;
     }
     // SAFETY: preparation consumes only this fresh reader's decoded buffers.
     let linear = unsafe {

@@ -40,8 +40,9 @@ impl HighlightRestoration {
         row_stride: usize,
         sat: &mut [u8],
         valid: [i32; 4],
+        hook: Option<super::HighlightHook>,
         control: Control<'_>,
-    ) -> Result<HighlightStats> {
+    ) -> Result<(HighlightStats, super::HighlightCapture)> {
         control.check()?;
         if width < 4 || height < 4 {
             return Err(Error::InvalidData("invalid Merrill highlight image size"));
@@ -63,10 +64,10 @@ impl HighlightRestoration {
         let clipped = clean_saturation(sat, width, height, &mut stats);
         let threshold = self.threshold();
         // graineo addition: a reconstruction registered by the application replaces the steps below
-        if let Some(hook) = super::highlight_hook() {
+        if let Some(hook) = hook {
             let mut input = super::HighlightInput { data, width, height, row_stride, clipped: &clipped, valid: [left, top, right, bottom], threshold };
-            if hook(&mut input) {
-                return Ok(stats);
+            if let Some(capture) = hook(&mut input) {
+                return Ok((stats, Some(capture)));
             }
         }
         let mask = feathered_mask(&clipped, width, height);
@@ -180,7 +181,7 @@ impl HighlightRestoration {
         control.check()?;
         // 4. Desaturation by brightness and the feathered clip mask.
         self.desaturate(data, width, row_stride, &mask, &clipped, [left, top, right, bottom]);
-        Ok(stats)
+        Ok((stats, None))
     }
 
     /// Glide towards the bottom layer: weight = max(smoothstep of [`highlight_brightness`] over
@@ -243,15 +244,18 @@ pub(super) fn highlight_brightness(layers: [f32; 3], clip_bits: u8) -> f64 {
 /// Step 1 of both reconstructions: a camera-marked clipped sample counts only if a neighbour in the
 /// same layer is marked too. Cleans `sat` in place and returns the clip bits per pixel (bit c = layer c).
 pub(super) fn clean_saturation(sat: &mut [u8], width: usize, height: usize, stats: &mut HighlightStats) -> Vec<u8> {
-    // graineo: written by rows in parallel, the count as a reduction; without any mark one read pass only
-    if !sat.par_iter().any(|&s| s != 0) {
-        return vec![0u8; width * height];
-    }
+    // graineo: written by rows in parallel, the count as a reduction. Camera marks are sparse: rows without any mark
+    // (found with one vectorised read per row) keep zero clip bits and need no rewrite, so only marked rows and their
+    // neighbours are visited – the same result as visiting every pixel.
+    let marked: Vec<bool> = sat.par_chunks(3 * width).map(|row| row.iter().any(|&s| s != 0)).collect();
     let mut clipped = vec![0u8; width * height];
+    if !marked.iter().any(|&m| m) {
+        return clipped;
+    }
     {
         let sat = &*sat;
         clipped.par_chunks_mut(width).enumerate().for_each(|(y, out)| {
-            if y == 0 || y + 1 >= height {
+            if y == 0 || y + 1 >= height || !marked[y] {
                 return;
             }
             for x in 1..width.saturating_sub(1) {
@@ -280,7 +284,12 @@ pub(super) fn clean_saturation(sat: &mut [u8], width: usize, height: usize, stat
     let removed: u64 = sat
         .par_chunks_mut(3 * width)
         .zip(clipped.par_chunks(width))
-        .map(|(s, cl)| {
+        .zip(marked.par_iter())
+        .map(|((s, cl), &marked)| {
+            // a row without marks has no clip bits either: nothing to count or rewrite
+            if !marked {
+                return 0;
+            }
             let mut n = 0u64;
             for (i, v) in s.iter_mut().enumerate() {
                 let keep = cl[i / 3] & (1 << (i % 3)) != 0;
@@ -294,14 +303,24 @@ pub(super) fn clean_saturation(sat: &mut [u8], width: usize, height: usize, stat
     clipped
 }
 
-/// Share of clipped pixels (any layer) in the 9×9 window around each pixel (separable box sum).
+/// Share of clipped pixels (any layer) in a (2·4+1)² window. graineo: only rows within the window of a row with a
+/// clipped pixel can be non-zero; the others stay zero without being visited (same values as the full passes).
 fn feathered_mask(clipped: &[u8], width: usize, height: usize) -> Vec<f32> {
     const R: usize = 4;
-    if !clipped.iter().any(|&b| b != 0) {
+    let any_row: Vec<bool> = clipped.par_chunks(width).map(|row| row.iter().any(|&b| b != 0)).collect();
+    if !any_row.iter().any(|&a| a) {
         return vec![0.0; width * height];
     }
+    // rows whose vertical window holds a clipped row
+    let mut near = vec![false; height];
+    for (y, _) in any_row.iter().enumerate().filter(|(_, a)| **a) {
+        near[y.saturating_sub(R)..=(y + R).min(height - 1)].iter_mut().for_each(|n| *n = true);
+    }
     let mut horiz = vec![0u8; width * height];
-    horiz.par_chunks_mut(width).zip(clipped.par_chunks(width)).for_each(|(out, row)| {
+    horiz.par_chunks_mut(width).zip(clipped.par_chunks(width)).zip(any_row.par_iter()).for_each(|((out, row), &any)| {
+        if !any {
+            return;
+        }
         for x in 0..width {
             let (a, b) = (x.saturating_sub(R), (x + R).min(width - 1));
             out[x] = row[a..=b].iter().filter(|&&v| v != 0).count() as u8;
@@ -309,6 +328,9 @@ fn feathered_mask(clipped: &[u8], width: usize, height: usize) -> Vec<f32> {
     });
     let mut out = vec![0f32; width * height];
     out.par_chunks_mut(width).enumerate().for_each(|(y, row)| {
+        if !near[y] {
+            return;
+        }
         let (a, b) = (y.saturating_sub(R), (y + R).min(height - 1));
         for x in 0..width {
             let mut n = 0u32;
@@ -355,6 +377,29 @@ mod tests {
             *s = u8::from(keep);
         }
         (clipped, removed)
+    }
+
+    #[test]
+    fn sparse_feathered_mask_matches_the_full_passes() {
+        let (w, h) = (31usize, 40usize);
+        for marks in [vec![], vec![(0, 0)], vec![(5, 3), (30, 39)], vec![(12, 20), (13, 20), (2, 35)]] {
+            let mut clipped = vec![0u8; w * h];
+            for &(x, y) in &marks {
+                clipped[y * w + x] = 0b101;
+            }
+            let got = super::feathered_mask(&clipped, w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    let mut n = 0u32;
+                    for yy in y.saturating_sub(4)..=(y + 4).min(h - 1) {
+                        for xx in x.saturating_sub(4)..=(x + 4).min(w - 1) {
+                            n += u32::from(clipped[yy * w + xx] != 0);
+                        }
+                    }
+                    assert_eq!(got[y * w + x].to_bits(), (n as f32 / 81.0).to_bits(), "{x},{y}");
+                }
+            }
+        }
     }
 
     #[test]

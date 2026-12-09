@@ -252,7 +252,7 @@ fn copy_into_a_target_holding_a_root_folder() {
             l.photos("T2/sub", &["y.png"]);
             crate::reconcile::add_root(&db, &l.p("T2/sub"), &|_| {}).unwrap();
         }
-        let opt = Options { mode, target: Some(target.clone()), by_date, collection: CollectionTarget::New(format!("K{by_date}")), journal: false, ..Default::default() };
+        let opt = Options { mode, target: Some(target.clone()), by_date, collection: CollectionTarget::New(format!("K{by_date}")), ..Default::default() };
         let open = || Db::open(&l.db).map_err(|e| e.to_string());
         let e = run_import(&open, &k, &opt, &|_| Ok(()), &AtomicBool::new(false), &|_| {});
         assert!(e.catalog_error.is_none(), "{e:?}");
@@ -266,6 +266,35 @@ fn copy_into_a_target_holding_a_root_folder() {
     l.sync_keeps(&[("T", "late.png")], &want);
 }
 
+/// Copy by date: the default pattern keeps the old layout `YYYY/YYYY-MM-DD`, another pattern lays the copies out as it
+/// says (relative to the target, cleaned).
+#[test]
+fn copy_by_date_follows_the_folder_pattern() {
+    for (i, pattern) in ["", "{YYYY}/{MM} {MMM}/../x:y"].into_iter().enumerate() {
+        // a lab each: the photos of the helper have the same content (a second one would be a duplicate)
+        let l = Lab::new(&format!("pattern{i}"));
+        let card = l.photos(&format!("card{i}"), &[&format!("p{i}.png")]);
+        let db = l.db();
+        let k = super::scan(&db, &card);
+        assert_eq!(k.len(), 1);
+        let tag = k[0].tag.clone();
+        let target = l.p(&format!("T{i}"));
+        std::fs::create_dir_all(&target).unwrap();
+        let opt = Options { mode: Mode::CopyFiles, target: Some(target.clone()), by_date: true, folder_pattern: pattern.into(), ..Default::default() };
+        let open = || Db::open(&l.db).map_err(|e| e.to_string());
+        let e = run_import(&open, &k, &opt, &|_| Ok(()), &AtomicBool::new(false), &|_| {});
+        assert!(e.catalog_error.is_none() && e.added == 1, "{e:?}");
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        let m: usize = tag[5..7].parse().unwrap();
+        let want = if pattern.is_empty() {
+            target.join(&tag[..4]).join(&tag).join(format!("p{i}.png"))
+        } else {
+            target.join(&tag[..4]).join(format!("{} {}", &tag[5..7], months[m - 1])).join("x_y").join(format!("p{i}.png"))
+        };
+        assert!(want.is_file(), "{want:?} missing: {:?}", l.names());
+    }
+}
+
 /// Move: the originals go (here to a test bin), the copies are in the library and the collection.
 #[test]
 fn move_into_a_folder_of_the_library() {
@@ -274,7 +303,7 @@ fn move_into_a_folder_of_the_library() {
     l.photos("P/old", &["o.png"]);
     crate::reconcile::add_root(&l.db(), &l.p("P"), &|_| {}).unwrap();
     let k = super::scan(&l.db(), &l.p("src"));
-    let opt = Options { mode: Mode::MoveFiles, target: Some(l.p("P/neu")), collection: CollectionTarget::New("M".into()), journal: false, ..Default::default() };
+    let opt = Options { mode: Mode::MoveFiles, target: Some(l.p("P/neu")), collection: CollectionTarget::New("M".into()), ..Default::default() };
     std::fs::create_dir_all(l.p("P/neu")).unwrap();
     let bin = l.p("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -301,7 +330,7 @@ fn duplicates_still_get_collection_keywords_and_rating() {
     let open = || Db::open(&l.db).map_err(|e| e.to_string());
     let copy = |name: &str| {
         let k = super::scan(&l.db(), &l.p("card"));
-        let opt = Options { mode: Mode::CopyFiles, target: Some(l.p("T")), collection: CollectionTarget::New(name.into()), keywords: vec!["Urlaub".into()], stars: 3, label: 2, journal: false, ..Default::default() };
+        let opt = Options { mode: Mode::CopyFiles, target: Some(l.p("T")), collection: CollectionTarget::New(name.into()), keywords: vec!["Urlaub".into()], stars: 3, label: 2, ..Default::default() };
         std::fs::create_dir_all(l.p("T")).unwrap();
         run_import(&open, &k, &opt, &|_| Ok(()), &AtomicBool::new(false), &|_| {})
     };
@@ -325,11 +354,11 @@ fn only_photos_in_the_library_need_no_target() {
     let open = || Db::open(&l.db).map_err(|e| e.to_string());
     let k = super::scan(&l.db(), &l.p("card"));
     std::fs::create_dir_all(l.p("T")).unwrap();
-    let opt = Options { mode: Mode::CopyFiles, target: Some(l.p("T")), journal: false, ..Default::default() };
+    let opt = Options { mode: Mode::CopyFiles, target: Some(l.p("T")), ..Default::default() };
     assert_eq!(run_import(&open, &k, &opt, &|_| Ok(()), &AtomicBool::new(false), &|_| {}).added, 2);
     let k: Vec<Candidate> = super::scan(&l.db(), &l.p("card")).into_iter().filter(|k| k.duplicate).collect();
     assert_eq!(k.len(), 2);
-    let opt = Options { mode: Mode::CopyFiles, target: None, collection: CollectionTarget::New("X".into()), keywords: vec!["Reise".into()], overwrite_existing: true, journal: false, ..Default::default() };
+    let opt = Options { mode: Mode::CopyFiles, target: None, collection: CollectionTarget::New("X".into()), keywords: vec!["Reise".into()], overwrite_existing: true, ..Default::default() };
     let e = run_import(&open, &k, &opt, &|_| Ok(()), &AtomicBool::new(false), &|_| {});
     assert!(e.catalog_error.is_none(), "{e:?}");
     assert_eq!((e.added, e.copy_file.copied, e.copy_file.duplicate), (0, 0, 2), "{e:?}");

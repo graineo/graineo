@@ -178,7 +178,7 @@ fn move_between_locations_keeps_everything_and_previews() {
     assert_eq!(library::relocate::journals()[0].status, "done");
     // ⌘Z does not apply to a move between locations (the source is in the trash)
     let mut j = library::relocate::journals().remove(0);
-    assert!(library::relocate::undo(&e.db, &mut j).is_err());
+    assert!(library::relocate::undo(&e.db, &mut j, &e.dispose()).is_err());
     assert!(t.join("A.jpg").is_file());
 
     // target not reachable afterwards (volume gone): state 2, previews still there

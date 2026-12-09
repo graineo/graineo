@@ -100,7 +100,7 @@ fn tooltip(g: &FocusField, info: &FocusInfo) -> String {
         FocusSource::Fujifilm => crate::tr("Fokuspunkt der Kamera"),
         FocusSource::Exif => crate::tr("Motivbereich laut Kamera"),
     };
-    format!("{what}\n{}", crate::trf!("Klick oder {k}: 100 % an dieser Stelle", k = crate::shortcuts::display("zoom")))
+    format!("{what}\n{}", crate::trf!("Klick oder {k}: an diese Stelle zoomen", k = crate::shortcuts::display("zoom")))
 }
 
 /// Corner marks of `r` (polylines), each `len` long.

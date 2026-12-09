@@ -1,0 +1,18 @@
+# Added by graineo (not part of rawler 0.8.0), see ../../../MODIFICATIONS.md.
+# Colour matrix: LibRaw src/tables/colordata.cpp, entry "Canon EOS R1" (LGPL-2.1/CDDL), D65, divided by 10000.
+# Black level, white level and crop come from the file itself (CR3 decoder), as for the other EOS R models.
+make = "Canon"
+model = "Canon EOS R1"
+clean_make = "Canon"
+clean_model = "EOS R1"
+color_pattern = "RGGB"
+hints = ["activearea_bug"]
+
+[cameras.color_matrix]
+D65 = [0.9020, -0.2275, -0.1209, -0.4916, 1.2856, 0.2284, -0.0923, 0.1953, 0.5928]
+
+[[cameras.modes]]
+mode = "raw"
+
+[[cameras.modes]]
+mode = "craw"

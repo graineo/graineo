@@ -11,6 +11,8 @@ use crate::lr;
 const LOGO_PNG: &[u8] = include_bytes!("../assets/logo-64.png");
 /// Word mark "graineo" (Syne Medium, aperture in the last "o"), light on transparent, 960 px wide.
 const WORDMARK_PNG: &[u8] = include_bytes!("../assets/wordmark.png");
+/// dark letters for the light appearance (`scripts/make-brand.py`)
+const WORDMARK_LIGHT_PNG: &[u8] = include_bytes!("../assets/wordmark-light.png");
 /// Position of the baseline in the word mark (share of its height, see scripts/make-brand.py).
 const WORDMARK_BASELINE: f32 = 0.7656;
 pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon-1024.png");
@@ -61,13 +63,16 @@ pub struct Hold {
 }
 
 /// The word mark (Syne Medium, coloured aperture in the "o") as a texture, loaded once per context: wherever the
-/// name stands as a title (empty library), not set in the interface font.
+/// name stands as a title (empty library), not set in the interface font. Light letters on a dark appearance, dark
+/// ones on the light appearance.
 pub fn wordmark(ctx: &egui::Context) -> Option<TextureHandle> {
-    let id = egui::Id::unique("brand-wordmark-shared");
+    let dark = ctx.global_style().visuals.dark_mode;
+    let (name, bytes) = if dark { ("brand-wordmark-shared", WORDMARK_PNG) } else { ("brand-wordmark-light", WORDMARK_LIGHT_PNG) };
+    let id = egui::Id::unique(name);
     if let Some(t) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
         return Some(t);
     }
-    let t = decode(WORDMARK_PNG).map(|i| ctx.load_texture("brand-wordmark-shared", i, TextureOptions::LINEAR))?;
+    let t = decode(bytes).map(|i| ctx.load_texture(name, i, TextureOptions::LINEAR))?;
     ctx.data_mut(|d| d.insert_temp(id, t.clone()));
     Some(t)
 }
@@ -344,6 +349,17 @@ impl Brand {
         let version_top = rect.bottom() - 30.0 * k - body.size().y - if self.about { 30.0 * k } else { 0.0 };
         p.galley(egui::pos2(cx, version_top), body.clone(), a(crate::lr::gray(0x78)));
         let mut over_button = false;
+        // start screen: a thin quiet line under the version while the GPU paths are being warmed up
+        // (`pools::gpu_warm`); nothing to wait for, it simply disappears with the card
+        if !self.about && self.hold.is_none() {
+            if let Some(f) = pools::gpu_warm::progress() {
+                let f = if crate::zoom::reduced_motion() { f } else { ctx.animate_value_with_time(egui::Id::new("brand-warm-up"), f, 0.25) };
+                let bar = egui::Rect::from_center_size(egui::pos2(cx, version_top + body.size().y + 10.0 * k), egui::vec2(96.0 * k, 1.5 * k));
+                p.rect_filled(bar, 0.75 * k, a(crate::lr::overlay(28)));
+                let fill = egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * f.clamp(0.0, 1.0), bar.height()));
+                p.rect_filled(fill, 0.75 * k, a(crate::lr::gray(0x78)));
+            }
+        }
         if let Some(h) = &self.hold {
             let w = (size.x - 150.0 * k).max(1.0);
             let mut y = rect.top() + size.y * 0.672;

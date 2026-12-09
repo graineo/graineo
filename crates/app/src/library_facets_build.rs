@@ -52,7 +52,7 @@ impl Facets {
         let mut days = [NO_VALUE; 32];
         let mut weekdays = [NO_VALUE; 8];
         let mut times_of_day = [NO_VALUE; 4];
-        let mut qualities = [NO_VALUE; 3];
+        let mut qualities = [NO_VALUE; crate::library_filter::AESTHETIC_BANDS.len()];
         let mut labels = [NO_VALUE; 6];
         let mut stars = [NO_VALUE; 256];
         let mut values = Vec::with_capacity(rows.len());
@@ -88,9 +88,9 @@ impl Facets {
                 let part = library::search_fields::time_of_day(h);
                 w[TIME_COL] = small_value(&mut times_of_day, part as usize, &mut names[TIME_COL], || part.to_string());
             }
-            if let Some(q) = z.ai_quality {
-                let q = q as usize % 3;
-                w[4] = small_value(&mut qualities, q, &mut names[4], || ["Ausschuss", "mittel", "gut"][q].to_string());
+            if let Some(r) = z.aesthetic {
+                let b = crate::library_filter::aesthetic_band(r);
+                w[4] = small_value(&mut qualities, b, &mut names[4], || crate::library_filter::AESTHETIC_BANDS[b].0.to_string());
             }
             w[5] = text_value(&mut formats, z.format.as_str(), &mut names[5]);
             let label = z.label as usize % 6;
@@ -208,6 +208,9 @@ impl Facets {
             kw_direct,
             kw_ambiguous,
             keyword_request: None,
+            aesthetic_choice: None,
+            aesthetic_offered: Vec::new(),
+            aesthetic_request: None,
             fingerprint: 0,
         };
         (facets, times)
@@ -231,7 +234,7 @@ pub fn inputs_fingerprint(rows: &[Row], keywords: &[Keyword], keywords_per_image
         z.place.hash(&mut h);
         z.capture.hash(&mut h);
         z.format.hash(&mut h);
-        (z.stars, z.label, z.ai_quality).hash(&mut h);
+        (z.stars, z.label, z.aesthetic).hash(&mut h);
         for v in [z.aperture, z.focal, z.time] {
             v.map(f64::to_bits).hash(&mut h);
         }

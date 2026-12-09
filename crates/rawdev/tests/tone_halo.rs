@@ -40,7 +40,7 @@ fn tone_halo_images() {
         let img = doc.render_stage(&st, &s);
         println!("{name}: CPU {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
         write_ppm(&dir.join(format!("{stem}_{name}_cpu.ppm")), &img);
-        if rawdev::gpu::gpu().is_some() {
+        if rawdev::gpu::gpu_for_test().is_some() {
             if let Some(g) = doc.render_stage_gpu(&st, &s) {
                 write_ppm(&dir.join(format!("{stem}_{name}_gpu.ppm")), &g);
             }
@@ -102,7 +102,7 @@ fn tone_map_speed() {
             .collect();
         println!("CPU render process {process}: median {:.1} ms", median(times));
     }
-    if rawdev::gpu::gpu().is_none() {
+    if rawdev::gpu::gpu_for_test().is_none() {
         return;
     }
     // alternating, so warm-up and clock changes hit both alike

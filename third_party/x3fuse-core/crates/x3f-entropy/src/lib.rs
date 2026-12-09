@@ -47,7 +47,15 @@ pub enum Fail {
 pub struct Table {
     lut: Vec<(u8, u8)>,
     width: u32,
+    /// whole codes over the next [`WIDE`] bits (see [`Table::new`]); empty when `width > WIDE`
+    wide: Vec<u32>,
 }
+
+/// Bits of the wide lookup that resolves a whole code (prefix code and difference bits) in one step; 1 << 13
+/// entries of 4 bytes stay in the first-level cache.
+const WIDE: u32 = 13;
+/// Marks a wide entry that holds the whole code: `bits used | RESOLVED | difference << 16`.
+const RESOLVED: u32 = 1 << 8;
 
 impl Table {
     /// `lut` must have `1 << width` entries, `width` 1 … 16, difference bits ≤ 31.
@@ -58,7 +66,24 @@ impl Table {
         if lut.iter().any(|&(len, bits)| len as u32 > width || bits > 31) {
             return None;
         }
-        Some(Self { lut, width })
+        let mut t = Self { lut, width, wide: Vec::new() };
+        // Wide lookup: wherever code and difference bits fit in the next WIDE bits, one load gives the bits used
+        // and the difference itself (instead of load, extraction of the difference bits and sign); other entries
+        // are 0 and send `code` to the narrow lookup. Same results by construction (built with `narrow`).
+        if width <= WIDE {
+            t.wide = (0..1u64 << WIDE)
+                .map(|i| {
+                    let w = i << (64 - WIDE);
+                    let (len, nb) = t.lut[(w >> (64 - width)) as usize];
+                    if len == 0 || (len + nb) as u32 > WIDE {
+                        return 0;
+                    }
+                    let (n, d) = narrow(&t, w).unwrap();
+                    n | RESOLVED | (d as i16 as u16 as u32) << 16
+                })
+                .collect();
+        }
+        Some(t)
     }
 
     /// Table from the `(code length, code)` pairs of a TRUE section, code left-aligned in a byte (symbol = index =
@@ -108,6 +133,17 @@ impl Bits<'_> {
 #[inline(always)]
 fn code(t: &Table, b: &Bits<'_>, pos: u64) -> Option<(u32, i64)> {
     let w = b.window(pos);
+    if let Some(&e) = t.wide.get((w >> (64 - WIDE)) as usize) {
+        if e & RESOLVED != 0 {
+            return Some((e & 0xff, (e >> 16) as u16 as i16 as i64));
+        }
+    }
+    narrow(t, w)
+}
+
+/// Code at the top of `w` from the narrow lookup.
+#[inline(always)]
+fn narrow(t: &Table, w: u64) -> Option<(u32, i64)> {
     let (len, nb) = t.lut[(w >> (64 - t.width)) as usize];
     if len == 0 {
         return None;

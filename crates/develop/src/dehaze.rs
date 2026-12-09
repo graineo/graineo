@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 
 const EPS: f32 = 1.192_092_9e-7;
 /// Longest edge of the analysis grid.
-const GRID_EDGE: usize = 512;
+pub(crate) const GRID_EDGE: usize = 512;
 /// Luminance weights in white-normalised camera RGB.
 pub const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 /// Default of the slider "Himmel schützen".
@@ -88,6 +88,18 @@ impl HazeField {
             })
             .collect();
         Self { width: w, height: h, grid: Arc::new(Grid { w: gw, h: gh, px }), cache: Arc::new(Mutex::new(Vec::new())) }
+    }
+
+    /// The analysis from its grid of cell means (`gw × gh` interleaved RGB, as [`Self::grid_cells`] gives them), e.g.
+    /// computed on the card (`analysis_gpu::HazeCells`).
+    pub fn from_cells(w: usize, h: usize, gw: usize, gh: usize, cells: &[f32]) -> Self {
+        let px = cells.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        Self { width: w, height: h, grid: Arc::new(Grid { w: gw, h: gh, px }), cache: Arc::new(Mutex::new(Vec::new())) }
+    }
+
+    /// Grid size and cell means (interleaved RGB).
+    pub fn grid_cells(&self) -> (usize, usize, Vec<f32>) {
+        (self.grid.w, self.grid.h, self.grid.px.as_flattened().to_vec())
     }
 
     fn sized(&self, w: usize, h: usize) -> Self {

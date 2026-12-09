@@ -301,7 +301,7 @@ fn small_of<T: std::any::Any + Send + Sync>(origin: &Arc<T>, make: impl FnOnce()
     cached(&SOURCE, origin, || Arc::new(make()))
 }
 
-/// Compute the tiles `modes` (film IDs, `sigma:<mode>`, `sigma-mono`, `look:<name>`) one after the other and send each at once;
+/// Compute the tiles `modes` (film IDs, `sigma:<mode>`, `sigma-mono`, `look:<name>`, `dcp:<path>`) one after the other and send each at once;
 /// stop at the next tile once `valid` != `key`. The last answer has `end` set.
 #[allow(clippy::too_many_arguments)]
 pub fn compute(index: usize, previews: &Previews, cal: &develop::Calibration, settings: &Settings, key: u64, modes: &[String], valid: &AtomicU64, background: bool, send: &dyn Fn(JobResult)) {
@@ -332,6 +332,14 @@ pub fn compute(index: usize, previews: &Previews, cal: &develop::Calibration, se
             let img = if let Some(look) = m.strip_prefix("look:") {
                 let mut t = base.clone();
                 t.raw.look = look.to_string();
+                t.raw.camera_profile = None;
+                let img = doc.render_stage(st, &t);
+                Some((img.width, img.height, img.to_rgb8()))
+            } else if let Some(path) = m.strip_prefix("dcp:") {
+                // camera profile (DCP) on the neutral development
+                let mut t = base.clone();
+                t.raw.look = String::new();
+                t.raw.camera_profile = Some(path.to_string());
                 let img = doc.render_stage(st, &t);
                 Some((img.width, img.height, img.to_rgb8()))
             } else {

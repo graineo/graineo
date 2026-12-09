@@ -46,23 +46,168 @@ pub fn second_target(db: &Db) -> Option<PathBuf> {
     db.info("backup_dir2").filter(|d| !d.trim().is_empty()).map(PathBuf::from)
 }
 
-/// Copy a backup into the second target (if chosen and reachable) and clean up there by the same rule ([`prune`]).
-fn copy_to_second(db: &Db, backup: &Path) -> Result<(), String> {
-    let Some(dir) = second_target(db) else { return Ok(()) };
-    if !dir.is_dir() || dir == backup.parent().unwrap_or(Path::new("")) {
-        return Ok(());
+/// Prefix of the side files of a backup in progress (next to the library and in the backup folders).
+const TEMP_PREFIX: &str = ".library-backup-";
+
+/// What became of the copy into the second target.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SecondCopy {
+    /// no second target chosen (or it is the first one)
+    NotChosen,
+    /// copied and checked (SHA-256 of the copy read back from the target)
+    Copied(PathBuf),
+    /// the target is not reachable (drive not mounted, NAS away): noted, caught up later ([`catch_up_second`])
+    Unreachable(PathBuf),
+}
+
+/// `info` key: name of the newest backup the second target is missing (it was not reachable).
+const SECOND_MISSED: &str = "backup2_missed";
+/// `info` key: time (seconds) of the last checked copy into the second target.
+pub const SECOND_LAST: &str = "backup2_last";
+
+/// Is `dir` reachable as a second target? A folder below an unmounted drive (`/Volumes/NAS` left behind as an empty
+/// folder of the system disk) does not count: the copy would land on the local disk.
+fn reachable(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mut parts = dir.components();
+        if let (Some(std::path::Component::RootDir), Some(v), Some(name)) = (parts.next(), parts.next(), parts.next()) {
+            if v.as_os_str() == "Volumes" {
+                let mount = Path::new("/Volumes").join(name.as_os_str());
+                let (m, root) = (std::fs::metadata(&mount), std::fs::metadata("/"));
+                if let (Ok(m), Ok(root)) = (m, root) {
+                    // a real mount point lies on a device of its own
+                    return m.dev() != root.dev();
+                }
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Copy a backup into the second target (if chosen and reachable), check the copy (SHA-256 read back from the target)
+/// and clean up there by the same rule ([`prune`]). Not reachable: noted in the library ([`SECOND_MISSED`]) and caught
+/// up by [`catch_up_second`]; the first time a notice for the user ([`take_second_notice`]).
+fn copy_to_second(db: &Db, backup: &Path) -> Result<SecondCopy, String> {
+    let Some(dir) = second_target(db) else { return Ok(SecondCopy::NotChosen) };
+    if dir == backup.parent().unwrap_or(Path::new("")) {
+        return Ok(SecondCopy::NotChosen);
+    }
+    let name = backup.file_name().ok_or("kein Dateiname")?.to_string_lossy().into_owned();
+    if !reachable(&dir) {
+        let first = db.info(SECOND_MISSED).is_none();
+        db.set_info(SECOND_MISSED, &name).map_err(|e| e.to_string())?;
+        if first {
+            raise_second_notice(&dir);
+        }
+        return Ok(SecondCopy::Unreachable(dir));
     }
     // the name carries this computer's tag: other computers backing up into the same folder keep theirs
-    let name = backup.file_name().ok_or("kein Dateiname")?.to_string_lossy().into_owned();
     let tag = computer_tag();
     let target = dir.join(name.replacen("library-", &format!("library-{tag}-"), 1));
-    let tmp = dir.join(format!(".library-sicherung-{}.tmp", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
-    std::fs::copy(backup, &tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+    remove_stale_temp_files(&dir);
+    // the copy goes to a side file `.library-backup-<process>.tmp.<…>.copying` and is renamed once checked
+    let anchor = dir.join(format!("{}{}.tmp", &TEMP_PREFIX[1..], std::process::id()));
+    let r = (|| -> Result<(), String> {
+        let want = crate::card_import::sha256_uncached(backup)?;
+        let (part, got) = crate::files::side_copy_with_sum(backup, &anchor, &mut |_| {}).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let checked = (|| {
+            if got != want {
+                return Err(format!("{}: changed while copying", backup.display()));
+            }
+            let back = crate::card_import::sha256_uncached(&part)?;
+            if back != want {
+                return Err(format!("{}: copy differs from the backup", target.display()));
+            }
+            std::fs::rename(&part, &target).map_err(|e| format!("{}: {e}", target.display()))
+        })();
+        if checked.is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        checked
+    })();
+    r?;
+    crate::files::sync_dir_best_effort(&dir);
+    let _ = db.conn.execute("DELETE FROM info WHERE name = ?1", [SECOND_MISSED]);
+    db.set_info(SECOND_LAST, &crate::now().to_string()).map_err(|e| e.to_string())?;
     drop_superseded(&target);
     prune_own(&dir, Some(&tag));
-    Ok(())
+    Ok(SecondCopy::Copied(target))
+}
+
+/// Notice for the user, once per time the second target went missing: (time raised, text).
+static SECOND_NOTICE: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
+
+fn raise_second_notice(dir: &Path) {
+    eprintln!("second backup target not reachable: {}", dir.display());
+    *SECOND_NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), dir.display().to_string()));
+}
+
+/// The second target that went missing, while the notice is fresh (`within`); the notice is raised once per time the
+/// target goes missing ([`copy_to_second`]).
+pub fn second_notice(within: std::time::Duration) -> Option<String> {
+    SECOND_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(t, _)| t.elapsed() < within).map(|(_, d)| d.clone())
+}
+
+/// Time (seconds) of the last try of [`catch_up_second`] in this run.
+static SECOND_TRIED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// Minimum time between two tries to catch up the second target.
+const SECOND_RETRY_SECS: i64 = 15 * 60;
+
+/// Is the second target missing a backup, and has it not been tried for a while? Reads only the library (never the
+/// target: a NAS that is away may hang), for the UI thread.
+pub fn second_due(db: &Db) -> bool {
+    crate::backup_view::active().is_none() && db.info(SECOND_MISSED).is_some() && crate::now() - SECOND_TRIED.load(std::sync::atomic::Ordering::Relaxed) >= SECOND_RETRY_SECS
+}
+
+/// [`second_due`], and if so the try is claimed (the next one comes [`SECOND_RETRY_SECS`] later): for the UI, which then
+/// runs [`catch_up_second`] on a thread of its own.
+pub fn claim_second_catch_up(db: &Db) -> bool {
+    if !second_due(db) {
+        return false;
+    }
+    SECOND_TRIED.store(crate::now(), std::sync::atomic::Ordering::Relaxed);
+    true
+}
+
+/// Catch up the second target: copy the newest daily backup there once it is reachable again ([`copy_to_second`]).
+pub fn catch_up_second(db: &Db) -> Result<SecondCopy, String> {
+    crate::backup_view::refuse()?;
+    SECOND_TRIED.store(crate::now(), std::sync::atomic::Ordering::Relaxed);
+    crate::platform::background_priority();
+    let newest = list(&target(db)).into_iter().find(|p| is_packed(p) && is_daily_backup(&p.file_name().unwrap_or_default().to_string_lossy()));
+    match newest {
+        Some(p) => copy_to_second(db, &p),
+        None => Ok(SecondCopy::NotChosen),
+    }
+}
+
+/// Remove side files of backups that ended without finishing (the app quit or crashed meanwhile): own prefix (also
+/// the one up to 1.9.0, [`legacy_names::files::BACKUP_TEMP`]), from another process, untouched for 15 minutes (a
+/// running backup keeps writing its file). The backup itself is made again: [`due`] holds until it exists.
+pub fn remove_stale_temp_files(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let own = format!("-{}-", std::process::id());
+    let own_end = format!("-{}.", std::process::id());
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(rest) = name.strip_prefix(TEMP_PREFIX).or_else(|| name.strip_prefix(legacy_names::files::BACKUP_TEMP)) else { continue };
+        if !rest.contains(".tmp") || name.contains(&own) || name.contains(&own_end) {
+            continue;
+        }
+        let idle = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() >= 15 * 60);
+        if idle && e.file_type().is_ok_and(|t| t.is_file()) {
+            match std::fs::remove_file(e.path()) {
+                Ok(()) => eprintln!("backup: removed the leftover {}", e.path().display()),
+                Err(err) => eprintln!("backup: leftover {} not removed: {err}", e.path().display()),
+            }
+        }
+    }
 }
 
 pub fn target(db: &Db) -> PathBuf {
@@ -337,6 +482,9 @@ pub fn create_backup(db: &Db) -> Result<(PathBuf, u64), String> {
     crate::platform::background_priority();
     let dir = target(db);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // leftovers of backups cut off by quitting (made again now)
+    remove_stale_temp_files(db.path.parent().unwrap_or(Path::new(".")));
+    remove_stale_temp_files(&dir);
     let target = dir.join(format!("library-{}{PACKED}", today()));
     write_packed(db, &dir, &target)?;
     drop_superseded(&target);
@@ -449,9 +597,15 @@ fn write_packed(db: &Db, dir: &Path, target: &Path) -> Result<(), String> {
     // own names per run: the daily backup and "Jetzt sichern" may meet
     static NR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let id = format!("{}-{}", std::process::id(), NR.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    let raw = db.path.with_file_name(format!(".library-sicherung-{id}.sqlite.tmp"));
-    let tmp = dir.join(format!(".library-sicherung-{id}.tmp"));
-    let _ = std::fs::remove_file(&raw);
+    let raw = db.path.with_file_name(format!("{TEMP_PREFIX}{id}.sqlite.tmp"));
+    let tmp = dir.join(format!("{TEMP_PREFIX}{id}.tmp"));
+    // the snapshot with its journal (`VACUUM INTO` leaves one behind when it fails, e.g. on a full disk)
+    let remove_raw = || {
+        for ext in ["", "-journal", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", raw.display()));
+        }
+    };
+    remove_raw();
     let _ = std::fs::remove_file(&tmp);
     let r = (|| -> Result<(), String> {
         db.conn.execute("VACUUM INTO ?1", [raw.to_string_lossy()]).map_err(|e| e.to_string())?;
@@ -471,7 +625,7 @@ fn write_packed(db: &Db, dir: &Path, target: &Path) -> Result<(), String> {
         pack(&raw, &tmp, &json!({"app": crate::APP, "images": images, "schema": schema, "size": size}))?;
         std::fs::rename(&tmp, target).map_err(|e| e.to_string())
     })();
-    let _ = std::fs::remove_file(&raw);
+    remove_raw();
     if let Err(e) = r {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
@@ -591,6 +745,13 @@ pub fn apply_pending_restore(db_path: &Path) -> Option<Result<Restored, String>>
                 return Err(e);
             }
         };
+        // ids the current library (and the files on disk) gave since the backup are never given again: developed
+        // previews, move journals and ⌘Z states name photos by id
+        let carried = rusqlite::Connection::open(&part).and_then(|c| crate::id_sequence::carry_over(&c, db_path, crate::id_sequence::highest_of(db_path)));
+        if let Err(e) = carried {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("Wiederherstellung: IDs nicht übernommen: {e}"));
+        }
         let kept = db_path.with_file_name(format!("library-before-restore-{}.sqlite", crate::now()));
         let with = |p: &Path, ext: &str| PathBuf::from(format!("{}{ext}", p.display()));
         let mut moved: Vec<&str> = Vec::new();
@@ -703,6 +864,9 @@ pub fn rebuild(target: &Path, roots_path: &Path, default_catalog: Option<PathBuf
                     Err(e) => json!({ "error": e }),
                 };
             }
+            // the rebuilt library takes the running one's place (restore at the next start): ids it ever gave stay
+            // given
+            crate::id_sequence::carry_over(&db.conn, target, crate::id_sequence::highest_of(&previous)).map_err(|e| format!("IDs nicht übernommen: {e}"))?;
             Ok(report)
         });
         drop(db);
@@ -940,6 +1104,86 @@ mod tests {
         assert!(db.conn.query_row("SELECT count(*) FROM search_word", [], |r| r.get::<_, i64>(0)).is_ok());
         let kept: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("library-before-restore-")).collect();
         assert!(!kept.is_empty(), "the library before the restore is kept");
+        drop(db);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// D1 (review 1.9.0): ids given after a backup are never given again once the backup is restored – also for a
+    /// backup from before schema 23 (no `sqlite_sequence` yet).
+    #[test]
+    fn restored_backup_never_gives_an_id_twice() {
+        let _serial = crate::db::migration_test_serial();
+        for old_schema in [false, true] {
+            let d = tmp();
+            let lib = d.join("library.sqlite");
+            let add = |db: &Db, folder: i64, name: &str| -> (i64, i64) {
+                db.conn.execute("INSERT INTO file(folder, name, format) VALUES(?1, ?2, 'JPG')", rusqlite::params![folder, name]).unwrap();
+                let file = db.conn.last_insert_rowid();
+                db.conn.execute("INSERT INTO image(file) VALUES(?1)", [file]).unwrap();
+                (file, db.conn.last_insert_rowid())
+            };
+            let (folder, given) = {
+                let db = Db::open(&lib).unwrap();
+                let root = db.create_root("/tmp/graineo-ids-test/", "test", "own", None).unwrap();
+                let folder = db.create_folder(root, "", None).unwrap();
+                add(&db, folder, "a.jpg");
+                let backup = d.join("library-2026-01-01.sqlite");
+                if old_schema {
+                    // as schema 22 left it: no AUTOINCREMENT, no sqlite_sequence; the same first photo
+                    let c = rusqlite::Connection::open(&backup).unwrap();
+                    c.execute_batch(&crate::db::SCHEMA.replace("PRIMARY KEY AUTOINCREMENT", "PRIMARY KEY")).unwrap();
+                    c.pragma_update(None, "user_version", 22).unwrap();
+                    c.execute("INSERT INTO info(name, value) VALUES('schema_compatible', '20')", []).unwrap();
+                    let attach = format!("ATTACH DATABASE '{}' AS live", lib.display());
+                    c.execute_batch(&attach).unwrap();
+                    c.execute_batch("INSERT INTO root_folder SELECT * FROM live.root_folder; INSERT INTO folder SELECT * FROM live.folder; INSERT INTO file SELECT * FROM live.file; INSERT INTO image SELECT * FROM live.image; DETACH DATABASE live;").unwrap();
+                    assert_eq!(c.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'sqlite_sequence'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+                } else {
+                    db.conn.execute("VACUUM INTO ?1", [backup.to_string_lossy()]).unwrap();
+                }
+                let given: Vec<(i64, i64)> = (0..3).map(|i| add(&db, folder, &format!("n{i}.jpg"))).collect();
+                schedule_restore(&lib, &backup).unwrap();
+                (folder, given)
+            };
+            apply_pending_restore(&lib).unwrap().unwrap();
+            let db = Db::open(&lib).unwrap();
+            let (file, image) = add(&db, folder, "x1.jpg");
+            let (max_file, max_image) = given.iter().fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+            assert!(file > max_file && image > max_image, "old schema {old_schema}: new photo got file {file} / image {image}, ids given after the backup went up to {max_file} / {max_image}");
+            drop(db);
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    /// D1: a rebuilt library goes on with the ids of the library it replaces.
+    #[test]
+    fn rebuilt_library_never_gives_an_id_twice() {
+        let d = tmp();
+        let previous = d.join("library.sqlite");
+        let photos = d.join("fotos");
+        std::fs::create_dir_all(&photos).unwrap();
+        let highest = {
+            let db = Db::open(&previous).unwrap();
+            let root = db.create_root(&format!("{}/", photos.display()), "fotos", "own", None).unwrap();
+            let folder = db.create_folder(root, "", None).unwrap();
+            for i in 0..5 {
+                db.conn.execute("INSERT INTO file(folder, name, format) VALUES(?1, ?2, 'JPG')", rusqlite::params![folder, format!("g{i}.jpg")]).unwrap();
+                let f = db.conn.last_insert_rowid();
+                db.conn.execute("INSERT INTO image(file) VALUES(?1)", [f]).unwrap();
+            }
+            write_roots(&db).unwrap();
+            crate::id_sequence::highest_ever(&db.conn, &previous)
+        };
+        assert!(highest.file >= 5 && highest.image >= 5);
+        let target = d.join("library-rebuild.sqlite");
+        rebuild(&target, &roots_file(&previous), None, &|_| {}).unwrap();
+        let db = Db::open(&target).unwrap();
+        let folder: i64 = db.conn.query_row("SELECT id FROM folder LIMIT 1", [], |r| r.get(0)).unwrap();
+        db.conn.execute("INSERT INTO file(folder, name, format) VALUES(?1, 'neu.jpg', 'JPG')", [folder]).unwrap();
+        let file = db.conn.last_insert_rowid();
+        db.conn.execute("INSERT INTO image(file) VALUES(?1)", [file]).unwrap();
+        let image = db.conn.last_insert_rowid();
+        assert!(file > highest.file && image > highest.image, "rebuild: file {file} / image {image}, previous up to {highest:?}");
         drop(db);
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -1192,6 +1436,59 @@ mod tests {
         schedule_restore(&lib, &copy).unwrap();
         assert_eq!(apply_pending_restore(&lib).unwrap().unwrap().images, 1);
         assert_eq!(Db::open(&lib).unwrap().image_count(), 1);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// D4 (review 1.9.0): a second target that is not reachable is noted (once a notice, not silently skipped) and
+    /// caught up as soon as it is back; the copy there is checked.
+    #[test]
+    fn unreachable_second_target_is_noted_and_caught_up() {
+        let d = tmp();
+        let lib = d.join("library.sqlite");
+        let nas = d.join("nas-away");
+        let db = Db::open(&lib).unwrap();
+        db.conn.execute_batch("INSERT INTO root_folder(id, path, name, origin) VALUES(1, '/fotos/', 'fotos', 'own'); INSERT INTO folder(id, root, path) VALUES(1, 1, ''); INSERT INTO file(id, folder, name, format) VALUES(10, 1, 'a.jpg', 'JPG'); INSERT INTO image(id, file) VALUES(20, 10);").unwrap();
+        db.set_info("backup_dir2", &nas.to_string_lossy()).unwrap();
+        let (p, _) = create_backup(&db).unwrap();
+        assert_eq!(db.info(SECOND_MISSED).as_deref(), Some(p.file_name().unwrap().to_string_lossy().as_ref()), "the missing copy is noted");
+        assert!(second_notice(std::time::Duration::from_secs(60)).is_some_and(|t| t.contains("nas-away")), "the user is told");
+        assert!(second_due(&db), "to be caught up");
+        // the NAS is back
+        std::fs::create_dir_all(&nas).unwrap();
+        match catch_up_second(&db).unwrap() {
+            SecondCopy::Copied(c) => assert_eq!(std::fs::read(&c).unwrap(), std::fs::read(&p).unwrap()),
+            other => panic!("{other:?}"),
+        }
+        assert!(db.info(SECOND_MISSED).is_none() && db.info(SECOND_LAST).is_some());
+        assert!(!second_due(&db));
+        let left: Vec<String> = std::fs::read_dir(&nas).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with('.')).collect();
+        assert!(left.is_empty(), "no side file on the target: {left:?}");
+        drop(db);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// D3 (review 1.9.0): side files of backups cut off by quitting (also under the name up to 1.9.0) are removed by
+    /// the next backup; a running one (written to within 15 minutes) and foreign files stay.
+    #[test]
+    fn leftovers_of_cut_off_backups_are_removed() {
+        let d = tmp();
+        let lib = d.join("library.sqlite");
+        let db = Db::open(&lib).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600);
+        let stale = [".library-sicherung-4242-0.sqlite.tmp", ".library-sicherung-4242-0.sqlite.tmp-journal", ".library-backup-4243-1.sqlite.tmp"];
+        for n in stale.iter().chain([".library-backup-4244-0.sqlite.tmp", ".other.tmp"].iter()) {
+            std::fs::write(d.join(n), b"x").unwrap();
+        }
+        for n in stale.iter().chain([".other.tmp"].iter()) {
+            std::fs::File::options().write(true).open(d.join(n)).unwrap().set_modified(old).unwrap();
+        }
+        create_backup(&db).unwrap();
+        for n in stale {
+            assert!(!d.join(n).exists(), "{n} must be removed");
+        }
+        assert!(d.join(".library-backup-4244-0.sqlite.tmp").exists(), "a backup still being written stays");
+        assert!(d.join(".other.tmp").exists(), "foreign files stay");
+        drop(db);
         std::fs::remove_dir_all(d).unwrap();
     }
 

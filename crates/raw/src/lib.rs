@@ -37,7 +37,7 @@ use workarounds::nikon_he::is_nikon_he_refusal;
 use workarounds::value_maps::apply_value_maps;
 use workarounds::{canon_sraw_black, fuji, lossy_dng};
 pub mod noise;
-mod rcd;
+pub mod rcd;
 pub mod sharpness;
 pub mod sharpen_study;
 pub mod tone;

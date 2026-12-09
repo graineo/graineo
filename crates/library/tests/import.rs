@@ -565,28 +565,35 @@ fn m3_move_sidecars_import() {
     assert_eq!(backup::list(&backup::target(&db)).len(), 1);
 
     // move including sidecars (XMP, camera JPEG) + ⌘Z
+    // trash of the test: moves into an own folder (nothing is deleted)
+    let bin = photos.parent().unwrap().join("bin");
+    let to_bin = |list: &[PathBuf], _: &Path| -> Result<(), String> {
+        std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+        list.iter().try_for_each(|p| std::fs::rename(p, bin.join(p.file_name().unwrap())).map_err(|e| e.to_string()))
+    };
     let target = photos.join("2024/Neu");
     let d100 = count_rows(&db, "SELECT id FROM file WHERE lr_id=100");
     let mut v = relocate::plan_files(&db, &[d100], &target, None).unwrap();
-    relocate::execute_step(&db, &mut v).unwrap();
+    relocate::execute_step(&db, &mut v, &to_bin).unwrap();
     assert!(target.join("IMG_1.CR3").exists() && target.join("IMG_1.xmp").exists() && target.join("IMG_1.jpg").exists() && !cr3.exists());
     assert_eq!(db.file_path(d100).unwrap(), target.join("IMG_1.CR3"));
-    relocate::undo(&db, &mut v).unwrap();
+    relocate::undo(&db, &mut v, &to_bin).unwrap();
     assert!(cr3.exists() && photos.join("2024/IMG_1.xmp").exists() && !target.join("IMG_1.CR3").exists());
     assert_eq!(db.file_path(d100).unwrap(), cr3);
-    // rename via "other drive" (copy → verify → delete)
+    // rename via "other drive" (copy → verify → trash)
     std::env::set_var("GRAINEO_MOVE_COPY", "1");
     let d101 = count_rows(&db, "SELECT id FROM file WHERE lr_id=101");
     let mut v = relocate::plan_files(&db, &[d101], &photos.join("2024"), Some("Strand")).unwrap();
-    relocate::execute_step(&db, &mut v).unwrap();
+    relocate::execute_step(&db, &mut v, &to_bin).unwrap();
     std::env::remove_var("GRAINEO_MOVE_COPY");
     assert!(photos.join("2024/Strand.JPG").exists() && photos.join("2024/Strand.xmp").exists() && !photos.join("2024/IMG_2.JPG").exists());
+    assert!(bin.join("IMG_2.JPG").exists(), "the source went to the trash");
     // never overwrite
     assert!(relocate::plan_files(&db, &[d101], &photos.join("2024"), Some("NEU_1")).is_err());
     // rename folder
     let o = count_rows(&db, "SELECT id FROM folder WHERE path='2024/Urlaub ä/'");
     let mut v = relocate::plan_folder(&db, o, "Urlaub Rom").unwrap();
-    relocate::execute_step(&db, &mut v).unwrap();
+    relocate::execute_step(&db, &mut v, &to_bin).unwrap();
     assert!(photos.join("2024/Urlaub Rom/IMG_3.HEIC").exists());
     assert_eq!(count_rows(&db, "SELECT count(*) FROM folder WHERE path='2024/Urlaub Rom/'"), 1);
     assert_eq!(relocate::journals().len(), 3); // ⌘Z marks the operation as undone

@@ -178,7 +178,7 @@ pub fn body(ui: &mut egui::Ui, s: &mut Settings, d: &Settings, index: usize) {
     }
     let mut p = shape::points(s);
     let mut sh = shape_for(index, &p);
-    let global_ok = s.process >= develop::process::CURRENT;
+    let global_ok = s.process >= develop::process::V18;
     // shape
     {
         let options: Vec<(Shape, &str)> = Shape::ALL.iter().map(|&k| (k, shape_symbol(k))).collect();

@@ -336,7 +336,7 @@ fn every_way_into_the_folder_model() {
         library::manage::remove_folder(&db, fotos_root, "Archiv/").unwrap();
         let file = db.conn.query_row("SELECT d.id FROM file d JOIN folder o ON o.id = d.folder WHERE o.root = ?1 AND o.path = '2024/' AND d.name = 'a2.png'", [fotos_root], |r| r.get::<_, i64>(0)).unwrap();
         let mut op = library::relocate::plan_files(&db, &[file], &fotos.join("Archiv"), None).unwrap();
-        library::relocate::execute_with(&db, &mut op, None, &mut |_, _| {}).unwrap();
+        library::relocate::execute_with(&db, &mut op, None, &mut |_, _| {}, &crate::move_folder_ui::dispose).unwrap();
         library::reconcile::reconcile(&db, None, &|_| {}).unwrap();
     }
     let archive: Vec<String> = in_library(&fotos).0.into_iter().filter(|p| p.starts_with("Archiv/")).collect();

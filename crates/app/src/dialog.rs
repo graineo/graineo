@@ -91,14 +91,22 @@ pub fn show_closing(ctx: &egui::Context, id: &str, title: &str, width: f32, cont
 #[allow(clippy::too_many_arguments)]
 fn show_inner(ctx: &egui::Context, id: &str, title: &str, width: f32, content: impl FnOnce(&mut egui::Ui), buttons: Buttons, extra: Option<&str>, closing: Closing) -> (Answer, bool) {
     let mut extra_clicked = false;
+    let max_h = max_dialog_height(ctx);
     let frame = crate::lr::window_frame(MARGIN);
     let mut answer = Answer::Open;
     let r = egui::Modal::new(egui::Id::unique(("dialog", id))).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 6.0;
+        let top = ui.cursor().top();
         ui.add(egui::Label::new(egui::RichText::new(crate::tr(title)).font(lr::semibold(15.0)).color(crate::lr::gray(0xee))).wrap());
         ui.add_space(6.0);
-        lr::bounded(ui, content);
+        // never higher than the window (GitHub 14: "Copy settings" in a small window cut off title and buttons): the
+        // content scrolls, title and button row stay visible
+        let below = 10.0 + 1.0 + 6.0 + BUTTON_H + 4.0 * ui.spacing().item_spacing.y;
+        let body_h = (max_h - (ui.cursor().top() - top) - below).max(60.0);
+        egui::ScrollArea::vertical().id_salt(("dialog-body", id)).max_height(body_h).auto_shrink([false, true]).show(ui, |ui| {
+            lr::bounded(ui, content);
+        });
         ui.add_space(10.0);
         ui.separator();
         ui.add_space(6.0);
@@ -147,12 +155,17 @@ pub enum Part {
 /// Space between a dialog and the window edge.
 const SCREEN_GAP: f32 = 24.0;
 
+/// Highest a dialog's inner area may be: the window less a gap on both sides.
+fn max_dialog_height(ctx: &egui::Context) -> f32 {
+    (ctx.content_rect().height() - 2.0 * SCREEN_GAP - 2.0 * MARGIN).max(160.0)
+}
+
 /// Like [`show`] for long dialogs: the body scrolls when the window is too low, the footer (`footer_h` high) and the
 /// buttons always stay at the bottom; the dialog is never higher than the window. ↩ triggers the main action only
 /// when no text field had the keyboard (in a text field ↩ just confirms the field).
 pub fn show_scrolling(ctx: &egui::Context, id: &str, title: &str, width: f32, footer_h: f32, mut content: impl FnMut(&mut egui::Ui, Part), buttons: Buttons) -> Answer {
     let typing = ctx.egui_wants_keyboard_input();
-    let max_h = (ctx.content_rect().height() - 2.0 * SCREEN_GAP - 2.0 * MARGIN).max(160.0);
+    let max_h = max_dialog_height(ctx);
     let frame = crate::lr::window_frame(MARGIN);
     let mut answer = Answer::Open;
     let r = egui::Modal::new(egui::Id::unique(("dialog", id))).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {

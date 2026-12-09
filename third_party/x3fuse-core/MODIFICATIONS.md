@@ -606,6 +606,27 @@ leaves the step out):
   RAW planes decoded by the application instead of reading and decoding the RAW section again (other types, an
   already loaded section or a declining fill: nothing installed, the caller loads as before).
 
+## Merrill base: ways of computing, GPU shaders (December 2026)
+
+- 2026-12-05 (graineo): `crates/x3f-sys/src/spp_denoise/gpu.rs`: the shader modules of the SPP noise reduction and of
+  the row offset fits are created with `create_shader_module_trusted` and `force_loop_bounding: false` (bounds checks
+  stay on). Audit of all 40 loops of `gpu.wgsl` and `gpu_offset.wgsl` in the comment of `trusted_module`; the
+  parameter blocks are checked against the limits that make every loop end (`Params::loops_end`,
+  `OffsetParams::loops_end`) and refused otherwise (the processor computes). All pipelines, including the offset fits
+  (formerly built anew on every call), are built once per device, in parallel threads.
+- 2026-12-05 (graineo): way of computing as a parameter. `process/spp/stages.rs` (new): `SppEngine` (`Reference`,
+  `Fast`) and the stage interface `TileDenoiser` (processor reference with the kept tile stand; graphics card with
+  the reference as fallback); `cr_offset.rs`: `Fits` and `correct_with` replace the thread-local `ON_GPU`/`with_gpu`
+  (`correct` unchanged, processor); `process.rs`: `merrill_prepare_float_with(…, fits)` (`merrill_prepare_float`
+  unchanged). `SppRequest::gpu` and `spp_source(gpu)` become `engine`; `SppSource` remembers its engine. The global
+  `LAST_USED_GPU`/`spp_last_used_gpu` and the switch `X3F_SPP_GPU` are gone: `SppWorking::used_gpu` reports what
+  ran; `render` uses the processor reference. `denoise_dispatch` is replaced by `SppEngine::tiles`. The monochrome
+  working image reads a kept preparation in place (one copy instead of two). Tile grid and halo as constants
+  (`TILE_GRID`, `TILE_HALO`) shared by both noise reductions. Processor results bit-identical.
+- 2026-12-05 (graineo): `crates/x3f-sys/src/spp_switches.rs` (new): every environment switch of the SPP path
+  (`X3F_SPP_TIMING`, `X3F_SPP_PARAMS`, `X3F_SPP_GPU_PROFILE`, `X3F_SPP_GPU_KERNELS`, `X3F_SPP_GPU_BATCH`,
+  `X3F_SPP_TEST`) read in one place; `spp_denoise/prof.rs` no longer caches `X3F_SPP_TIMING`.
+
 ## GPU work discarded without a wgpu error (December 2026)
 
 - 2026-12-05 (graineo): `crates/x3f-sys/src/gpu_error_count.rs` (new, `set_gpu_error_count`, re-exported by
@@ -617,3 +638,134 @@ leaves the step out):
   buffer and checks both before `data` is overwritten (the contract "`data` only overwritten on success" held only
   while no failure could show after the image copy). `denoise/gpu.rs`, `with_gpu`: a job during which the count moved
   returns an error (CPU fallback of the NLM/BM3D paths). GPU arithmetic unchanged.
+
+## Merrill fast way: row offset fits over moments (December 2026)
+
+- 2026-12-05 (graineo): `crates/x3f-sys/src/cr_offset/moments.rs` (new): the patch fits of the row offset correction
+  for the fast way (`Fits::Moments`, chosen by `SppEngine::Fast`): one pass per patch collects per patch row the sums
+  `Σd`, `Σu·d`, `Σu²·d` and per patch the channel products in f64; coefficients, residual (co)variances and row means
+  of the residual follow in closed form (`G⁻¹·Bᵀd`). Not bit-exact; on five Merrill files 0 of 96 370 acceptance
+  decisions differ, final row offsets within 0.001 counts. `cr_offset.rs`: the reference fits return their patch
+  results (`PatchFit`, `reference_fits`), which `accumulate` adds in the documented order (arithmetic and order
+  unchanged, bit-identical); patch geometry in `worker_patches`; `row_offset` factored out of `final_apply`. The fits
+  on the graphics card (`Fits::GraphicsCard`, `correct_gpu`, `spp_denoise/gpu_offset.wgsl`, `gpu::offset_fits` and
+  its pipeline) are removed: the moments are faster than the upload, fits and processor sums together.
+  `process/spp.rs`: `despeckle_strength` factored out of `source`.
+
+## Merrill: vectorised bilateral filter (December 2026)
+
+- 2026-12-05 (graineo): `crates/x3f-sys/src/spp_denoise/bilateral_simd.rs` (new): the RGB bilateral filter for runs of
+  pixels with the same radius, four output pixels per NEON register on AArch64. `BilateralPrecision::Exact` keeps the
+  per-pixel order and arithmetic (f64 distances, same fused multiply-adds, same index rounding, invalid neighbours
+  selected away) and is bit-identical to the scalar filter (unit test against `Window::filter`, `check.sh`);
+  `BilateralPrecision::Fast` computes distances in f32 with round-to-nearest table index (fast way only). Scalar
+  fallback elsewhere. `pixmap.rs`: `walk_kernel_map_runs`, `precision` in `BilateralRgbParams`/`BilateralImageParams`,
+  `Window` shared with the new module. `pipeline.rs`: `Pipeline::set_bilateral` (part of `smoothing_key`);
+  `process/spp.rs` sets it from `SppEngine::bilateral`; `stages.rs`: `ReferenceTiles` renamed `ProcessorTiles`.
+- graineo, 1.9.0: `float_front/propagate.rs` – `clean_saturation` and `feathered_mask` skip rows without camera
+  marks / clipped pixels (same values; test `sparse_feathered_mask_matches_the_full_passes`). `float_front.rs` –
+  `Despeckle::detect_four`: the native despeckle detection for four columns in NEON lanes (aarch64), same comparisons
+  (`despeckle_rows_match_the_predicate`, `check.sh`).
+- graineo, 1.9.0: the highlight hook is a parameter instead of a process-wide registration: `set_highlight_hook`
+  removed; `merrill_prepare_float_with` takes `Option<HighlightHook>` and returns the hook's result in
+  `MerrillPreparedFloat::highlight` (`HighlightCapture`, `HighlightWeight`); `restore_own` takes the hook and returns
+  `(HighlightStats, HighlightCapture)`. `spp_source` / `Reader::spp_source` take the hook, `SppSource::highlight`
+  returns its result, `SppRequest::highlight` serves a preparation computed without a kept source. The full SPP render
+  (`spp::render`, `render_monochrome`) and the DNG trace run without the hook (x3fuse-core's own steps).
+- graineo, 1.9.0: `X3F_SPP_TEST` removed; the noise parameter overrides are `SppRequest::test_overrides`
+  (`spp::apply_test_overrides`, same keys).
+- graineo, 1.9.0: new crate `crates/x3f-base` (Apache-2.0, same licence as the code it was taken from): `Control`,
+  `Error`, `Result` (from `x3f-sys/src/control.rs`) and the denoise option types `DenoiseAlgorithm`, `NlmOptions`,
+  `DenoiseOptions`, `DenoiseBackend` (from `x3f-sys/src/denoise.rs`), unchanged except that the `Control` fields and
+  `Control::window` are public (hidden from the docs) so `x3f-sys` can still read them. `x3f-sys` re-exports
+  everything under the old paths (`control.rs`, `denoise.rs`). Purely structural, results bit-identical.
+- graineo, 1.9.0: new crate `crates/x3f-spp-denoise` (Apache-2.0): the former `x3f-sys/src/spp_denoise.rs` and
+  `spp_denoise/*` moved unchanged in substance (`pub(crate)` → `pub`, paths adjusted, feature `spp-gpu` → `gpu`);
+  `x3f-sys` uses it under its old module name (`pub(crate) use x3f_spp_denoise as spp_denoise`). Moved along as
+  explicit public building blocks: `ColorDq` (from `merrill.rs`, re-exported there; the test checks the table length
+  instead of the private mask), `TILE_GRID`/`TILE_HALO` (from `process/spp/stages.rs` to `tiling.rs`). Moved into
+  `x3f-base`: `merrill_new`, `spp_switches`, `adapter_pick`, `gpu_error_count`, the lost-device flag
+  (`GPU_DEVICE_LOST`, `gpu_device_lost`, formerly in `process.rs`), the test fixtures and `fnv1a_f32` (formerly in
+  `lib.rs`/`float_front.rs`); `x3f-sys` re-exports them under the old paths. Results bit-identical.
+- graineo, 1.9.0: `process/spp.rs` imports its building blocks explicitly instead of `use super::*` (nine helpers
+  of `process.rs`, the bindgen types/CAMF accessors from the crate root; test-only names in the test modules).
+  `denoise/gpu.rs` sets `x3f_base::GPU_DEVICE_LOST` directly. No behaviour change.
+- graineo, 1.9.0: `scene.rs` – `prepare_scene_linear_with_raw`: `prepare_scene_linear` with a callback that gets the
+  reader with its decoded RAW section before the preparation (single-frame files), so the application reads the
+  stored values from the same decode instead of opening and decoding the file again. `prepare_scene_linear` calls it
+  with an empty callback; results bit-identical.
+- graineo, 1.9.0: new crate `crates/x3f-spp` (Apache-2.0): the Merrill SPP render, formerly
+  `x3f-sys/src/process/spp.rs` with `spp/stages.rs` and its tests (now `x3f-spp/src/render.rs`, `render/*`), plus
+  `SppRequest`, `spp_base` and `spp_source` (from `process.rs`, now `x3f-spp/src/lib.rs`). The switch of the SPP
+  conversion moved out of `x3f-sys`'s `get_image_impl`: `x3f_spp::get_image_controlled` does the same checks in the
+  same order (default denoise options, no RGB chroma LUT, `validate_mode`, colour mode) and renders; `x3f-core`
+  (`image.rs`, the one conversion every output path uses) calls it when `spp_denoise` is set. `x3f-sys` rejects
+  `spp_denoise` requests. The building blocks the render needs are public in `x3f-sys` under `x3f_sys::spp_blocks`
+  (`merrill_prepare_float(_with)`, `MerrillPreparedFloat`, `merrill_exif`, `merrill_request_gain`,
+  `merrill_gain_parts`, `color_mode_base_calibration`, the render tables, `camf_find_by_name`, `Fits`, …).
+  `cr_offset/moments.rs` test: x3fuse-core's own despeckle strength instead of the SPP-calibrated one. Purely
+  structural, results bit-identical (`check.sh`, spphash).
+- 2026-12-07, `x3f-entropy` (`lib.rs`, `lanes.rs`): wide lookup for the TRUE decoders. Besides the narrow prefix
+  lookup (8 bits, or the table width), every 13-bit window whose prefix code and difference bits fit in 13 bits
+  maps directly to (bits used, difference); other windows take the narrow lookup as before. Built from the narrow
+  lookup, so results are bit-identical (`check.sh`, decode fingerprints). Idea: single-lookup TRUE decoding as
+  described in the Foveon Lab release notes (v0.4.118, MIT); no code taken.
+- graineo, 1.9.0: `x3f-spp-denoise/src/prof.rs` timing report printed in English.
+- graineo, 1.9.0 (GPU step 6): the Merrill tile noise reduction on the host's graphics device. New
+  `x3f-base/src/shared_device.rs` (`set_shared_device`, `SharedDevice`, re-exported by `x3f-sys`/`x3f-core`): the
+  host installs its device; `x3f-spp-denoise/src/gpu.rs` `Context::new` then compiles its pipelines on it
+  (`Context::on_device`, validation scopes instead of the own error/loss callbacks, which stay the host's) and
+  otherwise opens its own device as before (`Context::own`). New in `gpu.rs`: `CardImage`/`upload_prepared` (the
+  prepared sensor image kept on the card, once per photo), `denoise_kept` (noise reduction from it, copied on the
+  card into the image buffer; returns only the active area, cropped by a small kernel `CROP_SHADER`, and on the
+  host's device leaves the counts there, `Cropped::card`, three such buffers reused in turn), `denoise_image` and
+  `denoise_kept` share one body (`run` with `Input`/`Output`); the image buffer gains `COPY_DST`. `x3f-spp`:
+  `SppSource` keeps its card copy (`on_card`, `card_bytes`); `TileDenoiser::denoise_source` (GPU stage only;
+  `X3F_SPP_KEPT_CARD=0` switches it off for comparisons) lets `render::working` skip the processor copy of a kept
+  preparation; `SppWorking::resident` (`ResidentBase`) carries the counts on the card to the host. Same kernels,
+  same order: results bit-identical with the previous GPU way (`graineo-dev sppgpu` with `GRAINEO_SPP_AGAINST`);
+  the reference way is unchanged (`check.sh`).
+
+- graineo (GPU-Umbau 6b): `x3f-spp-denoise/src/gpu.rs` – the whole-image readback buffer of the tile noise reduction is created on the first job that returns the whole image (`Buffers::readback` is a `OnceLock`); the resident way (cropped output on the card) never allocates it. Results unchanged (bit-identical).
+- graineo, 1.9.0 (GPU step 7b): the NLM/BM3D noise reduction of the preparation (`x3f-sys/src/denoise/gpu.rs`) on
+  the host's graphics device when it shares one (`x3f_base::shared_device`): `Gpu::new` builds its pipelines and
+  buffers there (`Gpu::on_device`, setup checked in a validation scope; the host keeps its error and loss callbacks)
+  and opens its own device as before otherwise. On the host's device a tile fails when the host's GPU error count
+  (`x3f_base::gpu_error_count`) moved during it, so the processor computes instead. Same kernels: results unchanged.
+
+- graineo (GPU-Umbau 6c): the last stages of the Merrill preparation of the fast way on the card. New
+  `x3f-spp-denoise/src/gpu/prepare.rs` + `prepare.wgsl` (`PrepareJob`: upload after the highlight reconstruction,
+  speckle detection with the native comparisons, replacement of groups of touching speckles in raster order, row sums
+  of the moment fits in f32, subtraction of the row offsets, readback; kernels built in a validation scope and with the
+  warm-up in `adapter()`, readback buffer kept until `release()`). New `x3f-sys/src/prepare_card.rs` (host side:
+  sorting and grouping the marks, fallback to the processor where the card cannot). `cr_offset`: geometry checks
+  factored out (`validate`), `Fits::Card`, `CardFits` (plan of the patches, fits from row sums); `moments`: `fit_patch`
+  split into the sums and `fit_from_sums` (same arithmetic), `Plan`. `float_front::Despeckle`: `thresholds`,
+  `is_native`, `scan_area`. `MerrillPreparedFloat::card` (`PreparedCard`), taken over by `SppSource`. `x3f-base`:
+  switch `X3F_SPP_PREPARE_CARD=0` (comparison). Not bit-identical with the processor stages (the card divides and fuses
+  differently): same marks, replaced values within 0.0005 counts, same offset decisions; the reference way is unchanged.
+
+- graineo, 1.9.0 (shared queue, waiting and cancelling): `x3f-spp-denoise/src/gpu.rs`, `gpu/prepare.rs` – mappings
+  waited until the device's queue was empty (`PollType::Wait` without a submission index until `is_queue_empty`); on
+  the host's shared device other paths keep that queue busy, so the tile noise reduction waited behind all of them. Now
+  `map_cancellable` waits for the mapping's own callback in steps of 2 ms (checking the cancel flag and the job's
+  error state between them) and aborts a pending mapping on a cancel or failure. The tile batches keep at most two
+  submits in flight (`BATCHES_IN_FLIGHT`, `wait_submission`): a cancelled job stops after them instead of leaving the
+  whole photo queued. `unmap_if_requested`: after a cancelled readback the second readback buffer was unmapped
+  without ever being mapped – a validation error that the host counted as a GPU error, so the next photo's job fell
+  back to the processor. Same kernels and order: results unchanged.
+
+- graineo, 1.9.0 (the host's turn for the card and its memory book): new `x3f-base/src/gpu_host.rs`
+  (`set_gpu_host`, `GpuHost { turn, book }`, re-exported by `x3f-sys` and `x3f-core`). The callers of the GPU jobs take
+  the host's turn **before** the job locks its own context, fixed lock order: host turn, then the crate's mutex
+  (`x3f-spp/src/render/stages.rs`: `GpuTiles::denoise` and `denoise_source`, the latter also before the kept
+  preparation's lock; `x3f-sys/src/prepare_card.rs`: `run`; `x3f-sys/src/denoise/gpu.rs`: `with_gpu`). Without the
+  turn (the host's patience ran out) the job computes on the processor as after a GPU failure. A job does not give
+  the card away midway (it holds its context's mutex for the whole job). Buffers kept on the card book their bytes in
+  the host's book for as long as they live (`x3f-spp-denoise/src/gpu.rs`: `Buffers`, `PreBuffers`, the whole-image
+  readback, the crop readbacks, `CardImage` as resident; `gpu/prepare.rs`: `READBACK`); results handed to the host
+  (`Cropped::card`) are booked by the host. `x3f-base/src/shared_device.rs`: `installed`, `NO_HOST_DEVICE`: a host that
+  installed its device but has none right now (no card, card switched off) no longer gets an own device of the noise
+  reductions (`Context::new` in `x3f-spp-denoise/src/gpu.rs`, `Gpu::new` in `x3f-sys/src/denoise/gpu.rs`); such a
+  refusal is not cached (`Context::get`, `with_gpu`). Without a host nothing changes. Same kernels and order: results
+  unchanged.

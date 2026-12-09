@@ -3,8 +3,8 @@
 //! Sigma's base (preparation, noise reduction, colour matrix, ColorDQ) is computed again for every change of the
 //! noise sliders, the Foveon detail, the colour mode, the CA correction and the black-and-white mix. None of them
 //! changes the preparation (black level, gains, defects, highlights, despeckle, row offsets): it depends only on the
-//! file, on where the row offset fits run (graphics card or processor, see `x3f_core::SppSource`) and on the switch of
-//! the own highlight rebuild. So it is computed once per photo and kept here; every base starts from a copy of it.
+//! file, on the way of computing ([`crate::spp::SppEngine`]: where the row offset fits run, see `x3f_core::SppSource`)
+//! and on the switch of the own highlight rebuild. So it is computed once per photo and kept here; every base starts from a copy of it.
 //!
 //! - **One decoder per photo:** [`crate::Session`] decodes the RAW planes anyway (own reader). It hands them over
 //!   ([`offer_raw`], with the original values of the few pixels its defect repair changed), and the preparation takes
@@ -35,9 +35,9 @@ pub fn budget() -> usize {
 
 /// The kept preparation of one photo.
 pub struct Prepared {
+    /// with the weight of the own highlight rebuild ([`x3f_core::SppSource::highlight`], see
+    /// [`crate::merrill_highlights`])
     pub source: x3f_core::SppSource,
-    /// Weight of the own highlight rebuild captured while preparing (see [`crate::merrill_highlights`])
-    pub highlight: crate::merrill_highlights::Capture,
 }
 
 type Done = Result<Arc<Prepared>, String>;
@@ -45,8 +45,8 @@ type Done = Result<Arc<Prepared>, String>;
 /// One photo for one way of computing: its preparation (computed once, shared) and its tile stand.
 struct Entry {
     file: PathBuf,
-    /// row offset fits on the graphics card, own highlight rebuild on
-    key: (bool, bool),
+    /// way of computing, own highlight rebuild on
+    key: (crate::spp::SppEngine, bool),
     slot: pools::Shared<Done>,
     /// bytes of the finished preparation (0 while it is computed)
     prepared_bytes: AtomicUsize,
@@ -69,8 +69,8 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 /// The cache entry of a photo for this way of computing (created if missing), now the most recently used.
-fn entry(file: &Path, gpu: bool) -> Arc<Entry> {
-    let key = (gpu, crate::highlight_rebuild::enabled_merrill());
+fn entry(file: &Path, engine: crate::spp::SppEngine) -> Arc<Entry> {
+    let key = (engine, crate::highlight_rebuild::enabled_merrill());
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
     let e = match c.iter().position(|e| e.file == file && e.key == key) {
         Some(i) => c.remove(i),
@@ -200,29 +200,26 @@ impl Kept {
     }
 }
 
-/// The kept preparation of the photo for this way of computing (`gpu`: row offset fits on the graphics card, as the
-/// base on the graphics card does), computed when missing – with `reader`, whose RAW section is loaded for it. A
+/// The kept preparation of the photo for the way of computing `engine`, computed when missing – with `reader`, whose RAW section is loaded for it. A
 /// cancelled or failed preparation is not kept; when another caller's computation was cancelled, this one computes
 /// for itself.
-pub fn prepared(path: &Path, reader: &mut x3f_core::Reader, gpu: bool, cancel: &AtomicBool) -> Result<Kept, String> {
+pub fn prepared(path: &Path, reader: &mut x3f_core::Reader, engine: crate::spp::SppEngine, cancel: &AtomicBool) -> Result<Kept, String> {
     let file = canonical(path);
     for _ in 0..2 {
-        let e = entry(&file, gpu);
+        let e = entry(&file, engine);
         let mut ran = false;
         let r = e.slot.get_or_compute(|| {
             ran = true;
             let t = std::time::Instant::now();
             let from_session = load_raw(reader, &file)?;
             let t_raw = t.elapsed();
-            crate::merrill_highlights::clear_capture();
-            let source = reader.spp_source(gpu, cancel).map_err(|err| err.to_string())?;
-            let highlight = crate::merrill_highlights::take_raw();
+            let source = reader.spp_source(engine, Some(crate::merrill_highlights::hook), cancel).map_err(|err| err.to_string())?;
             if std::env::var_os("X3F_SPP_TIMING").is_some() {
                 let raw = if from_session { "planes of the session" } else { "decoded" };
                 eprintln!("SPP preparation kept for this photo: RAW {t_raw:.0?} ({raw}), total {:.0?}", t.elapsed());
             }
             e.prepared_bytes.store(source.bytes(), Ordering::Relaxed);
-            Ok(Arc::new(Prepared { source, highlight }))
+            Ok(Arc::new(Prepared { source }))
         });
         match r {
             Ok(prepared) => {
@@ -314,18 +311,19 @@ mod tests {
             crate::SppKey { mono: true, ..k0.clone() },
             k0.clone(),
         ];
-        for gpu in [false, true] {
+        for engine in [crate::spp::SppEngine::Reference, crate::spp::SppEngine::Fast] {
+            let keys: Vec<crate::SppKey> = keys.iter().map(|k| k.with_engine(engine)).collect();
             let fresh: Vec<u64> = keys
                 .iter()
                 .map(|k| {
                     forget(&path);
-                    hash(&crate::spp::working_key(&path, k, gpu, &cancel).unwrap())
+                    hash(&crate::spp::working_key(&path, k, &cancel).unwrap())
                 })
                 .collect();
             forget(&path);
             for (i, k) in keys.iter().enumerate() {
-                let kept = hash(&crate::spp::working_key(&path, k, gpu, &cancel).unwrap());
-                assert_eq!(kept, fresh[i], "gpu {gpu}, key {k:?}");
+                let kept = hash(&crate::spp::working_key(&path, k, &cancel).unwrap());
+                assert_eq!(kept, fresh[i], "key {k:?}");
             }
             assert!(kept_bytes() > 0);
         }

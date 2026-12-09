@@ -1,7 +1,7 @@
 //! "Ordner ansehen" (⌘O) in the left panel (1.7): while a folder outside the library is only being viewed
 //! (`Source::Browse`), the left panel starts with the block "OFFENER ORDNER" (view_folder_tree.rs `view_section`): the
-//! folder with its count and path, a menu with "Unterordner einbeziehen", "Bewertungen als XMP" and "Ordner neu
-//! einlesen", ✕ to close it, its subfolders, the limit note and "Zur Bibliothek hinzufügen …"; a "?" card explains what
+//! folder with its path, a menu with "Unterordner einbeziehen", "Bewertungen als XMP" and "Ordner neu
+//! einlesen", ✕ to close it, its subfolders, the limit note and a row "n Fotos · m neu" (the filter) with "+ Aufnehmen"; a "?" card explains what
 //! is saved where. Below it the library stays open (1.8, user: BIBLIOTHEK, ORDNER, SAMMLUNGEN as in the library). The
 //! former band below the top bar is gone; everything it offered is in the block.
 //!
@@ -13,6 +13,7 @@ use std::path::Path;
 use eframe::egui;
 
 use super::{LibraryView, Source};
+#[cfg(test)]
 use crate::lr;
 
 /// Name of the viewed folder as the block shows it (last path component; the whole path for a root like "/").
@@ -29,8 +30,8 @@ impl LibraryView {
         }
     }
 
-    /// The block "OFFENER ORDNER" (see the module text); true when its collapse button was clicked.
-    pub fn open_folder_block(&mut self, ui: &mut egui::Ui) -> bool {
+    /// The block "OFFENER ORDNER" (see the module text).
+    pub fn open_folder_block(&mut self, ui: &mut egui::Ui) {
         self.view_section(ui)
     }
 
@@ -90,7 +91,7 @@ mod tests {
         let out = frame(&mut b, 0.0, vec![]);
         let all = texts(&out).join(" | ");
         let name = folder_name(&dir);
-        for t in [name.as_str(), crate::tr("Zur Bibliothek hinzufügen …"), "?", &crate::tr("Offener Ordner").to_uppercase()] {
+        for t in [name.as_str(), crate::tr("+ Aufnehmen"), "?", &crate::tr("Offener Ordner").to_uppercase()] {
             assert!(all.contains(t), "{t}: {all}");
         }
         // ✕ at the right end of the folder row

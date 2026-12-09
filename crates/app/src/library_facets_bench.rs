@@ -60,7 +60,7 @@ pub(crate) fn synthetic(n: usize, seed: u64) -> Synthetic {
             z.stars = g.below(6) as u8 * (g.below(3) == 0) as u8;
             z.label = if g.below(5) == 0 { g.below(6) as u8 } else { 0 };
             z.flag = g.below(3) as i8 - 1;
-            z.ai_quality = (g.below(3) == 0).then(|| g.below(3) as u8);
+            z.aesthetic = (g.below(3) == 0).then(|| g.below(101) as u8);
             z.aperture = (g.below(8) != 0).then(|| apertures[g.below(apertures.len() as u64) as usize]);
             z.focal = (g.below(8) != 0).then(|| focals[g.below(focals.len() as u64) as usize] + (g.below(20) == 0) as u8 as f64 * 0.5);
             z.iso = (g.below(8) != 0).then(|| [100, 200, 400, 800, 1600, 3200, 6400, 125, 160][g.below(9) as usize]);
@@ -165,8 +165,8 @@ pub(crate) fn build_reference(rows: &[Row], keywords: &[Keyword], keywords_per_i
         if let Some(h) = library::search::hour_of(z) {
             w[TIME_COL] = wid(TIME_COL, library::search_fields::time_of_day(h).to_string(), &mut names);
         }
-        if let Some(q) = z.ai_quality {
-            w[4] = wid(4, ["Ausschuss", "mittel", "gut"][q as usize % 3].to_string(), &mut names);
+        if let Some(r) = z.aesthetic {
+            w[4] = wid(4, crate::library_filter::AESTHETIC_BANDS[crate::library_filter::aesthetic_band(r)].0.to_string(), &mut names);
         }
         w[5] = wid(5, z.format.as_str().to_string(), &mut names);
         w[6] = wid(6, library::label::NAMES[z.label as usize % 6].to_string(), &mut names);
@@ -259,6 +259,9 @@ pub(crate) fn build_reference(rows: &[Row], keywords: &[Keyword], keywords_per_i
         kw_direct,
         kw_ambiguous,
         keyword_request: None,
+        aesthetic_choice: None,
+        aesthetic_offered: Vec::new(),
+        aesthetic_request: None,
         fingerprint: 0,
     };
     (f, times)
@@ -358,7 +361,7 @@ fn build_equals_reference_on_edge_cases() {
     rows[3].capture = Some("0000-01-01T00:00:00".into());
     rows[4].stars = 9;
     rows[4].label = 17;
-    rows[4].ai_quality = Some(7);
+    rows[4].aesthetic = Some(250);
     rows[5].aperture = Some(f64::NAN);
     rows[5].focal = Some(-3.0);
     let per_image: HashMap<i64, Vec<i64>> = HashMap::from([(1, vec![2, 1]), (2, vec![4, 5, 4]), (3, vec![7, 8]), (4, vec![9, 42]), (6, vec![7, 7])]);

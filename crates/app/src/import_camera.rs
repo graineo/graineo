@@ -184,7 +184,7 @@ pub(super) fn sources(ui: &mut egui::Ui, imp: &mut Import, pick: &mut side::Pick
 
 /// A camera that appeared while no source is chosen and no card is inserted becomes the source by itself.
 pub(super) fn only_camera(imp: &Import) -> Option<String> {
-    if imp.source.is_some() || !imp.cards.is_empty() || imp.run.is_some() {
+    if imp.source.is_some() || !imp.cards.is_empty() || imp.order.is_some() {
         return None;
     }
     let rows = imp.cameras.rows();

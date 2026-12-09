@@ -47,6 +47,9 @@ pub const DISPARITY_F32: u32 = u32::from_be_bytes(*b"fdis");
 pub const DEPTH_F16: u32 = u32::from_be_bytes(*b"hdep");
 pub const DEPTH_F32: u32 = u32::from_be_bytes(*b"fdep");
 
+/// Largest depth/disparity map decoded (pixels); real maps are well below 1 MP.
+pub const MAX_PIXELS: usize = 400_000_000;
+
 /// Values of a map in `format` from rows of `bpr` bytes; disparity in any case. `None`: unknown format or too short.
 pub fn decode(format: u32, width: usize, height: usize, bpr: usize, bytes: &[u8]) -> Option<Vec<f32>> {
     let (size, is_depth) = match format {
@@ -56,12 +59,17 @@ pub fn decode(format: u32, width: usize, height: usize, bpr: usize, bytes: &[u8]
         DEPTH_F32 => (4, true),
         _ => return None,
     };
-    if width == 0 || height == 0 || bpr < width * size || bytes.len() < bpr * (height - 1) + width * size {
+    // sizes come from the file: every product is checked (an overflow would wrap in release builds and pass the
+    // checks), and the map is limited before anything is allocated
+    let row = width.checked_mul(size)?;
+    let pixels = width.checked_mul(height).filter(|&n| n > 0 && n <= MAX_PIXELS)?;
+    let needed = bpr.checked_mul(height - 1)?.checked_add(row)?;
+    if bpr < row || bytes.len() < needed {
         return None;
     }
-    let mut v = Vec::with_capacity(width * height);
+    let mut v = Vec::with_capacity(pixels);
     for y in 0..height {
-        let row = &bytes[y * bpr..y * bpr + width * size];
+        let row = &bytes[y * bpr..y * bpr + row];
         for c in row.chunks_exact(size) {
             v.push(if size == 2 { half(u16::from_le_bytes([c[0], c[1]])) } else { f32::from_le_bytes([c[0], c[1], c[2], c[3]]) });
         }
@@ -164,6 +172,18 @@ mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_from_the_file_that_overflow_are_rejected() {
+        let bytes = vec![0u8; 64];
+        // width * size and bpr * height wrap around in release builds: an error, no panic or abort
+        assert!(decode(DISPARITY_F32, usize::MAX / 2, 2, 8, &bytes).is_none());
+        assert!(decode(DISPARITY_F16, 2, usize::MAX, 4, &bytes).is_none());
+        assert!(decode(DEPTH_F32, 1, 3, usize::MAX / 2 + 1, &bytes).is_none());
+        assert!(decode(DISPARITY_F32, 1 << 20, 1 << 20, 4 << 20, &bytes).is_none());
+        assert!(decode(DISPARITY_F32, 0, 0, 0, &bytes).is_none());
+        assert_eq!(decode(DISPARITY_F32, 2, 2, 8, &[0u8; 16]).map(|v| v.len()), Some(4));
+    }
 
     #[test]
     fn half_floats() {

@@ -238,7 +238,31 @@ pub(crate) fn remove_rows(conn: &Connection, table: &str, column: &str, values: 
     let tx = conn.unchecked_transaction().map_err(f)?;
     let snap = remove_rows_in(&tx, table, column, values, snap)?;
     tx.commit().map_err(f)?;
+    forget_removed_files(&snap);
     Ok(snap)
+}
+
+/// File IDs among the rows a removal took (directly or by cascade).
+pub(crate) fn removed_files(snap: &Snapshot) -> Vec<i64> {
+    let mut ids = Vec::new();
+    for t in snap.tables.iter().filter(|t| t.table == "file") {
+        let Some(col) = t.columns.iter().position(|c| c == "id") else { continue };
+        ids.extend(t.rows.iter().filter_map(|r| match r.get(col) {
+            Some(Value::Integer(id)) => Some(*id),
+            _ => None,
+        }));
+    }
+    ids
+}
+
+/// The developed grid previews hang on the file ID: the previews of removed photos go with them (a file ID is never
+/// given twice since schema 23, but libraries from before may have given one again, and nothing should be left
+/// behind). ⌘Z brings the photo back without them; the edited
+/// ones get theirs again in the background (`edited_thumbs` in the app).
+fn forget_removed_files(snap: &Snapshot) {
+    for id in removed_files(snap) {
+        crate::preview::remove_all_developed(id);
+    }
 }
 
 /// [`remove_rows`] inside a transaction the caller holds (and commits).
@@ -1258,6 +1282,68 @@ mod tests {
         assert_eq!(count(&db, "SELECT CAST(position AS INTEGER) FROM collection_image WHERE collection = 41 AND image = 20"), 2);
         // not from a collection set
         assert!(remove_from_collection(&db, 40, &[21]).is_err());
+    }
+
+    /// Tester report (1.8.1): after removing folders, opening a photo showed a removed photo for a moment. Up to
+    /// schema 22 SQLite gave the highest free ID again; since schema 23 (`crate::id_sequence`) it never does, and what
+    /// hangs on the file ID still goes with the removed photo.
+    #[test]
+    fn a_removed_folder_takes_its_developed_previews_along() {
+        let d = tempdir::Dir::new();
+        let db = Db::open(&d.0.join("library.sqlite")).unwrap();
+        // a photo elsewhere with a high ID: the IDs of this test do not meet other tests' developed previews
+        db.conn
+            .execute_batch(
+                "INSERT INTO root_folder(id, path, name, origin) VALUES(900, '/elsewhere/', 'elsewhere', 'own');
+                 INSERT INTO folder(id, root, path) VALUES(900, 900, '');
+                 INSERT INTO file(id, folder, name, format) VALUES(7340000, 900, 'x.jpg', 'JPG');",
+            )
+            .unwrap();
+        let (a, b) = (d.0.join("A"), d.0.join("B"));
+        for (dir, name, c) in [(&a, "red.jpg", [200, 20, 20]), (&b, "blue.jpg", [20, 20, 200])] {
+            std::fs::create_dir_all(dir).unwrap();
+            image::RgbImage::from_pixel(16, 12, image::Rgb(c)).save(dir.join(name)).unwrap();
+        }
+        let file_id = |name: &str| -> i64 { db.conn.query_row("SELECT id FROM file WHERE name = ?1", [name], |r| r.get(0)).unwrap() };
+        let (root_a, _) = crate::reconcile::add_root(&db, &a, &|_| {}).unwrap();
+        let red = file_id("red.jpg");
+        assert!(crate::preview::write_developed(red, 512, &image::RgbImage::from_pixel(16, 12, image::Rgb([200, 20, 20]))));
+        let snap = remove_folder(&db, root_a, "").unwrap();
+        assert_eq!(removed_files(&snap), vec![red]);
+        assert!(!crate::preview::has_any_developed(red), "the removed photo's developed preview went with it");
+        crate::reconcile::add_root(&db, &b, &|_| {}).unwrap();
+        let blue = file_id("blue.jpg");
+        assert!(blue > red, "the new photo gets a new file ID ({blue}), never the removed one's ({red})");
+        assert!(crate::preview::read_developed_best(blue, 512).is_none(), "the new photo does not show the removed one");
+    }
+
+    /// ⌘Z after other photos came in: the removed photo comes back under its own ids with its keywords and
+    /// collections (before schema 23 a new photo could hold the removed one's id, and "INSERT OR IGNORE" skipped it
+    /// or hung its keywords on the new photo).
+    #[test]
+    fn undo_brings_a_photo_back_after_new_ones_came_in() {
+        let d = tempdir::Dir::new();
+        let db = Db::open(&d.0.join("library.sqlite")).unwrap();
+        let (a, b) = (d.0.join("A"), d.0.join("B"));
+        for (dir, name) in [(&a, "old.jpg"), (&b, "new.jpg")] {
+            std::fs::create_dir_all(dir).unwrap();
+            image::RgbImage::from_pixel(16, 12, image::Rgb([90, 90, 90])).save(dir.join(name)).unwrap();
+        }
+        let (root_a, _) = crate::reconcile::add_root(&db, &a, &|_| {}).unwrap();
+        let one = |sql: &str| -> i64 { db.conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let (file, image) = (one("SELECT id FROM file WHERE name = 'old.jpg'"), one("SELECT i.id FROM image i JOIN file f ON f.id = i.file WHERE f.name = 'old.jpg'"));
+        db.conn.execute_batch(&format!("INSERT INTO keyword(id, name) VALUES(70, 'Hafen'); INSERT INTO image_keyword(image, keyword) VALUES({image}, 70); INSERT INTO collection(id, name, kind) VALUES(71, 'Reise', 0); INSERT INTO collection_image(collection, image) VALUES(71, {image});")).unwrap();
+        let snap = remove_folder(&db, root_a, "").unwrap();
+        crate::reconcile::add_root(&db, &b, &|_| {}).unwrap();
+        let (new_file, new_image) = (one("SELECT id FROM file WHERE name = 'new.jpg'"), one("SELECT i.id FROM image i JOIN file f ON f.id = i.file WHERE f.name = 'new.jpg'"));
+        assert!(new_file > file && new_image > image, "new ids {new_file}/{new_image}, removed {file}/{image}");
+        undo(&db, &snap).unwrap();
+        assert_eq!(one(&format!("SELECT count(*) FROM file WHERE id = {file} AND name = 'old.jpg'")), 1, "back under its own file id");
+        assert_eq!(one(&format!("SELECT count(*) FROM image WHERE id = {image} AND file = {file}")), 1, "back under its own image id");
+        assert_eq!(one(&format!("SELECT count(*) FROM image_keyword WHERE image = {image} AND keyword = 70")), 1);
+        assert_eq!(one(&format!("SELECT count(*) FROM collection_image WHERE image = {image} AND collection = 71")), 1);
+        assert_eq!(one(&format!("SELECT count(*) FROM image_keyword WHERE image = {new_image}")), 0, "nothing hangs on the new photo");
+        assert_eq!(one("SELECT count(*) FROM file"), 2);
     }
 
     #[test]

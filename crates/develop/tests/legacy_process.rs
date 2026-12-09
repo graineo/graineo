@@ -60,7 +60,7 @@ fn legacy_edit_keeps_its_json_and_new_edits_are_current() {
     assert!(!json.contains("\"process\""), "legacy edits never get the field written");
     assert_eq!(Settings::default().process, develop::process::CURRENT);
     let modern = Settings { process: develop::process::CURRENT, ..s.clone() };
-    assert!(serde_json::to_string(&modern).unwrap().contains("\"process\":3"));
+    assert!(serde_json::to_string(&modern).unwrap().contains(&format!("\"process\":{}", develop::process::CURRENT)));
     // the current kernels give a different picture, neutral settings the same bytes in both
     let (mut a, mut b) = (picture(), picture());
     let geo = Geo::full(a.width, a.height);
@@ -119,7 +119,8 @@ fn process_2_texture_renders_the_same_bytes() {
     let mut s = Settings { process: develop::process::MODERN, clarity: 0.2, ..Settings::default() };
     s.raw.texture = 0.6;
     let mut img = Rgb16 { width: w, height: h, data };
-    develop::look::apply(&mut img, &s, Geo::full(w, h));
+    // the pinned bytes are the processor's (the card path is compared with it in `look_chain`/`look_pixel` tests)
+    develop::look_gpu::cpu_only(|| develop::look::apply(&mut img, &s, Geo::full(w, h)));
     let bytes: Vec<u8> = img.data.iter().flat_map(|v| v.to_le_bytes()).collect();
     let crc = crc32fast::hash(&bytes);
     eprintln!("process 2 texture checksum {crc:#010x}");

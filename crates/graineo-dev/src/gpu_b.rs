@@ -2,104 +2,29 @@
 //!
 //! * `gpub spp <X3F> [--nr=l,c] [--ca=profile[:amount]|manual:r,b] [--runs=n] [--diff=png]`: Sigma base
 //!   (`working_key`) on the processor and on the GPU, both rendered with default settings to 16-bit sRGB;
-//!   times, whether the GPU ran, ΔE00 statistics and the tile-edge check. Slider values 0…1, −0.25 = "Off".
-//! * `gpub tif <A.tif> <B.tif> [--diff=png]`: ΔE00 statistics of two 16-bit sRGB TIFFs.
+//!   times, whether the GPU ran and the criterion "visually indistinguishable". Slider values 0…1, −0.25 = "Off".
+//! * `gpub tif <A.tif> <B.tif> [--diff=png]`: the criterion for two 16-bit sRGB TIFFs.
 //! * `gpub pixhash <TIFF …>`: hash of the decoded pixel data only (ignores tags such as the software
 //!   version), one line per file.
-//! * `gpub region <file> [--mask] [--runs=n]`: crop with/without a radial mask (time) and ΔE00 of the crop
+//! * `gpub region <file> [--mask] [--runs=n]`: crop with/without a radial mask (time) and the criterion for the crop
 //!   against the same part of the whole image.
 //!
-//! ΔE00 statistics: mean, p99, maximum, pixels above 0.3, largest 8-bit step, and the ratio of the largest
-//! column/row mean of ΔE00 to the median of all column/row means (tile borders show up as single
-//! columns/rows far above the median).
+//! All comparisons use [`develop::visual_equivalence`] (ΔE00 percentiles, blocks, rows/columns, SSIM, structure, noise).
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
-use rayon::prelude::*;
 
-fn lin(v: u16) -> f64 {
-    let v = f64::from(v) / 65535.0;
-    if v <= 0.04045 {
-        v / 12.92
-    } else {
-        ((v + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-fn lab(p: &[u16]) -> [f32; 3] {
-    let (r, g, b) = (lin(p[0]), lin(p[1]), lin(p[2]));
-    let x = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b;
-    let y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b;
-    let z = 0.0193339 * r + 0.1191920 * g + 0.9503041 * b;
-    let f = |t: f64| if t > 216.0 / 24389.0 { t.cbrt() } else { (24389.0 / 27.0 * t + 16.0) / 116.0 };
-    let (fx, fy, fz) = (f(x / 0.95047), f(y), f(z / 1.08883));
-    [(116.0 * fy - 16.0) as f32, (500.0 * (fx - fy)) as f32, (200.0 * (fy - fz)) as f32]
-}
-
-/// ΔE00 statistics of two images (interleaved RGB, 16 bit, sRGB).
-pub struct Stats {
-    pub mean: f64,
-    pub p99: f64,
-    pub max: f64,
-    pub over03: usize,
-    pub step8: u32,
-    pub col_ratio: f64,
-    pub row_ratio: f64,
-    pub shift: [f64; 3],
-}
-
-fn ratio(v: &[f64]) -> f64 {
-    let mut s = v.to_vec();
-    s.sort_by(f64::total_cmp);
-    let med = s[s.len() / 2];
-    let max = *s.last().unwrap();
-    if med > 0.0 {
-        max / med
-    } else if max > 0.0 {
-        f64::INFINITY
-    } else {
-        0.0
-    }
-}
-
-pub fn stats(a: &[u16], b: &[u16], w: usize, h: usize, diff: Option<&str>) -> Result<Stats> {
-    anyhow::ensure!(a.len() == b.len() && a.len() == w * h * 3, "sizes differ");
-    let de: Vec<f32> = (0..w * h)
-        .into_par_iter()
-        .map(|i| {
-            let (p, q) = (&a[i * 3..i * 3 + 3], &b[i * 3..i * 3 + 3]);
-            if p == q {
-                0.0
-            } else {
-                crate::raw_compare::de2000(lab(p), lab(q))
-            }
-        })
-        .collect();
-    let n = de.len() as f64;
-    let mean = de.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
-    let mut sorted = de.clone();
-    sorted.par_sort_by(f32::total_cmp);
-    let p99 = f64::from(sorted[((n * 0.99) as usize).min(sorted.len() - 1)]);
-    let max = f64::from(*sorted.last().unwrap());
-    let over03 = de.iter().filter(|&&v| v > 0.3).count();
-    let step8 = a.iter().zip(b).map(|(&x, &y)| ((i32::from(x) - i32::from(y)).unsigned_abs() + 128) / 257).max().unwrap_or(0);
-    let mut cols = vec![0f64; w];
-    let mut rows = vec![0f64; h];
-    for (i, &v) in de.iter().enumerate() {
-        cols[i % w] += f64::from(v);
-        rows[i / w] += f64::from(v);
-    }
-    let mut shift = [0f64; 3];
-    for (i, (&x, &y)) in a.iter().zip(b).enumerate() {
-        shift[i % 3] += (f64::from(y) - f64::from(x)) / 257.0;
-    }
-    let shift = shift.map(|s| s / (w * h) as f64);
+/// The criterion "visually indistinguishable" ([`develop::visual_equivalence`]) of `test` against `reference`, printed
+/// with its verdict; with `diff`, the difference image test − reference per channel (×20 around grey 128) as PNG.
+fn compare(label: &str, reference: &develop::Rgb16, test: &develop::Rgb16, diff: Option<&str>) -> Result<()> {
+    let r = develop::visual_equivalence::compare(reference, test).map_err(anyhow::Error::msg)?;
+    crate::visual_eq::report(label, &r);
     if let Some(path) = diff {
-        // difference B − A per channel, ×20, around grey 128
-        let mut img = image::RgbImage::new(w as u32, h as u32);
+        let (a, b) = (&reference.data, &test.data);
+        let mut img = image::RgbImage::new(reference.width as u32, reference.height as u32);
         for (i, px) in img.pixels_mut().enumerate() {
             for c in 0..3 {
                 let d = (f64::from(b[i * 3 + c]) - f64::from(a[i * 3 + c])) / 257.0 * 20.0;
@@ -108,14 +33,7 @@ pub fn stats(a: &[u16], b: &[u16], w: usize, h: usize, diff: Option<&str>) -> Re
         }
         img.save(path)?;
     }
-    Ok(Stats { mean, p99, max, over03, step8, col_ratio: ratio(&cols), row_ratio: ratio(&rows), shift })
-}
-
-pub fn print_stats(label: &str, s: &Stats) {
-    println!(
-        "{label}: ΔE00 mean {:.4} · p99 {:.3} · max {:.3} · >0.3: {} px · max step 8 bit {} · column/row max÷median {:.1}/{:.1} · shift 8 bit {:+.3}/{:+.3}/{:+.3}",
-        s.mean, s.p99, s.max, s.over03, s.step8, s.col_ratio, s.row_ratio, s.shift[0], s.shift[1], s.shift[2]
-    );
+    Ok(())
 }
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -129,9 +47,8 @@ pub fn run(args: &[String]) -> Result<()> {
             let (wa, ha, a) = crate::read_tiff16(args.get(1).context("A missing")?)?;
             let (wb, hb, b) = crate::read_tiff16(args.get(2).context("B missing")?)?;
             anyhow::ensure!((wa, ha) == (wb, hb), "sizes differ: {wa}×{ha} vs {wb}×{hb}");
-            let s = stats(&a, &b, wa as usize, ha as usize, flag(&args[3..], "--diff"))?;
-            print_stats("TIFF", &s);
-            Ok(())
+            let img = |w: u32, h: u32, data| develop::Rgb16 { width: w as usize, height: h as usize, data };
+            compare("TIFF", &img(wa, ha, a), &img(wb, hb, b), flag(&args[3..], "--diff"))
         }
         Some("pixhash") => {
             for f in &args[1..] {
@@ -175,14 +92,14 @@ fn spp(file: &str, args: &[String]) -> Result<()> {
     eprintln!("key: nr {:?} ca {:?}", key.nr, key.ca);
     let cancel = AtomicBool::new(false);
     let t = Instant::now();
-    let cpu = develop::spp::working_key(path, &key, false, &cancel).map_err(anyhow::Error::msg)?;
+    let cpu = develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Reference), &cancel).map_err(anyhow::Error::msg)?;
     let t_cpu = t.elapsed().as_secs_f64();
     let mut times = Vec::new();
     let mut gpu = None;
     // one warm-up run (device, shaders) that is not counted
     for i in 0..=runs {
         let t = Instant::now();
-        let g = develop::spp::working_key(path, &key, true, &cancel).map_err(anyhow::Error::msg)?;
+        let g = develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Fast), &cancel).map_err(anyhow::Error::msg)?;
         if i > 0 {
             times.push(t.elapsed().as_secs_f64());
         }
@@ -200,9 +117,7 @@ fn spp(file: &str, args: &[String]) -> Result<()> {
     let m = session.cal.mode(key.mode.as_deref()).cam_to_srgb;
     let a = develop::render_counts(&cpu, &session.cal, &s, &m, None);
     let b = develop::render_counts(&gpu, &session.cal, &s, &m, None);
-    let st = stats(&a.data, &b.data, a.width, a.height, flag(args, "--diff"))?;
-    print_stats("GPU against CPU", &st);
-    Ok(())
+    compare("GPU against CPU", &a, &b, flag(args, "--diff"))
 }
 
 fn radial_mask() -> Result<masks::Document> {
@@ -259,9 +174,8 @@ fn region(file: &str, args: &[String]) -> Result<()> {
         times.sort_by(f64::total_cmp);
         let crop = develop::local::crop(&full, r);
         let img = last.unwrap();
-        let st = stats(&crop.data, &img.data, img.width, img.height, None)?;
         println!("crop {r:?}: median {:.1} ms (min {:.1}) · against the whole image:", times[times.len() / 2], times[0]);
-        print_stats("  crop", &st);
+        compare("  crop", &crop, &img, None)?;
     }
     Ok(())
 }

@@ -191,6 +191,8 @@ pub(super) fn viewed_rows(dir: &Path, names: &[String], ids: &HashMap<PathBuf, i
             iso: None,
             time: None,
             ai_quality: None,
+            aesthetic: None,
+            aesthetic_ranks: Default::default(),
             changed: None,
             imported: None,
             from_lightroom: false,
@@ -320,12 +322,8 @@ impl LibraryView {
         self.view_take_listing(l);
         self.refilter = true;
         self.apply_filter();
-        if let Some(a) = want {
-            let target = library::nfc(&a.to_string_lossy());
-            let hit = self.visible.iter().map(|&i| &self.rows[i]).find(|z| library::nfc(&self.path_of(z).to_string_lossy()) == target).map(|z| z.image);
-            if let Some(b) = hit {
-                self.set_active(b);
-            }
+        if let Some(b) = want.and_then(|a| self.visible_photo_at(&a)) {
+            self.set_active(b);
         }
         self.view_activate_first();
         self.view_test_pending();
@@ -500,27 +498,27 @@ impl LibraryView {
     }
 
     /// The block "OFFENER ORDNER" at the top of the left panel (1.7), a surface of its own while a folder is viewed
-    /// (⌘O): header with "?" (what works here) and the panel's collapse button; the folder row with name, count, the
+    /// (⌘O): header with "?" (what works here); the folder row with name, the
     /// menu ⋯ ("Unterordner einbeziehen", "Bewertungen als XMP", "Ordner neu einlesen") and ✕ (close); below it the
     /// subfolders when opened, the limit note, and "Zur Bibliothek hinzufügen …". The path is the folder row's tooltip.
-    /// It replaces the former section "ANGESEHEN" and the band below the top bar. Returns true when the collapse button
-    /// was clicked.
-    pub(super) fn view_section(&mut self, ui: &mut egui::Ui) -> bool {
+    /// It replaces the former section "ANGESEHEN" and the band below the top bar.
+    pub(super) fn view_section(&mut self, ui: &mut egui::Ui) {
         if self.view_tree.is_none() {
-            return false;
+            return;
         }
         let browsing = matches!(self.source, Source::Browse(_)) && !self.grid_replaced();
         let foreground = self.loader.foreground;
         let ctx = ui.ctx().clone();
         let mut select: Option<String> = None;
-        let (mut subfolders, mut close, mut add, mut refresh, mut collapse) = (None::<bool>, false, false, false, false);
+        let (mut subfolders, mut close, mut add, mut refresh) = (None::<bool>, false, false, false);
         // the way in names a selection of several photos without a library entry, otherwise the folder
         let pick = self.view_add_selection();
         let (mut add_pick, mut only_new) = (false, None::<bool>);
         let only_new_now = self.view_only_new();
         let open_id = ui.scope_id().with("open-folder-open");
         let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(true);
-        // header: caret and title (a click folds the block), "?" and the panel's collapse button at the right
+        // header: caret and title (a click folds the block), "?" at the right (the panel's collapse button sits in the
+        // panel's title band, left_band.rs)
         let w = ui.available_width();
         let (head, _) = ui.allocate_exact_size(egui::vec2(w, lr::SECTION_HEAD_H), egui::Sense::hover());
         {
@@ -530,19 +528,14 @@ impl LibraryView {
             let g = lr::caps(p, crate::tr("Offener Ordner"), lr::semibold(11.5), lr::TEXT_STRONG());
             p.galley(egui::pos2(head.left() + 28.0, head.center().y - g.size().y / 2.0), g, lr::TEXT_STRONG());
         }
-        let buttons = egui::Rect::from_min_max(egui::pos2(head.right() - 4.0 - 2.0 * lr::ICON_BUTTON, head.top()), egui::pos2(head.right() - 4.0, head.bottom()));
-        // caret and title fold the block; the buttons at the right have their own areas (no click area under them,
-        // and the usual gap to the neighbouring panel)
+        let buttons = egui::Rect::from_min_max(egui::pos2(head.right() - 4.0 - lr::ICON_BUTTON, head.top()), egui::pos2(head.right() - 4.0, head.bottom()));
+        // caret and title fold the block; the "?" at the right has its own area (no click area under it)
         let fold = egui::Rect::from_min_max(head.min, egui::pos2(buttons.left() - lr::ITEM_GAP, head.bottom()));
         let head_resp = ui.interact(fold, ui.id().with("open-folder-head"), egui::Sense::click());
-        ui.scope_builder(egui::UiBuilder::new().max_rect(buttons).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let r = lr::ghost_icon_button(ui, lr::Icon::CaretLeft, lr::ICON_BUTTON, lr::CHEVRON_GLYPH, false, true);
-            lr::tip_key(ui, &r, "Leiste einklappen", "f7");
-            collapse = r.clicked();
-            ui.allocate_ui_with_layout(egui::vec2(lr::ICON_BUTTON, lr::ICON_BUTTON), egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
-                crate::help::info(ui, "ordner-ansehen", "Ordner ansehen", &crate::help::VIEW_FOLDER);
-            });
+        // a child that does not move the block's cursor (the header row is already allocated in full)
+        let mut b = ui.new_child(egui::UiBuilder::new().max_rect(buttons).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        b.allocate_ui_with_layout(egui::vec2(lr::ICON_BUTTON, lr::ICON_BUTTON), egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
+            crate::help::info(ui, "ordner-ansehen", "Ordner ansehen", &crate::help::VIEW_FOLDER);
         });
         if head_resp.clicked() {
             open = !open;
@@ -554,11 +547,9 @@ impl LibraryView {
             if let Some(tree) = &mut self.view_tree {
                 tree.take_children();
                 let name = super::view_folder_band::folder_name(&tree.root);
-                let (n, cut) = tree.root_count;
-                let count = if cut { format!("{}+", super::thousands(n)) } else { super::thousands(n) };
                 let has = tree.children.get("").map(|c| c.as_ref().is_some_and(|c| !c.is_empty())).unwrap_or(true);
                 let tree_open = tree.open.contains("");
-                let row = folder_row(ui, &name, &count, browsing && tree.sel.is_empty(), has.then_some(tree_open));
+                let row = folder_row(ui, &name, browsing && tree.sel.is_empty(), has.then_some(tree_open));
                 lr::hover_tip(ui, &row.resp, &tree.root.display().to_string());
                 row.resp.context_menu(|ui| {
                     if lr::menu_item(ui, crate::tr("Schließen"), "", true) {
@@ -624,41 +615,18 @@ impl LibraryView {
                     ui.add(egui::Label::new(egui::RichText::new(note).small().color(lr::STATE_WARN())).wrap());
                 });
             }
-            // which photos: all, or only those without a library entry (kept for the session)
-            ui.add_space(6.0);
-            let row = ui.available_rect_before_wrap();
-            let seg = egui::Rect::from_min_size(row.min + egui::vec2(12.0, 0.0), egui::vec2(row.width() - 24.0, 22.0));
-            let r = ui.scope_builder(egui::UiBuilder::new().max_rect(seg).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-                let mut v = only_new_now;
-                let tips = [crate::tr("Alle Fotos des Ordners"), crate::tr("Nur die Fotos, die noch nicht in der Bibliothek sind")];
-                if lr::segmented_full_with_tips(ui, &mut v, &[(false, crate::tr("Alle")), (true, crate::tr("Nicht in der Bibliothek"))], &tips) {
-                    only_new = Some(v);
-                }
-            });
-            ui.advance_cursor_after_rect(r.response.rect.union(seg));
-            // the way in: an outlined button over the block's width
-            ui.add_space(8.0);
-            let full = ui.available_width();
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(full, 24.0), egui::Sense::click());
-            let button = rect.shrink2(egui::vec2(12.0, 0.0));
-            let resp = ui.interact(button, resp.id.with("btn"), egui::Sense::click());
-            let p = ui.painter();
-            if resp.hovered() {
-                p.rect_filled(button, lr::RADIUS_INNER, lr::HOVER_FILL());
+            // second row (1.9 proposal): the count, "n neu" as the filter "Nicht in der Bibliothek" and the way in
+            ui.add_space(4.0);
+            let (total, new) = (self.view_tree.as_ref().map(|t| t.root_count), self.view_new_count());
+            let total = total.map_or_else(String::new, |(n, cut)| if cut { format!("{}+", super::thousands(n)) } else { super::thousands(n) });
+            let r = summary_row(ui, &total, new, only_new_now, pick.len());
+            if r.filter {
+                only_new = Some(!only_new_now);
             }
-            p.rect_stroke(button, lr::RADIUS_INNER, egui::Stroke::new(1.0, lr::BTN2_FRAME()), egui::StrokeKind::Inside);
-            let text = if pick.is_empty() { crate::tr("Zur Bibliothek hinzufügen …").to_string() } else { crate::trf!("{a} hinzufügen …", a = crate::dialog::count(pick.len(), crate::tr("Foto"), crate::tr("Fotos"))) };
-            let g = p.layout_no_wrap(text, egui::TextStyle::Body.resolve(ui.style()), lr::TEXT());
-            let total = 13.0 + 6.0 + g.size().x;
-            let x0 = button.center().x - total / 2.0;
-            lr::paint_icon(p, egui::Rect::from_center_size(egui::pos2(x0 + 6.5, button.center().y), egui::vec2(13.0, 13.0)), lr::Icon::PlusCircle, lr::TEXT());
-            p.galley(egui::pos2(x0 + 19.0, button.center().y - g.size().y / 2.0), g, lr::TEXT());
-            if pick.is_empty() {
-                lr::hover_tip(ui, &resp, crate::tr("Öffnet den Import mit diesem Ordner"));
-                add |= resp.clicked();
-            } else {
-                lr::hover_tip(ui, &resp, crate::tr("Öffnet den Import mit den ausgewählten Fotos; der Rest des Ordners bleibt draußen"));
-                add_pick = resp.clicked();
+            if r.add && pick.is_empty() {
+                add = true;
+            } else if r.add {
+                add_pick = true;
             }
         }
         if let Some(v) = only_new {
@@ -677,9 +645,11 @@ impl LibraryView {
         } else if let Some(on) = subfolders {
             self.view_set_subfolders(on);
         } else if let Some(rel) = select {
+            // a row of the folder tree: its grid, also for the folder shown (lib::show_source)
+            let same = matches!(self.source, Source::Browse(_)) && self.view_tree.as_ref().is_some_and(|t| t.sel == rel);
             self.view_select(&rel);
+            self.want_grid(!same);
         }
-        collapse
     }
 
     /// The subfolders of `rel` (loaded on demand), recursively for the open ones.
@@ -747,7 +717,7 @@ fn photo_count(names: &[String]) -> usize {
 
 /// The folder row (1.7 design): 28 high, 8 in from the block's edges, on [`lr::HOVER_FILL`] while its photos are
 /// shown; a triangle when it has subfolders (`open`), folder symbol, name, count, ⋯ and ✕ (24 × 24 each).
-fn folder_row(ui: &mut egui::Ui, name: &str, count: &str, active: bool, open: Option<bool>) -> FolderRow {
+fn folder_row(ui: &mut egui::Ui, name: &str, active: bool, open: Option<bool>) -> FolderRow {
     let w = ui.available_width();
     let (outer, _) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::hover());
     let rect = outer.shrink2(egui::vec2(8.0, 0.0));
@@ -769,14 +739,12 @@ fn folder_row(ui: &mut egui::Ui, name: &str, count: &str, active: bool, open: Op
     }
     lr::paint_icon(p, egui::Rect::from_center_size(egui::pos2(rect.left() + 20.0 + 7.0, rect.center().y), egui::vec2(14.0, 14.0)), lr::Icon::Folder, lr::TEXT_DIM());
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let cg = p.layout_no_wrap(count.to_string(), font.clone(), lr::TEXT_DIM());
-    let count_right = menu_rect.left() - 4.0;
+    let name_right = menu_rect.left() - 4.0;
     let name_left = rect.left() + 42.0;
     let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font, lr::TEXT_STRONG());
-    job.wrap = egui::text::TextWrapping { max_width: (count_right - cg.size().x - 8.0 - name_left).max(10.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    job.wrap = egui::text::TextWrapping { max_width: (name_right - 4.0 - name_left).max(10.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let ng = ui.fonts_mut(|f| f.layout_job(job));
     p.galley(egui::pos2(name_left, rect.center().y - ng.size().y / 2.0), ng, lr::TEXT_STRONG());
-    p.galley(egui::pos2(count_right - cg.size().x, rect.center().y - cg.size().y / 2.0), cg, lr::TEXT_DIM());
     for (r, icon, size) in [(&menu, lr::Icon::DotsThree, 14.0), (&close, lr::Icon::X, 12.0)] {
         let hot = r.hovered();
         if hot {
@@ -786,6 +754,60 @@ fn folder_row(ui: &mut egui::Ui, name: &str, count: &str, active: bool, open: Op
     }
     let clicked = resp.clicked() && !on_triangle;
     FolderRow { triangle: resp.clicked() && on_triangle, clicked, resp, menu, close }
+}
+
+/// What was clicked in the block's second row.
+struct SummaryRow {
+    filter: bool,
+    add: bool,
+}
+
+/// The block's second row (1.9 proposal): "n Fotos · m neu" at the left, "m neu" switches the filter "Nicht in der
+/// Bibliothek" (shown on [`lr::ICON_BTN_ON`] while on); at the right the way in "+ Aufnehmen" ("+ k aufnehmen" for a
+/// selection of `picked` photos). Everything already in the library: only "n Fotos · alle in der Bibliothek".
+fn summary_row(ui: &mut egui::Ui, total: &str, new: usize, filter_on: bool, picked: usize) -> SummaryRow {
+    let w = ui.available_width();
+    let (outer, _) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::hover());
+    let rect = outer.shrink2(egui::vec2(8.0, 0.0));
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut out = SummaryRow { filter: false, add: false };
+    let count = crate::trf!("{n} Fotos", n = total);
+    let p = ui.painter().clone();
+    let cg = p.layout_no_wrap(count, font.clone(), lr::TEXT_DIM());
+    let x0 = rect.left() + 6.0;
+    p.galley(egui::pos2(x0, rect.center().y - cg.size().y / 2.0), cg.clone(), lr::TEXT_DIM());
+    let mut x = x0 + cg.size().x;
+    let dot = p.layout_no_wrap(" · ".to_string(), font.clone(), lr::TEXT_DIM());
+    p.galley(egui::pos2(x, rect.center().y - dot.size().y / 2.0), dot.clone(), lr::TEXT_DIM());
+    x += dot.size().x;
+    if new == 0 && !filter_on {
+        let g = p.layout_no_wrap(crate::tr("alle in der Bibliothek").to_string(), font, lr::TEXT_DIM());
+        p.galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, lr::TEXT_DIM());
+        return out;
+    }
+    // the filter: a small chip around "m neu"
+    let g = p.layout_no_wrap(crate::trf!("{n} neu", n = new), font, lr::TEXT());
+    let chip = egui::Rect::from_min_size(egui::pos2(x - 4.0, rect.center().y - 10.0), egui::vec2(g.size().x + 8.0, 20.0));
+    let r = ui.interact(chip, ui.scope_id().with("open-folder-only-new"), egui::Sense::click());
+    let fill = if r.hovered() { lr::HOVER_FILL() } else if filter_on { lr::ICON_BTN_ON() } else { egui::Color32::TRANSPARENT };
+    p.rect_filled(chip, lr::RADIUS_INNER, fill);
+    if filter_on {
+        p.rect_stroke(chip, lr::RADIUS_INNER, egui::Stroke::new(1.0, lr::BTN2_FRAME()), egui::StrokeKind::Inside);
+    }
+    let color = if filter_on || r.hovered() { lr::TEXT_STRONG() } else { lr::TEXT() };
+    p.galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, color);
+    lr::hover_tip(ui, &r, crate::tr("Nur Fotos zeigen, die nicht in der Bibliothek sind"));
+    out.filter = r.clicked();
+    // the way in at the right end of the row
+    let text = if picked == 0 { crate::tr("+ Aufnehmen").to_string() } else { crate::trf!("+ {n} aufnehmen", n = picked) };
+    let b = ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| lr::secondary_button(ui, None, &text)).inner;
+    if picked == 0 {
+        lr::hover_tip(ui, &b, crate::tr("Öffnet den Import mit diesem Ordner"));
+    } else {
+        lr::hover_tip(ui, &b, crate::tr("Öffnet den Import mit den ausgewählten Fotos; der Rest des Ordners bleibt draußen"));
+    }
+    out.add = b.clicked();
+    out
 }
 
 /// A menu row with a check mark in front when `on` (the options of the folder menu); the tooltip explains it.
@@ -908,7 +930,7 @@ mod tests {
             })
         };
         let all = texts(&frame(&mut b, 0.0)).join(" | ");
-        for t in [crate::tr("Offener Ordner").to_uppercase().as_str(), crate::tr("Zur Bibliothek hinzufügen …"), &crate::library_ui::view_folder_band::folder_name(&root), "A", "B"] {
+        for t in [crate::tr("Offener Ordner").to_uppercase().as_str(), crate::tr("+ Aufnehmen"), &crate::library_ui::view_folder_band::folder_name(&root), "A", "B"] {
             assert!(all.contains(t), "{t}: {all}");
         }
         // a folder clicked: its photos with its subfolders, relative to it; the same photos keep their IDs
@@ -1023,7 +1045,7 @@ mod tests {
         };
         let all = texts(&frame(&mut b, 0.0));
         assert_eq!(all.iter().filter(|t| **t == note).count(), 1, "the block says it once: {all:?}");
-        assert!(all.iter().any(|t| t.ends_with('+')), "the root count says there are more: {all:?}");
+        assert!(all.iter().any(|t| t.contains("+ ") && !t.contains(crate::tr("+ Aufnehmen"))), "the root count says there are more: {all:?}");
         b.view_select("klein");
         assert_eq!(b.visible.len(), 1);
         let all = texts(&frame(&mut b, 1.0));
@@ -1092,5 +1114,32 @@ mod tests {
         assert!(refresh_text(0, 0, true).is_some());
         assert!(refresh_text(2, 0, false).unwrap().contains("2"));
         assert!(refresh_text(0, 1, false).unwrap().contains("entfernt"));
+    }
+
+    /// The block's second row in its states: new photos (filter and "+ Aufnehmen"), a selection ("+ n aufnehmen"),
+    /// everything in the library (only the count).
+    #[test]
+    fn summary_row_states() {
+        let ctx = egui::Context::default();
+        lr::apply_theme(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(264.0, 200.0));
+        let row = |new: usize, on: bool, picked: usize| -> String {
+            let out = crate::ui_test::run(&ctx, egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    summary_row(ui, "4", new, on, picked);
+                });
+            });
+            texts(&out).join(" | ")
+        };
+        let all = row(4, false, 0);
+        assert!(all.contains(&crate::trf!("{n} neu", n = 4)) && all.contains(crate::tr("+ Aufnehmen")), "{all}");
+        let all = row(4, false, 3);
+        assert!(all.contains(&crate::trf!("+ {n} aufnehmen", n = 3)), "{all}");
+        let all = row(0, false, 0);
+        assert!(all.contains(crate::tr("alle in der Bibliothek")), "{all}");
+        assert!(!all.contains(crate::tr("+ Aufnehmen")) && !all.contains(&crate::trf!("{n} neu", n = 0)), "no filter, no button: {all}");
+        // the filter on although nothing is new any more: it stays visible, so it can be switched off
+        let all = row(0, true, 0);
+        assert!(all.contains(&crate::trf!("{n} neu", n = 0)), "{all}");
     }
 }

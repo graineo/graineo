@@ -396,27 +396,9 @@ pub fn auto_check_due() -> bool {
 
 // ─────────────────────────────────────────────── network
 
-/// Program path: on Windows `curl` and `tar` come from `%SystemRoot%\System32` with their full path, so a
-/// `curl.exe` or `tar.exe` in the working or program folder (searched first by Windows) is never run.
-fn program_path(program: &str) -> std::path::PathBuf {
-    #[cfg(windows)]
-    if matches!(program, "curl" | "tar") {
-        let root = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
-        return root.join("System32").join(format!("{program}.exe"));
-    }
-    std::path::PathBuf::from(program)
-}
-
-/// Command without a console window on Windows.
+/// Command with the fixed path of the system program (`sysdirs::system_program`), without a console window on Windows.
 fn command(program: &str) -> std::process::Command {
-    #[allow(unused_mut)]
-    let mut c = std::process::Command::new(program_path(program));
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    c
+    sysdirs::system_command(program)
 }
 
 fn user_agent() -> String {

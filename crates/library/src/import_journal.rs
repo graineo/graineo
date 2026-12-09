@@ -1,18 +1,35 @@
-//! Journal of an import (`<data>/import-journal/<id>.jsonl`): one line when the run starts (settings and the planned
-//! files), one line per finished or failed file, one line at the end. After a crash or quit during an import the
-//! journal has no end line; the app then offers to import the rest ([`unfinished`]).
+//! Journal of an import (`<data>/import-journal/<id>.jsonl`), one file per order of the import service
+//! ([`crate::import_service`]), written from the moment the order is queued. It is the only record of the queue: the
+//! order of the queue is the time of the `order` lines, nothing else is stored next to it.
 //!
-//! Every finished copy is complete on its own (it appears under its name only after the verified read-back), so the
-//! journal only has to say which files are still missing. With "move" a file is finished only once its original is
-//! disposed of (line `disposed`, written after the copy was entered in the library): a file copied but not disposed
-//! of is offered again, its copy is found in the target by its checksum, entered, and only then its original goes.
-//! Resuming never disposes of an original by the journal alone. The end line is written once the copies are entered;
-//! a run whose copies did not reach the library has none and is offered again. Lines are appended and flushed; a torn
-//! last line (crash while writing) is ignored when reading.
+//! Format 2 (written since 1.9.0), one JSON object per line, key `kind`:
+//!
+//! | `kind` | content |
+//! |---|---|
+//! | `order` | `version: 2`, options, identity of source and target, the plan (files relative to the source root) and the photos as groups of plan indices |
+//! | `run` | the run of the library ("Zuletzt importiert"), once |
+//! | `collection` | the collection created for the order, once |
+//! | `copied` | a photo (group) copied and verified: per file plan index, copy, SHA-256, whether the copy was made by this order |
+//! | `skipped` | photos found in the library when the order started (not copied, they get the details) |
+//! | `registered` | photos entered in the library (one line per batch) |
+//! | `disposed` | "move": photos whose originals are in the Trash (one line per batch) |
+//! | `error` | a photo that failed, with the reason |
+//! | `resume` | the order starts working (process id, photos copied so far) |
+//! | `pause` | the order stopped without ending (reason: `user`, `quit`, `target_full` …) |
+//! | `end` | `finished` / `cancelled` / `dismissed` |
+//!
+//! Each photo moves on `planned → copied → registered → (move) disposed`, or `failed`/`skipped` ([`fold`]). Files are
+//! named by their index in the plan, never by an absolute path: a card mounted under another name is still the same
+//! card. Lines are appended and flushed; a torn last line (crash while writing) is ignored. `fsync` only where it
+//! matters: before a batch is entered and before originals are disposed of ([`Writer::sync`]).
+//!
+//! Format 1 (journals of 1.8: `start`, `done`, `disposed` with absolute paths) is still read and offered as "Rest
+//! importieren" ([`unfinished`]); it is no longer written.
 
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
@@ -24,37 +41,57 @@ pub fn folder() -> PathBuf {
     crate::data_dir().join("import-journal")
 }
 
-/// One running import.
-pub struct Journal {
+// ───────────────────────────────────────────── format 2: writing
+
+/// The journal of one order (the import service is its only writer).
+pub struct Writer {
     path: PathBuf,
     file: Mutex<Option<std::fs::File>>,
+    /// test aid: the writer "dies" before its n-th line (counted from 0 for this writer), as if the process ended there
+    die_before: Option<usize>,
+    lines: AtomicUsize,
+    dead: AtomicBool,
 }
 
-/// A planned file of the run (enough to import it again later).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Planned {
-    pub path: PathBuf,
-    pub size: u64,
-    pub format: String,
-    pub tag: String,
-}
-
-impl Journal {
-    /// Start a journal in `dir` (normally [`folder`]). `settings`: the options of the run (JSON, given back by
-    /// [`unfinished`]). A journal that cannot be written does not stop the import (the copies are safe on their own).
-    pub fn start_in(dir: &Path, settings: Value, planned: &[Planned]) -> Journal {
-        let _ = std::fs::create_dir_all(dir);
-        let id = format!("{}-{}", crate::now(), std::process::id());
+impl Writer {
+    /// A new journal `<dir>/<id>.jsonl` with its `order` line (written and synced before the order counts as queued).
+    pub fn create(dir: &Path, id: &str, order: Value) -> Result<Writer, String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = dir.join(format!("{id}.jsonl"));
-        let file = std::fs::OpenOptions::new().create_new(true).append(true).open(&path).ok();
-        let j = Journal { path, file: Mutex::new(file) };
-        let files: Vec<Value> = planned.iter().map(|p| json!([p.path.to_string_lossy(), p.size, p.format, p.tag])).collect();
-        j.line(json!({"kind": "start", "time": crate::now(), "settings": settings, "files": files}));
-        j
+        let file = std::fs::OpenOptions::new().create_new(true).append(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let w = Writer { path, file: Mutex::new(Some(file)), die_before: None, lines: AtomicUsize::new(0), dead: AtomicBool::new(false) };
+        let mut o = order;
+        o["kind"] = json!("order");
+        o["version"] = json!(2);
+        if o["time"].is_null() {
+            o["time"] = json!(crate::now());
+        }
+        w.line(o);
+        w.sync();
+        if w.file.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            return Err(format!("{}: nicht schreibbar", w.path.display()));
+        }
+        Ok(w)
     }
 
-    pub fn start(settings: Value, planned: &[Planned]) -> Journal {
-        Self::start_in(&folder(), settings, planned)
+    /// Continue an existing journal (resuming after a restart). A leading line break: the last line may be torn.
+    pub fn append(path: &Path) -> Writer {
+        let file = std::fs::OpenOptions::new().append(true).open(path).ok();
+        if let Some(mut f) = file.as_ref() {
+            let _ = f.write_all(b"\n");
+        }
+        Writer { path: path.to_path_buf(), file: Mutex::new(file), die_before: None, lines: AtomicUsize::new(0), dead: AtomicBool::new(false) }
+    }
+
+    /// Test aid: stop writing before this writer's line `n` (counted from 0) and count as dead from then on.
+    pub fn die_before(mut self, n: Option<usize>) -> Writer {
+        self.die_before = n;
+        self
+    }
+
+    /// The test aid [`Writer::die_before`] struck: the order must stop at once, without any further step.
+    pub fn dead(&self) -> bool {
+        self.dead.load(Ordering::SeqCst)
     }
 
     pub fn path(&self) -> &Path {
@@ -62,6 +99,14 @@ impl Journal {
     }
 
     fn line(&self, v: Value) {
+        if self.dead() {
+            return;
+        }
+        let n = self.lines.fetch_add(1, Ordering::SeqCst);
+        if self.die_before.is_some_and(|d| n >= d) {
+            self.dead.store(true, Ordering::SeqCst);
+            return;
+        }
         let mut g = self.file.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(f) = g.as_mut() {
             let mut s = v.to_string();
@@ -72,29 +117,249 @@ impl Journal {
         }
     }
 
-    /// A source file is copied and verified (`target`: the copy).
-    pub fn done(&self, source: &Path, target: &Path) {
-        self.line(json!({"kind": "done", "src": source.to_string_lossy(), "dst": target.to_string_lossy()}));
+    /// Make the lines so far durable (before a batch is entered and before originals are disposed of).
+    pub fn sync(&self) {
+        if let Some(f) = self.file.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            let _ = f.sync_data();
+        }
     }
 
-    /// "Move": the original `source` is in the Trash (its copy is entered in the library).
-    pub fn disposed(&self, source: &Path) {
-        self.line(json!({"kind": "disposed", "src": source.to_string_lossy()}));
+    pub fn run(&self, run: i64) {
+        self.line(json!({"kind": "run", "run": run}));
     }
 
-    pub fn failed(&self, source: &Path, why: &str) {
-        self.line(json!({"kind": "error", "src": source.to_string_lossy(), "why": why}));
+    pub fn collection(&self, id: i64) {
+        self.line(json!({"kind": "collection", "id": id}));
     }
 
-    /// The run is over (finished or cancelled by the user): it is no longer offered for resuming.
-    pub fn finish(&self, cancelled: bool) {
-        self.line(json!({"kind": "end", "time": crate::now(), "cancelled": cancelled}));
+    /// Files of a photo are copied and verified; `complete`: all of it (both halves, sidecars, second copy) – only a
+    /// complete photo may lead to disposing of its originals.
+    pub fn copied(&self, group: usize, files: &[CopyRecord], complete: bool) {
+        let f: Vec<Value> = files.iter().map(|c| json!([c.index, c.dst.to_string_lossy(), c.sha256, c.created])).collect();
+        self.line(json!({"kind": "copied", "g": group, "files": f, "ok": complete}));
+    }
+
+    pub fn skipped(&self, groups: &[usize]) {
+        if !groups.is_empty() {
+            self.line(json!({"kind": "skipped", "groups": groups}));
+        }
+    }
+
+    pub fn registered(&self, groups: &[usize]) {
+        if !groups.is_empty() {
+            self.line(json!({"kind": "registered", "groups": groups}));
+        }
+    }
+
+    pub fn disposed(&self, groups: &[usize]) {
+        if !groups.is_empty() {
+            self.line(json!({"kind": "disposed", "groups": groups}));
+        }
+    }
+
+    /// A photo failed (`what`: `file`, `gone` – no longer on the source –, `crash` – skipped after repeated crashes).
+    pub fn error(&self, group: usize, why: &str, what: &str) {
+        self.line(json!({"kind": "error", "g": group, "why": why, "what": what}));
+    }
+
+    /// The order starts working (first start or resuming); `copied`: photos copied so far.
+    pub fn resume(&self, copied: usize) {
+        self.line(json!({"kind": "resume", "pid": std::process::id(), "time": crate::now(), "copied": copied}));
+    }
+
+    pub fn pause(&self, why: &str) {
+        self.line(json!({"kind": "pause", "why": why, "time": crate::now()}));
+        self.sync();
+    }
+
+    pub fn end(&self, how: &str) {
+        self.line(json!({"kind": "end", "how": how, "time": crate::now()}));
+        self.sync();
         *self.file.lock().unwrap_or_else(|e| e.into_inner()) = None;
         tidy(self.path.parent().unwrap_or(Path::new(".")));
     }
 }
 
-/// An interrupted import (journal without end line).
+// ───────────────────────────────────────────── format 2: reading
+
+/// One copied file of a photo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CopyRecord {
+    /// index in the plan
+    pub index: usize,
+    pub dst: PathBuf,
+    pub sha256: String,
+    /// made by this order (`false`: an identical file was found in the target)
+    pub created: bool,
+}
+
+/// Where a photo of an order stands.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GroupState {
+    Planned,
+    Copied(Vec<CopyRecord>),
+    Registered(Vec<CopyRecord>),
+    Disposed(Vec<CopyRecord>),
+    Failed(String),
+    /// in the library already when the order started
+    Skipped,
+}
+
+impl GroupState {
+    pub fn copies(&self) -> &[CopyRecord] {
+        match self {
+            GroupState::Copied(c) | GroupState::Registered(c) | GroupState::Disposed(c) => c,
+            _ => &[],
+        }
+    }
+}
+
+/// How the order last stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// never started (waiting in the queue)
+    Fresh,
+    /// the process ended while it was working (crash, power cut, a quit that could not be held)
+    Crash,
+    /// stopped on purpose (`user`, `quit`, `target_full` …)
+    Paused(String),
+}
+
+/// An order of format 2 as its journal tells it.
+#[derive(Clone, Debug)]
+pub struct Folded {
+    pub path: PathBuf,
+    /// the journal's name without extension
+    pub id: String,
+    /// the `order` line as written
+    pub order: Value,
+    pub groups: Vec<GroupState>,
+    pub run: Option<i64>,
+    pub collection: Option<i64>,
+    pub stop: Stop,
+    /// crashes in a row without a photo copied in between (a photo that crashes the app is skipped after two)
+    pub crash_streak: usize,
+    /// `finished` / `cancelled` / `dismissed`
+    pub ended: Option<String>,
+    /// photos copied only in part (an error on another file of the photo): their originals are never disposed of
+    pub incomplete: HashSet<usize>,
+}
+
+impl Folded {
+    pub fn count(&self, f: impl Fn(&GroupState) -> bool) -> usize {
+        self.groups.iter().filter(|g| f(g)).count()
+    }
+}
+
+/// Read a journal of format 2 (`None`: not one, or no readable `order` line).
+pub fn fold(path: &Path) -> Option<Folded> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut it = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
+    let order = it.next()?;
+    if order["kind"] != "order" || order["version"].as_u64() != Some(2) {
+        return None;
+    }
+    let n = order["groups"].as_array().map_or(0, |a| a.len());
+    let mut groups = vec![GroupState::Planned; n];
+    let (mut run, mut collection, mut ended) = (None, None, None);
+    // stop events in order: Some(copied at resume) for a resume, None for a pause
+    let mut events: Vec<Option<usize>> = Vec::new();
+    let mut last_pause = String::new();
+    let mut copied_lines = 0usize;
+    let mut incomplete: HashSet<usize> = HashSet::new();
+    let idx = |v: &Value| v.as_u64().map(|x| x as usize).filter(|x| *x < n);
+    let list = |v: &Value| -> Vec<usize> { v.as_array().map(|a| a.iter().filter_map(idx).collect()).unwrap_or_default() };
+    for l in it {
+        match l["kind"].as_str() {
+            Some("run") => run = l["run"].as_i64(),
+            Some("collection") => collection = l["id"].as_i64(),
+            Some("copied") => {
+                let Some(g) = idx(&l["g"]) else { continue };
+                let files: Vec<CopyRecord> = l["files"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|f| Some(CopyRecord { index: f[0].as_u64()? as usize, dst: PathBuf::from(f[1].as_str()?), sha256: f[2].as_str()?.to_string(), created: f[3].as_bool().unwrap_or(true) })).collect())
+                    .unwrap_or_default();
+                copied_lines += 1;
+                if l["ok"].as_bool() == Some(false) {
+                    incomplete.insert(g);
+                } else {
+                    incomplete.remove(&g);
+                }
+                groups[g] = GroupState::Copied(files);
+            }
+            Some("skipped") => list(&l["groups"]).into_iter().for_each(|g| groups[g] = GroupState::Skipped),
+            Some("registered") => {
+                for g in list(&l["groups"]) {
+                    if let GroupState::Copied(c) = &groups[g] {
+                        groups[g] = GroupState::Registered(c.clone());
+                    }
+                }
+            }
+            Some("disposed") => {
+                for g in list(&l["groups"]) {
+                    if let GroupState::Registered(c) | GroupState::Copied(c) = &groups[g] {
+                        groups[g] = GroupState::Disposed(c.clone());
+                    }
+                }
+            }
+            Some("error") => {
+                if let Some(g) = idx(&l["g"]) {
+                    if groups[g] == GroupState::Planned {
+                        groups[g] = GroupState::Failed(l["why"].as_str().unwrap_or("").to_string());
+                    }
+                }
+            }
+            Some("resume") => events.push(Some(l["copied"].as_u64().unwrap_or(0) as usize)),
+            Some("pause") => {
+                events.push(None);
+                last_pause = l["why"].as_str().unwrap_or("").to_string();
+            }
+            Some("end") => ended = Some(l["how"].as_str().unwrap_or("finished").to_string()),
+            _ => {}
+        }
+    }
+    let stop = match events.last() {
+        None => Stop::Fresh,
+        Some(Some(_)) => Stop::Crash,
+        Some(None) => Stop::Paused(last_pause),
+    };
+    // crashes in a row without progress: resumes (each not followed by a pause) whose count of copied photos equals
+    // the count at the next resume (or now)
+    let mut crash_streak = 0;
+    let mut next = copied_lines;
+    for e in events.iter().rev() {
+        match e {
+            Some(c) if *c == next => {
+                crash_streak += 1;
+                next = *c;
+            }
+            _ => break,
+        }
+    }
+    let id = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    Some(Folded { path: path.to_path_buf(), id, order, groups, run, collection, stop, crash_streak, ended, incomplete })
+}
+
+/// Open orders of format 2 in `dir` (no end line), oldest first: the queue.
+pub fn open_orders(dir: &Path) -> Vec<Folded> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut v: Vec<Folded> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "jsonl")).filter_map(|p| fold(&p)).filter(|f| f.ended.is_none()).collect();
+    v.sort_by(|a, b| a.order["time"].as_i64().cmp(&b.order["time"].as_i64()).then_with(|| a.id.cmp(&b.id)));
+    v
+}
+
+// ───────────────────────────────────────────── format 1 (1.8): reading only
+
+/// A planned file of a run of format 1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Planned {
+    pub path: PathBuf,
+    pub size: u64,
+    pub format: String,
+    pub tag: String,
+}
+
+/// An interrupted import of format 1 (journal without end line).
 #[derive(Clone, Debug)]
 pub struct Unfinished {
     pub path: PathBuf,
@@ -131,7 +396,8 @@ impl Unfinished {
     }
 }
 
-fn read(path: &Path) -> Option<(Unfinished, bool)> {
+/// A journal of format 1 and whether it has an end line.
+fn read_v1(path: &Path) -> Option<(Unfinished, bool)> {
     let text = std::fs::read_to_string(path).ok()?;
     let mut lines = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
     let first = lines.next()?;
@@ -167,17 +433,14 @@ fn read(path: &Path) -> Option<(Unfinished, bool)> {
     Some((u, ended))
 }
 
-/// Interrupted imports in `dir`, newest first (only those with something left to do).
+/// Interrupted imports of format 1 in `dir`, newest first (only those with something left to do).
 pub fn unfinished_in(dir: &Path) -> Vec<Unfinished> {
     let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-    let own = format!("-{}.jsonl", std::process::id());
     let mut v: Vec<Unfinished> = rd
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
-        // a journal of this process belongs to a run that is still going
-        .filter(|p| !p.to_string_lossy().ends_with(&own))
-        .filter_map(|p| read(&p))
+        .filter_map(|p| read_v1(&p))
         .filter(|(u, ended)| !ended && u.finished() < u.planned.len())
         .map(|(u, _)| u)
         .collect();
@@ -189,7 +452,7 @@ pub fn unfinished() -> Vec<Unfinished> {
     unfinished_in(&folder())
 }
 
-/// Do not offer an interrupted import again (the user declined, or its rest was started as a new run).
+/// Do not offer an interrupted import of format 1 again (the user declined, or its rest was started anew).
 pub fn dismiss(u: &Unfinished) {
     if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&u.path) {
         // a leading line break: the last line may be torn (crash while writing)
@@ -197,14 +460,19 @@ pub fn dismiss(u: &Unfinished) {
     }
 }
 
-/// Keep only the newest finished journals (own files of the app).
+/// Keep only the newest finished journals of both formats (own files of the app).
 fn tidy(dir: &Path) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut finished: Vec<(i64, PathBuf)> = rd
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
-        .filter_map(|p| read(&p).filter(|(_, ended)| *ended).map(|(u, _)| (u.started, p)))
+        .filter_map(|p| {
+            if let Some(f) = fold(&p) {
+                return f.ended.is_some().then(|| (f.order["time"].as_i64().unwrap_or(0), p));
+            }
+            read_v1(&p).filter(|(_, ended)| *ended).map(|(u, _)| (u.started, p))
+        })
         .collect();
     finished.sort_by(|a, b| b.0.cmp(&a.0));
     for (_, p) in finished.into_iter().skip(KEEP_FINISHED) {
@@ -216,40 +484,88 @@ fn tidy(dir: &Path) {
 mod tests {
     use super::*;
 
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("graineo-import-journal-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Format 1 journals of 1.8 are still offered ("Rest importieren"), a torn last line is ignored.
     #[test]
-    fn interrupted_run_offers_the_rest() {
-        let dir = std::env::temp_dir().join(format!("graineo-import-journal-{}-{}", std::process::id(), crate::now()));
-        let planned: Vec<Planned> = ["a.JPG", "b.JPG", "c.JPG"].iter().map(|n| Planned { path: PathBuf::from(format!("/karte/{n}")), size: 3, format: "JPG".into(), tag: "2026-05-02".into() }).collect();
-        let j = Journal::start_in(&dir, json!({"mode": "copy"}), &planned);
-        j.done(&planned[0].path, Path::new("/ziel/a.JPG"));
-        j.failed(&planned[1].path, "Lesefehler");
-        // a journal of this process counts as running: rename it as if another (crashed) process had written it
-        let crashed = dir.join("1-1.jsonl");
-        std::fs::rename(j.path(), &crashed).unwrap();
-        // torn last line from a crash
-        std::fs::OpenOptions::new().append(true).open(&crashed).unwrap().write_all(b"{\"kind\":\"do").unwrap();
-        let u = unfinished_in(&dir);
-        assert_eq!(u.len(), 1);
-        assert_eq!(u[0].settings["mode"], "copy");
-        assert_eq!(u[0].rest().iter().map(|p| p.path.clone()).collect::<Vec<_>>(), vec![planned[1].path.clone(), planned[2].path.clone()]);
-        dismiss(&u[0]);
-        assert!(unfinished_in(&dir).is_empty());
-        // "move": a copied file whose original was not disposed of (crash before entering) is offered again
-        let j = Journal::start_in(&dir, json!({"mode": "move"}), &planned);
-        j.done(&planned[0].path, Path::new("/ziel/a.JPG"));
-        j.done(&planned[1].path, Path::new("/ziel/b.JPG"));
-        j.disposed(&planned[0].path);
-        let crashed = dir.join("2-1.jsonl");
-        std::fs::rename(j.path(), &crashed).unwrap();
+    fn format_1_is_still_read() {
+        let dir = tmp("v1");
+        let planned: Vec<Value> = ["a", "b", "c"].iter().map(|n| json!([format!("/karte/{n}.JPG"), 3, "JPG", "2026-05-02"])).collect();
+        let text = format!(
+            "{}\n{}\n{}\n{{\"kind\":\"do",
+            json!({"kind": "start", "time": 5, "settings": {"mode": "move"}, "files": planned}),
+            json!({"kind": "done", "src": "/karte/a.JPG", "dst": "/ziel/a.JPG"}),
+            json!({"kind": "disposed", "src": "/karte/a.JPG"}),
+        );
+        std::fs::write(dir.join("1-1.jsonl"), text).unwrap();
         let u = unfinished_in(&dir);
         assert_eq!(u.len(), 1);
         assert_eq!(u[0].finished(), 1);
-        assert_eq!(u[0].rest().iter().map(|p| p.path.clone()).collect::<Vec<_>>(), vec![planned[1].path.clone(), planned[2].path.clone()]);
+        assert_eq!(u[0].rest().len(), 2);
+        assert!(open_orders(&dir).is_empty(), "format 1 is no order of the service");
         dismiss(&u[0]);
-        // a finished run is never offered
-        let j = Journal::start_in(&dir, json!({}), &planned);
-        j.finish(false);
         assert!(unfinished_in(&dir).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every kind of line folds into the state of the photos; a torn line is ignored; how the order stopped.
+    #[test]
+    fn lines_fold_into_states() {
+        let dir = tmp("fold");
+        let order = json!({"groups": [[0], [1, 2], [3], [4]], "plan": []});
+        let w = Writer::create(&dir, "100-1-1", order).unwrap();
+        let rec = |i: usize| CopyRecord { index: i, dst: PathBuf::from(format!("/z/{i}")), sha256: format!("s{i}"), created: true };
+        let f = fold(w.path()).unwrap();
+        assert_eq!((f.stop.clone(), f.groups.len()), (Stop::Fresh, 4));
+        w.resume(0);
+        w.run(7);
+        w.copied(0, &[rec(0)], true);
+        w.copied(1, &[rec(1), rec(2)], true);
+        w.registered(&[0, 1]);
+        w.disposed(&[0]);
+        w.error(2, "Lesefehler", "file");
+        w.skipped(&[3]);
+        w.collection(9);
+        let f = fold(w.path()).unwrap();
+        assert_eq!(f.groups[0], GroupState::Disposed(vec![rec(0)]));
+        assert_eq!(f.groups[1], GroupState::Registered(vec![rec(1), rec(2)]));
+        assert_eq!(f.groups[2], GroupState::Failed("Lesefehler".into()));
+        assert_eq!(f.groups[3], GroupState::Skipped);
+        assert_eq!((f.run, f.collection, f.stop.clone()), (Some(7), Some(9), Stop::Crash));
+        assert_eq!(f.crash_streak, 0, "photos were copied after the resume");
+        w.pause("quit");
+        assert_eq!(fold(w.path()).unwrap().stop, Stop::Paused("quit".into()));
+        // crash loop: two resumes without a photo copied
+        drop(w);
+        let p = dir.join("100-1-1.jsonl");
+        Writer::append(&p).resume(2);
+        Writer::append(&p).resume(2);
+        std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"{\"kind\":\"cop").unwrap();
+        let f = fold(&p).unwrap();
+        assert_eq!((f.stop.clone(), f.crash_streak), (Stop::Crash, 2));
+        assert_eq!(open_orders(&dir).len(), 1);
+        Writer::append(&p).end("finished");
+        assert!(open_orders(&dir).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The test aid stops the journal before a given line: nothing after it is written.
+    #[test]
+    fn writer_dies_before_a_line() {
+        let dir = tmp("die");
+        let w = Writer::create(&dir, "1-1-1", json!({"groups": [[0]]})).unwrap();
+        let w = Writer::append(w.path()).die_before(Some(1));
+        w.resume(0);
+        assert!(!w.dead());
+        w.run(3);
+        assert!(w.dead());
+        w.pause("user");
+        let f = fold(&dir.join("1-1-1.jsonl")).unwrap();
+        assert_eq!((f.run, f.stop), (None, Stop::Crash));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

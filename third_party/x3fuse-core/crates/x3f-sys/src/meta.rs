@@ -58,7 +58,7 @@ unsafe fn camf_table<'a>(x3f: *mut x3f_t) -> Option<&'a [camf_entry_t]> {
     Some(unsafe { std::slice::from_raw_parts(table.element, table.size as usize) })
 }
 
-pub(crate) unsafe fn camf_find_by_name<'a>(
+pub unsafe fn camf_find_by_name<'a>(
     x3f: *mut x3f_t,
     name: *const c_char,
 ) -> Option<&'a camf_entry_t> {

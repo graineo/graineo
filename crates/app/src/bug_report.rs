@@ -25,6 +25,8 @@ pub const REPORT_EMAIL: Option<&str> = None;
 const MAX_URL: usize = 7800;
 /// Lines of the trace log in the report.
 const LOG_LINES: usize = 80;
+/// Last export lines of `timings.log` in the report (where each exported photo was computed, card or processor).
+const EXPORT_LINES: usize = 10;
 /// Lines of the last crash entry (message, place, backtrace).
 const CRASH_LINES: usize = 40;
 
@@ -186,6 +188,8 @@ impl Report {
             }
             let start = lines.len().saturating_sub(LOG_LINES);
             log = lines[start..].iter().map(|l| redact.line(l)).collect();
+            // the last exports from the timing log (no names in it); last, so a shortened report keeps them longest
+            log.extend(export_lines(&crate::timing_log::last_lines(&dir, 400)).into_iter().map(|l| redact.line(&format!("timings: {l}"))));
         }
         Report { version: library::update::current_version(), system: system_info(), crash, log }
     }
@@ -247,6 +251,12 @@ impl Report {
         }
         url
     }
+}
+
+/// The last [`EXPORT_LINES`] export lines of the timing log (`… export …`).
+fn export_lines(lines: &[String]) -> Vec<String> {
+    let export: Vec<&String> = lines.iter().filter(|l| l.contains(" export ")).collect();
+    export[export.len().saturating_sub(EXPORT_LINES)..].iter().map(|l| l.to_string()).collect()
 }
 
 /// A crash entry without the frames of the runtime (panic machinery, std, core): header lines and the
@@ -355,6 +365,15 @@ impl Redact {
                 own.push(String::from_utf8_lossy(&o.stdout).trim().to_string());
             }
         }
+        // the full name of the account ("Anna Schmidt") and its parts
+        #[cfg(target_os = "macos")]
+        if let Ok(o) = std::process::Command::new("/usr/bin/id").arg("-F").output() {
+            let full = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            own.extend(full.split_whitespace().map(str::to_string));
+            own.push(full);
+        }
+        // names of paired devices ("Annas iPad")
+        own.extend(crate::remote_access::device_names());
         own.retain(|s| s.chars().count() >= 2);
         own.sort_by_key(|n| std::cmp::Reverse(n.chars().count()));
         let mut r = Redact { home, own, names: Vec::new() };
@@ -364,17 +383,27 @@ impl Redact {
 
     /// One anonymised line.
     pub fn line(&self, l: &str) -> String {
-        // very long lines are cut (char boundary)
-        let mut s: String = l.chars().take(400).collect();
+        // one Unicode normal form (NFC) for the line and the names: macOS file names come decomposed (NFD), the
+        // library stores composed names; very long lines are cut (char boundary)
+        let mut s: String = nfc(l).chars().take(400).collect();
         if self.home.len() > 1 {
-            s = s.replace(&self.home, "~");
+            s = s.replace(&nfc(&self.home), "~");
         }
         // names first: they may contain spaces and stand inside paths or quotes
         for n in self.names.iter().chain(&self.own) {
-            s = replace_word(&s, &fold(n), "‹…›");
+            s = replace_word(&s, &fold(&nfc(n)), "‹…›");
         }
         s = quoted(&s);
-        s.split_inclusive(char::is_whitespace).map(token).collect()
+        // whole paths (they may contain spaces) first, the text between them token by token
+        let mut out = String::with_capacity(s.len());
+        let mut rest = s.as_str();
+        while let Some((a, b)) = path_span(rest) {
+            out.extend(rest[..a].split_inclusive(char::is_whitespace).map(token));
+            out.push_str(&anonymise_core(&rest[a..b]));
+            rest = &rest[b..];
+        }
+        out.extend(rest.split_inclusive(char::is_whitespace).map(token));
+        out
     }
 }
 
@@ -382,14 +411,21 @@ impl Redact {
 fn library_names() -> Vec<String> {
     let Ok(db) = library::db::Db::read_only(&library::db_path()) else { return Vec::new() };
     let mut names = std::collections::BTreeSet::new();
-    for sql in ["SELECT name FROM keyword", "SELECT name FROM collection", "SELECT name FROM root_folder", "SELECT path FROM folder"] {
+    // persons also with short names ("Jo", "Li"); other names from 3 characters (fewer false hits in technical text)
+    for (sql, min) in [
+        ("SELECT name FROM keyword WHERE person = 1", 2),
+        ("SELECT name FROM keyword", 3),
+        ("SELECT name FROM collection", 3),
+        ("SELECT name FROM root_folder", 3),
+        ("SELECT path FROM folder", 3),
+    ] {
         let Ok(mut st) = db.conn.prepare(sql) else { continue };
         let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) else { continue };
         for n in rows.flatten() {
             for part in n.split(['/', '\\', '|']) {
-                let p = part.trim().to_lowercase();
+                let p = nfc(part.trim()).to_lowercase();
                 // short and purely numeric names (years, dates) say nothing about a person
-                if p.chars().count() >= 3 && p.chars().any(char::is_alphabetic) {
+                if p.chars().count() >= min && p.chars().any(char::is_alphabetic) {
                     names.insert(p);
                 }
             }
@@ -440,7 +476,7 @@ fn token(t: &str) -> String {
     let space = &t[trimmed.len()..];
     // punctuation around the token stays
     let start = trimmed.find(|c: char| !"([{<\"'=:,".contains(c)).unwrap_or(trimmed.len());
-    let core_end = trimmed.trim_end_matches(|c: char| "),;]}>\"'".contains(c)).len().max(start);
+    let core_end = trimmed.trim_end_matches(|c: char| "),;]}>\"':.".contains(c)).len().max(start);
     let (pre, core, post) = (&trimmed[..start], &trimmed[start..core_end], &trimmed[core_end..]);
     let new = anonymise_core(core);
     format!("{pre}{new}{post}{space}")
@@ -453,12 +489,18 @@ fn anonymise_core(core: &str) -> String {
     if core.contains('@') && core.contains('.') && !core.contains("://") {
         return "‹e-mail›".into();
     }
-    if core.contains("://") {
-        // web addresses: only scheme and host
-        let host_end = core.find("://").map_or(0, |i| i + 3);
-        let rest = &core[host_end..];
-        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-        return format!("{}{host}/…", &core[..host_end]);
+    if is_ip(core) {
+        return "‹ip›".into();
+    }
+    if let Some(i) = core.find("://") {
+        // web addresses: only scheme and a public host; file shares and hosts of the local network say nothing
+        let scheme = &core[..i];
+        if !["http", "https"].iter().any(|w| scheme.eq_ignore_ascii_case(w)) {
+            return format!("{scheme}://…");
+        }
+        let host = core[i + 3..].split(['/', '?', '#']).next().unwrap_or("");
+        let host = if local_host(host) { "‹host›" } else { host };
+        return format!("{scheme}://{host}/…");
     }
     let is_path = core.starts_with('/') || core.starts_with("~/") || core.starts_with("./") || core.starts_with("\\\\") || (core.len() > 2 && core.as_bytes()[1] == b':' && (core.as_bytes()[2] == b'\\' || core.as_bytes()[2] == b'/'));
     let has_sep = core.contains('/') || core.contains('\\');
@@ -483,12 +525,82 @@ fn anonymise_core(core: &str) -> String {
         if let Some(ext) = photo_ext(file) {
             return format!("…/Datei.{ext}");
         }
-        return core.to_string();
+        // any other relative path (folder names): gone; ratios and numbers ("3/4") stay
+        return if core.chars().any(char::is_alphabetic) { "…/…".into() } else { core.to_string() };
     }
     match photo_ext(core) {
         Some(ext) => format!("Datei.{ext}"),
         None => core.to_string(),
     }
+}
+
+/// Composed Unicode form (NFC).
+fn nfc(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    s.nfc().collect()
+}
+
+/// An IP address, also with port or in brackets; loopback and unspecified addresses (`127.0.0.1`, `0.0.0.0`) say
+/// nothing about the network and stay.
+fn is_ip(core: &str) -> bool {
+    let ip = core.parse::<std::net::SocketAddr>().map(|a| a.ip()).or_else(|_| core.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>());
+    ip.is_ok_and(|ip| !ip.is_loopback() && !ip.is_unspecified())
+}
+
+/// Host of the local network (IP, `.local`, a name without dots): names a device or a person.
+fn local_host(host: &str) -> bool {
+    let name = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let bare = if name.starts_with('[') { name } else { name.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map_or(name, |(h, _)| h) };
+    let lower = bare.to_ascii_lowercase();
+    if lower == "localhost" || lower.is_empty() {
+        return false;
+    }
+    is_ip(bare) || !lower.contains('.') || [".local", ".lan", ".home", ".fritz.box", ".internal"].iter().any(|s| lower.ends_with(s))
+}
+
+/// The next absolute path in `s` as a byte range: from its start (`/`, `~/`, `\\`, `X:\`) at the start of a word
+/// up to `: `, `, `, `;`, a closing bracket or quote, an arrow or the line end; within the last part only up to the
+/// first word with a file ending, so `/a/My Trip/IMG 1.CR3 opened` takes `IMG 1.CR3`. Paths may contain spaces.
+fn path_span(s: &str) -> Option<(usize, usize)> {
+    let b = s.as_bytes();
+    let starts = |i: usize| -> bool {
+        let prev_ok = i == 0 || s[..i].chars().next_back().is_some_and(|c| c.is_whitespace() || "([{<\"'=".contains(c));
+        let rest = &b[i..];
+        let next_ok = |k: usize| rest.get(k).is_some_and(|c| !c.is_ascii_whitespace());
+        prev_ok
+            && ((rest[0] == b'/' && next_ok(1) && rest.get(1) != Some(&b'/'))
+                || rest.starts_with(b"~/")
+                || (rest.starts_with(b"\\\\") && next_ok(2))
+                || (rest.len() > 3 && rest[0].is_ascii_alphabetic() && rest[1] == b':' && (rest[2] == b'\\' || rest[2] == b'/') && next_ok(3)))
+    };
+    let a = s.char_indices().map(|(i, _)| i).find(|&i| starts(i))?;
+    // end of the region
+    let mut e = s.len();
+    for (j, c) in s[a + 1..].char_indices().map(|(j, c)| (a + 1 + j, c)) {
+        let next = s[j + c.len_utf8()..].chars().next();
+        let stop = match c {
+            ':' | ',' => next.is_none_or(char::is_whitespace),
+            ';' | ')' | ']' | '}' | '>' | '"' | '\'' | '“' | '”' | '»' | '\t' => true,
+            ' ' => s[j..].starts_with(" → ") || s[j..].starts_with(" -> ") || s[j..].starts_with(" ("),
+            _ => false,
+        };
+        if stop {
+            e = j;
+            break;
+        }
+    }
+    // within the last part: up to the first word with a file ending
+    let last_sep = s[a..e].rfind(['/', '\\']).map_or(a, |k| a + k + 1);
+    let mut off = last_sep;
+    for w in s[last_sep..e].split_inclusive(' ') {
+        let word = w.trim_end().trim_end_matches(['.', ',', ':', ';']);
+        let has_ext = word.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && (1..=6).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) && ext.chars().any(|c| c.is_ascii_alphabetic()));
+        if has_ext {
+            return Some((a, off + word.len()));
+        }
+        off += w.len();
+    }
+    Some((a, s[..e].trim_end().len().max(a + 1)))
 }
 
 /// A file name keeps only its ending; a folder name becomes `…`.
@@ -576,11 +688,59 @@ mod tests {
         }
     }
 
+    /// All cases of the security review before 1.9.0 (`docs/pruefrunde-1-9-0/sicherheit.md`, findings 3 and 4).
+    #[test]
+    fn review_cases_are_fully_anonymised() {
+        let r = Redact {
+            home: "/Users/anna".into(),
+            own: vec!["Anna Schmidt".into(), "Schmidt".into(), "Annas iPad".into(), "Annas-MacBook-Pro".into(), "anna".into()],
+            names: vec!["urlaub".into(), "müller".into(), "jo".into()],
+        };
+        let nfd = "/Volumes/Fotos/Mu\u{308}ller/IMG_1.CR3 opened";
+        let cases = [
+            ("open /Users/anna/Pictures/Mein Trip Paris/IMG 1234.CR3: failed", "open ~/…/Datei.CR3: failed"),
+            ("lightroom: catalog /Volumes/Christians NAS/Lightroom/Familie Tiehs.lrcat opened", "lightroom: catalog …/Datei.lrcat opened"),
+            ("C:\\Users\\Anna Schmidt\\Bilder\\x.jpg", "…/Datei.jpg"),
+            ("read \\\\nas\\fotos\\Paris 2024\\a b.dng, retry", "read …/Datei.dng, retry"),
+            ("export to /Volumes/Christians NAS/Export Sommer", "export to …/…"),
+            ("scan /Volumes/NAS/Fotos/Sommer Tag (12 files)", "scan …/… (12 files)"),
+            ("file IMG_1234.CR3: no preview", "file Datei.CR3: no preview"),
+            ("relative Paris Urlaub/Tag 1/notes ok", "relative Paris …/… …/… ok"),
+            ("remote: pair from 192.168.178.23:51234 ok", "remote: pair from ‹ip› ok"),
+            ("remote: client fe80::1c2b:3aff:fe4d:5e6f", "remote: client ‹ip›"),
+            ("listening on 0.0.0.0:47820 and 127.0.0.1:5000", "listening on 0.0.0.0:47820 and 127.0.0.1:5000"),
+            ("mount smb://christians-nas.local/Fotos/Paris failed", "mount smb://… failed"),
+            ("mount afp://nas/Fotos", "mount afp://…"),
+            ("open http://christians-nas.local:5000/photo", "open http://‹host›/…"),
+            ("open https://192.168.1.5/x", "open https://‹host›/…"),
+            ("download https://huggingface.co/a/b.onnx", "download https://huggingface.co/…"),
+            ("paired Annas iPad (write)", "paired ‹…› (write)"),
+            ("user Anna Schmidt signed", "user ‹…› signed"),
+            ("keyword Jo added", "keyword ‹…› added"),
+            (nfd, "…/Datei.CR3 opened"),
+            ("person Mu\u{308}ller named", "person ‹…› named"),
+            ("ratio 3/4 kept", "ratio 3/4 kept"),
+            ("version 1.9.0 ok.", "version 1.9.0 ok."),
+        ];
+        for (a, b) in cases {
+            assert_eq!(r.line(a).trim_end(), b.trim_end(), "{a}");
+        }
+    }
+
     #[test]
     fn backtrace_keeps_only_source_files() {
         let r = redact();
         assert_eq!(r.line("             at /Users/anna/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/egui-0.37.0/src/context.rs:833:9"), "             at src/context.rs:833:9");
         assert_eq!(r.line("  12: graineo::main::h1234abcd"), "  12: graineo::main::h1234abcd");
+    }
+
+    #[test]
+    fn report_takes_the_last_export_lines() {
+        let mut lines: Vec<String> = (0..15).map(|i| format!("2026-12-08T10:00:00+01:00 v=1.9.0 export photo={i}/15 path=card reason=-")).collect();
+        lines.insert(3, "2026-12-08T10:00:00+01:00 v=1.9.0 family=Merrill iso=<=200 first_ms=1".into());
+        let e = export_lines(&lines);
+        assert_eq!(e.len(), EXPORT_LINES);
+        assert!(e[0].contains("photo=5/15") && e[9].contains("photo=14/15"));
     }
 
     #[test]

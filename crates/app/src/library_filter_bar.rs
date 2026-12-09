@@ -198,6 +198,24 @@ impl LibraryView {
         if show_play && lr::icon_button_sized(&mut child(ui, play), lr::Icon::Play, false, &lr::with_shortcut("Diashow", "slideshow"), egui::vec2(lr::ICON_BUTTON, CTRL_H), 15.0) {
             crate::slideshow::request();
         }
+        // "Beste Fotos" for the view shown (library_best.rs); gives way with the slideshow button in a narrow centre
+        let best = if show_play { at(play.left() - 2.0 - lr::ICON_BUTTON, lr::ICON_BUTTON) } else { at(play.left(), 0.0) };
+        // a viewed folder has no library entries to score: greyed with the reason, like its context menu entry
+        let viewing = matches!(self.source, Source::Browse(_));
+        if show_play {
+            let mut b = child(ui, best);
+            b.add_enabled_ui(!viewing, |ui| {
+                if lr::icon_button_sized(ui, lr::Icon::Sparkle, self.source == Source::Best, crate::tr("Beste Fotos finden (Auswahl, sonst die Ansicht)"), egui::vec2(lr::ICON_BUTTON, CTRL_H), 15.0) && self.source != Source::Best {
+                    self.best_request(None);
+                    self.want_grid(true);
+                }
+            });
+            if viewing {
+                let probe = ui.interact(best, ui.id().with("best-needs-library"), egui::Sense::hover());
+                lr::hover_tip(ui, &probe, crate::tr(QUICK_REFUSED));
+            }
+        }
+        let play = if show_play { best } else { play };
         let mut chips_right = play.left() - 6.0;
         if !chips.is_empty() || self.filtering() {
             let reset = at(play.left() - 2.0 - lr::ICON_BUTTON, lr::ICON_BUTTON);
@@ -210,9 +228,15 @@ impl LibraryView {
         let region = egui::Rect::from_min_max(egui::pos2(button.right() + 8.0, cy - CHIP_H / 2.0), egui::pos2(chips_right.max(button.right() + 8.0), cy + CHIP_H / 2.0));
         self.row1_chips(ui, region, &chips, id);
         // ⇧F (and the button): row 2 with the metadata columns below it
-        if self.columns_open {
+        // empty library: nothing to filter, only the search and the FILTER button
+        if self.columns_open && !self.library_is_empty() {
             self.quick_row(ui, width);
+            self.best_line(ui, width);
             self.facets_panel(ui);
+            ui.add_space(4.0);
+        } else if self.source == Source::Best {
+            // "Beste Fotos" keeps its line also with FILTER closed: the scorer, Top N and why nothing shows
+            self.best_line(ui, width);
             ui.add_space(4.0);
         }
         if self.filter != before || self.sort_order != sort_before {
@@ -482,7 +506,18 @@ impl LibraryView {
         };
         // the special source ("Ähnlich zu …", "Duplikate", "Serien"): × leaves it
         if let Some(text) = self.source_chip() {
-            if paint(ui, &mut x, &text, None, true, ("quelle", 0), true).clicked() {
+            // too long for the row: the chip gives way ("…", full text as tooltip)
+            let max_w = (region.right() - x).max(80.0);
+            let mut shown = text.clone();
+            while chip_w(&shown, false, true) > max_w && shown.chars().count() > 4 {
+                let n = shown.chars().count();
+                shown = format!("{}…", shown.chars().take(n.saturating_sub(2)).collect::<String>().trim_end());
+            }
+            let resp = paint(ui, &mut x, &shown, None, true, ("quelle", 0), true);
+            if shown != text {
+                lr::hover_tip(ui, &resp, &text);
+            }
+            if resp.clicked() {
                 self.leave_special_source();
             }
         }
@@ -573,6 +608,15 @@ impl LibraryView {
             ui.painter().rect_filled(r, lr::RADIUS_INNER, lr::GROUP_FILL());
             ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, crate::tr("Filter werden geladen …"), egui::FontId::proportional(10.5), lr::TEXT_DIM());
         }
+        // the column "Ästhetik" names and chooses the scorer it filters by (library_best.rs)
+        let (choice, offered) = (self.aesthetic_choice(), self.aesthetic_offered());
+        if let Some(f) = &mut self.facets {
+            f.aesthetic_choice = Some(choice);
+            f.aesthetic_offered = offered;
+        }
+        if let Some(c) = self.facets.as_mut().and_then(|f| f.take_aesthetic_request()) {
+            self.set_aesthetic_choice(c);
+        }
         if let Some(f) = &mut self.facets {
             ui.add_space(4.0);
             let t_ui = crate::frame_watch::section("facets: ui");
@@ -611,12 +655,22 @@ impl LibraryView {
         ui.allocate_rect(egui::Rect::from_min_size(top, egui::vec2(width, height)), egui::Sense::hover());
     }
 
+    /// "Beste Fotos": its own line (under the quick filters while FILTER is open; scorer names whole at every width;
+    /// library_best.rs).
+    fn best_line(&mut self, ui: &mut egui::Ui, width: f32) {
+        if self.source == Source::Best {
+            ui.add_space(4.0);
+            let (line, _) = ui.allocate_exact_size(egui::vec2(width, CTRL_H), egui::Sense::hover());
+            self.best_controls(ui, line, line.left() - 4.0, CTRL_H);
+        }
+    }
+
     /// Sort order with direction (right part of row 2; laid out right to left).
     /// `compact`: the drop-down without its text (the order is its tooltip).
     fn sort_controls(&mut self, ui: &mut egui::Ui, compact: bool) {
         ui.spacing_mut().item_spacing.x = 0.0;
-        let (arrow, hint) = if self.sort_reversed { (lr::Icon::SortUp, "Aufsteigend sortiert · Klick kehrt um") } else { (lr::Icon::SortDown, "Absteigend sortiert · Klick kehrt um") };
-        if lr::icon_button_sized(ui, arrow, false, crate::tr(hint), egui::vec2(lr::ICON_BUTTON, CTRL_H), 14.0) {
+        let (arrow, hint) = self.sort_direction();
+        if lr::icon_button_sized(ui, arrow, false, &hint, egui::vec2(lr::ICON_BUTTON, CTRL_H), 14.0) && self.source != Source::Best {
             self.sort_reversed = !self.sort_reversed;
             self.refilter = true;
         }
@@ -624,6 +678,7 @@ impl LibraryView {
             SortOrder::CaptureTime => crate::tr("Aufnahme"),
             SortOrder::Name => crate::tr("Dateiname"),
             SortOrder::Stars => crate::tr("Sterne"),
+            SortOrder::Aesthetic => crate::tr("Ästhetik"),
         };
         ui.add_space(4.0);
         ui.scope(|ui| {
@@ -642,11 +697,11 @@ impl LibraryView {
             ui.spacing_mut().interact_size.y = CTRL_H;
             // a viewed folder has no capture times until "Aufnahme" is chosen: until then it is ordered by name, and
             // the field says so
-            let shown = if self.viewed_folder().is_some() && !self.view_sort_chosen { SortOrder::Name } else { self.sort_order };
+            let shown = self.sort_shown();
             let text = if compact { String::new() } else { name(shown).to_string() };
             let c = crate::lr::combo("bib-sort").selected_text(egui::RichText::new(text).color(lr::TEXT_STRONG())).width(if compact { 40.0 } else { 112.0 }).height(240.0).show_ui(ui, |ui| {
                 ui.set_min_width(112.0);
-                for m in [SortOrder::CaptureTime, SortOrder::Name, SortOrder::Stars] {
+                for m in self.sort_offered() {
                     if ui.selectable_label(m == shown, name(m)).clicked() {
                         self.sort_order = m;
                         self.view_sort_chosen = true;
@@ -662,7 +717,7 @@ impl LibraryView {
     /// Flags (several can be combined).
     fn flag_group(&mut self, ui: &mut egui::Ui) {
         let f = self.filter.flags;
-        let tips = [crate::tr("Nur markierte"), crate::tr("Nur ohne Markierung"), crate::tr("Nur abgelehnte")];
+        let tips = [crate::tr("Markierte zeigen"), crate::tr("Unmarkierte zeigen"), crate::tr("Abgelehnte zeigen")];
         let cells = [
             (lr::Cell::Flag(1), f & FLAG_PICKED != 0, tips[0]),
             (lr::Cell::Flag(0), f & FLAG_NONE != 0, tips[1]),
@@ -677,7 +732,7 @@ impl LibraryView {
     fn star_group(&mut self, ui: &mut egui::Ui) {
         let n = self.filter.stars_min;
         let tips: Vec<String> = (1..=5).map(|k| if k == 1 { crate::tr("Mindestens 1 Stern").to_string() } else { crate::trf!("Mindestens {n} Sterne", n = k) }).collect();
-        let cells: Vec<_> = (1..=5u8).map(|k| (lr::Cell::Symbol(lr::Icon::Star, if n >= k { lr::TEXT_STRONG() } else { lr::TEXT_DIM() }), false, tips[k as usize - 1].as_str())).collect();
+        let cells: Vec<_> = (1..=5u8).map(|k| (lr::Cell::Symbol(lr::Icon::Star, if n >= k { lr::STAR_ON() } else { lr::STAR_OFF() }), false, tips[k as usize - 1].as_str())).collect();
         if let Some(i) = lr::seg_cells(ui, "bib-sterne", &cells, &STAR_CELLS, CTRL_H) {
             let k = i as u8 + 1;
             self.filter.stars_min = if n == k { 0 } else { k };
@@ -775,6 +830,119 @@ impl LibraryView {
                 }
             }
         });
+    }
+
+    // ── The filmstrip's filter field and shortcuts (strip_filter.rs) write into this same state ──
+
+    /// Minimum stars of the filter (0 = no restriction).
+    pub(crate) fn stars_min(&self) -> u8 {
+        self.filter.stars_min
+    }
+
+    /// Set the minimum stars (0 = off, at most 5).
+    pub(crate) fn set_stars_min(&mut self, n: u8) {
+        self.filter.stars_min = n.min(5);
+        self.refilter = true;
+    }
+
+    /// Label bits of the filter (bit n = label n, 1 red … 5 purple; 0 = no restriction).
+    pub(crate) fn label_filter(&self) -> u8 {
+        self.filter.labels
+    }
+
+    /// Toggle label `l` (1 … 5) in the filter.
+    pub(crate) fn toggle_label_filter(&mut self, l: u8) {
+        if (1..=5).contains(&l) {
+            self.filter.labels ^= 1 << l;
+            self.refilter = true;
+        }
+    }
+
+    /// Does anything filter the view (the gold dot on the filmstrip's funnel)?
+    pub(crate) fn any_filter(&self) -> bool {
+        self.filtering()
+    }
+
+    /// The sort orders offered (display keys for `tr`), in the order of [`Self::sort_index`].
+    pub(crate) const SORT_NAMES: [&'static str; 4] = ["Aufnahme", "Dateiname", "Sterne", "Ästhetik"];
+
+    /// The sort order as shown: a viewed folder is ordered by name until another order is chosen; "Beste Fotos" always
+    /// by aesthetic value.
+    pub(super) fn sort_shown(&self) -> SortOrder {
+        if self.source == Source::Best {
+            SortOrder::Aesthetic
+        } else if self.viewed_folder().is_some() && !self.view_sort_chosen {
+            SortOrder::Name
+        } else {
+            self.sort_order
+        }
+    }
+
+    /// The orders the menus offer: "Ästhetik" only where photos can have values (not in a viewed folder, whose photos
+    /// are not in the library).
+    pub(super) fn sort_offered(&self) -> Vec<SortOrder> {
+        SortOrder::ALL.into_iter().filter(|m| *m != SortOrder::Aesthetic || !matches!(self.source, Source::Browse(_))).collect()
+    }
+
+    /// Index of the sort order as shown (into [`Self::SORT_NAMES`]).
+    pub(crate) fn sort_index(&self) -> usize {
+        SortOrder::ALL.iter().position(|m| *m == self.sort_shown()).unwrap_or(0)
+    }
+
+    /// Indexes into [`Self::SORT_NAMES`] the menus offer.
+    pub(crate) fn sort_indexes_offered(&self) -> Vec<usize> {
+        self.sort_offered().iter().filter_map(|m| SortOrder::ALL.iter().position(|x| x == m)).collect()
+    }
+
+    /// Choose the sort order by index (the same as the drop-down of the filter block).
+    pub(crate) fn set_sort_index(&mut self, i: usize) {
+        self.sort_order = SortOrder::ALL[i.min(SortOrder::ALL.len() - 1)];
+        self.view_sort_chosen = true;
+        self.refilter = true;
+    }
+
+    /// Ascending sort order?
+    pub(crate) fn sort_reversed(&self) -> bool {
+        self.sort_reversed
+    }
+
+    /// Icon and tooltip of the direction arrow: names what is shown first for the current order (issue #6:
+    /// "ascending/descending" was read the wrong way round), plus what a click does.
+    pub(crate) fn sort_direction(&self) -> (lr::Icon, String) {
+        // "Beste Fotos": always the highest value first (the arrow does nothing there)
+        if self.source == Source::Best {
+            return (lr::Icon::SortDown, crate::tr("Höchste Ästhetik zuerst").to_string());
+        }
+        let manual = matches!(self.source, Source::Collection(_)) && self.sort_order == SortOrder::CaptureTime;
+        // (shown now, shown after a click, values ascending now?)
+        let (now, other, ascending) = match (self.sort_order, self.sort_reversed) {
+            _ if manual => (if self.sort_reversed { "Eigene Reihenfolge, umgekehrt" } else { "Eigene Reihenfolge" }, "", !self.sort_reversed),
+            (SortOrder::CaptureTime, false) => ("Neueste zuerst", "Älteste zuerst", false),
+            (SortOrder::CaptureTime, true) => ("Älteste zuerst", "Neueste zuerst", true),
+            (SortOrder::Name, false) => ("Dateiname A → Z", "Z → A", true),
+            (SortOrder::Name, true) => ("Dateiname Z → A", "A → Z", false),
+            (SortOrder::Stars, false) => ("Meiste Sterne zuerst", "Wenigste Sterne zuerst", false),
+            (SortOrder::Stars, true) => ("Wenigste Sterne zuerst", "Meiste Sterne zuerst", true),
+            (SortOrder::Aesthetic, false) => ("Höchste Ästhetik zuerst", "Niedrigste Ästhetik zuerst", false),
+            (SortOrder::Aesthetic, true) => ("Niedrigste Ästhetik zuerst", "Höchste Ästhetik zuerst", true),
+        };
+        let hint = if other.is_empty() {
+            crate::trf!("{now} · Klick kehrt um", now = crate::tr(now))
+        } else {
+            crate::trf!("{now} · Klick: {other}", now = crate::tr(now), other = crate::tr(other))
+        };
+        (if ascending { lr::Icon::SortUp } else { lr::Icon::SortDown }, hint)
+    }
+
+    /// Reverse the sort direction (the arrow of the filter block).
+    pub(crate) fn toggle_sort_reversed(&mut self) {
+        self.sort_reversed = !self.sort_reversed;
+        self.refilter = true;
+    }
+
+    /// Open the filter block's second row with the metadata columns ("Mehr in der Bibliothek").
+    pub(crate) fn open_filter_columns(&mut self) {
+        self.columns_open = true;
     }
 
     /// Is anything filtering the view (search, metadata columns, quick filters)?

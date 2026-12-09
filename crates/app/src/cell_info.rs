@@ -54,18 +54,27 @@ impl Field {
         Field::ALL.into_iter().find(|f| f.key() == k).unwrap_or(Field::Off)
     }
 
-    /// Name in the menu, translated.
+    /// The field of the metadata catalogue (`library::meta_fields`) this line shows (`None`: off).
+    pub fn catalog(self) -> Option<library::meta_fields::FieldId> {
+        use library::meta_fields::FieldId as F;
+        Some(match self {
+            Field::Off => return None,
+            Field::Name => F::FileName,
+            Field::Date => F::CaptureTime,
+            Field::Camera => F::Camera,
+            Field::Lens => F::Lens,
+            Field::Exposure => F::Exposure,
+            Field::Pixels => F::Pixels,
+            Field::FileSize => F::FileSize,
+            Field::Format => F::Format,
+        })
+    }
+
+    /// Name in the menu, translated: the catalogue's name of the field (the same as in METADATEN).
     pub fn label(self) -> &'static str {
-        match self {
-            Field::Off => crate::tr("Aus"),
-            Field::Name => crate::tr("Dateiname"),
-            Field::Date => crate::tr("Aufnahmedatum"),
-            Field::Camera => crate::tr("Kamera"),
-            Field::Lens => crate::tr("Objektiv"),
-            Field::Exposure => crate::tr("Belichtung"),
-            Field::Pixels => crate::tr("Pixelmaße"),
-            Field::FileSize => crate::tr("Dateigröße"),
-            Field::Format => crate::tr("Format"),
+        match self.catalog() {
+            Some(id) => crate::tr(library::meta_fields::def(id).label),
+            None => crate::tr("Aus"),
         }
     }
 
@@ -223,6 +232,14 @@ fn file_size(b: u64, lang: Language) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every line field is a field of the metadata catalogue, each a different one.
+    #[test]
+    fn lines_choose_from_the_catalogue() {
+        let ids: Vec<_> = Field::ALL.iter().filter_map(|f| f.catalog()).collect();
+        assert_eq!(ids.len(), Field::ALL.len() - 1);
+        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len());
+    }
 
     fn row() -> Row {
         Row {

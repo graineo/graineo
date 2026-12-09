@@ -2,6 +2,9 @@
 resolver = "2"
 members = [
     "crates/x3f-entropy",
+    "crates/x3f-base",
+    "crates/x3f-spp-denoise",
+    "crates/x3f-spp",
     "crates/x3f-sys",
     "crates/x3f-core",
     "crates/x3f-cli",
@@ -20,6 +23,8 @@ keywords = ["foveon", "x3f", "sigma", "raw", "dng"]
 [workspace.dependencies]
 x3f-sys = { path = "crates/x3f-sys", version = "0.4.0", default-features = false }
 x3f-core = { path = "crates/x3f-core", version = "0.4.0" }
+x3f-base = { path = "crates/x3f-base", version = "0.4.0" }
+x3f-spp = { path = "crates/x3f-spp", version = "0.4.0" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 thiserror = "2"

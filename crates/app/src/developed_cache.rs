@@ -17,8 +17,8 @@ fn path(image_id: i64) -> PathBuf {
 }
 
 /// Store the view (JPEG encoding and writing in the background) with the fingerprint of its settings
-/// ([`crate::browse::expected`]).
-pub fn store(image_id: i64, view: &ColorImage, fingerprint: u64) {
+/// ([`crate::browse::expected`]) and the photo it shows (`owner`, [`crate::browse::owner`]).
+pub fn store(image_id: i64, owner: u64, view: &ColorImage, fingerprint: u64) {
     // photos of a viewed folder (not in the library) have IDs valid only for this session: nothing on disk
     if image_id <= 0 {
         return;
@@ -37,7 +37,7 @@ pub fn store(image_id: i64, view: &ColorImage, fingerprint: u64) {
         let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 88);
         if enc.encode_image(&image_rgb).is_ok() {
             if std::fs::rename(&part, &target).is_ok() {
-                crate::browse::set_developed(image_id, fingerprint);
+                crate::browse::set_developed(image_id, owner, fingerprint);
             }
         } else {
             let _ = std::fs::remove_file(&part);
@@ -55,14 +55,15 @@ pub fn discard(image_id: i64) {
 /// The photo was turned by hand (`quarters` clockwise): a stored view of the state before (`before` fingerprint)
 /// is turned along and counts for the state after; any other one is outdated anyway and stays as it is.
 pub fn turn(image_id: i64, quarters: u8, before: u64, after: u64) {
-    if image_id > 0 && crate::browse::developed(image_id) == Some(before) && library::preview::turn::turn_file(&path(image_id), quarters) {
-        crate::browse::set_developed(image_id, after);
+    if image_id > 0 {
+        crate::browse::turn_developed(image_id, before, after, || library::preview::turn::turn_file(&path(image_id), quarters));
     }
 }
 
-/// Most recently stored view, if any.
-pub fn load(image_id: i64) -> Option<ColorImage> {
-    if image_id <= 0 {
+/// Most recently stored view, if any and if it shows this photo (`owner`, [`crate::browse::owner`]): the image ID
+/// of a removed photo is given to the next photo added, and its view must not stand in for that one.
+pub fn load(image_id: i64, owner: u64) -> Option<ColorImage> {
+    if image_id <= 0 || crate::browse::developed(image_id, owner).is_none() {
         return None;
     }
     let b = image::open(path(image_id)).ok()?.to_rgb8();

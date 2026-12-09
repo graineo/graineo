@@ -39,7 +39,7 @@ fn image(w: usize, h: usize) -> Vec<[f32; 3]> {
 
 #[test]
 fn gpu_matches_cpu() {
-    if rawdev::gpu::gpu().is_none() {
+    if rawdev::gpu::gpu_for_test().is_none() {
         eprintln!("no GPU");
         return;
     }
@@ -86,7 +86,7 @@ fn times() {
                     })
                     .collect(),
             );
-            let gpu = rawdev::gpu::gpu().map(|_| {
+            let gpu = rawdev::gpu::gpu_for_test().map(|_| {
                 let job = rawdev::gpu::Job { noise: noise::parameter(&profile, &r, w, h, keep), sharpen: None, lens: None };
                 let _ = rawdev::gpu::detail(&src, w, h, &job); // shaders compiled
                 median(

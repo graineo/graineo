@@ -25,6 +25,11 @@ fn picture(w: usize, h: usize, seed: usize) -> Vec<f32> {
 
 #[test]
 fn discarded_gpu_work_is_refused_and_the_processor_computes() {
+    // the hook lives in the patched Metal backend; on another backend (equivalence run on lavapipe) it drops nothing
+    if pools::gpu_device::shared().is_ok_and(|d| d.info.backend != wgpu::Backend::Metal) {
+        eprintln!("discard hook is Metal-only, not applicable on this backend");
+        return;
+    }
     let (w, h) = (2600, 1700);
     let (clarity, texture) = (0.8f32, 0.5f32);
     // a first image on the GPU: its buffers now hold that image

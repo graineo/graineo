@@ -618,6 +618,27 @@ pub fn apply(px: &mut [[f32; 3]], w: usize, h: usize, profile: &Profile, r: &Noi
     });
 }
 
+/// Rows of the neighbourhood [`apply`] reads around a pixel: the à-trous levels (5 taps at step 2^l for the
+/// smoothing and again for the local energy) add up to less than this.
+pub const REACH: usize = 4 << LAYERS_C;
+
+/// [`apply`] from `src` into `dst` (both `w × h`), in bands of `band` rows, each computed with [`REACH`] rows above and
+/// below: the same pixels as [`apply`] on the whole image (every filter tap is the same expression per pixel; only the
+/// mirrored borders of a band differ, and they lie in the discarded margin), with temporary planes for one band
+/// instead of the whole image (≈ 36 bytes per pixel, 7 GB at 200 MP).
+pub fn apply_banded(src: &[[f32; 3]], dst: &mut [[f32; 3]], w: usize, h: usize, profile: &Profile, r: &NoiseReduction, keep_luminance: Option<[f32; 3]>, band: usize) {
+    let band = band.max(1);
+    let mut y0 = 0;
+    while y0 < h {
+        let y1 = (y0 + band).min(h);
+        let (a, b) = (y0.saturating_sub(REACH), (y1 + REACH).min(h));
+        let mut part = src[a * w..b * w].to_vec();
+        apply(&mut part, w, b - a, profile, r, keep_luminance);
+        dst[y0 * w..y1 * w].copy_from_slice(&part[(y0 - a) * w..(y1 - a) * w]);
+        y0 = y1;
+    }
+}
+
 // ---- finished images: noise without a mosaic (JPEG/TIFF, and linear RAW such as Canon sRAW/mRAW or linear DNG) ----
 
 /// Noise model of a finished image: per channel the variance of the second difference in the
@@ -691,6 +712,30 @@ pub fn image_profile_exact(m: NoiseModel, f: f32) -> Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`apply_banded`] gives exactly the pixels of [`apply`] on the whole image.
+    #[test]
+    fn banded_equals_whole() {
+        let (w, h) = (64usize, 1400usize);
+        let mut seed = 12345u64;
+        let src: Vec<[f32; 3]> = (0..w * h)
+            .map(|i| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let n = (seed >> 40) as f32 / (1u64 << 24) as f32 - 0.5;
+                let base = 0.3 + 0.2 * ((i % w) as f32 / w as f32);
+                [base + 0.02 * n, base + 0.015 * n, base - 0.01 * n]
+            })
+            .collect();
+        let profile = image_profile(NoiseModel { a: [0.0; 3], b: [1e-4; 3] }, 1.0);
+        let r = NoiseReduction { luminance: 40.0, luminance_detail: 50.0, color: 30.0, color_detail: 50.0 };
+        let keep = Some(REC709_LUMINANCE);
+        let mut whole = src.clone();
+        apply(&mut whole, w, h, &profile, &r, keep);
+        let mut banded = vec![[0.0; 3]; w * h];
+        apply_banded(&src, &mut banded, w, h, &profile, &r, keep, 100);
+        assert!(whole != src);
+        assert!(whole == banded);
+    }
 
     fn bayer(x: usize, y: usize) -> usize {
         [[0, 1], [1, 2]][y & 1][x & 1]

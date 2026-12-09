@@ -34,6 +34,23 @@ pub(crate) const ROUGH_MIN_ISO: f64 = 400.0;
 /// Capture ISO from which the fast preview of a Merrill photo (DP Merrill, SD1) is too rough to be shown.
 pub(crate) const MERRILL_ROUGH_MIN_ISO: f64 = 1600.0;
 
+/// Capture ISO up to which a Merrill photo opens without the own noise reduction in its first preview, when its exact
+/// base is computed the fast way (≈ 0.5 s; raised from 400 to 800 in 1.9.0): up to ISO 800 the camera data are clean enough for the few tenths of a second
+/// until the base replaces the picture, and the own noise reduction at preview size (≈ 0.2 s of wall time, ≈ 1.1 s of
+/// processor time on five threads, measured 1.9.0) would only delay the first picture and take cores from the base.
+/// Above this ISO (and on the reference way, which takes seconds) the first preview keeps it; from
+/// [`MERRILL_ROUGH_MIN_ISO`] on it is withheld anyway, but stays the fallback when the base fails.
+pub(crate) const MERRILL_PLAIN_MAX_ISO: f64 = 800.0;
+
+/// Does the first preview of this Sigma photo (`jobs::previews`) run the own noise reduction? Not for a Merrill photo
+/// up to [`MERRILL_PLAIN_MAX_ISO`] whose exact base is coming the fast way (see there); always otherwise.
+pub(crate) fn first_preview_denoised(cal: &develop::Calibration, s: &develop::Settings, path: &std::path::Path) -> bool {
+    use develop::calib::Model;
+    let merrill = matches!(cal.model, Model::Dp | Model::Sd1);
+    let base_coming = s.view == develop::View::Developed && develop::Session::uses_spp(s);
+    !(merrill && base_coming && capture_iso(cal) <= MERRILL_PLAIN_MAX_ISO && s.spp_key(path).engine == develop::spp::SppEngine::Fast)
+}
+
 /// Switch for comparisons: `GRAINEO_PREVIEW_HOLD=0` shows the fast preview at every ISO as before.
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

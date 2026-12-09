@@ -1,52 +1,23 @@
 //! wgpu CPU/GPU reference backend: mask rasterization on CPU, dense filters and corrections on GPU.
 use super::*;
-use std::sync::{Mutex, OnceLock};
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
     pipelines: [wgpu::ComputePipeline; 3],
     limit: u64,
-    lock: Mutex<()>,
+    /// image-sized buffers of the last layer, reused by the next job of the same size
+    pool: pools::BufferPool,
 }
-static GPU: OnceLock<Option<Gpu>> = OnceLock::new();
-impl Gpu {
-    fn new() -> Option<Self> {
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        // the graphics interface the window uses (setting "Grafikschnittstelle", WGPU_BACKEND)
-        desc.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
-        let backends = desc.backends;
-        let instance = wgpu::Instance::new(desc);
-        let adapter = // the card chosen in the settings ("Grafikkarte"), else the high-performance one
-        pollster::block_on(pools::request_adapter(&instance, backends))
-        .ok()?;
-        // Software renderers (e.g. WARP on Windows in a virtual machine): slower than the CPU and unreliable
-        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
-            return None;
-        }
-        let mut limits = wgpu::Limits::default();
-        let al = adapter.limits();
-        limits.max_storage_buffer_binding_size = al.max_storage_buffer_binding_size;
-        limits.max_buffer_size = al.max_buffer_size;
-        limits.max_storage_buffers_per_shader_stage = 8;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("graineo masks"),
-            required_features: wgpu::Features::empty(),
-            required_limits: limits,
-            memory_hints: wgpu::MemoryHints::Performance,
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            trace: wgpu::Trace::Off,
-        }))
-        .ok()?;
-        // wgpu ends the thread with a panic on an uncaught GPU error: count it instead (the job falls back to the
-        // processor, see `pools::gpu_errors`); a lost device switches every GPU path off
-        device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| pools::gpu_error("masks", &e.to_string())));
-        device.set_device_lost_callback(|reason, message| {
-            if reason != wgpu::DeviceLostReason::Destroyed {
-                pools::gpu_lost("masks", &message);
-            }
-        });
+static GPU: pools::GpuPath<Gpu> = pools::GpuPath::new("masks");
 
+/// Warm-up entry of this path ([`pools::gpu_warm`]).
+pub static WARM: pools::Warm = pools::Warm { label: "masks", formats: &[pools::WarmFormat::Any], run: || { let _ = GPU.get(Gpu::new); } };
+impl Gpu {
+    /// Shaders and pipelines on the shared compute device (`pools::gpu_device`); a shader the driver rejects is a
+    /// setup failure (the processor computes, tests fail).
+    fn new(dev: &'static pools::GpuDevice) -> std::result::Result<Self, pools::NoDevice> {
+        let (device, queue) = (dev.device.clone(), dev.queue.clone());
         let entries: Vec<_> = (0..8)
             .map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
@@ -70,51 +41,48 @@ impl Gpu {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("masks"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("gpu.wgsl").into()),
-        });
-        let pipelines = ["box_h", "box_v", "correct"].map(|entry| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&pl),
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
+        // SAFETY (loops of `gpu.wgsl`): constant 8/3 bounds, `x < w`/`y < h` with step 1, and the box windows
+        // `−r ≤ d ≤ r` with `r` clamped to 2²⁰ in the shader.
+        let pipelines = pools::gpu_device::validated(&device, || {
+            let module = unsafe { pools::trusted_shader(&device, "masks", include_str!("gpu.wgsl")) };
+            ["box_h", "box_v", "correct"].map(|entry| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&pl),
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: pools::pipeline_cache(),
+                })
             })
-        });
-        Some(Self {
+        })?;
+        Ok(Self {
             device,
             queue,
             layout,
             pipelines,
-            limit: (al.max_storage_buffer_binding_size as u64).min(al.max_buffer_size),
-            lock: Mutex::new(()),
+            limit: dev.max_buffer,
+            pool: pools::BufferPool::new(),
         })
     }
     fn buffer(&self, data: &[f32]) -> wgpu::Buffer {
         pools::buffer_init(&self.device, None, bytemuck::cast_slice(data), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC)
     }
-    fn empty(&self, bytes: u64) -> wgpu::Buffer {
-        self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: bytes,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        })
-    }
     fn layer(&self, image: Image<'_>, weights: &[f32], a: &Adjustments, view: View, table: Option<&crate::GradeTable>) -> Result<Vec<f32>> {
-        let _guard = self.lock.lock().map_err(|_| "GPU-Sperre".to_owned())?;
+        // the card's turn with precedence (`pools::card`); without it the processor computes
+        let _turn = pools::card::turn("masks").ok_or_else(|| "GPU busy".to_owned())?;
         let errors_before = pools::gpu_errors();
         let bytes = image.data.len() as u64 * 4;
         if bytes > self.limit {
             return Err("GPU-Puffergrenze überschritten".into());
         }
-        let src = self.buffer(image.data);
-        let mask = self.buffer(weights);
-        let out = self.empty(bytes);
-        let temp = self.empty(bytes);
+        // the image-sized buffers come from the pool (slider steps of the same layer reuse them)
+        let mut job = self.pool.job(&self.device);
+        let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
+        let src = job.filled(&self.queue, "masks image", bytemuck::cast_slice(image.data), storage);
+        let mask = job.filled(&self.queue, "masks weights", bytemuck::cast_slice(weights), storage);
+        let out = job.buffer("masks out", bytes, storage);
+        let temp = job.buffer("masks temp", bytes, storage);
         let spatial =
             a.clarity != 0.0 || a.texture != 0.0 || a.sharpness != 0.0 || a.noise_reduction != 0.0;
         let needed = [
@@ -123,7 +91,7 @@ impl Gpu {
             a.clarity != 0.0,
         ];
         let planes: Vec<_> = (0..3)
-            .map(|i| self.empty(if needed[i] { bytes } else { 12 }))
+            .map(|i| job.buffer("masks plane", if needed[i] { bytes } else { 12 }, storage))
             .collect();
         let dummy = self.buffer(&[0.0; 3]);
         let grade_table = match table {
@@ -235,34 +203,22 @@ impl Gpu {
             [&src; 3]
         };
         dispatch(&mut enc, 2, &base, &src, &out, ps);
-        let read = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: bytes,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let read = job.buffer("masks readback", bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
         enc.copy_buffer_to_buffer(&out, 0, &read, 0, bytes);
-        self.queue.submit([enc.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
-        read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| e.to_string())?;
-        rx.recv()
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
+        let index = self.queue.submit([enc.finish()]);
+        pools::gpu_queue::map_read(&self.device, read.slice(..bytes), &index, pools::gpu_stage::PATIENCE, "masks")
+            .map_err(|e| format!("{e:?}"))?;
         if pools::gpu_errors() != errors_before {
             return Err("GPU-Fehler".into());
         }
         let mapped = read
-            .slice(..)
+            .slice(..bytes)
             .get_mapped_range()
             .map_err(|e| e.to_string())?;
         let result: Vec<f32> = bytemuck::cast_slice(&mapped).to_vec();
         drop(mapped);
         read.unmap();
+        job.finish(true);
         if result.iter().any(|v| !v.is_finite()) {
             return Err("Nichtendliches GPU-Ergebnis".into());
         }
@@ -283,7 +239,7 @@ pub fn apply_view_graded(image: Image<'_>, document: &Document, view: View, tabl
     if document.version < 2 || !pools::gpu_allowed() {
         return Ok(None);
     }
-    let Some(gpu) = GPU.get_or_init(Gpu::new).as_ref() else {
+    let Some(gpu) = GPU.get(Gpu::new) else {
         return Ok(None);
     };
     let mut data = image.data.to_vec();

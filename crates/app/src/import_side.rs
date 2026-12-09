@@ -249,17 +249,10 @@ pub(super) fn right(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, St
             }
             lr::section_rule(ui);
             heading(ui, "Unterordner");
-            lr::switch_text(ui, &mut imp.by_date, "nach Aufnahmedatum (JJJJ/JJJJ-MM-TT)");
-            let example = imp.chosen().next().map(|ci| {
-                let k = &imp.cand[imp.cells[ci].members[0]];
-                let name = k.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                if imp.by_date && k.tag.len() >= 4 {
-                    format!("→ {}/{}/{name}", &k.tag[..4], k.tag)
-                } else {
-                    format!("→ {name}")
-                }
-            });
-            small(ui, &example.unwrap_or_default(), lr::TEXT_DIM());
+            let first = imp.chosen().next().map(|ci| &imp.cand[imp.cells[ci].members[0]]);
+            let day = first.map(|k| k.tag.clone()).filter(|t| t.len() == 10).unwrap_or_else(ci::today);
+            let name = first.and_then(|k| k.path.file_name()).map(|n| n.to_string_lossy().into_owned());
+            super::pattern::show(ui, &mut imp.by_date, &mut imp.folder_pattern, &day, name.as_deref());
             lr::section_rule(ui);
             ui.horizontal(|ui| {
                 heading(ui, "Zweite Kopie");
@@ -362,8 +355,7 @@ fn apply_on_import(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, Str
             let on = imp.stars >= s;
             // Phosphor stars as in the library (1.7: were filled text glyphs)
             let (rect, r) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
-            let col = if on || r.hovered() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() };
-            lr::paint_icon(ui.painter(), egui::Rect::from_center_size(rect.center(), egui::vec2(15.0, 15.0)), lr::Icon::Star, col);
+            lr::paint_rating_star(ui.painter(), rect.center(), 15.0, on, r.hovered());
             lr::hover_tip(ui, &r, &crate::trf!("{n} Sterne", n = s));
             if r.clicked() {
                 imp.stars = if imp.stars == s { 0 } else { s };
@@ -380,6 +372,9 @@ fn apply_on_import(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, Str
             let e = i as u8 + 1;
             imp.label = if imp.label == e { 0 } else { e };
         }
+    });
+    row(ui, "Urheber", &mut |ui| {
+        crate::lr::edit_field(ui, egui::TextEdit::singleline(&mut imp.creator).hint_text(crate::tr("z. B. Vorname Name")).desired_width(field_w));
     });
     row(ui, "Copyright", &mut |ui| {
         crate::lr::edit_field(ui, egui::TextEdit::singleline(&mut imp.copyright).hint_text(crate::tr("z. B. © 2026 Name")).desired_width(field_w));

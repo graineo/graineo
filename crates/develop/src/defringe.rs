@@ -180,31 +180,57 @@ fn chroma_of(packed: u32) -> [f32; 2] {
 /// small and the result is independent of the partitioning).
 const STRIP: usize = 64;
 
+/// The parameters of one fringe removal, shared by the processor ([`apply`]) and the card
+/// ([`crate::look_detail_gpu::defringe`]).
+pub(crate) struct Plan {
+    bands: Vec<Band>,
+    /// edge window ±r and protection window ±r2 (output pixels)
+    pub(crate) r: usize,
+    pub(crate) r2: usize,
+    /// 1 / (window area × 255)
+    pub(crate) norm: f32,
+    /// edge threshold: ramp of the brightness span of the encoded luminance
+    pub(crate) t0: f32,
+    pub(crate) t1: f32,
+}
+
+impl Plan {
+    /// `None` without an amount.
+    pub(crate) fn new(s: &Settings, geo: Geo) -> Option<Self> {
+        if !active(s) {
+            return None;
+        }
+        let bands: Vec<Band> = [
+            Band::new(s.defringe_purple_amount, s.defringe_purple_hue, purple_hue_deg),
+            Band::new(s.defringe_green_amount, s.defringe_green_hue, green_hue_deg),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let a = max_amount(s);
+        // Radius in full image pixels grows with the amount (as in common photo apps, a higher
+        // amount also acts wider), converted to output pixels
+        let r_full = 1.5 + 4.5 * a;
+        let r = (r_full / geo.scale.max(1.0)).round().max(1.0) as usize;
+        let r2 = 3 * r;
+        let norm = 1.0 / ((2 * r2 + 1) as f32 * (2 * r2 + 1) as f32 * 255.0);
+        Some(Plan { bands, r, r2, norm, t0: 0.16 - 0.06 * a, t1: 0.36 - 0.1 * a })
+    }
+
+    /// The hue ranges as `[lo, hi, strength]` (at most two).
+    pub(crate) fn bands(&self) -> Vec<[f32; 3]> {
+        self.bands.iter().map(|b| [b.lo, b.hi, b.k]).collect()
+    }
+}
+
 /// Remove colour fringes in image `img` (sRGB, position `geo`). Without an amount: nothing (bit-identical).
 pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
-    if !active(s) {
-        return;
-    }
+    let Some(plan) = Plan::new(s, geo) else { return };
     let (w, h) = (img.width, img.height);
     if w < 3 || h < 3 {
         return;
     }
-    let bands: Vec<Band> = [
-        Band::new(s.defringe_purple_amount, s.defringe_purple_hue, purple_hue_deg),
-        Band::new(s.defringe_green_amount, s.defringe_green_hue, green_hue_deg),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let a = max_amount(s);
-    // Radius in full image pixels grows with the amount (as in common photo apps, a higher
-    // amount also acts wider), converted to output pixels
-    let r_full = 1.5 + 4.5 * a;
-    let r = (r_full / geo.scale.max(1.0)).round().max(1.0) as usize;
-    let r2 = 3 * r;
-    let norm = 1.0 / ((2 * r2 + 1) as f32 * (2 * r2 + 1) as f32 * 255.0);
-    // Edge threshold: brightness span of the encoded luminance in the neighbourhood
-    let (t0, t1) = (0.16 - 0.06 * a, 0.36 - 0.1 * a);
+    let Plan { bands, r, r2, norm, t0, t1 } = plan;
 
     // 1. Per pixel: luminance (bits 24–31), fringe membership × 255 (16–23), colour differences
     //    (0–15). The running maximum/minimum thus yields membership and colour of the

@@ -208,7 +208,7 @@ fn an_area_is_never_left_out_of_the_full_resolution_silently() {
 /// photo has no file and leaves through "HDR entfernen (Quellen bleiben)".
 #[test]
 fn deleting_a_merged_photo_names_the_reason() {
-    let p = crate::delete::plan(vec![crate::delete::Candidate { image: 1, file: 1, path: PathBuf::from("/not/there/IMG_2-HDR.dng"), state: library::merge::STATUS_VIRTUAL as u8, copy: false }]);
+    let p = crate::delete::plan(vec![crate::delete::Candidate { image: 1, file: 1, path: PathBuf::from("/not/there/IMG_2-HDR.dng"), state: library::merge::STATUS_VIRTUAL as u8, copy: false }], &[]);
     assert!(p.disk.is_empty() && p.missing.is_empty(), "a merged photo is never deleted as a file");
     assert!(p.skipped.iter().all(|(_, why)| why != crate::tr("Zustand unbekannt")), "skipped as {:?}", p.skipped);
 }

@@ -553,3 +553,69 @@ mod settle_tests {
         assert_eq!((z, p), (1.5, Vec2::new(30.0, 0.0)));
     }
 }
+
+/// The level a click (or Z / space) on the fitted photo zooms to: the last level above fit the user chose,
+/// kept as a multiple of 100 % so that it carries over to the next photo (session only). Starts at 100 %.
+/// Fit itself never overwrites it. Single owner: [`crate::App`] observes the view once per frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClickLevel {
+    scale: f32,
+}
+impl Default for ClickLevel {
+    fn default() -> Self {
+        Self { scale: 1.0 }
+    }
+}
+impl ClickLevel {
+    /// Zoom factors (relative to fit) at or below this count as fitted and are not remembered.
+    const FIT_MARGIN: f32 = 1.05;
+    /// Note the current view; `busy`: a gesture or transition is still running (only settled levels count).
+    pub fn observe(&mut self, zoom: f32, one_to_one: f32, busy: bool) {
+        if !busy && zoom > Self::FIT_MARGIN && one_to_one > 1e-3 {
+            self.scale = zoom / one_to_one;
+        }
+    }
+    /// Remembered level as a multiple of 100 % (1.0 = 100 %).
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+    /// The zoom factor (relative to fit) for a photo whose 100 % is `one_to_one`, within `max_factor` × 100 %.
+    pub fn target(&self, one_to_one: f32, max_factor: f32) -> f32 {
+        (one_to_one * self.scale).clamp(1.0, one_to_one.max(1.0) * max_factor)
+    }
+}
+
+#[cfg(test)]
+mod click_level_tests {
+    use super::ClickLevel;
+
+    #[test]
+    fn starts_at_one_to_one() {
+        assert_eq!(ClickLevel::default().target(3.0, 4.0), 3.0);
+    }
+
+    #[test]
+    fn remembers_last_level_above_fit_across_photos() {
+        let mut l = ClickLevel::default();
+        l.observe(6.0, 3.0, false); // 200 % on a photo whose 100 % is 3× fit
+        l.observe(1.0, 3.0, false); // back to fit: does not overwrite
+        assert_eq!(l.scale(), 2.0);
+        assert_eq!(l.target(5.0, 4.0), 10.0); // next photo: 200 % again
+    }
+
+    #[test]
+    fn ignores_running_gestures_and_near_fit() {
+        let mut l = ClickLevel::default();
+        l.observe(9.0, 3.0, true);
+        l.observe(1.03, 3.0, false);
+        assert_eq!(l.scale(), 1.0);
+    }
+
+    #[test]
+    fn clamps_to_fit_and_maximum() {
+        let mut l = ClickLevel::default();
+        l.observe(12.0, 3.0, false); // 400 %
+        assert_eq!(l.target(5.0, 2.0), 10.0); // at most 2 × 100 %
+        assert_eq!(ClickLevel::default().target(0.5, 4.0), 1.0); // photo smaller than the view: fit
+    }
+}

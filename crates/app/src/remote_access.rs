@@ -51,6 +51,12 @@ fn port() -> u16 {
     setting_i64(KEY_PORT, remote::DEFAULT_PORT as i64).clamp(1024, 65535) as u16
 }
 
+/// Names of the paired devices ("Annas iPad"), read from the stored list (also while remote access is off); the bug
+/// report removes them.
+pub(crate) fn device_names() -> Vec<String> {
+    remote::devices::Devices::load(&options().dir).list().into_iter().map(|d| d.name).collect()
+}
+
 fn options() -> remote::Options {
     let mut o = remote::Options::standard(port());
     if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {

@@ -35,12 +35,19 @@ const YUV: [f32; 9] = [0.299, 0.587, 0.114, -0.14713, -0.28886, 0.436, 0.615, -0
 /// minimum/maximum, the own stage's choice).
 /// `rgb` interleaved, in place; `r = 0` does nothing.
 pub fn chroma_limit(rgb: &mut [f32], w: usize, h: usize, r: usize, rank: usize) {
+    chroma_limit_with(rgb, w, h, r, rank, true)
+}
+
+fn chroma_limit_with(rgb: &mut [f32], w: usize, h: usize, r: usize, rank: usize, fast: bool) {
     const MAX_RANK: usize = 3;
     if r == 0 || w == 0 || h == 0 {
         return;
     }
     let rank = rank.min(MAX_RANK).min((2 * r + 1) * (2 * r + 1) - 2);
     let inv = crate::matrix::Mat3(YUV.map(f64::from)).inverse().expect("YUV invertible").to_f32();
+    if fast && r == 1 && rank == 0 && w >= 3 && h >= 3 {
+        return chroma_limit_3x3(rgb, w, h, &inv);
+    }
     let uv: Vec<[f32; 2]> = rgb.par_chunks(3).map(|p| [1, 2].map(|k| YUV[k * 3] * p[0] + YUV[k * 3 + 1] * p[1] + YUV[k * 3 + 2] * p[2])).collect();
     let r = r as isize;
     rgb.par_chunks_mut(w * 3).enumerate().for_each(|(y, line)| {
@@ -77,6 +84,83 @@ pub fn chroma_limit(rgb: &mut [f32], w: usize, h: usize, r: usize, rank: usize) 
                     }
                 }
                 *v = v.clamp(lo[rank], hi[rank]);
+            }
+            let yuv = [luma, q[0], q[1]];
+            for k in 0..3 {
+                p[k] = inv[k * 3] * yuv[0] + inv[k * 3 + 1] * yuv[1] + inv[k * 3 + 2] * yuv[2];
+            }
+        }
+    });
+}
+
+/// [`chroma_limit`] for `r = 1`, `rank = 0` (the own stage's choice): the same result bit for bit, in a form the
+/// compiler vectorises. U and V lie in separate planes; per row the minimum and maximum of the three rows above,
+/// at and below each column are formed once, and the 8-neighbour range of a pixel is
+/// `min(column x−1, column x+1, above x, below x)` (minimum and maximum are exact, so the order does not matter).
+/// Edge pixels repeat the edge as in the general form, where the clamped neighbour can be the pixel itself; rows 0
+/// and h−1 and columns 0 and w−1 therefore take the general neighbourhood rule.
+fn chroma_limit_3x3(rgb: &mut [f32], w: usize, h: usize, inv: &[f32; 9]) {
+    let mut u = vec![0f32; w * h];
+    let mut v = vec![0f32; w * h];
+    u.par_chunks_mut(w).zip(v.par_chunks_mut(w)).zip(rgb.par_chunks(w * 3)).for_each(|((ur, vr), line)| {
+        for ((p, uo), vo) in line.chunks_exact(3).zip(ur.iter_mut()).zip(vr.iter_mut()) {
+            *uo = YUV[3] * p[0] + YUV[4] * p[1] + YUV[5] * p[2];
+            *vo = YUV[6] * p[0] + YUV[7] * p[1] + YUV[8] * p[2];
+        }
+    });
+    let (u, v) = (&u[..], &v[..]);
+    rgb.par_chunks_mut(w * 3).enumerate().for_each(|(y, line)| {
+        let ya = y.saturating_sub(1);
+        let yb = (y + 1).min(h - 1);
+        // per plane: column min/max over the 3 rows, and min/max of the rows above and below only
+        let mut bounds = [[0f32; 2]; 2];
+        let mut lo = [vec![0f32; w], vec![0f32; w]];
+        let mut hi = [vec![0f32; w], vec![0f32; w]];
+        let mut lo2 = [vec![0f32; w], vec![0f32; w]];
+        let mut hi2 = [vec![0f32; w], vec![0f32; w]];
+        for (c, plane) in [u, v].into_iter().enumerate() {
+            let (a, m, b) = (&plane[ya * w..ya * w + w], &plane[y * w..y * w + w], &plane[yb * w..yb * w + w]);
+            for x in 0..w {
+                let ab_lo = a[x].min(b[x]);
+                let ab_hi = a[x].max(b[x]);
+                lo2[c][x] = ab_lo;
+                hi2[c][x] = ab_hi;
+                lo[c][x] = ab_lo.min(m[x]);
+                hi[c][x] = ab_hi.max(m[x]);
+            }
+        }
+        let general = y == 0 || y == h - 1;
+        for x in 0..w {
+            let p = &mut line[x * 3..x * 3 + 3];
+            let luma = YUV[0] * p[0] + YUV[1] * p[1] + YUV[2] * p[2];
+            let mut q = [u[y * w + x], v[y * w + x]];
+            if general || x == 0 || x == w - 1 {
+                for (c, plane) in [u, v].into_iter().enumerate() {
+                    let (mut l, mut g) = (f32::MAX, f32::MIN);
+                    for dy in -1isize..=1 {
+                        let yy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
+                        for dx in -1isize..=1 {
+                            if dx == 0 && dy == 0 {
+                                continue;
+                            }
+                            let n = plane[yy * w + (x as isize + dx).clamp(0, w as isize - 1) as usize];
+                            if n < l {
+                                l = n;
+                            }
+                            if n > g {
+                                g = n;
+                            }
+                        }
+                    }
+                    bounds[c] = [l, g];
+                }
+            } else {
+                for c in 0..2 {
+                    bounds[c] = [lo[c][x - 1].min(lo[c][x + 1]).min(lo2[c][x]), hi[c][x - 1].max(hi[c][x + 1]).max(hi2[c][x])];
+                }
+            }
+            for c in 0..2 {
+                q[c] = q[c].clamp(bounds[c][0], bounds[c][1]);
             }
             let yuv = [luma, q[0], q[1]];
             for k in 0..3 {
@@ -132,6 +216,12 @@ impl Axes {
         for k in 0..3 {
             p[k] += d[k * 3 + 1] * dcb + d[k * 3 + 2] * dcr;
         }
+    }
+
+    /// Hue shifts (degrees) and saturation factors at the 21 hue nodes, and the inverse of the YCbCr matrix: the
+    /// tables of [`Axes::apply`] for the graphics card.
+    pub fn tables(&self) -> ([f32; 21], [f32; 21], [f32; 9]) {
+        (self.shift, self.sat, *ycc_inverse())
     }
 
     /// Apply to gamma-encoded 16-bit pixels (interleaved RGB).
@@ -266,18 +356,23 @@ fn lab_finv(v: f32) -> f32 {
     if v > D { v * v * v } else { 3.0 * D * D * (v - 4.0 / 29.0) }
 }
 
+/// RGB counts (`white` = L* 100) → XYZ / white point in one matrix, and back.
+pub(crate) fn lab_matrices(white: f32) -> ([f32; 9], [f32; 9]) {
+    let wn: [f64; 3] = std::array::from_fn(|r| RGB2XYZ[r * 3] + RGB2XYZ[r * 3 + 1] + RGB2XYZ[r * 3 + 2]);
+    let k = 1.0 / white as f64;
+    let fwd: [f32; 9] = std::array::from_fn(|i| (RGB2XYZ[i] * k / wn[i / 3]) as f32);
+    let inv64 = crate::matrix::Mat3(RGB2XYZ).inverse().expect("sRGB matrix invertible").0;
+    let back: [f32; 9] = std::array::from_fn(|i| (inv64[i] * wn[i % 3] / k) as f32);
+    (fwd, back)
+}
+
 /// Local contrast on L* (see module) of linear RGB counts `rgb` (`w × h`, interleaved, in place); `white`: counts of
 /// L* = 100. The colour conversions run in f32 (against f64: ΔE00 of the result below 0.01).
 pub fn local_contrast(rgb: &mut [f32], w: usize, h: usize, white: f32, gains: &[f32], soft: f32) {
     if w < 2 || h < 2 || gains.is_empty() {
         return;
     }
-    let wn: [f64; 3] = std::array::from_fn(|r| RGB2XYZ[r * 3] + RGB2XYZ[r * 3 + 1] + RGB2XYZ[r * 3 + 2]);
-    let k = 1.0 / white as f64;
-    // RGB counts → XYZ / white point in one matrix, and back
-    let fwd: [f32; 9] = std::array::from_fn(|i| (RGB2XYZ[i] * k / wn[i / 3]) as f32);
-    let inv64 = crate::matrix::Mat3(RGB2XYZ).inverse().expect("sRGB matrix invertible").0;
-    let back: [f32; 9] = std::array::from_fn(|i| (inv64[i] * wn[i % 3] / k) as f32);
+    let (fwd, back) = lab_matrices(white);
     let mut l = vec![0f32; w * h];
     let ab: Vec<[f32; 2]> = rgb
         .par_chunks(3)
@@ -300,36 +395,55 @@ pub fn local_contrast(rgb: &mut [f32], w: usize, h: usize, white: f32, gains: &[
 
 /// 5-tap binomial blur (1 4 6 4 1)/16, separable, edges repeated.
 fn binomial(src: &[f32], w: usize, h: usize) -> Vec<f32> {
-    const K: [f32; 5] = [1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0];
     let mut tmp = vec![0f32; w * h];
-    tmp.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        let s = &src[y * w..(y + 1) * w];
-        for (x, o) in row.iter_mut().enumerate() {
-            *o = (0..5).map(|i| K[i] * s[(x + i).saturating_sub(2).min(w - 1)]).sum();
-        }
-    });
+    tmp.par_chunks_mut(w).enumerate().for_each(|(y, row)| blur_row(&src[y * w..(y + 1) * w], row, 1));
     let mut out = vec![0f32; w * h];
     out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        for (x, o) in row.iter_mut().enumerate() {
-            *o = (0..5).map(|i| K[i] * tmp[(y + i).saturating_sub(2).min(h - 1) * w + x]).sum();
-        }
+        let r: [&[f32]; 5] = std::array::from_fn(|i| {
+            let yy = (y + i).saturating_sub(2).min(h - 1);
+            &tmp[yy * w..(yy + 1) * w]
+        });
+        blur_column(&r, row);
     });
     out
+}
+
+/// Binomial weights (1 4 6 4 1)/16.
+const BINOMIAL: [f32; 5] = [1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0];
+
+/// Five weighted values summed in the order of the taps, as an iterator sum (the arithmetic of every blur value
+/// stays the same in the vectorised inner loops and at the edges).
+#[inline(always)]
+fn tap5(v: [f32; 5]) -> f32 {
+    let k = BINOMIAL;
+    [k[0] * v[0], k[1] * v[1], k[2] * v[2], k[3] * v[3], k[4] * v[4]].into_iter().sum()
+}
+
+/// Horizontal blur of one row at every `step`-th position (`out[i]` at `x = step · i`), edges repeated.
+fn blur_row(s: &[f32], out: &mut [f32], step: usize) {
+    let w = s.len();
+    let at = |x: usize| tap5(std::array::from_fn(|i| s[(x + i).saturating_sub(2).min(w - 1)]));
+    for (i, o) in out.iter_mut().enumerate() {
+        let x = step * i;
+        *o = if x >= 2 && x + 2 < w { tap5([s[x - 2], s[x - 1], s[x], s[x + 1], s[x + 2]]) } else { at(x) };
+    }
+}
+
+/// Vertical blur: five rows (edges already repeated by the caller) into one.
+fn blur_column(r: &[&[f32]; 5], out: &mut [f32]) {
+    let n = out.len();
+    let (r0, r1, r2, r3, r4) = (&r[0][..n], &r[1][..n], &r[2][..n], &r[3][..n], &r[4][..n]);
+    for x in 0..n {
+        out[x] = tap5([r0[x], r1[x], r2[x], r3[x], r4[x]]);
+    }
 }
 
 /// One pyramid step down: the binomial blur at the kept (even) positions only, `(w/2) × (h/2)` (rounded up). Same
 /// arithmetic per value as blurring the whole level and taking every second sample.
 fn shrink(src: &[f32], w: usize, h: usize) -> (Vec<f32>, usize, usize) {
-    const K: [f32; 5] = [1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0];
     let (w2, h2) = (w.div_ceil(2), h.div_ceil(2));
     let mut tmp = vec![0f32; w2 * h];
-    tmp.par_chunks_mut(w2).enumerate().for_each(|(y, row)| {
-        let s = &src[y * w..(y + 1) * w];
-        for (x2, o) in row.iter_mut().enumerate() {
-            let x = 2 * x2;
-            *o = (0..5).map(|i| K[i] * s[(x + i).saturating_sub(2).min(w - 1)]).sum();
-        }
-    });
+    tmp.par_chunks_mut(w2).enumerate().for_each(|(y, row)| blur_row(&src[y * w..(y + 1) * w], row, 2));
     let mut out = vec![0f32; w2 * h2];
     out.par_chunks_mut(w2).enumerate().for_each(|(y2, row)| {
         let y = 2 * y2;
@@ -337,9 +451,7 @@ fn shrink(src: &[f32], w: usize, h: usize) -> (Vec<f32>, usize, usize) {
             let yy = (y + i).saturating_sub(2).min(h - 1);
             &tmp[yy * w2..(yy + 1) * w2]
         });
-        for (x2, o) in row.iter_mut().enumerate() {
-            *o = (0..5).map(|i| K[i] * r[i][x2]).sum();
-        }
+        blur_column(&r, row);
     });
     (out, w2, h2)
 }
@@ -432,6 +544,53 @@ mod tests {
         chroma_limit(&mut rgb, w, h, 1, 0);
         let p = &rgb[(4 * w + 4) * 3..(4 * w + 4) * 3 + 3];
         assert!((p[0] - p[1]).abs() < 1e-2 && (p[1] - p[2]).abs() < 1e-2, "{p:?}");
+    }
+
+    /// The blur in its first, plain form (reference for the vectorised one).
+    fn binomial_plain(src: &[f32], w: usize, h: usize, step: usize) -> Vec<f32> {
+        const K: [f32; 5] = BINOMIAL;
+        let (w2, h2) = (w.div_ceil(step), h.div_ceil(step));
+        let mut tmp = vec![0f32; w2 * h];
+        for y in 0..h {
+            for x2 in 0..w2 {
+                tmp[y * w2 + x2] = (0..5).map(|i| K[i] * src[y * w + (step * x2 + i).saturating_sub(2).min(w - 1)]).sum();
+            }
+        }
+        let mut out = vec![0f32; w2 * h2];
+        for y2 in 0..h2 {
+            for x2 in 0..w2 {
+                out[y2 * w2 + x2] = (0..5).map(|i| K[i] * tmp[(step * y2 + i).saturating_sub(2).min(h - 1) * w2 + x2]).sum();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn blur_and_shrink_are_bit_identical_to_the_plain_form() {
+        for (w, h) in [(1, 1), (2, 3), (5, 4), (67, 41)] {
+            let src: Vec<f32> = (0..w * h).map(|i| ((i * 7919) % 1013) as f32 * 0.37 - 150.0).collect();
+            let a = binomial(&src, w, h);
+            assert!(a.iter().zip(&binomial_plain(&src, w, h, 1)).all(|(x, y)| x.to_bits() == y.to_bits()), "{w}x{h}");
+            let (b, _, _) = shrink(&src, w, h);
+            assert!(b.iter().zip(&binomial_plain(&src, w, h, 2)).all(|(x, y)| x.to_bits() == y.to_bits()), "shrink {w}x{h}");
+        }
+    }
+
+    #[test]
+    fn clamp_fast_form_is_bit_identical() {
+        for (w, h) in [(3, 3), (4, 7), (61, 37)] {
+            let mut seed = 12345u32;
+            let rgb: Vec<f32> = (0..w * h * 3)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (seed >> 8) as f32 / 4096.0 - 800.0
+                })
+                .collect();
+            let (mut a, mut b) = (rgb.clone(), rgb);
+            chroma_limit_with(&mut a, w, h, 1, 0, true);
+            chroma_limit_with(&mut b, w, h, 1, 0, false);
+            assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()), "{w}x{h}");
+        }
     }
 
     #[test]

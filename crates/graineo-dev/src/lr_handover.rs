@@ -23,8 +23,12 @@ fn catalog_arg(args: &[String]) -> PathBuf {
     value(args, "--catalog").map(PathBuf::from).unwrap_or_else(crate::dev_catalog)
 }
 
-fn library_arg(args: &[String]) -> PathBuf {
-    value(args, "--library").map(PathBuf::from).unwrap_or_else(library::db_path)
+/// `--library`, else the test library; the real one only with `--real-library` (`library::tool_guard`).
+fn library_arg(args: &[String]) -> Result<PathBuf> {
+    match value(args, "--library") {
+        Some(p) => Ok(PathBuf::from(p)),
+        None => library::tool_guard::tool_library_path(args.iter().any(|a| a == library::tool_guard::REAL_LIBRARY_FLAG)).map_err(anyhow::Error::msg),
+    }
 }
 
 pub fn dry_run(args: &[String]) -> Result<()> {
@@ -33,7 +37,7 @@ pub fn dry_run(args: &[String]) -> Result<()> {
         bail!("--write only with GRAINEO_DATA_DIR (test folder)");
     }
     let catalog = catalog_arg(args);
-    let db_path = library_arg(args);
+    let db_path = library_arg(args)?;
     let db = if write { library::db::Db::open(&db_path)? } else { library::db::Db::read_only(&db_path)? };
     let r = library::lr_handover::run(&db, &catalog, write, &|d, t| eprint!("\r{d} / {t}"), &AtomicBool::new(false)).map_err(anyhow::Error::msg)?;
     eprintln!();
@@ -64,7 +68,7 @@ fn render(doc: &rawdev::RawDoc, s: &develop::Settings) -> u64 {
 
 pub fn check(args: &[String]) -> Result<()> {
     let catalog = catalog_arg(args);
-    let db = library::db::Db::read_only(&library_arg(args))?;
+    let db = library::db::Db::read_only(&library_arg(args)?)?;
     let do_render = args.iter().any(|a| a == "--render");
     let files: Vec<(String, String)> = {
         let mut st = db.conn.prepare(

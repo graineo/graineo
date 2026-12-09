@@ -7,7 +7,8 @@
 # References: crates/graineo-dev/reference/sigma.txt (columns: kind, file name, checksum), plus – if present –
 # the local list $LOCAL/check-reference.lokal in the same format (test files that do not belong in the repository).
 # Kinds: spphash = `graineo-dev spphash` (Sigma base); color/mono = image data (TIFF without header) from
-# `graineo-dev develop <file> <out.tif> --spp --baseline --reference [--mono]`.
+# `graineo-dev develop <file> <out.tif> --spp --baseline --reference --sigma-tables [--mono]`
+# (--sigma-tables: Sigma's integer tone tables, the reference output; exports use true 16-bit gradations).
 # Both use the bit-exact reference way of Sigma's Merrill base (noise reduction on the processor), never the graphics
 # card: spphash always does (the graphics card only with X3F_SPP_GPU, unset here), develop through `--reference`.
 # So a faster graphics-card way may change its output without touching these checksums.
@@ -42,9 +43,11 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/data"
 export GRAINEO_DATA_DIR="$WORK/data" GRAINEO_NO_DISK_CACHE=1 GRAINEO_NO_PHOTOKIT=1 GRAINEO_LIBRARY_NO_SYNC=1 GRAINEO_LIBRARY_SIDECARS=0
-# the Quattro full chain on the processor: deterministic, bit-identical across machines (its GPU path differs by
-# rounding only and has its own comparison, the tests quattro_hi::tests::graphics_card_matches_processor and quattro_hi::upscale::tests::graphics_card_matches_processor)
-export GRAINEO_QUATTRO_GPU=0
+# the reference way of computing: every stage with a graphics-card path computes on the processor (Sigma output,
+# Classic chain, geometry, analyses, Quattro full chain, look, film, Bayer/X-Trans), deterministic and bit-identical
+# across machines. The card paths differ by rounding only and have their own comparisons (develop::geometry_gpu::tests,
+# quattro_hi::tests::graphics_card_matches_processor, `graineo-dev sigma-out`). One value: crates/pools/src/exec.rs.
+export GRAINEO_EXEC=reference
 # the Merrill base of spphash on the reference way (see above)
 unset X3F_SPP_GPU
 
@@ -63,7 +66,7 @@ compute() { # compute <kind> <path>
       local extra=()
       [ "$1" = mono ] && extra=(--mono)
       rm -f "$WORK/image.tif"
-      "$DEV" develop "$2" "$WORK/image.tif" --spp --baseline --reference ${extra[@]+"${extra[@]}"} > "$WORK/log.txt" 2>&1 \
+      "$DEV" develop "$2" "$WORK/image.tif" --spp --baseline --reference --sigma-tables ${extra[@]+"${extra[@]}"} > "$WORK/log.txt" 2>&1 \
         && python3 -I "$ROOT/scripts/tiff_pixel_hash.py" "$WORK/image.tif" ;;
     *) echo "unknown kind" ;;
   esac

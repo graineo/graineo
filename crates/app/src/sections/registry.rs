@@ -100,6 +100,8 @@ pub static SECTIONS: &[SectionDef] = &[
     s("presets", "history", "Verlauf"),
     // Info (library and Develop, `library_ui.rs`)
     s("info", "rating", "Bewertung"),
+    // only for a RAW+JPEG pair (library_pair_view.rs)
+    s("info", "pair", "Paar"),
     s("info", "metadata", "Metadaten"),
     c("info", "capture_details", "Aufnahmedetails"),
     s("info", "ai", "KI"),
@@ -299,6 +301,7 @@ mod tests {
             "Vorgaben" => "presets",
             "Verlauf" => "history",
             "Bewertung" => "rating",
+            "Paar" => "pair",
             "Metadaten" => "metadata",
             "Aufnahmedetails" => "capture_details",
             "KI" => "ai",

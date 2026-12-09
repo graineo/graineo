@@ -178,7 +178,8 @@ pub fn from_spp(x3f: &Path) -> bool {
 /// removes them from the XMP again; rating and flag only on change (foreign XMP fields stay). Errors (e.g. protected,
 /// unreadable file) as text.
 pub fn save(x3f: &Path, s: &Settings, meta: &Meta) -> Result<(), String> {
-    if let Some(loc) = library::store::locate(x3f) {
+    // a library that cannot be asked right now is no reason to write a sidecar next to a photo of it
+    if let Some(loc) = library::store::lookup(x3f).map_err(|e| crate::trf!("Bibliothek nicht erreichbar, nicht gespeichert: {e}", e = e))? {
         return save_to_library(x3f, loc, s, meta);
     }
     let xp = sidecar_path(x3f);

@@ -1338,6 +1338,10 @@ fn split_axis(n: usize, last_left: i64, advance: usize) -> (Vec<f32>, usize) {
     (v, nl)
 }
 
+/// WGSL of the lens kernels on a [`Grid`] (`vignette`, `geometrie`): appended to the GPU shaders that correct a lens
+/// (`rawdev::gpu`, `develop::geometry_gpu`); see the head of the file for the bindings it expects.
+pub const GRID_WGSL: &str = include_str!("lens_grid.wgsl");
+
 /// Lanczos-3 weights (257 steps × 6), as used by the CPU.
 pub fn lanczos_weights() -> Vec<[f32; 6]> {
     lanczos_table().to_vec()

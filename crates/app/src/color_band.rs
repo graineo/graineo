@@ -663,17 +663,25 @@ pub fn show(ui: &mut egui::Ui, hsl: &mut [[f32; 3]; NODES], width: &mut [f32; NO
     // histogram strip: share of each hue in the photo
     if let Some(hist) = histogram(index) {
         let p = ui.painter_at(hist_rect);
+        // baseline over the full width of the band, so a photo with few hues still shows the whole axis
+        p.line_segment([egui::pos2(hist_rect.left(), hist_rect.bottom() - 0.5), egui::pos2(hist_rect.right(), hist_rect.bottom() - 0.5)], Stroke::new(1.0, lr::RULE()));
         let bw = hist_rect.width() / HIST_BINS as f32;
         for b in 0..HIST_BINS {
             let hue = (b as f32 + 0.5) * 360.0 / HIST_BINS as f32;
             let v = hist[b];
-            if v <= 0.0 {
+            // a trace below 0.3 % of the strongest hue is noise, not a colour of the photo
+            if v < 0.003 {
                 continue;
             }
             let x = hist_rect.left() + hue_to_x(hue) * hist_rect.width();
-            let hh = (hist_rect.height() - 2.0) * v.sqrt();
+            // at least 2 pt: a little of a hue stays visible and differs from none
+            let hh = ((hist_rect.height() - 2.0) * v.sqrt()).max(2.0);
             let bar = egui::Rect::from_min_max(egui::pos2(x - bw * 0.5, hist_rect.bottom() - hh), egui::pos2(x + bw * 0.5, hist_rect.bottom()));
-            p.rect_filled(bar, 0.0, lr::TEXT_DIM());
+            // the bar in its own hue, muted so the strip stays calm next to the band; on a light panel stronger and
+            // darker, a pastel bar vanished on the light grey
+            let (sat, val) = if ui.visuals().dark_mode { (0.45, 0.75) } else { (0.85, 0.62) };
+            let ink = Color32::from(egui::ecolor::Hsva::new(hue / 360.0, sat, val, 1.0));
+            p.rect_filled(bar, 0.0, ink);
         }
     }
 

@@ -851,6 +851,10 @@ pub mod files {
     /// still recognised and tidied up.
     pub const PARTIAL_COPY: &str = "kopie";
 
+    /// Prefix of the side files of a daily backup in progress (`.library-sicherung-<process>-<n>.sqlite.tmp` next to
+    /// the library, `.library-sicherung-<…>.tmp` in the backup folders) up to 1.9.0; leftovers are still tidied up.
+    pub const BACKUP_TEMP: &str = ".library-sicherung-";
+
     /// States of the move journals (`journal/*.json`): old → new.
     pub const JOURNAL_STATUS: &[(&str, &str)] = &[
         ("geplant", "planned"),

@@ -564,7 +564,7 @@ fn base_full(src: &MergedSource, plan: Option<hdr::Plan>, cancel: &AtomicBool, p
             let pf = |f: f32| progress(Phase::Full, f);
             let ctl = hdr::Control { cancel, progress: &pf };
             // X-Trans: Markesteijn on the GPU where available (as for single photos); the CPU stays the fallback
-            let gpu = std::env::var("GRAINEO_GPU_DEMOSAIC").as_deref() != Ok("0") && crate::gpu::gpu().is_some();
+            let gpu = pools::exec::stage(pools::Stage::RawDemosaic) && crate::gpu::gpu().is_some();
             let hook = move |m: &[f32], w: usize, h: usize, pat: [[u8; 6]; 6], sensor: raw::Sensor| -> Option<Vec<[f32; 3]>> {
                 if gpu && sensor == raw::Sensor::XTrans {
                     crate::gpu::xtrans::markesteijn(m, w, h, pat)

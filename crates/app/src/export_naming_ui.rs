@@ -508,6 +508,7 @@ impl crate::App {
                 t.limit_size = Some(self.export_limit_size);
                 t.size = serde_json::to_value(self.export_size).ok();
                 t.resize = Some(self.export_resize.key().to_string());
+                t.file_size_limit = Some(self.export_options.file_size_limit);
                 t.dir = self.export_dir.as_ref().map(|d| d.to_string_lossy().into_owned());
                 match templates::save(&dir, &t) {
                     Ok(_) => {
@@ -576,6 +577,14 @@ impl crate::App {
         if let Some(f) = t.resize_filter() {
             self.export_resize = f;
             library::settings::set("exportResize", serde_json::Value::String(f.key().into()));
+        }
+        // "Limit file size": a template of 1.8 (without the field) switches it off, the amount stays
+        let limit = t.file_size_limit.unwrap_or(develop::size_fit::SizeLimit { on: false, ..self.export_options.file_size_limit });
+        if limit != self.export_options.file_size_limit {
+            self.export_options.file_size_limit = limit;
+            if let Ok(v) = serde_json::to_value(&self.export_options) {
+                library::settings::set("exportOptions", v);
+            }
         }
         self.export_names_ui.chosen = Some(t.name.clone());
         self.export_names_ui.message = folder_note.unwrap_or_default();

@@ -31,7 +31,7 @@ fn base(path: &Path, s: &develop::Settings, mode: Mode) -> Result<(f64, develop:
     develop::highlight_rebuild::set_reference_solver(mode == Mode::Reference);
     let key = s.spp_key(path);
     let t = Instant::now();
-    let lin = develop::diskcache::working_key(path, &key, true, &std::sync::atomic::AtomicBool::new(false)).map_err(anyhow::Error::msg)?;
+    let lin = develop::diskcache::working_key(path, &key.with_engine(develop::SppEngine::Fast), &std::sync::atomic::AtomicBool::new(false)).map_err(anyhow::Error::msg)?;
     Ok((t.elapsed().as_secs_f64(), key, lin))
 }
 

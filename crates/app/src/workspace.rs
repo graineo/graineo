@@ -102,6 +102,19 @@ impl App {
         self.active_entry().is_some()
     }
 
+    /// A row of the left panel showing photos was clicked (library_ui.rs `show_source`): from the single view
+    /// (Develop) to the grid of that source; a different source starts at the top of its grid.
+    pub(crate) fn take_grid_request(&mut self) {
+        let Some(changed) = self.lib.grid_requested.take() else { return };
+        if self.in_grid() {
+            return;
+        }
+        self.to_grid();
+        if changed {
+            self.lib.grid_to_start();
+        }
+    }
+
     /// Switch to the grid (G, Esc).
     pub(crate) fn to_grid(&mut self) {
         // back to the people view: the photo's settings are saved now (the view shows it from the library)
@@ -497,9 +510,21 @@ impl App {
                     _ => develop::export::Format::Jpeg { quality: 92 },
                 };
                 self.export_dir = Some(std::path::PathBuf::from(dir));
-                self.export_engine = develop::export::Engine::Own;
+                // GRAINEO_EXPORT_TEST_ENGINE=spp: Sigma photos with the SPP engine (the default of the dialog), otherwise own
+                // GRAINEO_EXPORT_TEST_META=none|shooting|all: the metadata level (otherwise as chosen in the dialog)
+                match crate::env::var("GRAINEO_EXPORT_TEST_META").as_deref() {
+                    Ok("none") => self.export_options.metadata = develop::export::Metadata::None,
+                    Ok("shooting") => self.export_options.metadata = develop::export::Metadata::Shooting,
+                    Ok("all") => self.export_options.metadata = develop::export::Metadata::All,
+                    _ => {}
+                }
+                self.export_engine = if crate::env::var("GRAINEO_EXPORT_TEST_ENGINE").as_deref() == Ok("spp") { develop::export::Engine::Spp } else { develop::export::Engine::Own };
                 let all: Vec<usize> = (0..self.entries.len()).collect();
                 self.export(all);
+            }
+            // keep frames coming until the export starts (an idle window draws no frame)
+            if !EXPORT.load(std::sync::atomic::Ordering::Relaxed) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
             }
         }
         // Test hook: GRAINEO_DIALOG=<name> opens a dialog 4 s after start (screenshots)

@@ -1036,8 +1036,8 @@ zurück ins Raster (auch Esc)	back to the grid (also Esc)
 zurück ins Raster (wenn kein Werkzeug offen ist)	back to the grid (if no tool is open)
 Info-Einblendung im Bild ein/aus	Toggle info overlay
 vorheriges / nächstes Foto (⌥: Zoom behalten)	previous / next photo (⌥: keep zoom)
-Einpassen ↔ 100 % (auch Leertaste)	Fit ↔ 100 % (also Space)
-Einpassen ↔ 100 %	Fit ↔ 100 %
+Zoom umschalten: Einpassen ↔ zuletzt benutzte Stufe (auch Leertaste)	Toggle zoom: fit ↔ last used level (also Space)
+Zoom umschalten	Toggle zoom
 Vorher ↔ Nachher	Before ↔ After
 Referenz: Kamera-JPEG	Reference: camera JPEG
 Farbe ↔ Schwarzweiß	Color ↔ Black & white
@@ -1062,7 +1062,7 @@ Filmstreifen ein/aus	toggle filmstrip
 linke Leiste ein/aus	toggle left panel
 rechte Leiste ein/aus	toggle right panel
 Einfachklick ins Bild	Single click on the image
-Einpassen ↔ 100 % an dieser Stelle (ohne aktives Werkzeug)	Fit ↔ 100 % at this point (when no tool is active)
+Einpassen ↔ zuletzt benutzte Zoomstufe an dieser Stelle (ohne aktives Werkzeug)	Fit ↔ last used zoom level at this point (when no tool is active)
 Doppelklick ins Bild	Double-click on the image
 zurück zur Bibliothek (ohne aktives Werkzeug)	back to Library (when no tool is active)
 Zwei Finger wischen / Mausrad	Two-finger swipe / mouse wheel
@@ -2296,14 +2296,14 @@ Größter Farbraum, zum Weiterbearbeiten in Photoshop oder Lightroom – am best
 graineo zeigt Bilder derzeit in sRGB; was darüber hinausgeht, siehst du erst im Zielprogramm.	graineo currently displays images in sRGB; anything beyond that only shows up in the target app.
 Gesichter anzeigen	Show faces
 Fokusfeld der Kamera zeigen	Show the camera's focus area
-Fokusfeld der Kamera ein/aus (Z/Klick: 100 % an dieser Stelle)	Camera's focus area on/off (Z/click: 100 % at that spot)
+Fokusfeld der Kamera ein/aus (Z/Klick: zoomt an diese Stelle)	Camera's focus area on/off (Z/click: zooms to that spot)
 Fokusfeld der Kamera: scharf gemeldet	Camera's focus area: reported in focus
 Fokusfeld der Kamera: gewählt	Camera's focus area: selected
 Fokusstelle der Kamera	Camera's focus position
 Fokuspunkt der Kamera: Kamera meldet unscharf	Camera's focus point: camera reports out of focus
 Fokuspunkt der Kamera	Camera's focus point
 Motivbereich laut Kamera	Subject area according to the camera
-Klick oder {k}: 100 % an dieser Stelle	Click or {k}: 100 % at this spot
+Klick oder {k}: an diese Stelle zoomen	Click or {k}: zoom to this spot
 Kein Fokusfeld in dieser Datei	No focus area in this file
 Manuell fokussiert – kein Fokusfeld	Focused manually – no focus area
 Fokusfeld liegt außerhalb des Ausschnitts	Focus area lies outside the crop
@@ -4577,7 +4577,7 @@ Morgen (5–11 Uhr)	Morning (5–11 am)
 Tagsüber (11–17 Uhr)	Daytime (11 am–5 pm)
 Abend (17–22 Uhr)	Evening (5–10 pm)
  · sucht …	 · searching…
-Freie Wörter suchen in Dateiname, Ordner, Stichwörtern, Personen, KI-Beschreibung, Bildtext und Sammlungen, auch Wortteile und Wortformen.\n\n### Vorschläge\nBeim Tippen zeigt die Liste passende Personen, Orte, Stichwörter, Sammlungen, Ordner, Kameras und Objektive mit ihrer Art. „:“ oder der Anfang eines Feldnamens zeigt die Felder; Tab oder ↩ übernimmt, z. B. camera:"" mit dem Cursor zwischen den Anführungszeichen, danach folgen die Werte. ↓/↑ wählen, Esc schließt die Liste.\n\n### Suchsyntax\na | b – eines · -wort – ohne · "…" – genau so\naperture:<=2.8 focal:20-35 iso:>=1600 shutter:<=1/60\nyear:2020 month:7 day:15 weekday:sa time:abend date:>2020-05\nrating:>=3 label:red flag:picked ai:good has:person no:keyword\n\nOrte sind Stichwörter unter einem Oberbegriff „Orte“ (oder „Places“).	Plain words search the file name, folder, keywords, people, AI description, caption and collections, including partial words and word forms.\n\n### Suggestions\nAs you type, the list shows matching people, places, keywords, collections, folders, cameras and lenses, labeled by type. Typing “:” or the start of a field name shows the fields; Tab or ↩ inserts one, e.g. camera:"" with the cursor between the quotes, and the values follow. ↓/↑ select, Esc closes the list.\n\n### Search syntax\na | b – either · -word – without · "…" – exactly this\naperture:<=2.8 focal:20-35 iso:>=1600 shutter:<=1/60\nyear:2020 month:7 day:15 weekday:sat time:evening date:>2020-05\nrating:>=3 label:red flag:picked ai:good has:person no:keyword\n\nPlaces are keywords under a parent keyword “Orte” (or “Places”).
+Freie Wörter suchen in Dateiname, Ordner, Stichwörtern, Personen, KI-Beschreibung, Bildtext und Sammlungen, auch Wortteile und Wortformen.\n\n### Vorschläge\nBeim Tippen zeigt die Liste passende Personen, Orte, Stichwörter, Sammlungen, Ordner, Kameras und Objektive mit ihrer Art. „:“ oder der Anfang eines Feldnamens zeigt die Felder; Tab oder ↩ übernimmt, z. B. camera:"" mit dem Cursor zwischen den Anführungszeichen, danach folgen die Werte. ↓/↑ wählen, Esc schließt die Liste.\n\n### Suchsyntax\na | b – eines · -wort – ohne · "…" – genau so\naperture:<=2.8 focal:20-35 iso:>=1600 shutter:<=1/60\nyear:2020 month:7 day:15 weekday:sa time:abend date:>2020-05\nrating:>=3 label:red flag:picked ai:good has:person no:keyword\naesthetic:>=75 aesthetic.general:>=75 aesthetic.any:>=80 aesthetic.all:>=60\n\nOrte sind Stichwörter unter einem Oberbegriff „Orte“ (oder „Places“).	Plain words search the file name, folder, keywords, people, AI description, caption and collections, including partial words and word forms.\n\n### Suggestions\nAs you type, the list shows matching people, places, keywords, collections, folders, cameras and lenses, labeled by type. Typing “:” or the start of a field name shows the fields; Tab or ↩ inserts one, e.g. camera:"" with the cursor between the quotes, and the values follow. ↓/↑ select, Esc closes the list.\n\n### Search syntax\na | b – either · -word – without · "…" – exactly this\naperture:<=2.8 focal:20-35 iso:>=1600 shutter:<=1/60\nyear:2020 month:7 day:15 weekday:sat time:evening date:>2020-05\nrating:>=3 label:red flag:picked ai:good has:person no:keyword\naesthetic:>=75 aesthetic.general:>=75 aesthetic.any:>=80 aesthetic.all:>=60\n\nPlaces are keywords under a parent keyword “Orte” (or “Places”).
 Tag (11–17 Uhr)	Day (11 am–5 pm)
 Hoch	Portrait
 Quer	Landscape
@@ -4646,7 +4646,6 @@ Zielordner gerade nicht erreichbar	Destination folder currently unavailable
 {a} frei · braucht {b}	{a} free · needs {b}
 braucht {b}	needs {b}
 Unterordner	Subfolders
-nach Aufnahmedatum (JJJJ/JJJJ-MM-TT)	by capture date (YYYY/YYYY-MM-DD)
 Beim Import anwenden	Apply on import
 im Satz „Importe“	in the “Imports” set
 Look oder Film-Rezept für die importierten RAWs	Look or film recipe for imported RAWs
@@ -5085,8 +5084,8 @@ Läuft im Hintergrund mit Fortschritt und lässt sich abbrechen; ⌘Z nimmt alle
 Alles	All
 Aufnahmedaten	Shooting data
 Keine Metadaten: nur Bild und Farbprofil	No metadata: image and colour profile only
-Aufnahmedaten: Kamera, Objektiv, Blende, Zeit, ISO, Datum, Urheber	Shooting data: camera, lens, aperture, shutter speed, ISO, date, copyright
-Alles: zusätzlich Stichwörter, Beschreibung, Sterne, Etikett	All: also keywords, caption, stars, label
+Aufnahmedaten: Kamera, Objektiv, Blende, Zeit, ISO, Datum, Urheber, Copyright	Shooting data: camera, lens, aperture, shutter speed, ISO, date, creator, copyright
+Alles: zusätzlich Titel, Beschreibung, Stichwörter, Sterne, Etikett	All: also title, description, keywords, stars, label
 Standort (GPS) mitschreiben	Include location (GPS)
 Nur wenn das Original einen Standort hat	Only if the original has a location
 Filter werden geladen …	Loading filters…
@@ -6677,7 +6676,7 @@ Vergleichen: die ausgewählten Fotos bzw. die ganze Serie des aktiven Fotos	Comp
 Modus Vergleich (bis zu 4 Felder)	Compare mode (up to 4 fields)
 Modus Turnier (Duelle bis Platz 1–3)	Tournament mode (duels down to places 1–3)
 Anordnung weiterschalten: Auto · 1 Reihe · 2 × 2	Next arrangement: auto · 1 row · 2 × 2
-Einpassen ↔ 100 % (an Fokuspunkt, Gesicht oder schärfster Stelle)	Fit ↔ 100 % (at the focus point, a face or the sharpest spot)
+Zoom umschalten: Einpassen ↔ zuletzt benutzte Stufe (an Fokuspunkt, Gesicht oder schärfster Stelle)	Toggle zoom: fit ↔ last used level (at the focus point, a face or the sharpest spot)
 Leertaste halten	Hold space
 100 % an der Maus, solange gehalten	100 % at the pointer while held
 Zoom und Verschieben gekoppelt an/aus	Linked zoom and pan on/off
@@ -7109,7 +7108,7 @@ Grafikkarte nicht mehr verfügbar – graineo rechnet bis zum Neustart auf dem P
 Farbe oder Schwarzweiß.	Color or black & white.
 **Schwarzweiß** entwickelt das Foto in Graustufen. Bei Sigma-Fotos mischt graineo dafür die Sensorschichten direkt (Abschnitt „S/W-Mischung“). Zurück auf **Farbe** stellt das farbige Bild wieder her.	**Black & white** develops the photo in grayscale. For Sigma photos graineo mixes the sensor layers directly (section “B&W Mix (Sensor Layers)”). Switching back to **Color** restores the color image.
 Welches Licht im Foto als neutral gilt.	Which light counts as neutral in the photo.
-**Wie Aufnahme** übernimmt die Einstellung der Kamera, **Automatisch** schätzt sie aus dem Bild, die Vorgaben (Tageslicht, Schatten, Bewölkt …) passen zu typischem Licht. Mit der Pipette eine Stelle anklicken, die weiß oder grau sein soll. Temperatur und Tönung darunter stimmen fein nach. Mit **W** ändern Mausrad oder senkrechtes Ziehen am Bild die Temperatur, nach einem zweiten W die Tönung (⇧ fein); das dritte W oder Esc beendet. Ein Klick setzt weiter neutral, der Modus bleibt danach an.	**As shot** takes the camera's setting, **Auto** estimates it from the image, the presets (Daylight, Shade, Cloudy …) suit typical light. With the eyedropper, click a spot that should be white or gray. Temperature and Tint below fine-tune it. With **W**, the mouse wheel or a vertical drag on the photo changes the temperature, after a second W the tint (⇧ fine); the third W or Esc ends it. A click still sets neutral, and the mode stays on afterwards.
+**Wie Aufnahme** übernimmt die Einstellung der Kamera, **Automatisch** schätzt sie aus dem Bild, die Vorgaben (Tageslicht, Schatten, Bewölkt …) passen zu typischem Licht. Mit der Pipette eine Stelle anklicken, die weiß oder grau sein soll. Temperatur und Tönung darunter stimmen fein nach. Mit **W** ändern Mausrad oder senkrechtes Ziehen am Bild die Temperatur, nach einem zweiten W die Tönung (⇧ fein); das dritte W oder Esc beendet. Ein Klick setzt weiter neutral, der Modus bleibt danach an. **⇧-Klick** nimmt eine weitere Probe dazu, **−** und **+** ändern die Größe der Messfläche.	**As shot** takes the camera's setting, **Auto** estimates it from the image, the presets (Daylight, Shade, Cloudy …) suit typical light. With the eyedropper, click a spot that should be white or gray. Temperature and Tint below fine-tune it. With **W**, the mouse wheel or a vertical drag on the photo changes the temperature, after a second W the tint (⇧ fine); the third W or Esc ends it. A click still sets neutral, and the mode stays on afterwards. **⇧-click** adds another sample, **−** and **+** change the size of the measured area.
 Profile werden gelesen …	Reading profiles …
 Keine Adobe-Profile installiert	No Adobe profiles installed
 Profil (eigenes, lensfun oder Adobe) für dieses Foto, die Auswahl oder alle Fotos dieses Objektivs wählen	Choose a profile (custom, lensfun or Adobe) for this photo, the selection or all photos of this lens
@@ -7747,7 +7746,6 @@ Auf {name} umgestellt (⌘Z nimmt es zurück)	Switched to {name} (⌘Z undoes it
 Auf {name} umgestellt; {a} übersprungen: Original nicht erreichbar	Switched to {name}; {a} skipped: original not reachable
 {n} Fotos auf {name} umgestellt (⌘Z nimmt es zurück)	{n} photos switched to {name} (⌘Z undoes it)
 Auf {name} umgestellt	Switched to {name}
-Ordner hinzugefügt	Folder added
 Nichts Neues – {e} Fotos schon in der Bibliothek	Nothing new – {e} photos already in the library
 {n} neu, {e} schon vorhanden	{n} new, {e} already there
 {n} neu aus 1 Unterordner, {e} schon vorhanden	{n} new from 1 subfolder, {e} already there
@@ -7777,8 +7775,8 @@ Rauschminderung (Farbe)	Noise reduction (color)
 {t} · 1 Foto geändert	{t} · 1 photo changed
 Farben am Bild einstellen	Adjust colors on the photo
 Neutral – keine Farbe	Neutral – no color
-Weißabgleich · Temperatur: Klick neutral · Rad/Ziehen ändert, ⇧ fein · W: Tönung · ⇧-Klick weitere Probe · −/+ Größe · Esc beendet	White balance · temperature: click neutral · wheel/drag changes, ⇧ fine · W: tint · ⇧-click another sample · −/+ size · Esc ends
-Weißabgleich · Tönung: Klick neutral · Rad/Ziehen ändert, ⇧ fein · W: aus · ⇧-Klick weitere Probe · −/+ Größe · Esc beendet	White balance · tint: click neutral · wheel/drag changes, ⇧ fine · W: off · ⇧-click another sample · −/+ size · Esc ends
+Temperatur · Klick: neutral · Rad: ändern · W: Tönung	Temperature · click: neutral · wheel: change · W: tint
+Tönung · Klick: neutral · Rad: ändern · Esc beendet	Tint · click: neutral · wheel: change · Esc ends
 Farben am Bild einstellen (Farbmischer: Mausrad oder Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Farbton → Sättigung → Luminanz → aus)	Adjust colors on the photo (color mixer: mouse wheel or drag changes the color range under the pointer, ⇧ fine; C again: hue → saturation → luminance → off)
 Weißabgleich am Bild (Klick: neutral setzen; Mausrad oder Ziehen ändert, ⇧ fein; nochmal W: Temperatur → Tönung → aus)	White balance on the photo (click: set neutral; mouse wheel or drag changes it, ⇧ fine; W again: temperature → tint → off)
 {n} ungesichtet	{n} to review
@@ -7989,9 +7987,383 @@ Grenze {a} nicht erreicht: {b} bei {c} px, Qualität {d}	Limit {a} not reached: 
 {a} · Qualität {b}	{a} · quality {b}
  · auf {a} px verkleinert	 · reduced to {a} px
 Vorschauen pausiert: weniger als {a} GB frei	Previews paused: less than {a} GB free
+Import angehalten: Ziel voll	Import halted: target full
+Import angehalten: Bibliothek gesperrt	Import halted: library locked
+Import angehalten	Import halted
+Import abbrechen?	Cancel import?
+Kopiertes bleibt in der Bibliothek, der Rest wird nicht importiert.	What is copied stays in the library, the rest is not imported.
+Import verwerfen?	Discard import?
+Schon Kopiertes bleibt in der Bibliothek, der Rest wird nicht importiert.	What is copied already stays in the library, the rest is not imported.
+Weiter importieren	Keep importing
+Import fertig	Import finished
+IMPORT	IMPORT
+Geht dort weiter, wo der Import stehen blieb	Goes on where the import stopped
+Verwerfen …	Discard …
+Schon Kopiertes bleibt in der Bibliothek	What is copied already stays in the library
+Hält nach dem aktuellen Foto an	Stops after the current photo
+Abbrechen …	Cancel …
+Kopiertes bleibt in der Bibliothek	What is copied stays in the library
+WARTET	WAITING
+Aus der Warteschlange nehmen	Remove from the queue
+Ergebnis zeigen	Show result
+Import wartet auf die Karte	Import waiting for the card
+Import wartet: andere Karte eingelegt	Import waiting: another card inserted
+Import wartet auf das Ziel	Import waiting for the target
+Import wartet auf „Verschieben nach …“	Import waiting for “Move to …”
+Import unterbrochen · {a} von {b}	Import interrupted · {a} of {b}
+Import angehalten · {a} von {b}	Import halted · {a} of {b}
+Import wartet	Import waiting
+noch etwa {a}	about {a} left
+Import fertig · {a} · {b} Fehler	Import finished · {a} · {b} errors
+Import abgebrochen · {a}	Import cancelled · {a}
+Import fertig · {a}	Import finished · {a}
+{a} von {b} Fotos	{a} of {b} photos
+Fotos erscheinen laufend in der Bibliothek.	Photos appear in the library as they come in.
+{a} einreihen	Queue {a}
+Wird abgeschlossen …	Finishing …
+Startet nach dem laufenden Import.	Starts after the running import.
+{a} von {b} Fotos sind kopiert und eingetragen.	{a} of {b} photos are copied and entered.
+Beim nächsten Start geht der Import weiter.	The import goes on at the next start.
+Mitteilungen	Notifications
+Mitteilung, wenn ein Import fertig ist	Notify when an import is finished
+Nur wenn graineo nicht im Vordergrund ist.	Only when graineo is not in front.
+Import nicht bereit	Import not ready
+Hinzufügen · {a}	Adding · {a}
+Keine Fotos importiert	No photos imported
+Angaben übernommen · {a}	Details applied · {a}
+0 neu · {a} schon da	0 new · {a} already there
 Filter: {a}	Filter: {a}
 · Filter: {a}	· Filter: {a}
 1 Foto ausgeblendet · {a}	1 photo hidden · {a}
 {n} Fotos ausgeblendet · {a}	{n} photos hidden · {a}
 Filter aufheben	Clear filters
 Alle Filter aufheben	Clear All Filters
+Bei Paaren	For pairs
+Gezeigte Fassung	Shown version
+Beide	Both
+Je Paar die Fassung, die das Raster zeigt	For each pair the version the grid shows
+Je Paar das RAW	For each pair the RAW
+Je Paar das Kamera-JPEG	For each pair the camera JPEG
+RAW und Kamera-JPEG	RAW and camera JPEG
+RAW+JPEG, das RAW gilt – Klick zeigt beide	RAW+JPEG, the RAW counts – click shows both
+RAW+JPEG, das JPEG gilt – Klick zeigt beide	RAW+JPEG, the JPEG counts – click shows both
+Diese Fassung gilt – Klick klappt das Paar zu	This version counts – click closes the pair
+Das JPEG zeigen	Show the JPEG
+Das RAW zeigen	Show the RAW
+JPEG gezeigt	JPEG shown
+RAW gezeigt	RAW shown
+JPEG gezeigt ({n} Paare)	JPEG shown ({n} pairs)
+RAW gezeigt ({n} Paare)	RAW shown ({n} pairs)
+Gezeigte Fassung nicht gespeichert: {e}	Shown version not saved: {e}
+Kein RAW+JPEG-Paar ausgewählt	No RAW+JPEG pair selected
+Diese Fassung zeigen	Show this version
+Beide Fassungen zeigen	Show both versions
+{n} Paare ausgewählt, verschieden	{n} pairs selected, mixed
+{n} Paare ausgewählt	{n} pairs selected
+Referenz: RAW – ⇧R zum Umschalten	Reference: RAW – ⇧R to switch
+RAW+JPEG: andere Fassung zeigen (Auswahl: alle Paare)	RAW+JPEG: show the other version (selection: all pairs)
+Paar	Pair
+Andere Fassung zeigen	Show the other version
+2 Dateien: RAW und Kamera-JPEG	2 files: RAW and camera JPEG
+{n} RAW+JPEG-Paare: je RAW und Kamera-JPEG ({m} Dateien)	{n} RAW+JPEG pairs: RAW and camera JPEG each ({m} files)
+Nur das Kamera-JPEG – das RAW bleibt	Only the camera JPEG – the RAW stays
+{n} Kamera-JPEGs allein – ihre RAWs bleiben	{n} camera JPEGs alone – their RAWs stay
+Nur das RAW – das Kamera-JPEG bleibt	Only the RAW – the camera JPEG stays
+{n} RAWs allein – ihre Kamera-JPEGs bleiben	{n} RAWs alone – their camera JPEGs stay
+{a} ({d}) · {b} → Papierkorb	{a} ({d}) · {b} → Trash
+{n} RAW+JPEG-Paare	{n} RAW+JPEG pairs
+nur das Kamera-JPEG, das RAW bleibt	only the camera JPEG, the RAW stays
+{n} Kamera-JPEGs ohne ihre RAWs	{n} camera JPEGs without their RAWs
+nur das RAW, das Kamera-JPEG bleibt	only the RAW, the camera JPEG stays
+{n} RAWs ohne ihre Kamera-JPEGs	{n} RAWs without their camera JPEGs
+Sortieren und filtern	Sort and filter
+Filter: Etikett	Filter: label
+Filter: Sterne ab (Klick: weiter, Rechtsklick: Auswahl)	Filter: minimum stars (click: next, right-click: choose)
+Filtern	Filter
+Sterne ab	Stars from
+Mehr in der Bibliothek	More in Library
+Alle Filter in der Bibliothek zeigen	Show all filters in the library
+Aufnahmedaten, Texte und Orte lesen: {a} von {b}	Reading capture data, text and places: {a} of {b}
+ · läuft seit {t}	 · running for {t}
+Jetzt fertig rechnen	Finish now
+Läuft schon mit voller Geschwindigkeit	Already running at full speed
+Mit voller Geschwindigkeit fertig rechnen (Lüfter möglich)	Finish at full speed (fans may spin up)
+Vorschau fehlgeschlagen	Preview failed
+Die Datei ist beschädigt oder abgeschnitten und lässt sich nicht lesen	The file is damaged or truncated and can’t be read
+Jetzt fertig rechnen (mehr Kerne, Lüfter möglich)	Finish now (more cores, fans may spin up)
+Suchindex ergänzen …	Updating search index …
+Gesichter: wartet auf {w}	Faces: waiting for {w}
+Suchvektoren	Search vectors
+Suchindex	Search index
+Netzteil	mains power
+Ruhig: Massenarbeit pausiert (Akku)	Quiet: mass work paused (battery)
+ · wartet auf {w}	 · waiting for {w}
+Auswahl · {n} Fotos	Selection · {n} photos
+Ästhetik {a} von 100 (roh {b}) · {c}	Aesthetic {a} of 100 (raw {b}) · {c}
+Noch zu wenige bewertete Fotos ({a} von {b})	Not enough rated photos yet ({a} of {b})
+Noch nicht gelernt	Not learned yet
+Der persönliche Bewerter lernt aus deinen Fotos mit 3 Sternen oder mehr und markierten Fotos (mindestens 50 in 5 Ordnern). Einstellungen → Bibliothek → Ästhetik	The personal scorer learns from your photos with 3 stars or more and from picked photos (at least 50 in 5 folders). Settings → Library → Aesthetics
+Alle Fotos des Bereichs, nach Wert sortiert	All photos of the scope, sorted by value
+Die 20 Fotos mit dem höchsten Wert	The 20 photos with the highest value
+Die 50 Fotos mit dem höchsten Wert	The 50 photos with the highest value
+Top 20	Top 20
+Top 50	Top 50
+je Serie	per series
+Nur das Foto mit dem höchsten Wert je Serie	Only the photo with the highest value per series
+bewertet {a} / {b}	scored {a} / {b}
+bewertet …	scoring …
+Bewerten abbrechen (berechnete Werte bleiben)	Stop scoring (computed values are kept)
+Beste Fotos	Best Photos
+{a} schon bewertet, {b} werden neu eingelesen, ca. {c}	{a} already scored, {b} will be read in, about {c}
+Bewerter: {a}	Scorer: {a}
+Bewerten	Score
+Fotos des Bereichs nach Ästhetik sortiert (Auswahl, sonst die Ansicht); Fotos, Ordner oder Sammlungen hier ablegen	Photos of the scope sorted by aesthetics (selection, otherwise the view); drop photos, folders or collections here
+Hier ablegen: beste Fotos finden	Drop here: find the best photos
+Beste Fotos finden (Auswahl, sonst die Ansicht)	Find the best photos (selection, otherwise the view)
+Beste Fotos in dieser Sammlung …	Best Photos in This Collection …
+Beste Fotos in diesem Ordner …	Best Photos in This Folder …
+Beste Fotos der Auswahl …	Best Photos of the Selection …
+Beste Fotos · {a}	Best Photos · {a}
+Ästhetik	Aesthetics
+Bewerter	Scorer
+Bibliothek im Hintergrund bewerten	Score the library in the background
+Persönlicher Bewerter	Personal scorer
+Braucht mindestens {a} gute Fotos (3 Sterne oder mehr, oder markiert) in {b} Ordnern	Needs at least {a} good photos (3 stars or more, or picked) in {b} folders
+lernt …	learning …
+gelernt aus {a} Fotos · {b} · {c}	learned from {a} photos · {b} · {c}
+Treffsicherheit (AUC, nach Ordnern geprüft): {a}. Sortierhilfe: bringt Kandidaten nach oben, innerhalb einer Serie oft unsicher.	Accuracy (AUC, checked by folder): {a}. A sorting aid: brings candidates to the top, often unsure within a series.
+noch nicht gelernt · {a} von {b} guten Fotos	not learned yet · {a} of {b} good photos
+Rang 0–100, z. B. >=80	rank 0–100, e.g. >=80
+Persönlich	Personal
+Persönlich (lernt aus deinen Sternen)	Personal (learns from your stars)
+lernt noch	still learning
+Modul nicht geladen	Module not loaded
+Bewertet Fotos nach allgemeinem Geschmack (improved-aesthetic), ohne eigene Sterne.	Rates photos by general taste (improved-aesthetic), without your own stars.
+{a} von {b} Fotos eingelesen · Rest in „Beste Fotos“	{a} of {b} photos read · the rest in “Best Photos”
+improved-aesthetic braucht für jedes Foto einen eigenen Bildvektor (CLIP ViT-L/14, etwa 0,4 s je Foto). Er wird leise im Hintergrund berechnet, solange dieser Bewerter gewählt ist.	improved-aesthetic needs its own image vector for every photo (CLIP ViT-L/14, about 0.4 s per photo). It is computed quietly in the background while this scorer is chosen.
+improved-aesthetic (allgemeiner Geschmack)	improved-aesthetic (general taste)
+improved	improved
+Ästhetik (CLIP ViT-L/14 + improved-aesthetic)	Aesthetics (CLIP ViT-L/14 + improved-aesthetic)
+Ästhetik: bewertet Fotos nach allgemeinem Geschmack (improved-aesthetic)	Aesthetics: rates photos by general taste (improved-aesthetic)
+TOPIQ	TOPIQ
+TOPIQ-IAA (nicht kommerziell)	TOPIQ-IAA (non-commercial)
+Ästhetik TOPIQ-IAA (nicht kommerziell)	Aesthetics TOPIQ-IAA (non-commercial)
+Ästhetik: bewertet Fotos nach den Pixeln der Vorschau (TOPIQ-IAA, nur nicht-kommerziell)	Aesthetics: rates photos from the pixels of the preview (TOPIQ-IAA, non-commercial only)
+Das Modell darf mit Namensnennung genutzt werden, aber nicht für kommerzielle Zwecke; Bewertungen von Auftrags- oder Berufsfotos sind kommerziell.	The model may be used with attribution, but not for commercial purposes; rating commissioned or professional photos is commercial.
+{a} schon bewertet, {b} werden neu bewertet, ca. {c}	{a} already rated, {b} will be rated, about {c}
+Bewertet Fotos nach den Pixeln der Vorschau (TOPIQ-IAA, gelernt an AVA-Bewertungen).	Rates photos from the pixels of the preview (TOPIQ-IAA, learned from AVA ratings).
+{a} von {b} Fotos bewertet	{a} of {b} photos rated
+{a} von {b} Fotos bewertet · Rest in „Beste Fotos“	{a} of {b} photos rated · the rest in “Best Photos”
+TOPIQ-IAA rechnet für jedes Foto ein eigenes Netz auf den Pixeln der Vorschau (etwa 0,7 s je Foto). Das geschieht leise im Hintergrund, solange dieser Bewerter gewählt ist. Nur für nicht-kommerzielle Nutzung.	TOPIQ-IAA runs its own network on the pixels of each photo’s preview (about 0.7 s per photo). This happens quietly in the background while this scorer is chosen. Non-commercial use only.
+Kameraprofile	Camera Profiles
+Kameraprofile (DCP)	Camera Profiles (DCP)
+Eigene Kameraprofile	Own camera profiles
+Erscheinen in der Profilwahl der Fotos dieser Kamera, zusammen mit installierten Adobe- und RawTherapee-Profilen (nur gelesen)	Appear in the profile choice of photos from that camera, together with installed Adobe and RawTherapee profiles (read only)
+Ordner der eigenen Kameraprofile zeigen	Show the folder of own camera profiles
+Kameraprofil hinzufügen …	Add Camera Profile …
+Kameraprofil hinzufügen	Add Camera Profile
+DCP-Dateien wählen; sie werden geprüft und in den eigenen Ordner kopiert	Choose DCP files; they are checked and copied into the own folder
+Kameraprofil (DCP)	Camera profile (DCP)
+Nur die eigene Kopie; im Papierkorb wiederherstellbar	Only the own copy; recoverable from the Trash
+„{a}“ für {b} hinzugefügt	“{a}” added for {b}
+{n} Kameraprofile hinzugefügt	{n} camera profiles added
+„{a}“ ist schon vorhanden	“{a}” is already there
+{n} schon vorhanden	{n} already there
+„{a}“ ist kein lesbares Kameraprofil	“{a}” is not a readable camera profile
+{n} Dateien sind keine lesbaren Kameraprofile	{n} files are not readable camera profiles
+Kameraprofil · {a}	Camera profile · {a}
+Kameraprofil nicht gefunden – Matrizen der Datei	Camera profile not found – file matrices
+Profilordner	Profile folder
+Sigma-Fotos auf dem Prozessor bitgleich rechnen statt schnell auf der Grafikkarte	Compute Sigma photos bit-identically on the processor instead of quickly on the graphics card
+Grafikkarte wird vorbereitet …	Preparing graphics card …
+Speicher knapp – warte …	Memory low – waiting …
+Warte auf andere Berechnung …	Waiting for another computation …
+Datei wird gelesen …	Reading file …
+Warte auf genaue Basis …	Waiting for exact base …
+Warte auf Vorschau …	Waiting for preview …
+Warte auf genaue Ansicht …	Waiting for exact view …
+Erste Nutzung der Grafikkarte: Gerät und Shader werden eingerichtet ({p}, seit {n} s). Das geschieht einmal je Programmstart.	First use of the graphics card: setting up device and shaders ({p}, for {n} s). This happens once per launch.
+Das System meldet Speicherdruck: Vorausarbeit ruht, die Berechnung des Fotos läuft langsamer.	The system reports memory pressure: work ahead is paused, the photo computes more slowly.
+Die Berechnung für dieses Foto wartet am Tor „{g}“, das gerade belegt ist: {h} (seit {n} s).	The computation for this photo waits at the gate “{g}”, which is busy: {h} (for {n} s).
+andere Berechnung	another computation
+Läuft: {k} (seit {n} s).	Running: {k} (for {n} s).
+Uneinig	Disagree
+Wo die Bewerter am weitesten auseinanderliegen (Fotos mit mindestens zwei Werten)	Where the scorers differ most (photos with at least two values)
+Spannweite {n}	spread {n}
+{c}: Rang {a} von 100 (roh {b})	{c}: rank {a} of 100 (raw {b})
+{c}: kein Wert	{c}: no value
+Schärfen 50	Sharpening 50
+nach Aufnahmedatum	by capture date
+Jahr, zweistellig	Year, two digits
+Monat, englisches Kürzel	Month, English abbreviation
+{w} – z. B. {e}	{w} – e.g. {e}
+Vorlage {p}	Template {p}
+Kein Platzhalter: {w}	Not a placeholder: {w}
+Zurück auf {p}	Back to {p}
+Ordnermuster: „/“ trennt Unterordner	Folder pattern: “/” separates subfolders
+Bildschirmprofil	Display profile
+Farben werden in das Profil des Bildschirms umgerechnet. Ohne Profil gilt sRGB.	Colours are converted into the display's profile. Without a profile, sRGB is assumed.
+sRGB (kein Profil gefunden)	sRGB (no profile found)
+System: {name}	System: {name}
+ICC-Datei wählen …	Choose ICC file …
+Bildschirmprofil wählen	Choose display profile
+Profil des Systems verwenden	Use the system profile
+Wird gerade berechnet	Being computed
+Das Foto ist nicht mehr geöffnet	The photo is no longer open
+Zum Bewerten im Menü ⋯ des offenen Ordners „Bewertungen als XMP“ einschalten	To rate, turn on “Ratings as XMP” in the menu ⋯ of the open folder
+Menü	Menu
+Von Karte, Kamera oder aus einem Ordner. Die Fotos bleiben, werden kopiert oder verschoben.	From a card, camera or folder. The photos stay, are copied or moved.
+Fotos, Sterne, Sammlungen und Bearbeitungen übernehmen. Der Katalog wird nur gelesen.	Brings in photos, stars, collections and edits. The catalog is only read.
+Fotos durchblättern, ohne Import. Verändert nichts.	Browse photos without importing. Changes nothing.
+Zweites Sicherungsziel nicht erreichbar ({d}) – wird nachgeholt	Second backup target not reachable ({d}) – will catch up
+Bibliothek nicht erreichbar, nicht gespeichert: {e}	Library not reachable, not saved: {e}
+Rücktaste	Backspace
+Enter	Enter
+Älteste zuerst	Oldest first
+Dateiname A → Z	File name A → Z
+Dateiname Z → A	File name Z → A
+A → Z	A → Z
+Z → A	Z → A
+Meiste Sterne zuerst	Most stars first
+Wenigste Sterne zuerst	Fewest stars first
+Eigene Reihenfolge	Custom order
+Eigene Reihenfolge, umgekehrt	Custom order, reversed
+{now} · Klick kehrt um	{now} · click to reverse
+{now} · Klick: {other}	{now} · click: {other}
+Markierte zeigen	Show picked
+Unmarkierte zeigen	Show unflagged
+Abgelehnte zeigen	Show rejected
+Nach Markierung (P, X, U) weiter	Advance after flag (P, X, U)
+Nach Sternen weiter	Advance after stars
+Nach Farbetikett weiter	Advance after colour label
+Nach Markieren weiter · Rechtsklick: je Art	Advance after flagging · right-click: per kind
+{t} · ⇧-Klick: alle vier	{t} · ⇧-click: all four
+{a} · gleich wie Aktuell	{a} · same as Current
+ · Ohne Grafikkarte gerechnet – {reason}	 · Computed without graphics card – {reason}
+ · {n} von {total} ohne Grafikkarte gerechnet – {reason}	 · {n} of {total} computed without graphics card – {reason}
+Referenzmodus	reference mode
+Darstellung ohne Grafikkarte	display without graphics card
+kein sicherer Grafiktreiber	no safe graphics driver
+Grafikkarte ausgefallen, bis zum Neustart	graphics card failed, until restart
+„Grafikkarte verwenden“ ist aus	“Use graphics card” is off
+keine nutzbare Grafikkarte	no usable graphics card
+Grafikkarte über 20 s belegt	graphics card busy for over 20 s
+zu wenig Grafikspeicher für dieses Foto	not enough graphics memory for this photo
+Fehler der Grafikkarte	graphics card error
+kein Kartenweg für dieses Format	no graphics card path for this format
+Ästhetik {a} von 100 · {c}	Aesthetics {a} of 100 · {c}
+Der persönliche Bewerter lernt aus deinen Fotos mit 3 Sternen oder mehr und markierten Fotos. Einstellungen → Bibliothek → Ästhetik	The personal scorer learns from your photos with 3 stars or more and from picked photos. Settings → Library → Aesthetics
+{k} verwenden	Use {k}
+Persönlich lernt …	Personal is learning …
+Modul für {k} nicht geladen	Module for {k} not loaded
+{k} berechnen	Compute {k}
+Uneinig braucht Werte von mindestens zwei Bewertern	Disagreement needs values from at least two scorers
+Diese Fotos haben noch keine Werte	These photos have no values yet
+Keine Serien unter diesen Fotos	No series among these photos
+Rang 0–100 nach {k}	Rank 0–100 by {k}
+Höchste Ästhetik zuerst	Highest aesthetics first
+Niedrigste Ästhetik zuerst	Lowest aesthetics first
+Persönlich, sobald gelernt, sonst Allgemein · jetzt: {k}	Personal once learned, else General · now: {k}
+Persönlich, sobald gelernt, sonst Allgemein	Personal once learned, else General
+TOPIQ verwenden	Use TOPIQ
+Ästhetik Persönlich	Aesthetics Personal
+Rang 0–100 nach Persönlich, z. B. >=75	rank 0–100 by Personal, e.g. >=75
+Ästhetik Allgemein	Aesthetics General
+Rang 0–100 nach Allgemein, z. B. >=75	rank 0–100 by General, e.g. >=75
+Ästhetik TOPIQ	Aesthetics TOPIQ
+Rang 0–100 nach TOPIQ, z. B. >=75	rank 0–100 by TOPIQ, e.g. >=75
+Ästhetik, mindestens einer	Aesthetics, at least one
+höchster Rang der Bewerter, z. B. >=80	highest rank of the scorers, e.g. >=80
+Ästhetik, alle	Aesthetics, all
+niedrigster Rang, alle Bewerter mit Werten, z. B. >=60	lowest rank, all scorers with values, e.g. >=60
+nach	by
+mindestens einer	at least one
+Allgemein (improved-aesthetic, gelernt an Bewertungen vieler Menschen)	General (improved-aesthetic, learned from the ratings of many people)
+Persönlich braucht {a} Fotos mit ≥ 3★ in {b} Ordnern (jetzt {c} in {d})	Personal needs {a} photos with ≥ 3★ in {b} folders (now {c} in {d})
+alle in der Bibliothek	all in the library
+{n} neu	{n} new
++ Aufnehmen	+ Add
++ {n} aufnehmen	+ Add {n}
+Nur Fotos zeigen, die nicht in der Bibliothek sind	Show only photos that are not in the library
+Überschrift	Headline
+Beschreibung	Description
+Urheber	Creator
+Nutzungsbedingungen	Usage terms
+Credit	Credit
+Anweisungen	Instructions
+Stadt	City
+Bundesland	State
+Land	Country
+Messmethode	Metering
+Brennweite KB	Focal length 35 mm
+Seriennr. Objektiv	Lens serial no.
+Datei & Aufnahme	File & capture
+Urheber & Rechte	Creator & rights
+Kamera & Objektiv	Camera & lens
+Kompakt	Compact
+Zeitautomatik	Aperture priority
+Blendenautomatik	Shutter priority
+Kreativprogramm	Creative program
+Actionprogramm	Action program
+Durchschnitt	Average
+Mittenbetont	Center-weighted
+Spot	Spot
+Mehrfeld-Spot	Multi-spot
+Mehrfeld	Pattern
+Selektiv	Partial
+ausgelöst	fired
+nicht ausgelöst	not fired
+Nur mit Wert	Only with value
+Satz zurücksetzen	Reset set
+Felder anpassen …	Customize fields …
+Leere Felder zeigen	Show empty fields
+Metadatenfelder	Metadata fields
+Feld suchen …	Search field …
+Kein Feld gefunden	No field found
+Angezeigt	Shown
+Zurück zum Satz „{p}“	Back to the set “{p}”
+Fenster schließen	Close window
+z. B. Vorname Name	e.g. First Last
+Aus der Datei gelesen; eine Änderung gilt in graineo und im Export	Read from the file; a change applies in graineo and in the export
+{f} gesetzt	{f} set
+{f} für {n} Fotos gesetzt	{f} set for {n} photos
+Zum Bearbeiten zur Bibliothek hinzufügen oder im Menü ⋯ des offenen Ordners „Bewertungen als XMP“ einschalten	To edit, add to the library or switch on “Ratings as XMP” in the menu ⋯ of the open folder
+Nutzung	Usage terms
+Begrenzt den Platz, den neu berechenbare Daten auf diesem Mac belegen dürfen.	Limits the space that data which can be recomputed may take on this Mac.
+• **Auto** (Standard) – 10 % des Laufwerks, mindestens 5 GB, höchstens 50 GB.\n• **10 bis 100 GB** – eine feste Grenze.\n• **Unbegrenzt** – es wird nie etwas automatisch entfernt.\n\nZur Grenze zählt, was neu berechnet werden kann: Vorschauen von Fotos auf diesem Mac (auch die großen der Diashow), Foveon- und HDR-Zwischenspeicher. Ist es mehr, entfernt graineo im Hintergrund, sobald der Mac nichts anderes tut, das Älteste zuerst, bis etwa 90 % der Grenze erreicht sind; die zuletzt benutzten Vorschauen bleiben.\n\nNie automatisch entfernt werden Offline-Kopien und Vorschauen von Fotos auf anderen Laufwerken, entwickelte Vorschauen, Fingerabdrücke und Gesichter. Originale, Bearbeitungen, die Bibliothek und ihre Sicherungen liegen nicht im Cache und sind nie betroffen.\n\n### Hinweis\nEntfernte Vorschauen entstehen bei Bedarf neu. Das kostet beim Blättern Rechenzeit, besonders bei Sigma Quattro und Fotos auf dem NAS.	• **Auto** (default) – 10 % of the drive, at least 5 GB, at most 50 GB.\n• **10 to 100 GB** – a fixed limit.\n• **Unlimited** – nothing is ever removed automatically.\n\nWhat can be computed again counts towards the limit: previews of photos on this Mac (including the large ones of the slideshow), Foveon and HDR caches. If there is more, graineo removes the oldest first in the background whenever the Mac is idle, until about 90 % of the limit is reached; the most recently used previews stay.\n\nNever removed automatically: offline copies and previews of photos on other drives, developed previews, fingerprints and faces. Originals, edits, the library and its backups are not in the cache and are never affected.\n\n### Note\nRemoved previews are made again when needed. That costs computing time while browsing, especially with Sigma Quattro and photos on the NAS.
+Was graineo auf diesem Rechner speichert, je Art.	What graineo stores on this computer, by kind.
+• **Kleine und große Vorschauen, Foveon- und HDR-Zwischenspeicher** – lassen sich jederzeit leeren; sie entstehen bei Bedarf neu (das kostet Rechenzeit).\n• **Offline-Kopien** – zeigen Fotos auf getrennten Laufwerken; Leeren nur nach Rückfrage.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **Entwickelte Vorschauen, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter 20 GB freiem Platz entstehen keine neuen Vorschauen mehr (es wird nichts gelöscht).	• **Small and large previews, Foveon and HDR caches** – can be emptied at any time; they are made again when needed (that costs computing time).\n• **Offline copies** – show photos on disconnected drives; emptied only after a confirmation.\n• **Apple Photos originals** – working copies from iCloud, at most 2 GB.\n• **Developed previews, modules, logs, backups, library** – are not emptied here.\n\nThe bar shows the share of the total; the folder icon shows the location. Below 20 GB of free space no new previews are made (nothing is deleted).
+Foveon: Schichten	Foveon: layers
+Entstehen im Hintergrund neu; die Vorschauen von Fotos auf anderen Laufwerken bleiben.	Made again in the background; the previews of photos on other drives stay.
+Diashow und große Ansicht rechnen sie bei Bedarf neu.	The slideshow and the large view compute them again when needed.
+Fotos auf nicht verbundenen Laufwerken sind danach nicht mehr groß zu sehen.	Photos on disconnected drives can no longer be seen large afterwards.
+Sigma-Fotos öffnen danach einmal langsamer.	Sigma photos open more slowly once afterwards.
+In Apple Fotos ändert sich nichts; Originale werden beim Bearbeiten neu geladen.	Nothing changes in Apple Photos; originals are loaded again when editing.
+Zeigen deine Entwicklung im Raster; neu rechnen unter „Entwickelte Vorschauen“	Show your development in the grid; recompute under “Developed previews”
+Für Duplikat- und Gesichtssuche	For duplicate and face search
+Verwalten unter Einstellungen → Module	Manage under Settings → Modules
+Für Fehlerberichte	For error reports
+Sicherungen werden hier nie gelöscht	Backups are never deleted here
+Bewertungen, Stichwörter und Bearbeitungen; wird hier nie geleert	Ratings, keywords and edits; never emptied here
+{n} geleert: {a} frei geworden	{n} emptied: {a} freed
+Gesperrt, solange aufgeräumt wird	Locked while tidying up
+Gibt {a} frei. {c}	Frees {a}. {c}
+Gibt {a} frei. Fotos auf nicht verbundenen Laufwerken sind danach nicht mehr groß zu sehen, bis das Laufwerk wieder verbunden ist; dann entstehen die Offline-Kopien im Hintergrund neu. Originale und Bearbeitungen bleiben.	Frees {a}. Photos on disconnected drives can no longer be seen large until the drive is connected again; then the offline copies are made again in the background. Originals and edits stay.
+Offline-Kopien löschen	Delete offline copies
+Speicherplatz	Disk space
+{a} · frei {f} von {v}	{a} · {f} free of {v}
+{a} · frei {f}	{a} · {f} free
+{n} werden geleert … ({s} s)	Emptying {n} … ({s} s)
+Bereinigt den Cache: {a} von {b}	Trimming the cache: {a} of {b}
+Räumt auf, weil die Obergrenze überschritten ist: {a} von {b}	Tidying up because the limit is exceeded: {a} of {b}
+Vorschauen pausiert: nur noch {f} frei, neue entstehen erst wieder ab {m}. Es wird nichts gelöscht.	Previews paused: only {f} free, new ones are made again from {m}. Nothing is deleted.
+Foveon-Zwischenspeicher pausiert: nur noch {f} frei.	Foveon cache paused: only {f} free.
+Auto ({g} GB)	Auto ({g} GB)
+Zählt zur Obergrenze	Counts towards the limit
+Was neu berechnet werden kann: Vorschauen von Fotos auf diesem Mac, Foveon- und HDR-Zwischenspeicher	What can be computed again: previews of photos on this Mac, Foveon and HDR caches
+Große Vorschauen	Large previews
+Apple-Fotos-Originale	Apple Photos originals
+Fingerabdrücke, Gesichter	Fingerprints, faces
+Protokolle	Logs
+Sicherungen der Bibliothek	Library backups
+Die genaue Foveon-Basis ließ sich nicht darstellen. graineo zeigt die eigene Entwicklung; beim nächsten Öffnen wird es erneut versucht.	The exact Foveon base could not be displayed. graineo shows its own rendering; it will try again the next time the photo is opened.

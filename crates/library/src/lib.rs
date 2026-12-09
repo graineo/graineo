@@ -12,17 +12,26 @@
 //! writing only goes to the own database and the preview cache.
 
 pub mod reconcile;
+pub mod foreground;
+pub mod header_pass;
+pub mod upkeep;
 pub mod folder_model;
+pub mod folder_pattern;
 pub mod held_folders;
 pub mod metadata_reread;
+pub mod size_repair;
 pub mod pairs;
+pub mod pair_version;
 pub mod apple_photos;
 pub mod sidecar;
 pub mod platform;
 pub mod watch;
 pub mod similar;
+pub mod image_vectors;
+pub mod aesthetic;
 pub mod files;
 pub mod db;
+pub mod id_sequence;
 pub mod manage;
 pub mod duplicates;
 pub mod series;
@@ -36,6 +45,9 @@ pub mod label;
 pub mod lens_use;
 pub mod exif;
 pub mod exif_header;
+pub mod meta_fields;
+pub mod meta_read;
+pub mod text_fields;
 #[cfg(test)]
 mod fuzz_tests;
 pub mod textmeta;
@@ -47,6 +59,7 @@ pub mod apple_groups;
 #[cfg_attr(not(target_os = "macos"), path = "imageio_fallback.rs")]
 pub mod imageio;
 pub mod imageio_common;
+pub mod tiff_check;
 pub mod heif_lib;
 pub mod export_meta;
 pub mod card_import;
@@ -57,6 +70,8 @@ pub mod import_source;
 #[cfg(target_os = "macos")]
 pub mod camera_mac;
 pub mod import_journal;
+pub mod import_service;
+pub mod import_steps;
 pub mod ai;
 pub mod lightroom;
 pub mod lr_develop;
@@ -68,6 +83,8 @@ pub mod collection_file;
 pub mod collection_order;
 pub mod semantic;
 pub mod linalg;
+pub mod nn;
+pub mod pth;
 // SigLIP 2 for the semantic search (stages "Ausgewogen" and "Beste Treffer")
 pub mod sentencepiece;
 pub mod siglip;
@@ -99,11 +116,13 @@ pub mod xmp;
 pub mod time_correction;
 pub mod preview;
 pub mod cache_limit;
+pub mod storage_usage;
 pub mod video;
 pub mod write_target;
 pub mod original_export;
 pub mod update;
 pub mod instance_lock;
+pub mod tool_guard;
 
 use std::path::{Path, PathBuf};
 
@@ -395,6 +414,12 @@ pub fn now() -> i64 {
 }
 
 /// Free space on the volume of `p` (bytes).
+/// Size of the volume that holds `p` (or its nearest existing parent).
+pub fn volume_size(p: &Path) -> Option<u64> {
+    let q = p.ancestors().find(|q| q.exists())?;
+    platform::total_bytes(q)
+}
+
 pub fn free(p: &Path) -> Option<u64> {
     let mut q = p.to_path_buf();
     while !q.exists() {

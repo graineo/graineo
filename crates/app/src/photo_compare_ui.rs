@@ -479,10 +479,10 @@ impl App {
         c.pending.extend(cmds);
         self.lib.compare = Some(c);
         if zoom {
-            self.compare_zoom_key(1.0);
+            self.compare_zoom_key(None);
         }
         if zoom200 {
-            self.compare_zoom_key(2.0);
+            self.compare_zoom_key(Some(2.0));
         }
         ctx.input_mut(|i| {
             i.events.retain(|e| match e {
@@ -496,11 +496,13 @@ impl App {
         self.compare_commands(ctx);
     }
 
-    /// Z: fit ↔ `factor` × 100 % (at the focus point, a face or the sharpest region of the focused photo).
-    fn compare_zoom_key(&mut self, factor: f32) {
+    /// Z: fit ↔ `factor` × 100 % (`None`: the remembered level, `zoom::ClickLevel`), at the focus point, a face or
+    /// the sharpest region of the focused photo.
+    pub(crate) fn compare_zoom_key(&mut self, factor: Option<f32>) {
         // size of the photo not known yet (opening): about 100 % of a 24 MP photo until it is
         let one = if self.one_to_one > 1.0 { self.one_to_one } else { 4.0 };
-        if self.zoom > 1.01 && (factor == 1.0 || (self.zoom - one * factor).abs() < 0.01) {
+        let factor = factor.unwrap_or_else(|| self.click_zoom.scale());
+        if self.zoom > 1.01 && (factor == self.click_zoom.scale() || (self.zoom - one * factor).abs() < 0.01) {
             self.zoom = 1.0;
             self.cmp.center = Vec2::splat(0.5);
         } else {
@@ -860,7 +862,7 @@ impl App {
         self.lib.compare = Some(c);
         if self.cmp.test_mode.as_deref() == Some("zoom-now") && self.lib.compare.as_ref().is_some_and(|c| c.fields.iter().all(|f| self.lib.compare_hint(*f).is_some())) {
             self.cmp.test_mode = None;
-            self.compare_zoom_key(1.0);
+            self.compare_zoom_key(None);
         }
         self.compare_commands(&ui.ctx().clone());
     }
@@ -1413,9 +1415,9 @@ impl App {
                 continue;
             }
             // developed while preloading with these settings: shown at once
-            if let Some((_, w, h, rgb)) = l.prerendered.as_ref().filter(|p| p.0 == settings) {
-                crate::log(&format!("compare: developed {} {w}×{h} while opening", e.name));
-                let tex = self.worker.ctx().load_texture(format!("cmp-dev-{img}"), egui::ColorImage::from_rgb([*w, *h], rgb), egui::TextureOptions::LINEAR);
+            if let Some((_, d)) = l.prerendered.as_ref().filter(|p| p.0 == settings) {
+                crate::log(&format!("compare: developed {} {}×{} while opening", e.name, d.width, d.height));
+                let tex = self.worker.ctx().load_texture(format!("cmp-dev-{img}"), d.image.clone(), egui::TextureOptions::LINEAR);
                 self.cmp.developed.insert(img, (entry_settings, tex, Frame::from_settings(&settings, fw, fh, o), [fw, fh]));
                 self.cmp.states.insert(img, FieldState::Full);
                 continue;
@@ -1787,7 +1789,7 @@ impl App {
                 }
                 Some(Pic::Frame(t, fr, src)) => crate::paint_src_quad(&clip, t.id(), *src, fr, r, tint),
                 None => {
-                    crate::spinner(&clip, f.rect.center(), 6.5, now, 1.0);
+                    crate::spinner(&clip, f.rect.center(), 6.5, now, 1.0, None);
                 }
             }
             // full resolution over the preview
@@ -1805,7 +1807,7 @@ impl App {
                     Some(t) => {
                         clip.image(t.id(), r, full_uv, Color32::WHITE);
                     }
-                    None => crate::spinner(&clip, f.rect.center(), 6.5, now, 1.0),
+                    None => crate::spinner(&clip, f.rect.center(), 6.5, now, 1.0, None),
                 }
             }
             for (on, kind) in [(c.checks.peaking, OVERLAY_PEAKING), (c.checks.clipping, OVERLAY_CLIPPING)] {
@@ -1985,7 +1987,7 @@ impl App {
             let r = Rect::from_min_size(egui::pos2(f.rect.right() - w - 8.0, f.rect.top() + 6.0), Vec2::new(w, g.size().y + 8.0));
             p.rect_filled(r, 0.0, crate::lr::photo_chip_fill(false));
             if spin {
-                crate::spinner(&p, egui::pos2(r.left() + 11.0, r.center().y), 4.5, ui.input(|i| i.time), 1.0);
+                crate::spinner(&p, egui::pos2(r.left() + 11.0, r.center().y), 4.5, ui.input(|i| i.time), 1.0, None);
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
             }
             p.galley(egui::pos2(r.right() - g.size().x - 6.0, r.top() + 4.0), g, if state == FieldState::Offline { crate::lr::info_box_text().2 } else { crate::lr::photo_chip_text() });
@@ -2079,7 +2081,7 @@ impl App {
                 let r = Rect::from_min_size(egui::pos2(x, cy - 9.0), Vec2::new(13.0, 18.0));
                 let resp = ui.interact(r, egui::Id::unique(("cmp-fuss-stern", image, n)), egui::Sense::click());
                 let on = n <= stars;
-                let col = if on { Color32::from_rgb(0xe8, 0xc5, 0x5a) } else if resp.hovered() { crate::lr::gray(0xc0) } else { crate::lr::gray(0x6a) };
+                let col = if on { lr::STAR_GOLD() } else if resp.hovered() { lr::STAR_HOVER() } else { lr::STAR_OFF() };
                 p.text(r.center(), egui::Align2::CENTER_CENTER, if on { "★" } else { "☆" }, egui::FontId::proportional(11.5), col);
                 let tip = if n == 1 { crate::tr("1 Stern").to_string() } else { crate::trf!("{n} Sterne", n = n) };
                 lr::hover_tip(ui, &resp, &format!("{tip} ({n})"));

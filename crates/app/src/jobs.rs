@@ -48,13 +48,17 @@ pub enum Job {
     /// `own_key`: [`Settings::own_key`] the previews are asked for (kept on failure, see `PrepareFailed`)
     Prepare { index: usize, session: Arc<Mutex<Session>>, settings: Settings, own_key: develop::OwnKey },
     /// `before`: before view (default settings) instead of the current development
-    Render { index: usize, previews: Previews, cal: Arc<develop::Calibration>, settings: Settings, before: bool },
+    /// `full_size`: size of the whole photo (the frame the display takes the render through)
+    /// `live_thumb`: a slider is being dragged, the result brings the live thumbnail along (`DisplayRender::thumb`)
+    Render { index: usize, previews: Previews, cal: Arc<develop::Calibration>, settings: Settings, before: bool, full_size: [usize; 2], live_thumb: bool },
     /// Preview (`region: None`) or crop at full resolution with preserved gamut for display (photo texture, see
     /// `photo_display.rs`)
     RenderWide { index: usize, doc: Arc<rawdev::RawDoc>, settings: Settings, region: Option<[usize; 4]> },
     /// Sigma preview with preserved gamut for display (photo texture), from the same preview as [`Job::Render`]
     RenderWideSigma { index: usize, previews: Previews, cal: Arc<develop::Calibration>, settings: Settings },
-    CameraJpeg { index: usize, path: PathBuf },
+    /// Reference picture of ⇧R: the camera JPEG embedded in a RAW; for the camera JPEG of a RAW+JPEG pair
+    /// (`pair_raw`: the RAW's path and preview key) the RAW's picture from the preview cache
+    CameraJpeg { index: usize, path: PathBuf, pair_raw: Option<(PathBuf, u64)> },
     /// Compute Sigma's exact base (≈ 3 s, without locking the session)
     /// `prefetch`: compute ahead for the next image
     /// `session = None`: start immediately on image change (in parallel with opening) – the result
@@ -150,7 +154,7 @@ pub struct Loaded {
     /// Non-Sigma RAW: initial values from Lightroom (catalog or XMP), if present
     pub lr_start: Option<Settings>,
     /// Already developed while preloading: (settings, width, height, RGB) – then the image appears without delay when clicked
-    pub prerendered: Option<(Settings, usize, usize, Vec<u8>)>,
+    pub prerendered: Option<(Settings, Box<crate::render_display::DisplayRender>)>,
     /// loaded file and chosen path (from [`crate::image_kind`]) – the app uses this to check that the
     /// result belongs to the image at this index
     pub path: PathBuf,
@@ -441,7 +445,8 @@ pub enum JobResult {
     /// Preloading an image failed (not an error for the display, just cleanup)
     PrefetchFailed { index: usize },
     Prepared { index: usize, previews: Previews },
-    Rendered { index: usize, settings: Settings, before: bool, width: usize, height: usize, rgb: Vec<u8> },
+    /// `shown`: the render prepared for the display on the worker (texture image, histogram, clipping mask …)
+    Rendered { index: usize, settings: Settings, before: bool, shown: Box<crate::render_display::DisplayRender> },
     /// Response to `RenderWide`/`RenderWideSigma`: the preview (or crop) with preserved gamut as photo texture
     Wide { index: usize, settings: Settings, region: Option<[usize; 4]>, tex: Arc<crate::photo_display::PhotoTex> },
     /// Response to `RenderDetailWide`: the whole image (`full`) or a crop at full resolution with preserved gamut,
@@ -620,12 +625,17 @@ impl Worker {
         let origin = Origin::of(&job);
         // If a job crashes, the app gets its terminal result (jobs with a waiting state)
         let on_crash = terminal_result(&job);
+        let card = card_purpose(&job);
         crate::threads::spawn(lane(&job), move || {
             let send = |r: JobResult| {
                 let _ = tx.send((e, origin.clone(), r));
                 ctx.request_repaint();
             };
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(job, &send))).is_err() {
+            let job_run = || match card {
+                Some(p) => pools::card::with_purpose(p, || run(job, &send)),
+                None => run(job, &send),
+            };
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job_run)).is_err() {
                 crate::log("background job crashed");
                 if let Some(r) = on_crash {
                     send(r);
@@ -797,6 +807,21 @@ fn lane(job: &Job) -> crate::threads::Lane {
         // as "Soon" they waited behind it, measured 16.11.2026), the quiet fill of the others runs in the background
         Job::Thumbnails { .. } | Job::FilmThumbs { background: true, .. } => Lane::Back,
         _ => Lane::Front,
+    }
+}
+
+/// What a job's work on the graphics card is for (`pools::card`): the card serves the fitted view and the slider
+/// before the zoomed crop, before the whole image, before exports, before photos computed ahead. `None`: the lane's
+/// intent decides (front = display, ahead = preload, back = background).
+fn card_purpose(job: &Job) -> Option<pools::card::Purpose> {
+    use pools::card::Purpose;
+    match job {
+        Job::RenderRegion { .. } | Job::RenderDetailWide { region: Some(_), .. } => Some(Purpose::Region),
+        Job::RenderFull { .. } | Job::RenderDetailWide { region: None, .. } => Some(Purpose::Full),
+        Job::Export { .. } | Job::ExportOriginal { .. } | Job::ExportLut { .. } | Job::ExportLookLut { .. } | Job::ExportLayers { .. } => Some(Purpose::Export),
+        Job::PrepareFull { .. } | Job::Spp { prefetch: true, .. } | Job::Prefetch { .. } => Some(Purpose::Preload),
+        Job::Thumbnails { .. } => Some(Purpose::Background),
+        _ => None,
     }
 }
 
@@ -998,7 +1023,11 @@ pub(crate) fn spp_pool() -> &'static rayon::ThreadPool {
 }
 
 fn decode_jpeg(bytes: &[u8], max_edge: u32) -> Option<(usize, usize, Vec<u8>)> {
-    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).ok()?;
+    // downscaled while decoding (1/2, 1/4 or 1/8 of the size that still reaches `max_edge`), then to the edge
+    let img = match library::preview::jpeg_downscaled(bytes, max_edge) {
+        Some(i) => image::DynamicImage::ImageRgb8(i),
+        None => image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).ok()?,
+    };
     let img = if img.width().max(img.height()) > max_edge { img.thumbnail(max_edge, max_edge) } else { img };
     let rgb = img.to_rgb8();
     Some((rgb.width() as usize, rgb.height() as usize, rgb.into_raw()))
@@ -1066,8 +1095,14 @@ pub(crate) fn previews(session: &Session, settings: &Settings) -> Previews {
     let mut sensor = Preview::plain(small.clone(), factor);
     sensor.rescue_rows = session.rescue_rows(factor, small.height).map(Arc::new);
     let sensor = Arc::new(sensor);
-    // with the lens profile correction of Sigma's base: same geometry before and after the base arrives
-    let developed = Arc::new(Preview::developed_at(small, factor, &session.cal, settings, &session.path));
+    // with the lens profile correction of Sigma's base: same geometry before and after the base arrives; a Merrill photo
+    // whose fast base follows within half a second opens without the own noise reduction (`preview_hold.rs`)
+    let developed = if crate::preview_hold::first_preview_denoised(&session.cal, settings, &session.path) {
+        Preview::developed_at(small, factor, &session.cal, settings, &session.path)
+    } else {
+        Preview::developed_at(small, factor, &session.cal, &Settings { denoise: false, ..settings.clone() }, &session.path)
+    };
+    let developed = Arc::new(developed);
     Previews { developed, sensor, own_key: settings.own_key(&session.path), path: session.path.clone(), spp: None, raw: session.raw_shared(), foreign: None }
 }
 
@@ -1108,7 +1143,7 @@ fn classic_exact_preview(session: &Session, settings: &Settings) -> Option<Arc<P
     let base = if key.neutral_noise() {
         // only a conversion of the finished chain (tens of milliseconds): computed, not read from or written to the
         // disk cache (≈ 50 MB per photo, slower to read than to compute)
-        develop::spp::working_key(&session.path, &key, false, &AtomicBool::new(false)).map(|counts| {
+        develop::spp::working_key(&session.path, &key, &AtomicBool::new(false)).map(|counts| {
             let base = Arc::new(develop::session::SppBase::new(key, counts, &session.path));
             session.install_spp_base(base.clone());
             base
@@ -1132,11 +1167,21 @@ fn run(job: Job, send: &dyn Fn(JobResult)) {
     let n = RUNNING.fetch_add(1, Ordering::SeqCst) + 1;
     let t = std::time::Instant::now();
     // for the tooltip of the spinner: what is being computed (work ahead and "other" stay out of it)
-    let _step = (!matches!(job, Job::Prefetch { .. } | Job::PrepareFull { .. } | Job::Spp { prefetch: true, .. }) && kind != crate::tr("Sonstiges")).then(|| crate::work_step::enter(kind, job_stage(&job)));
+    let _step = (!matches!(job, Job::Prefetch { .. } | Job::PrepareFull { .. } | Job::Spp { prefetch: true, .. }) && kind != crate::tr("Sonstiges")).then(|| crate::work_step::enter(kind, job_phase(&job), job_stage(&job)));
     run_inner(job, send);
     RUNNING.fetch_sub(1, Ordering::SeqCst);
     if crate::env::var_os("GRAINEO_LOG").is_some() {
         eprintln!("job {kind}: {:.0?} (concurrent {n})", t.elapsed());
+    }
+}
+
+/// What a job delivers to the photo on screen (wait line, `wait_reason.rs`).
+fn job_phase(job: &Job) -> crate::work_step::Phase {
+    use crate::work_step::Phase;
+    match job {
+        Job::Open { .. } | Job::Prepare { .. } => Phase::File,
+        Job::Spp { .. } | Job::SppInstall { .. } => Phase::Base,
+        _ => Phase::Preview,
     }
 }
 
@@ -1183,67 +1228,9 @@ fn prefetch_key(path: &std::path::Path) -> u64 {
     origin_hash(&Origin::Path(path.to_path_buf())) ^ 0x5072_6566_6574_6368 // "Prefetch"
 }
 
-/// Opens and preloads in progress (the user is paging through images): background work such as
-/// offline copies and the large preview waits meanwhile, see [`wait_for_foreground`].
-static FOREGROUND: AtomicUsize = AtomicUsize::new(0);
-
-struct Foreground;
-impl Foreground {
-    fn enter() -> Self {
-        FOREGROUND.fetch_add(1, Ordering::SeqCst);
-        Foreground
-    }
-}
-impl Drop for Foreground {
-    fn drop(&mut self) {
-        FOREGROUND.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// Last image change (ms since [`clock_start`]); 0 = none yet.
-static LAST_BROWSE_MS: AtomicU64 = AtomicU64::new(0);
-/// Background work also waits this long after the last image change (paging on usually follows within it).
-const BROWSE_QUIET: std::time::Duration = std::time::Duration::from_millis(1500);
-
-fn clock_start() -> std::time::Instant {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    *START.get_or_init(std::time::Instant::now)
-}
-
-/// The user changed the image (paging): background work pauses for a moment, see [`wait_for_foreground`].
-pub fn note_browsing() {
-    LAST_BROWSE_MS.store(clock_start().elapsed().as_millis() as u64 + 1, Ordering::SeqCst);
-}
-
-/// Time since the last image change (`None`: no change yet in this run).
-pub fn since_browsing() -> Option<std::time::Duration> {
-    let last = LAST_BROWSE_MS.load(Ordering::SeqCst);
-    (last > 0).then(|| clock_start().elapsed().saturating_sub(std::time::Duration::from_millis(last - 1)))
-}
-
-/// Last input of the user (key, click, scroll; ms since [`clock_start`]); 0 = none yet.
-static LAST_INPUT_MS: AtomicU64 = AtomicU64::new(0);
-/// Without input for this long (and nothing being opened) the app counts as idle.
-const IDLE_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// The user typed, clicked or scrolled.
-pub fn note_input() {
-    LAST_INPUT_MS.store(clock_start().elapsed().as_millis() as u64 + 1, Ordering::SeqCst);
-}
-
-/// Nothing happens: no input and no image change for a while, nothing being opened (more background work may run).
-pub fn idle() -> bool {
-    let since = |ms: u64| clock_start().elapsed().saturating_sub(std::time::Duration::from_millis(ms.saturating_sub(1)));
-    FOREGROUND.load(Ordering::SeqCst) == 0 && since(LAST_INPUT_MS.load(Ordering::SeqCst)) >= IDLE_AFTER && since_browsing().is_none_or(|d| d >= IDLE_AFTER)
-}
-
-/// Images are being opened or preloaded, or the user changed the image or worked (clicked, dragged a slider, typed)
-/// a moment ago. Also the hold-back hook of the gates: background (`Idle`) waiters stay out meanwhile.
-pub fn foreground_busy() -> bool {
-    let input = LAST_INPUT_MS.load(Ordering::SeqCst);
-    let recent_input = input > 0 && clock_start().elapsed().saturating_sub(std::time::Duration::from_millis(input - 1)) < BROWSE_QUIET;
-    FOREGROUND.load(Ordering::SeqCst) > 0 || since_browsing().is_some_and(|d| d < BROWSE_QUIET) || recent_input
-}
+// The foreground signal lives in `library::foreground` (one owner, seen by the library as well).
+use library::foreground::Guard as Foreground;
+pub use library::foreground::{busy as foreground_busy, idle, note_browsing, note_input, wait as wait_for_foreground};
 
 /// Preview of a freshly computed Sigma base, then the base installed in the session. The downscaling (hundreds of
 /// milliseconds) runs without the session lock; the lock is taken only to read the colour matrix and to install the
@@ -1275,16 +1262,6 @@ pub(crate) fn log_gate_wait(name: &str, since: std::time::Instant) {
         let thread = std::thread::current();
         crate::log(&format!("gate {name}: waited {} ms (lane {})", waited.as_millis(), thread.name().unwrap_or("?")));
     }
-}
-
-/// Background work (low priority): wait while images are being opened or preloaded or the user is paging – they share
-/// the processor and, for photos on the NAS, the network. At most `max` long. Returns the time waited.
-pub fn wait_for_foreground(max: std::time::Duration) -> std::time::Duration {
-    let t = std::time::Instant::now();
-    while foreground_busy() && t.elapsed() < max {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    t.elapsed()
 }
 
 fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
@@ -1344,7 +1321,9 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                         _ => settings.clone(),
                     };
                     let img = doc.render_preview(&render_settings);
-                    loaded.prerendered = Some((render_settings, img.width, img.height, img.to_rgb8()));
+                    let frame = develop::geometry::Frame::from_settings(&render_settings, loaded.full_size[0], loaded.full_size[1], loaded.cal.orientation);
+                    let shown = crate::render_display::DisplayRender::build(img.to_rgb8(), img.width, img.height, &frame, false);
+                    loaded.prerendered = Some((render_settings, Box::new(shown)));
                 }
                 send(JobResult::Opened { index, loaded, prefetch: true });
             }
@@ -1354,7 +1333,9 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
             let previews = previews(&s, &settings);
             send(JobResult::Prepared { index, previews });
         }
-        Job::Render { index, previews, cal, settings, before } => {
+        Job::Render { index, previews, cal, settings, before, full_size, live_thumb } => {
+            let frame = develop::geometry::Frame::from_settings(&settings, full_size[0], full_size[1], cal.orientation);
+            let display = |w: usize, h: usize, rgb: Vec<u8>| Box::new(crate::render_display::DisplayRender::build(rgb, w, h, &frame, live_thumb));
             // where the RAW is clipped: once per photo, in the background (raw_clip.rs)
             if previews.foreign.as_ref().is_some_and(|d| d.finished) {
                 crate::raw_clip::shown_finished(&previews.path);
@@ -1368,8 +1349,8 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 let graph = !before && crate::tone_eq_ui::graph_wanted();
                 let hist_settings = graph.then(|| settings.clone());
                 let rgb = rgb8_for(doc, &img);
-                let band = (!before).then(|| (settings.clone(), rgb.clone())).filter(|_| crate::color_band::wanted());
-                send(JobResult::Rendered { index, settings, before, width: img.width, height: img.height, rgb });
+                let band = (!before && crate::color_band::wanted()).then(|| (settings.clone(), rgb.clone()));
+                send(JobResult::Rendered { index, settings, before, shown: display(img.width, img.height, rgb) });
                 // colours before the colour mixer for its band (only when something before the mixer changed)
                 if let Some((s, rgb)) = band {
                     crate::color_band::collect(index, &s, &rgb, |k| rgb8_for(doc, &doc.render_preview(k)));
@@ -1385,7 +1366,7 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 // Pipeline inspection: only from the existing preview data, without session lock
                 let src = develop::inspect::Sources { raw: &previews.raw, sensor: &previews.sensor, developed: &previews.developed, spp: previews.spp.as_deref() };
                 let img = develop::inspect::render(&src, &cal, &settings);
-                send(JobResult::Rendered { index, settings, before, width: img.width, height: img.height, rgb: img.to_rgb8() });
+                send(JobResult::Rendered { index, settings, before, shown: display(img.width, img.height, img.to_rgb8()) });
                 return;
             }
             if !before && crate::tone_eq_ui::graph_wanted() {
@@ -1394,7 +1375,7 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 crate::tone_eq_ui::store_hist(index, hist, map);
                 let rgb = img.to_rgb8();
                 let band = (!before && crate::color_band::wanted()).then(|| (settings.clone(), rgb.clone()));
-                send(JobResult::Rendered { index, settings, before, width: img.width, height: img.height, rgb });
+                send(JobResult::Rendered { index, settings, before, shown: display(img.width, img.height, rgb) });
                 if let Some((s, rgb)) = band {
                     sigma_band(index, &previews, &cal, &s, &rgb);
                 }
@@ -1405,7 +1386,7 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
             // colours before the colour mixer for its band, after the result went out (only when something before
             // the mixer changed)
             let band = (!before && crate::color_band::wanted()).then(|| (settings.clone(), rgb.clone()));
-            send(JobResult::Rendered { index, settings, before, width: img.width, height: img.height, rgb });
+            send(JobResult::Rendered { index, settings, before, shown: display(img.width, img.height, rgb) });
             if let Some((s, rgb)) = band {
                 sigma_band(index, &previews, &cal, &s, &rgb);
             }
@@ -1661,13 +1642,14 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 }
                 return;
             }
-            // Quattro and Classic: the way the full chain takes (`GRAINEO_QUATTRO_GPU=0` computes on the processor)
-            let gpu = if mode.prepared { develop::quattro_hi::gpu::allowed() } else { pools::gpu_allowed() };
+            // the way of the key decides where the base computes (Quattro/Classic: full chain; Merrill: the card only on
+            // the fast way)
+            let gpu = if mode.prepared { develop::quattro_hi::gpu::Exec::for_engine(mode.engine).uses_card() } else { mode.engine == develop::SppEngine::Fast && pools::gpu_allowed() };
             crate::work_step::stage_here(if gpu { crate::tr("Rauschminderung (Grafikkarte)") } else { crate::tr("Rauschminderung (Prozessor)") });
             // computing time without the wait at the gate, for the operating mode's self-measurement (`perf_mode`)
             let probe = crate::perf_mode::Probe::start();
             let (result, hit, kept) = spp_pool().install(|| {
-                (develop::diskcache::working_key(&path, &mode, true, &cancel), develop::diskcache::last_was_hit(), develop::spp::last_was_kept())
+                (develop::diskcache::working_key(&path, &mode, &cancel), develop::diskcache::last_was_hit(), develop::spp::last_was_kept())
             });
             if !hit && result.is_ok() {
                 crate::perf_mode::simulate_slow(probe.seconds());
@@ -1714,7 +1696,20 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 Err(error) => send(JobResult::SppFailed { index, error, prefetch }),
             }
         }
-        Job::CameraJpeg { index, path } => {
+        Job::CameraJpeg { index, path, pair_raw } => {
+            // the camera JPEG of a pair: the other version is its RAW, as the library's preview shows it (upright),
+            // turned back like the RAW's own reference below
+            if let Some((raw, key)) = pair_raw {
+                let cache = library::preview::Cache::standard();
+                let level = cache.levels_of(key).into_iter().max();
+                if let Some(img) = level.and_then(|l| cache.read(key, l)) {
+                    let q = raw::RawFile::open(&raw).map(|f| crate::raw_app::layout(f.info.orientation)).unwrap_or(0);
+                    let (w, h) = (img.width() as usize, img.height() as usize);
+                    let (width, height, rgb) = rotate_rgb(w, h, img.into_raw(), (4 - q) % 4);
+                    send(JobResult::CameraJpeg { index, width, height, rgb });
+                }
+                return;
+            }
             let kind = crate::image_kind::of(&path);
             if kind != crate::image_kind::ImageKind::Raw && kind != crate::image_kind::ImageKind::Foveon {
                 return; // finished image: no embedded camera JPEG
@@ -1962,8 +1957,11 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
             let size_limit = options.file_size_limit.for_format(format);
             let mut meta_overhead: Option<u64> = None;
             let mut over_limit = 0usize;
+            // where each photo was computed and how long it took (`timings.log`, note in the closing message)
+            let mut diagnosis = crate::export_diagnosis::Batch::default();
             for (i, (path, settings, image, meta)) in items.into_iter().enumerate() {
                 if EXPORT_CANCEL.load(Ordering::SeqCst) {
+                    diagnosis.log_summary();
                     send(JobResult::ExportProgress { done: total, total, message: crate::trf!("abgebrochen nach {i} von {total}", i = i, total = total), failed: None });
                     return;
                 }
@@ -2007,7 +2005,10 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 if taken && names.collision == crate::export_names::Collision::Skip {
                     skipped += 1;
                     let done = i + 1;
-                    let message = if done == total && errors == 0 { finished_message(total, skipped, &dir) } else { crate::trf!("{a} übersprungen: gibt es schon", a = out.file_name().unwrap_or_default().to_string_lossy()) };
+                    if done == total {
+                        diagnosis.log_summary();
+                    }
+                    let message = if done == total && errors == 0 { finished_message(total, skipped, &dir) + &diagnosis.note() } else { crate::trf!("{a} übersprungen: gibt es schon", a = out.file_name().unwrap_or_default().to_string_lossy()) };
                     send(JobResult::ExportProgress { done, total, message, failed: None });
                     continue;
                 }
@@ -2049,6 +2050,7 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 // (no gain map with a size limit: it would not fit into the limit's search)
                 let hdr_possible = gain_map && size_limit.is_none() && matches!(format, Format::Jpeg { .. }) && matches!(color_space, graineo_color::Space::Srgb | graineo_color::Space::DisplayP3) && develop::film::border_fractions(&s.film).is_none();
                 let t_export = std::time::Instant::now();
+                let mut photo = crate::export_diagnosis::Photo::start(i + 1, total, &source, format, s.output_size.as_ref());
                 let metadata_on = options.metadata != develop::export::Metadata::None;
                 let mut limited: Option<crate::export_size_limit::Outcome> = None;
                 let result = if crate::image_kind::of(&path) != crate::image_kind::ImageKind::Foveon {
@@ -2058,6 +2060,9 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                         .and_then(|mut doc| {
                             // oriented as on opening (also rotated by hand in Lightroom): crop and rotation refer to it
                             rawdev::lightroom::apply_orientation(&mut doc);
+                            photo.open = Some(photo.elapsed());
+                            photo.family = crate::timing_log::raw_family(&doc);
+                            photo.megapixels = Some((doc.info.width * doc.info.height) as f64 / 1e6);
                             decoder_shot = Some(rawdev::export::shot(&doc.info)).filter(|s| !s.is_empty());
                             if let Some(limit) = size_limit {
                                 let base = crate::export_size_limit::render_raw(&doc, &s, color_space)?;
@@ -2067,6 +2072,8 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                             } else {
                                 rawdev::export::export_color_opts(&doc, &s, format, &out, color_space, &options)?;
                             }
+                            photo.develop_encode = photo.open.map(|o| photo.elapsed().saturating_sub(o));
+                            let t_hdr = std::time::Instant::now();
                             let headroom = s.hdr.effective(rawdev::export::hdr_auto(&doc), s.film.is_active());
                             hdr_on = headroom.is_some();
                             if let (Some(h), true) = (headroom, hdr_possible) {
@@ -2075,11 +2082,16 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                                     Err(e) => eprintln!("export {}: HDR scene: {e}", out.display()),
                                 }
                             }
+                            photo.gain_map += t_hdr.elapsed();
                             Ok(())
                         })
                         .map(|_| true)
                 } else {
                     Session::open_for(&path, &s).map_err(|e| e.to_string()).and_then(|mut sess| {
+                        photo.open = Some(photo.elapsed());
+                        photo.family = if sess.cal.is_quattro() { "Quattro" } else if sess.cal.is_classic() { "Classic" } else { "Merrill" }.into();
+                        let [w, h] = sess.cal.full_size();
+                        photo.megapixels = Some((w * h) as f64 / 1e6);
                         // 2×: checked with the size actually written, crop and border included
                         // (`develop::export::finish_output`, message `upscale::TOO_LARGE`)
                         let spp = if let Some(limit) = size_limit {
@@ -2090,6 +2102,8 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                         } else {
                             develop::export::color::export(&mut sess, &s, format, engine, &out, color_space, &options).map_err(|e| e.to_string())?
                         };
+                        photo.develop_encode = photo.open.map(|o| photo.elapsed().saturating_sub(o));
+                        let t_hdr = std::time::Instant::now();
                         // Foveon: the scene-linear stage of the same development; the Sigma image itself is untouched
                         let headroom = s.hdr.effective(develop::HdrOutput::default_on(), s.film.is_active());
                         hdr_on = headroom.is_some();
@@ -2102,20 +2116,24 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                                 Err(e) => eprintln!("export {}: HDR scene: {e}", out.display()),
                             }
                         }
+                        photo.gain_map += t_hdr.elapsed();
                         Ok(spp)
                     })
                 };
                 // Metadata (shooting data of the original, copyright; personal fields as chosen) without recompressing
+                let t_meta = std::time::Instant::now();
                 let (meta_report, meta_note) = match (&result, format) {
                     // the limited export wrote them already (they count towards the size)
                     (Ok(_), _) if limited.is_some() => limited.as_mut().map(|l| std::mem::take(&mut l.meta)).unwrap_or_default(),
                     (Ok(_), Format::Jpeg { .. } | Format::Jxl { .. } | Format::Webp { .. } | Format::Tiff16 | Format::Png16) => write_export_metadata(&out, &path, image, &meta, &options, decoder_shot.take()),
                     _ => (String::new(), String::new()),
                 };
+                photo.metadata = t_meta.elapsed();
                 if crate::env::var_os("GRAINEO_LOG").is_some() && !meta_report.is_empty() {
                     eprintln!("export {}: metadata {meta_report}", out.display());
                 }
                 // HDR gain map last: it only appends to the finished file, the SDR image stays byte for byte
+                let t_map = std::time::Instant::now();
                 let hdr_note = match (&result, format, hdr_scene.take()) {
                     (Ok(_), _, Some((scene, headroom))) => match rawdev::export::write_gain_map(&out, &scene, headroom) {
                         Ok(Some(w)) => {
@@ -2138,8 +2156,10 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                     (Ok(_), Format::Webp { .. }, None) if hdr_on => crate::tr(" · WebP ohne HDR-Gain-Map"),
                     _ => "",
                 };
+                photo.gain_map += t_map.elapsed();
                 // Move the finished side file to the destination name. If the name has been taken in the meantime,
                 // the next free one is used.
+                let t_publish = std::time::Instant::now();
                 let result = result.and_then(|spp| if replace { replace_with_side_file(&out, &target_name, &trash_one) } else { publish_side_file(&out, &target_name) }.map(|p| (spp, p)));
                 // Quattro sensor layers: the full-resolution top layer is a second file next to the first
                 let companion = |p: &std::path::Path| p.with_file_name(format!("{}_top.tif", p.file_stem().unwrap_or_default().to_string_lossy()));
@@ -2157,6 +2177,9 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 if result.is_err() {
                     let _ = library::files::remove_file(&out);
                 }
+                photo.publish = t_publish.elapsed();
+                let written = result.as_ref().ok().and_then(|(_, t)| std::fs::metadata(t).ok()).map(|m| m.len());
+                photo.finish(result.is_ok(), written, &mut diagnosis);
                 if let Ok((_, target)) = &result {
                     take_in_library(db.as_ref(), Some(target), image);
                 }
@@ -2180,6 +2203,9 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                     }
                 };
                 let done = i + 1;
+                if done == total {
+                    diagnosis.log_summary();
+                }
                 let message = if done == total && errors == 0 {
                     // one photo: its size and quality stay in the closing message; a batch names those above the limit
                     let tail = if total == 1 {
@@ -2189,7 +2215,9 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                     } else {
                         String::new()
                     };
-                    finished_message(total, skipped, &dir) + &tail
+                    finished_message(total, skipped, &dir) + &tail + &diagnosis.note()
+                } else if done == total {
+                    message + &diagnosis.note()
                 } else {
                     message
                 };
@@ -2393,9 +2421,18 @@ fn write_export_metadata(out: &std::path::Path, original: &std::path::Path, imag
     }
     let mut note = String::new();
     let mut f = export_fields(meta, options, shot);
+    let db = library::db::Db::standard().ok();
+    // creator, copyright (and with "Alles" title and description): graineo's value, else the original's – also for
+    // photos of a viewed folder (GitHub #5)
+    let texts = library::text_fields::for_export(db.as_ref().map(|d| &d.conn), image, original, f.personal);
+    f.creator = texts.creator;
+    f.copyright = texts.copyright;
+    if f.personal {
+        f.title = texts.title;
+        f.description = texts.description;
+    }
     if image > 0 {
-        if let Ok(db) = library::db::Db::standard() {
-            f.copyright = db.copyright_of(image);
+        if let Some(db) = db.as_ref() {
             if f.personal {
                 // leaves (and parent terms, as chosen), never people, nothing of a branch marked "never export"
                 let (parents, hierarchy) = library::keywords::export_choices();
@@ -2412,8 +2449,6 @@ fn write_export_metadata(out: &std::path::Path, original: &std::path::Path, imag
                 if hierarchy {
                     f.hierarchy = paths;
                 }
-                f.description = db.image_text_of(image).filter(|t| !t.trim().is_empty());
-                f.title = db.title_of(image);
             }
         }
     }
@@ -3412,7 +3447,7 @@ mod gate_tests {
         }
         // documented as without a waiting state (nothing in the app freezes when no answer comes)
         let none: Vec<Job> = vec![
-            Job::CameraJpeg { index: 0, path: PathBuf::new() },
+            Job::CameraJpeg { index: 0, path: PathBuf::new(), pair_raw: None },
             Job::Thumbnails { images: vec![], key: 0, valid: Arc::new(AtomicU64::new(0)), large: false },
         ];
         for j in &none {
@@ -3429,7 +3464,7 @@ mod gate_tests {
         let (previews, cal, session) = (loaded.previews.clone(), loaded.cal.clone(), loaded.session.clone().unwrap());
         let s = Settings::default();
         let cases: Vec<(Job, fn(&JobResult) -> bool)> = vec![
-            (Job::Render { index: 2, previews: previews.clone(), cal: cal.clone(), settings: s.clone(), before: false }, |r| matches!(r, JobResult::RenderFailed { index: 2, before: false, .. })),
+            (Job::Render { index: 2, previews: previews.clone(), cal: cal.clone(), settings: s.clone(), before: false, full_size: [0, 0], live_thumb: false }, |r| matches!(r, JobResult::RenderFailed { index: 2, before: false, .. })),
             (Job::Prepare { index: 2, session: session.clone(), settings: s.clone(), own_key: develop::OwnKey::default() }, |r| matches!(r, JobResult::PrepareFailed { index: 2, .. })),
             (Job::HoverRender { index: 2, previews: previews.clone(), cal: cal.clone(), settings: s.clone(), supersede: true }, |r| matches!(r, JobResult::HoverSuperseded { index: 2, .. })),
             (Job::SppInstall { index: 2, session: session.clone(), mode: s.spp_key_class(false), counts: previews.developed.lin.clone(), seconds: 0.0 }, |r| matches!(r, JobResult::SppFailed { index: 2, prefetch: false, .. })),
@@ -3781,7 +3816,7 @@ mod session_lock_tests {
         let Some(path) = test_file() else { return };
         let settings = Settings::default();
         let key = settings.spp_key(&path);
-        let counts = develop::diskcache::working_key(&path, &key, false, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        let counts = develop::diskcache::working_key(&path, &key, &std::sync::atomic::AtomicBool::new(false)).unwrap();
         // old path: install, then preview from the session's base
         let mut session = Session::open(&path).unwrap();
         session.install_spp(key.clone(), counts.clone());
@@ -3805,7 +3840,7 @@ mod session_lock_tests {
         let session = loaded.session.clone().unwrap();
         let key = mono.spp_key(&path);
         assert!(key.mono, "Merrill: grey base");
-        let counts = develop::diskcache::working_key(&path, &key, false, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        let counts = develop::diskcache::working_key(&path, &key, &std::sync::atomic::AtomicBool::new(false)).unwrap();
         let mut previews = loaded.previews.clone();
         previews.spp = Some(Arc::new(install_spp_with_preview(&session, key, counts)));
         let colour = Settings { monochrome: false, ..mono.clone() };

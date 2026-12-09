@@ -86,6 +86,10 @@ pub struct Report {
     /// still waiting (location unreachable or original not there)
     pub pending_waiting: usize,
     pub duration_ms: u128,
+    /// time of the read phase over the disk (listing and `stat`, pauses included)
+    pub list_ms: u128,
+    /// time spent yielding to the foreground ([`Options::pause`]) during the read phase
+    pub pause_ms: u128,
     pub run: i64,
     /// quick sync ([`Depth::Quick`])
     pub quick: bool,
@@ -139,6 +143,8 @@ impl Report {
             "pending_merged": self.pending_merged,
             "pending_waiting": self.pending_waiting,
             "duration_ms": self.duration_ms,
+            "list_ms": self.list_ms,
+            "pause_ms": self.pause_ms,
             "quick": self.quick,
             "folders_listed": self.folders_listed,
             "folders_unchanged": self.folders_unchanged,
@@ -197,15 +203,16 @@ pub struct Options<'a> {
     pub progress: &'a dyn Fn(&str),
     /// folders done / expected (at most every 250 ms)
     pub count: &'a dyn Fn(usize, usize),
-    /// called before each folder: a run in the background waits here while the user works
+    /// called before the files of a changed folder are looked at (never for unchanged folders): a run in the
+    /// background yields here to the foreground (`crate::foreground::Yield`)
     pub pause: &'a dyn Fn(),
     /// hold back new folders with more than [`crate::held_folders::THRESHOLD`] photos instead of taking them in
     /// (automatic sync, "Bibliothek prüfen"); the user is asked ([`crate::held_folders`])
     pub ask_large: bool,
     /// set by the owner of the run when it goes away (app quitting, test app dropped): the run stops before the next
-    /// folder and returns [`STOPPED`]. Only the walk over the disk stops; it has written nothing yet, so the next run
-    /// simply starts over. Once the changes are being written the run finishes (short blocks, then relinking moved
-    /// files – stopping in between would lose the link of a moved photo to its edits).
+    /// folder and returns [`STOPPED`]. Only the walk over the disk stops; what it has read so far is saved (except
+    /// "missing"), so the next run continues where this one stopped. Once the final changes are being written the run
+    /// finishes (short blocks, then relinking moved files).
     pub stop: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
@@ -279,8 +286,13 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     let mut b = Report { quick: o.depth == Depth::Quick, ..Report::default() };
     let run = db.new_run("sync", "").map_err(error)?;
     b.run = run;
+    eprintln!("sync: start (run {run}, {})", if b.quick { "quick" } else { "full" });
     if let Ok(n @ 1..) = db.normalize_camera_names() {
         eprintln!("camera names normalized: {n}");
+    }
+    // dimensions taken from an import thumbnail before 1.9.0 (once per library)
+    if let Ok(n @ 1..) = crate::size_repair::run_once(db) {
+        eprintln!("thumbnail sizes repaired: {n}");
     }
     // merged photos an older graineo version marked missing: virtual again (`crate::merge`)
     if let Ok(n @ 1..) = crate::merge::repair(db) {
@@ -295,7 +307,15 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     let stems: Vec<&crate::db::Root> = stems.iter().filter(|s| stem_only.is_none_or(|n| n == s.id) && s.origin != crate::apple_photos::ORIGIN).collect();
     // Read first, then write briefly: the run over the disk (seconds to minutes, NAS) holds no
     // write lock. It only collects the changes; afterwards they are written in short blocks.
+    //
+    // Since 1.9 the run saves what it has read in blocks ([`FLUSH_STEPS`] / [`FLUSH_SECS`]): folder states,
+    // changed and new files. Only "missing" (and forgotten folder states) wait for the end of the run, because a
+    // missing file may be a moved one that [`relink`] links to its new place. A run stopped after writing new files
+    // notes its run id ([`UNSETTLED_KEY`]); the next complete run relinks against those files too, so a moved photo
+    // never loses its edits, and a restart continues with the folders not yet saved (quick sync).
     let mut steps: Vec<Step> = Vec::new();
+    let mut tail: Vec<Step> = Vec::new();
+    let mut last_flush = Instant::now();
     let mut new_files: Vec<(i64, i64, String)> = Vec::new();
     let mut missing_items: Vec<(i64, Option<i64>, String)> = Vec::new();
     // folder states of the last run (per root) and the expected number of folders (for the progress)
@@ -320,10 +340,12 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     let mut held: Vec<crate::held_folders::Held> = Vec::new();
     let mut held_scanned: HashSet<i64> = HashSet::new();
     let mut lr_clean: HashSet<i64> = HashSet::new();
+    let t_list = Instant::now();
+    let mut paused = std::time::Duration::ZERO;
     // the Photos library is synced by `apple_photos::reconcile` (many originals are only in iCloud)
     for s in stems {
         if o.stopped() {
-            return Err(stop_run(db, run, &b));
+            return Err(stop_run(db, run, &mut b, &mut steps, &mut new_files));
         }
         let s_expected = last_scan.get(&s.id).map_or(0, |m| m.len()).max(folders_known.get(&s.id).copied().unwrap_or(0));
         let done_before = done;
@@ -393,9 +415,13 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
         // recursive run over the disk
         let mut batch: Vec<String> = vec![String::new()];
         while let Some(rel) = batch.pop() {
-            (o.pause)();
             if o.stopped() {
-                return Err(stop_run(db, run, &b));
+                return Err(stop_run(db, run, &mut b, &mut steps, &mut new_files));
+            }
+            if steps.len() >= FLUSH_STEPS || (!steps.is_empty() && last_flush.elapsed().as_secs() >= FLUSH_SECS) {
+                write_steps(db, &steps, run, &mut b, &mut new_files).map_err(error)?;
+                steps.clear();
+                last_flush = Instant::now();
             }
             done += 1;
             if last_count.elapsed().as_millis() >= 250 {
@@ -479,6 +505,13 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
             let unchanged = o.depth == Depth::Quick && folder_unchanged(last.get(&rel), mtime_ns, entries);
             if unchanged {
                 b.folders_unchanged += 1;
+            } else {
+                // only a folder whose files are looked at one by one costs anything: yield here, never in unchanged
+                // folders (before 1.9 a pause before every folder made a run of a few hundred folders take hours
+                // while the user paged through photos)
+                let tp = Instant::now();
+                (o.pause)();
+                paused += tp.elapsed();
             }
             // The listing of a folder on a network drive can be incomplete (for very large folders SMB omits
             // files). Whatever the library knows and the listing does not name is queried individually before it
@@ -512,7 +545,7 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
             for (name, d) in &known {
                 if !on_disk.contains(name.as_str()) {
                     b.status_changed += usize::from(d.status != 1);
-                    steps.push(Step::Missing { id: d.id, folder: folder_id.unwrap_or_default(), name: name.clone() });
+                    tail.push(Step::Missing { id: d.id, folder: folder_id.unwrap_or_default(), name: name.clone() });
                     missing_items.push((d.id, d.size, name.clone()));
                     b.missing += 1;
                     *b.missing_per_folder.entry(format!("{}{rel}", s.path)).or_default() += 1;
@@ -553,6 +586,8 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
                             steps.push(Step::Present { id: d.id, size, mtime });
                         }
                     }
+                    // the running import writes here: it enters its copies itself (with its run and details)
+                    None if crate::import_service::holds(&format!("{}{rel}", s.path)) => {}
                     // a partly added folder takes in no new file by itself, only the ones an import chose
                     None if partial_here && !admit.contains(&crate::path_key(&format!("{}{rel}{name}", s.path))) => {
                         b.partial_skipped += 1;
@@ -588,7 +623,7 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
             if let Some(list) = files.remove(folder_id) {
                 for (name, d) in list {
                     b.status_changed += usize::from(d.status != 1);
-                    steps.push(Step::Missing { id: d.id, folder: *folder_id, name: name.clone() });
+                    tail.push(Step::Missing { id: d.id, folder: *folder_id, name: name.clone() });
                     // a folder renamed or moved within the root (also only in upper/lower case): its photos show up
                     // as new elsewhere; [`relink`] links them back by name, size and partial checksum, so ratings,
                     // edits and collections stay (before, they stayed with the missing entries)
@@ -609,30 +644,48 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
         }
         // folders of the last run that are gone: forget their state
         for rel in last.keys().filter(|r| !scanned.contains(*r)) {
-            steps.push(Step::Unscan { root: s.id, rel: rel.clone() });
+            tail.push(Step::Unscan { root: s.id, rel: rel.clone() });
         }
         // the expected number was an estimate: fewer folders than expected → continue after all of them
         done = done_before + s_expected.max(done - done_before);
     }
+    b.list_ms = t_list.elapsed().as_millis();
+    b.pause_ms = paused.as_millis();
     // last point to stop: from here on the run writes (see [`Options::stop`])
     if o.stopped() {
-        return Err(stop_run(db, run, &b));
+        return Err(stop_run(db, run, &mut b, &mut steps, &mut new_files));
     }
     (o.count)(total, total);
     b.held_folders = held.len();
     b.held_images = held.iter().map(|h| h.images).sum();
     b.held_unseen = crate::held_folders::store(db, &held_scanned, held, &lr_clean)?;
     progress("Änderungen eintragen …");
+    steps.append(&mut tail);
     write_steps(db, &steps, run, &mut b, &mut new_files).map_err(error)?;
     drop(steps);
-    // relink files moved/renamed in the Finder (instead of "missing" + "new")
+    // relink files moved/renamed in the Finder (instead of "missing" + "new"), also against the untouched new files
+    // of runs stopped before their end
     progress("Verschobene Dateien suchen …");
-    let relinked_ids = relink(db, &missing_items, &new_files, &mut b).map_err(error)?;
+    let unsettled = unsettled_new(db);
+    let mut candidates = new_files.clone();
+    candidates.extend(unsettled.iter().filter(|u| !new_files.iter().any(|n| n.0 == u.0)).cloned());
+    let relinked_ids = relink(db, &missing_items, &candidates, &mut b).map_err(error)?;
+    if stem_only.is_none() && admit.is_empty() {
+        let _ = db.set_info(UNSETTLED_KEY, "");
+    }
     // sidecars: the library is the main store (`crate::store`). Only the sidecars of photos new in this run are read
     // (once, `file.xmp_read`); later changes by other programs come in only through "Begleitdateien einlesen …"
     // (`crate::sidecar_import::run`). Writing sidecars happens in the background writer, if switched on.
+    // the orientation of new photos at once from their header (a few KB, as Lightroom does on import): the library
+    // shows them upright from the first moment, whatever the order of the upkeep (`crate::header_pass` reads the rest)
+    read_orientation(db, &fresh_ids(&new_files, &relinked_ids));
     progress("Begleitdateien neuer Fotos lesen …");
-    let fresh: Vec<i64> = new_files.iter().map(|(id, _, _)| *id).filter(|id| !relinked_ids.contains(id)).collect();
+    let mut fresh: Vec<i64> = new_files.iter().map(|(id, _, _)| *id).filter(|id| !relinked_ids.contains(id)).collect();
+    // new files of a stopped run whose sidecars were not read yet
+    let late: Vec<i64> = unsettled.iter().map(|u| u.0).filter(|id| !relinked_ids.contains(id) && !fresh.contains(id)).filter(|id| {
+        db.conn.query_row("SELECT xmp_read IS NULL FROM file WHERE id=?1", [id], |r| r.get::<_, bool>(0)).unwrap_or(false)
+    }).collect();
+    fresh.extend(late);
     for chunk in fresh.chunks(BLOCK) {
         match crate::sidecar_import::import_files(db, chunk) {
             Ok(r) => {
@@ -659,6 +712,7 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     // root folder list as a file (rebuild without database)
     let _ = crate::backup::write_roots(db);
     b.duration_ms = t0.elapsed().as_millis();
+    eprintln!("sync: end (run {run}) after {} ms: listing {} ms, of it paused for the foreground {} ms; {} folders listed, {} new", b.duration_ms, b.list_ms, b.pause_ms, b.folders_listed, b.newly_added);
     if o.depth == Depth::Full && stem_only.is_none() {
         let _ = db.set_info(FULL_KEY, &crate::now().to_string());
     }
@@ -666,13 +720,48 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     Ok(b)
 }
 
-/// Closes the run entry of a run stopped before writing (nothing added, report marked `stopped`) and returns
-/// [`STOPPED`].
-fn stop_run(db: &Db, run: i64, b: &Report) -> String {
+/// Closes the run entry of a stopped run and returns [`STOPPED`]. What was read but not written yet (except
+/// "missing", see [`run_admitting`]) is written first, so the next run continues; a run that entered new files is
+/// noted as unsettled ([`UNSETTLED_KEY`]).
+fn stop_run(db: &Db, run: i64, b: &mut Report, steps: &mut Vec<Step>, new_files: &mut Vec<(i64, i64, String)>) -> String {
+    if let Err(e) = write_steps(db, steps, run, b, new_files) {
+        eprintln!("sync: saving the stopped run failed: {e}");
+    }
+    steps.clear();
+    if !new_files.is_empty() {
+        let mut runs: Vec<String> = db.info(UNSETTLED_KEY).unwrap_or_default().split(',').filter(|x| !x.is_empty()).map(str::to_string).collect();
+        runs.push(run.to_string());
+        let _ = db.set_info(UNSETTLED_KEY, &runs.join(","));
+    }
     let mut report = b.json();
     report["stopped"] = json!(true);
-    let _ = db.finish_run(run, 0, &report.to_string());
+    let _ = db.finish_run(run, b.newly_added as i64, &report.to_string());
     STOPPED.to_string()
+}
+
+/// `info` key: ids of sync runs stopped after entering new files (comma separated), see [`run_admitting`].
+const UNSETTLED_KEY: &str = "sync_unsettled";
+
+/// Steps read before a block is written during the walk (with [`FLUSH_SECS`], whichever comes first).
+const FLUSH_STEPS: usize = 2000;
+const FLUSH_SECS: u64 = 5;
+
+/// New files of stopped runs ([`UNSETTLED_KEY`]) that are still untouched (present, no rating or edit, no virtual
+/// copy): candidates for [`relink`]. A file the user worked on since is never dropped for a missing one.
+fn unsettled_new(db: &Db) -> Vec<(i64, i64, String)> {
+    let runs: Vec<i64> = db.info(UNSETTLED_KEY).unwrap_or_default().split(',').filter_map(|x| x.parse().ok()).collect();
+    if runs.is_empty() {
+        return Vec::new();
+    }
+    let list = runs.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    let sql = format!(
+        "SELECT d.id, d.size, d.name FROM image i JOIN file d ON d.id = i.file WHERE i.run IN ({list}) AND i.copy IS NULL AND d.status = 0 AND d.size IS NOT NULL
+         AND i.changed IS NULL AND i.stars = 0 AND i.flag = 0 AND i.label = 0
+         AND NOT EXISTS (SELECT 1 FROM image c WHERE c.file = d.id AND c.copy IS NOT NULL)
+         AND NOT EXISTS (SELECT 1 FROM develop_state e WHERE e.file = d.id)"
+    );
+    let Ok(mut st) = db.conn.prepare(&sql) else { return Vec::new() };
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|rows| rows.flatten().collect()).unwrap_or_default()
 }
 
 /// Write block: so many changes per transaction that the lock lasts only milliseconds.
@@ -756,8 +845,7 @@ fn write_steps(db: &Db, steps: &[Step], run: i64, b: &mut Report, new_files: &mu
                         }
                     };
                     match tx.execute(
-                        // (an id no merged photo ever had, see `merge::NEW_FILE_ID`)
-                        &format!("INSERT INTO file(id, folder, name, format, size, mtime, status) VALUES({},?1,?2,?3,?4,?5,0) ON CONFLICT(folder, name) DO NOTHING", crate::merge::NEW_FILE_ID),
+                        "INSERT INTO file(folder, name, format, size, mtime, status) VALUES(?1,?2,?3,?4,?5,0) ON CONFLICT(folder, name) DO NOTHING",
                         params![folder_id, n.name, n.format, n.size, n.mtime],
                     ) {
                         Ok(0) => continue,
@@ -767,7 +855,7 @@ fn write_steps(db: &Db, steps: &[Step], run: i64, b: &mut Report, new_files: &mu
                         Err(e) => return Err(e),
                     }
                     let did = tx.last_insert_rowid();
-                    tx.execute(&format!("INSERT INTO image(id, file, run) VALUES({},?1,?2)", crate::merge::NEW_IMAGE_ID), params![did, run])?;
+                    tx.execute("INSERT INTO image(file, run) VALUES(?1,?2)", params![did, run])?;
                     // developed previews are kept by file id: whatever an earlier photo with this id left behind is
                     // not a picture of this one
                     crate::preview::remove_all_developed(did);
@@ -780,6 +868,67 @@ fn write_steps(db: &Db, steps: &[Step], run: i64, b: &mut Report, new_files: &mu
         tx.commit()?;
     }
     Ok(())
+}
+
+/// Enter exactly these files (absolute paths of existing photos inside the root folder `root`) as new photos of run
+/// `run`, through the same writer as the sync ([`write_steps`]): an import enters its copies batch by batch without
+/// walking the whole root folder. Files the library knows already stay as they are. Photos new here read their
+/// sidecars once, as after a sync. Returns the ids of the files newly entered.
+pub(crate) fn enter_files(db: &Db, root: &crate::db::Root, files: &[PathBuf], run: i64) -> Result<Vec<i64>, String> {
+    let root_slash = crate::slash_path(&root.path);
+    let mut folders: HashMap<String, Option<i64>> = HashMap::new();
+    let mut steps: Vec<Step> = Vec::new();
+    for p in files {
+        let abs = crate::nfc(&crate::slash_path(&p.to_string_lossy()));
+        let Some(rest) = abs.strip_prefix(root_slash.as_str()) else { continue };
+        let (rel, name) = match rest.rsplit_once('/') {
+            Some((d, n)) => (format!("{d}/"), n.to_string()),
+            None => (String::new(), rest.to_string()),
+        };
+        let Some(format) = crate::format_from_extension(&name) else { continue };
+        let Ok(m) = std::fs::metadata(p) else { continue };
+        let folder = *folders.entry(rel.clone()).or_insert_with(|| db.conn.query_row("SELECT id FROM folder WHERE root = ?1 AND path = ?2", params![root.id, rel], |r| r.get(0)).ok());
+        let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
+        steps.push(Step::New(Box::new(NewFile { root: root.id, rel, folder, name, format, size: m.len() as i64, mtime })));
+    }
+    let mut b = Report::default();
+    let mut new_files = Vec::new();
+    write_steps(db, &steps, run, &mut b, &mut new_files).map_err(|e| e.to_string())?;
+    let fresh: Vec<i64> = new_files.iter().map(|(id, _, _)| *id).collect();
+    read_orientation(db, &fresh);
+    for chunk in fresh.chunks(BLOCK) {
+        if let Err(e) = crate::sidecar_import::import_files(db, chunk) {
+            eprintln!("import: sidecars of new photos not read: {e}");
+        }
+    }
+    Ok(fresh)
+}
+
+fn fresh_ids(new_files: &[(i64, i64, String)], relinked: &HashSet<i64>) -> Vec<i64> {
+    new_files.iter().map(|(id, _, _)| *id).filter(|id| !relinked.contains(id)).collect()
+}
+
+/// Read the EXIF orientation of these new files from their header (outside any transaction) and store it in short
+/// blocks, where the library has none yet. Videos and unreadable files keep none (the header pass tries later).
+pub(crate) fn read_orientation(db: &Db, files: &[i64]) {
+    for chunk in files.chunks(BLOCK) {
+        let found: Vec<(i64, u32)> = chunk
+            .iter()
+            .filter_map(|&id| {
+                let p = db.file_path(id)?;
+                if crate::format_from_extension(&p.to_string_lossy()) == Some("VIDEO") {
+                    return None;
+                }
+                let o = crate::imageio::properties(&p)?.orientation.map(u32::from).filter(|o| (1..=8).contains(o))?;
+                Some((id, o))
+            })
+            .collect();
+        let Ok(tx) = db.conn.unchecked_transaction() else { return };
+        for (id, o) in found {
+            let _ = tx.execute("UPDATE file SET orientation = ?2 WHERE id = ?1 AND orientation IS NULL", params![id, o]);
+        }
+        let _ = tx.commit();
+    }
 }
 
 /// Write sidecars next to the photos? (setting `writeSidecars`, see [`crate::store::write_sidecars`]).
@@ -869,6 +1018,7 @@ fn relink(db: &Db, missing_items: &[(i64, Option<i64>, String)], new: &[(i64, i6
         tx.execute("DELETE FROM file WHERE id=?1", [nid])?;
         tx.execute("UPDATE file SET folder=?2, name=?3, size=?4, mtime=?5, status=0, partial_hash=coalesce(?6, partial_hash) WHERE id=?1", params![old, folder, name, gr, mt, new_sum])?;
         tx.commit()?;
+        crate::preview::remove_all_developed(*nid);
         remove_fn.insert(*nid);
         b.relinked += 1;
         b.newly_added = b.newly_added.saturating_sub(1);
@@ -1256,6 +1406,130 @@ mod tests {
         assert_eq!((a3, path.as_str(), n), (a, "reise/", 2));
         let settings: String = db.conn.query_row("SELECT settings FROM develop_state WHERE file = ?1", [a], |r| r.get(0)).unwrap();
         assert!(settings.contains("exposure"));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn quick_with_stop<'a>(stop: &'a std::sync::atomic::AtomicBool, pause: &'a dyn Fn()) -> Options<'a> {
+        Options { depth: Depth::Quick, write_now: None, progress: &|_| {}, count: &|_, _| {}, pause, ask_large: false, stop: Some(stop) }
+    }
+
+    /// 1.9: a run stopped in the middle keeps what it read (folder states, new files); the next run continues and the
+    /// result equals an undisturbed run.
+    #[test]
+    fn stopped_sync_saves_and_continues() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let base = std::env::temp_dir().join(format!("graineo-stop-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let photos = base.join("Fotos");
+        std::fs::create_dir_all(&photos).unwrap();
+        let db = Db::open(&base.join("library.sqlite")).unwrap();
+        let (root, _) = add_root(&db, &photos, &|_| {}).unwrap();
+        for i in 0..30 {
+            let d = photos.join(format!("F{i:02}"));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("A.JPG"), vec![i as u8; 1000]).unwrap();
+            std::fs::write(d.join("B.JPG"), vec![i as u8; 2000]).unwrap();
+        }
+        // folder times a little in the past (a folder changed just now is never trusted as unchanged)
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for e in std::fs::read_dir(&photos).unwrap().flatten().map(|e| e.path()).chain([photos.clone()]) {
+            std::fs::File::open(&e).unwrap().set_modified(past).unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        let pauses = AtomicUsize::new(0);
+        let pause = || {
+            if pauses.fetch_add(1, Ordering::Relaxed) + 1 >= 12 {
+                stop.store(true, Ordering::Relaxed);
+            }
+        };
+        let e = run(&db, Some(root), &quick_with_stop(&stop, &pause)).unwrap_err();
+        assert_eq!(e, STOPPED);
+        let scans: i64 = db.conn.query_row("SELECT count(*) FROM folder_scan WHERE root=?1", [root], |r| r.get(0)).unwrap();
+        let files: i64 = db.conn.query_row("SELECT count(*) FROM file", [], |r| r.get(0)).unwrap();
+        assert!(scans >= 11 && files >= 20, "scans {scans} files {files}");
+        // the next run looks only at the folders not saved yet
+        let stop2 = AtomicBool::new(false);
+        let pauses2 = AtomicUsize::new(0);
+        let pause2 = || {
+            pauses2.fetch_add(1, Ordering::Relaxed);
+        };
+        let r = run(&db, Some(root), &quick_with_stop(&stop2, &pause2)).unwrap();
+        assert!(pauses2.load(Ordering::Relaxed) < 30, "{}", pauses2.load(Ordering::Relaxed));
+        assert_eq!(r.newly_added as i64, 60 - files, "{r:?}");
+        let files: i64 = db.conn.query_row("SELECT count(*) FROM file WHERE status=0", [], |r| r.get(0)).unwrap();
+        assert_eq!(files, 60);
+        let r = run(&db, Some(root), &quick_with_stop(&stop2, &|| {})).unwrap();
+        assert_eq!((r.newly_added, r.folders_unchanged), (0, 31), "{r:?}");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 1.9: a run stopped after entering the photos of a renamed folder but before relinking: the next run still links
+    /// them to the known entries, edits and ratings stay.
+    #[test]
+    fn stopped_sync_keeps_edits_of_moved_photos() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let (base, db, root, photos) = h1_setup("stop");
+        let (a, _, _) = h1_where(&db, "A.JPG");
+        db.conn.execute("UPDATE image SET stars = 4, changed = 1 WHERE file = ?1 AND copy IS NULL", [a]).unwrap();
+        db.conn.execute("INSERT INTO develop_state(file, copy, settings, settings_time) VALUES(?1, '', '{\"exposure\":1.0}', 1)", [a]).unwrap();
+        std::fs::rename(photos.join("Urlaub"), photos.join("Reise")).unwrap();
+        let stop = AtomicBool::new(false);
+        let pauses = AtomicUsize::new(0);
+        let pause = || {
+            if pauses.fetch_add(1, Ordering::Relaxed) + 1 >= 2 {
+                stop.store(true, Ordering::Relaxed);
+            }
+        };
+        assert_eq!(run(&db, Some(root), &quick_with_stop(&stop, &pause)).unwrap_err(), STOPPED);
+        // the new entries are saved, the old ones not yet marked missing
+        let n: i64 = db.conn.query_row("SELECT count(*) FROM file", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 4);
+        let r = reconcile(&db, Some(root), &|_| {}).unwrap();
+        assert_eq!(r.relinked, 2, "{r:?}");
+        let (a2, path, n) = h1_where(&db, "A.JPG");
+        assert_eq!((a2, path.as_str(), n), (a, "Reise/", 2));
+        let stars: i64 = db.conn.query_row("SELECT stars FROM image WHERE file = ?1", [a], |r| r.get(0)).unwrap();
+        assert_eq!(stars, 4);
+        let settings: String = db.conn.query_row("SELECT settings FROM develop_state WHERE file = ?1", [a], |r| r.get(0)).unwrap();
+        assert!(settings.contains("exposure"));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A landscape-stored JPEG with EXIF orientation 6 (portrait photo).
+    fn jpeg_rotated(path: &Path) {
+        let img = image::RgbImage::from_fn(60, 40, |x, _| image::Rgb([(x * 4) as u8, 80, 160]));
+        let mut j = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut j).encode_image(&img).unwrap();
+        // APP1: Exif, big endian TIFF, IFD0 with one entry 0x0112 = 6
+        let mut tiff = b"MM\0\x2a\0\0\0\x08".to_vec();
+        tiff.extend([0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]);
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend(&tiff);
+        let len = (app1.len() + 2) as u16;
+        let mut out = j[..2].to_vec();
+        out.extend([0xff, 0xe1]);
+        out.extend(len.to_be_bytes());
+        out.extend(app1);
+        out.extend(&j[2..]);
+        std::fs::write(path, out).unwrap();
+    }
+
+    /// 1.9: a new photo gets its orientation when it is entered (not only in the post-processing), and its preview
+    /// stands upright by the file's own orientation from the start.
+    #[test]
+    fn new_photo_gets_orientation_at_once() {
+        let base = std::env::temp_dir().join(format!("graineo-orient-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let photos = base.join("Fotos");
+        std::fs::create_dir_all(&photos).unwrap();
+        jpeg_rotated(&photos.join("HOCH.JPG"));
+        let db = Db::open(&base.join("library.sqlite")).unwrap();
+        add_root(&db, &photos, &|_| {}).unwrap();
+        let (o, exif): (Option<i64>, i64) = db.conn.query_row("SELECT orientation, exif FROM file WHERE name='HOCH.JPG'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((o, exif), (Some(6), 0), "orientation before the header pass");
+        let (img, _) = crate::preview::load_upright(&photos.join("HOCH.JPG"), "JPG", 256, o).unwrap();
+        assert!(img.height() > img.width(), "{}x{}", img.width(), img.height());
         drop(db);
         let _ = std::fs::remove_dir_all(&base);
     }

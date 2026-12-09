@@ -21,6 +21,8 @@ type Task = Box<dyn FnOnce(Result<&Db, &str>) -> Done + Send>;
 pub struct Writer {
     tx: Option<Sender<Task>>,
     rx: Option<Receiver<Done>>,
+    /// the library the thread's connection belongs to: a job for another one starts a new thread
+    path: Option<PathBuf>,
     ctx: Arc<Mutex<Option<egui::Context>>>,
     opened: usize,
     /// jobs sent but not yet carried out by the thread (for a clean quit)
@@ -49,6 +51,10 @@ impl Writer {
         });
         self.unfinished.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut a = a;
+        // the view switched to another library (tests, a library opened later): never write into the old one
+        if self.path.as_ref().is_some_and(|p| *p != db_path) {
+            self.tx = None;
+        }
         for _ in 0..2 {
             if self.tx.is_none() {
                 self.spawn(db_path.clone());
@@ -73,6 +79,7 @@ impl Writer {
 
     /// Start the writer thread (again).
     fn spawn(&mut self, db_path: PathBuf) {
+        self.path = Some(db_path.clone());
         let (tx, rx) = channel::<Task>();
         let (tx_done, rx_done) = channel::<Done>();
         let ctx = self.ctx.clone();

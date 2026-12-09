@@ -38,7 +38,7 @@ impl Menu {
     pub fn needs_library(self) -> bool {
         matches!(
             self,
-            Menu::Quick | Menu::VirtualCopy | Menu::MergeHdr | Menu::MergeHdrAll | Menu::Similar | Menu::Time | Menu::Reread | Menu::Rename | Menu::Move | Menu::ShowFolder | Menu::RemoveFromLibrary | Menu::RemoveFromCollection
+            Menu::Quick | Menu::VirtualCopy | Menu::MergeHdr | Menu::MergeHdrAll | Menu::Similar | Menu::Best | Menu::Time | Menu::Reread | Menu::Rename | Menu::Move | Menu::ShowFolder | Menu::RemoveFromLibrary | Menu::RemoveFromCollection
         )
     }
 }
@@ -105,6 +105,7 @@ mod tests {
         assert_eq!(b.manage_message.take().as_deref(), Some(reason.as_str()));
         b.selection = ids.iter().copied().collect();
         b.nothing_selected = false;
+        b.nothing_selected = false;
         b.ask_new_collection(library::manage::COLLECTION, None);
         assert!(matches!(&b.manage.ask, Some(super::super::library_manage::Ask::NewCollection { with_selection: false, selected, .. }) if selected.is_empty()), "a new collection never takes viewed photos");
         b.manage.ask = None;
@@ -114,6 +115,44 @@ mod tests {
         assert_eq!((b.manage.undo.len(), b.ops), (undo_before, ops_before), "no undo step, no operation");
         assert!(!b.db_writer.busy(), "no background job started");
         assert!(!matches!(b.dialog, Some(Dialog::Error(_))));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// "Beste Fotos" on a viewed folder: refused, the folder stays (before: an empty view with the welcome page).
+    /// Several viewed photos selected: a field not every photo knows, or with different values, is "‹verschieden›".
+    #[test]
+    fn best_refused_and_differing_fields_while_viewing() {
+        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+        let root = std::env::temp_dir().join(format!("graineo-view-best-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        png(&root.join("a.png"));
+        png(&root.join("b.png"));
+        let ctx = egui::Context::default();
+        let mut b = LibraryView::new(&ctx);
+        b.browse_folder(&root, None);
+        let idx: Vec<usize> = (0..b.rows.len()).filter(|&i| b.rows[i].folder == super::super::VIEW_FOLDER).collect();
+        assert_eq!(idx.len(), 2);
+        b.best_request(None);
+        assert!(matches!(b.source, Source::Browse(_)), "the viewed folder stays");
+
+        let ids: Vec<i64> = idx.iter().map(|&i| b.rows[i].image).collect();
+        b.selection = ids.iter().copied().collect();
+        b.nothing_selected = false;
+        b.active = Some(ids[0]);
+        // same camera, the exposure only known for the active photo, different sizes
+        for (n, &i) in idx.iter().enumerate() {
+            std::sync::Arc::make_mut(&mut b.rows)[i].camera = Some("SIGMA DP3 Merrill".into());
+            std::sync::Arc::make_mut(&mut b.rows)[i].width = Some(4704 - n as i64);
+            std::sync::Arc::make_mut(&mut b.rows)[i].height = Some(3136);
+        }
+        std::sync::Arc::make_mut(&mut b.rows)[idx[0]].iso = Some(100);
+        let c = b.meta_differing();
+        assert!(!c.contains(&crate::tr("Kamera")), "same camera: one value");
+        assert!(c.contains(&crate::tr("Belichtung")), "known for one photo only");
+        assert!(c.contains(&crate::tr("Maße")), "different sizes");
+        // values read in later change the comparison (no stale cache)
+        std::sync::Arc::make_mut(&mut b.rows)[idx[1]].camera = Some("SIGMA dp2 Quattro".into());
+        assert!(b.meta_differing().contains(&crate::tr("Kamera")));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

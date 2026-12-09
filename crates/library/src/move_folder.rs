@@ -455,7 +455,7 @@ pub fn prepare(plan: &Plan, cache: &Cache, cancel: &AtomicBool, progress: &dyn F
 
 /// Puts files into the trash: a list of files or (between local volumes) the whole source folder; second argument: the
 /// former root folder (trash folder of network drives).
-pub type Dispose<'a> = &'a dyn Fn(&[PathBuf], &Path) -> Result<(), String>;
+pub use crate::relocate::Dispose;
 
 /// Result of [`execute`].
 #[derive(Clone, Debug, Default)]
@@ -563,7 +563,7 @@ pub fn execute(db: &Db, plan: &Plan, cache: Option<&Cache>, cancel: &AtomicBool,
     let total = v.steps.len();
     let bytes_total = plan.bytes;
     let t = std::time::Instant::now();
-    let r = relocate::execute_with(db, &mut v, Some(cancel), &mut |done, bytes| progress(Progress { phase: Phase::Copy, done, total, bytes, bytes_total }));
+    let r = relocate::execute_with(db, &mut v, Some(cancel), &mut |done, bytes| progress(Progress { phase: Phase::Copy, done, total, bytes, bytes_total }), dispose);
     if let Err(e) = r {
         if !plan.same_volume {
             remove_empty_tree(&plan.target);
@@ -611,7 +611,7 @@ pub fn resume(db: &Db, dispose: Dispose) -> Vec<String> {
             "running" | "planned" | "rolling_back" => {
                 v.status = "rolling_back".into();
                 let target = v.steps.first().map(|s| s.by_key.clone());
-                let r = relocate::execute_step(db, &mut v);
+                let r = relocate::execute_step(db, &mut v, dispose);
                 if let (Some(t), true) = (target, v.cleanup.is_some()) {
                     // the folder itself: the first step's target is `target/<rel>`; remove what is empty from there up to the moved folder
                     if let Some(dir) = v.cleanup.as_ref().and_then(|(src, _)| v.steps.first().and_then(|s| s.from.strip_prefix(src).ok()).map(|rel| t.ancestors().nth(rel.components().count()).map(Path::to_path_buf))).flatten() {

@@ -25,6 +25,8 @@ use std::collections::BinaryHeap;
 pub const RADIUS: f32 = 0.02;
 /// Regularisation of the guided filter (guide: sRGB-encoded brightness 0..1).
 const EPS: f32 = 2.5e-4;
+/// ε of [`guided`] (for GPU versions of the filter).
+pub const GUIDED_EPS: f32 = EPS;
 /// Edge strength (Sobel magnitude of the encoded brightness) that counts as a clear edge.
 const STRONG: f32 = 0.06;
 

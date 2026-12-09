@@ -4,7 +4,8 @@
 //!   ("1/50 s · f/2,8 · ISO 400 · 30 mm (45 mm KB)"), size in pixels, file size, format, folder; the condition only
 //!   when it is not "present". Values the library does not know (a folder only browsed, a photo not yet indexed)
 //!   come from the opened file.
-//! - **AUFNAHMEDETAILS** (technique, nothing from above): program, exposure compensation, focus · flash, white
+//!   The exposure compensation has its own row after the exposure (`exposure_comp.rs`).
+//! - **AUFNAHMEDETAILS** (technique, nothing from above): program, focus · flash, white
 //!   balance, camera colour mode, picture style, aperture range; then the group "Sensor" (temperature, black level,
 //!   defect pixels, sensor area …); then firmware and serial number.
 //!
@@ -12,7 +13,7 @@
 //! formats); they are only sorted and filtered here. Empty values ("–") are left out.
 
 /// Labels of the file details that METADATEN already shows (merged there), never repeated in the details.
-const IN_METADATA: [&str; 9] = ["Kamera", "Aufnahme", "Datei", "Dateiname", "Maße", "Ausschnitt", "Belichtung", "Brennweite", "Objektiv"];
+const IN_METADATA: [&str; 10] = ["Kamera", "Aufnahme", "Datei", "Dateiname", "Maße", "Ausschnitt", "Belichtung", "Korrektur", "Brennweite", "Objektiv"];
 
 /// Label of the size in pixels (upright: as the photo is shown).
 pub const SIZE: &str = "Maße";

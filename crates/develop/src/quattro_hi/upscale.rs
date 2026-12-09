@@ -14,6 +14,8 @@
 
 use rayon::prelude::*;
 
+use super::gpu::{Colour, Data};
+
 use super::curve;
 use super::{Px, TOP_MODEL};
 
@@ -30,10 +32,12 @@ pub struct Upscale {
     pub white: f32,
     /// the inputs are block means (binned output)
     pub pooled: bool,
+    /// where the reconstruction computes
+    pub exec: super::gpu::Exec,
 }
 
-/// Result of [`upscale`]: interleaved RGB (16-bit value range, `2gw × 2gh`) and the detail signal per pixel.
-pub struct Upscaled {
+/// Result of step 3: interleaved RGB (16-bit value range, `2gw × 2gh`) and the detail signal per pixel.
+struct Upscaled {
     pub rgb: Vec<f32>,
     pub detail: Vec<f32>,
 }
@@ -300,19 +304,68 @@ fn colour_gate(cell: &Px) -> f32 {
     1.0 - GATE_DEPTH / ((excess * -4.0 + 7.0).exp() + 1.0)
 }
 
-/// Step 3 on the processor. `denoised`: grid after the first stage, `plain`: grid before it, `colour`: result of
-/// the colour stage on the grid (all `gw × gh`), `top`: top layer `2gw × 2gh`.
-pub fn upscale(denoised: &[Px], plain: &[Px], colour: &[Px], gw: usize, gh: usize, top: &[f32], p: &Upscale) -> Upscaled {
+/// Steps 3 and 4: the reconstruction followed by `polish`. `denoised`: grid after the first stage, `plain`: grid
+/// before it, `colour`: result of the colour stage on the grid (all `gw × gh`), `top`: top layer `2gw × 2gh`.
+///
+/// With the card the reconstruction and, for the box contrast, the whole of step 4 run there in one job: the inputs
+/// go up once and the finished colour comes back once. Otherwise the processor computes what the card did not.
+#[allow(clippy::too_many_arguments)]
+pub fn upscale(denoised: &[Px], plain: &[Px], colour: &[Px], gw: usize, gh: usize, top: &[f32], p: &Upscale, polish: &super::polish::Polish, scale: f32) -> Polished {
     let (w, h) = (2 * gw, 2 * gh);
     assert!(denoised.len() == gw * gh && plain.len() == gw * gh && colour.len() == gw * gh && top.len() == w * h, "grid and top layer sizes");
     let mut clock = super::Clock::start();
     let sharp = clamp_spikes(top, w, h);
     clock.lap("upscale: spikes");
-    if let Some(done) = on_card(denoised, plain, colour, gw, gh, &sharp, p) {
-        clock.lap("upscale: graphics card");
-        return done;
+    let mut up = match on_card(Data::Host(denoised), Data::Host(plain), Colour::Cells(colour), gw, gh, Data::Host(&sharp), p, polish.card_numbers().as_ref(), scale) {
+        Some(OnCard::Polished(rgb, resident)) => {
+            clock.lap("upscale and polish: graphics card");
+            return Polished { rgb, detail: None, resident };
+        }
+        Some(OnCard::Upscaled(up)) => {
+            clock.lap("upscale: graphics card");
+            up
+        }
+        None => on_processor(denoised, plain, colour, gw, gh, sharp, p, &mut clock),
+    };
+    polish.apply(&mut up.rgb, w, h, &up.detail);
+    if scale != 1.0 {
+        use rayon::prelude::*;
+        up.rgb.par_iter_mut().for_each(|v| *v *= scale);
     }
-    on_processor(denoised, plain, colour, gw, gh, sharp, p, &mut clock)
+    clock.lap("polish: local contrast and sharpening");
+    Polished { rgb: up.rgb, detail: Some(up.detail), resident: None }
+}
+
+/// Steps 2b, 3 and 4 as one job on the card from inputs kept there (`denoised` and `plain` grids, `sharp` = top
+/// layer with its spikes clamped, see [`top_for_card`]); the colour stage runs on the card too (`tint_numbers` from
+/// [`super::tint::card_numbers`]). `None` when the card is not used, fails, or step 4 would not run on the card: the
+/// caller computes the processor way then.
+#[allow(clippy::too_many_arguments)]
+pub fn upscale_kept(denoised: &wgpu::Buffer, plain: &wgpu::Buffer, sharp: &wgpu::Buffer, tint_numbers: &[f32], gw: usize, gh: usize, p: &Upscale, polish: &super::polish::Polish, scale: f32) -> Option<Polished> {
+    let card_polish = polish.card_numbers()?;
+    let mut clock = super::Clock::start();
+    let (cells, pixels) = (gw * gh, 4 * gw * gh);
+    match on_card(Data::Card(denoised, cells), Data::Card(plain, cells), Colour::Stage(tint_numbers), gw, gh, Data::Card(sharp, pixels), p, Some(&card_polish), scale)? {
+        OnCard::Polished(rgb, resident) => {
+            clock.lap("colour, upscale and polish: graphics card (kept inputs)");
+            Some(Polished { rgb, detail: None, resident })
+        }
+        OnCard::Upscaled(_) => None,
+    }
+}
+
+/// The top layer as the card's reconstruction reads it: its spikes clamped (`2gw × 2gh`).
+pub fn top_for_card(top: &[f32], w: usize, h: usize) -> Vec<f32> {
+    clamp_spikes(top, w, h)
+}
+
+/// Result of [`upscale`]: the finished interleaved RGB multiplied by the scale, the detail signal where it was read
+/// back (development dumps; `None` when step 4 ran on the card), and when step 4 ran on the card the buffer on the
+/// shared device that holds exactly `rgb` (for `sigma_out_gpu::adopt`).
+pub struct Polished {
+    pub rgb: Vec<f32>,
+    pub detail: Option<Vec<f32>>,
+    pub resident: Option<wgpu::Buffer>,
 }
 
 /// Step 3 on the processor, from the top layer with its spikes clamped (`sharp`) on. Working copies are freed as
@@ -445,10 +498,20 @@ fn detail_and_ratio(rgb: &mut [f32], ratio: &[f32], w: usize, h: usize, p: &Upsc
     detail
 }
 
-/// Step 3 on the graphics card (`upscale.wgsl`), from the top layer with its spikes clamped on; the detail signal
-/// follows on the processor. `None`: the processor computes everything.
-fn on_card(denoised: &[Px], plain: &[Px], colour: &[Px], gw: usize, gh: usize, sharp: &[f32], p: &Upscale) -> Option<Upscaled> {
-    if !super::gpu::allowed() || gw < 8 || gh < 8 {
+/// What [`on_card`] brings back.
+enum OnCard {
+    /// steps 3 and 4 done, multiplied by the scale; the buffer they stay in on the card
+    Polished(Vec<f32>, Option<wgpu::Buffer>),
+    /// step 3 done (the local contrast of `polish` is not computed on the card)
+    Upscaled(Upscaled),
+}
+
+/// Step 3 on the graphics card (`upscale.wgsl`), from the top layer with its spikes clamped on, and the detail
+/// signal with the ratio applied (`finish.wgsl`); with `polish` step 4 as well. `None`: the processor computes
+/// everything.
+#[allow(clippy::too_many_arguments)]
+fn on_card(denoised: Data<Px>, plain: Data<Px>, colour: Colour, gw: usize, gh: usize, sharp: Data<f32>, p: &Upscale, polish: Option<&super::polish::CardPolish>, scale: f32) -> Option<OnCard> {
+    if !p.exec.uses_card() || gw < 8 || gh < 8 {
         return None;
     }
     let weights = ClassWeights::new(p.range_strength());
@@ -459,9 +522,13 @@ fn on_card(denoised: &[Px], plain: &[Px], colour: &[Px], gw: usize, gh: usize, s
     numbers.extend_from_slice(&weights.weights);
     numbers.extend(curve::table(&SMOOTH_SHARE[p.luma()]));
     numbers.extend(spatial_weights().iter().flatten());
-    let (mut rgb, ratio) = super::gpu::upscale(denoised, plain, colour, gw, gh, sharp, &super::gpu::UpscaleNumbers(numbers))?;
-    let detail = detail_and_ratio(&mut rgb, &ratio, 2 * gw, 2 * gh, p);
-    Some(Upscaled { rgb, detail })
+    let (_, exponent) = p.detail_tuning();
+    let numbers = super::gpu::UpscaleNumbers { upscale: numbers, detail: detail_limits(p), exponent };
+    let out = super::gpu::upscale(p.exec, denoised, plain, colour, gw, gh, sharp, &numbers, polish, scale)?;
+    Some(match out.detail {
+        Some(detail) => OnCard::Upscaled(Upscaled { rgb: out.rgb, detail }),
+        None => OnCard::Polished(out.rgb, out.resident),
+    })
 }
 
 #[cfg(test)]
@@ -494,7 +561,7 @@ mod tests {
         let grid = vec![[900f32, 800.0, 700.0]; gw * gh];
         let colour = vec![[2000f32, 1800.0, 1500.0]; gw * gh];
         let top = vec![700f32; 4 * gw * gh];
-        let p = Upscale { iso_factor: 16.0, luma_step: 2, detail_step: 3, white: 13000.0, pooled: false };
+        let p = Upscale { iso_factor: 16.0, luma_step: 2, detail_step: 3, white: 13000.0, pooled: false, exec: crate::quattro_hi::gpu::Exec::GraphicsCard };
         let out = on_processor(&grid, &grid, &colour, gw, gh, top, &p, &mut crate::quattro_hi::Clock::start());
         // the ratio applied cuts off the fraction: one unit below at most
         assert!(out.rgb.chunks(3).all(|c| (0..3).all(|k| (c[k] - [2000.0, 1800.0, 1500.0][k]).abs() <= 1.0)));
@@ -503,7 +570,7 @@ mod tests {
 
     #[test]
     fn detail_tuning_follows_the_steps() {
-        let p = Upscale { iso_factor: 64.0, luma_step: 2, detail_step: 3, white: 13000.0, pooled: false };
+        let p = Upscale { iso_factor: 64.0, luma_step: 2, detail_step: 3, white: 13000.0, pooled: false, exec: crate::quattro_hi::gpu::Exec::GraphicsCard };
         // ISO 6400: base dead band 1, times 1.2 at the middle step, times 1.5 from ISO 800 on; no extra gain
         let (dead_band, exponent) = p.detail_tuning();
         assert!((dead_band - 1.8).abs() < 1e-5 && exponent == 1.0);
@@ -514,20 +581,71 @@ mod tests {
         assert_eq!(pooled_smooth_share(7.0), 0.55);
     }
 
+    /// Steps 3 and 4 in one job on the card against the processor: equal up to rounding (a value one step apart
+    /// may tip a contrast or sharpening factor). Skipped without a card.
+    #[test]
+    fn graphics_card_polish_matches_processor() {
+        if !crate::quattro_hi::gpu::available_for_test() {
+            eprintln!("no graphics card: comparison skipped");
+            return;
+        }
+        use crate::quattro_hi::polish::{Contrast, Polish};
+        let (gw, gh) = (72, 52);
+        let (grid, colour, top) = scene(gw, gh);
+        for (pooled, step, iso_factor) in [(false, 3, 16.0), (false, 6, 64.0), (true, 3, 16.0)] {
+            let p = Upscale { iso_factor, luma_step: 2, detail_step: step, white: 13000.0, pooled, exec: crate::quattro_hi::gpu::Exec::GraphicsCard };
+            let polish = Polish { contrast: Contrast::Boxes, step, iso_factor, pooled };
+            // the count factor is applied on the card, the result stays there for the output stage
+            let scale = 0.37;
+            let card = upscale(&grid, &grid, &colour, gw, gh, &top, &p, &polish, scale);
+            assert!(card.detail.is_none(), "polished on the card");
+            assert!(card.resident.as_ref().is_some_and(|b| b.size() >= (card.rgb.len() * 4) as u64), "result kept on the card");
+            let mut cpu = on_processor(&grid, &grid, &colour, gw, gh, clamp_spikes(&top, 2 * gw, 2 * gh), &p, &mut crate::quattro_hi::Clock::start());
+            polish.apply(&mut cpu.rgb, 2 * gw, 2 * gh, &cpu.detail);
+            cpu.rgb.iter_mut().for_each(|v| *v *= scale);
+            let processor = upscale(&grid, &grid, &colour, gw, gh, &top, &Upscale { exec: crate::quattro_hi::gpu::Exec::Processor, ..p }, &polish, scale);
+            assert!(processor.resident.is_none() && processor.rgb == cpu.rgb, "processor path scales the same way");
+            let mean = card.rgb.iter().zip(&cpu.rgb).map(|(x, y)| (x - y).abs()).sum::<f32>() / cpu.rgb.len() as f32;
+            let worst = card.rgb.iter().zip(&cpu.rgb).map(|(x, y)| (x - y).abs() / (1.0 + y.abs())).fold(0f32, f32::max);
+            assert!(mean < 0.1 && worst < 0.01, "pooled {pooled}, step {step}: mean {mean} worst {worst}");
+        }
+    }
+
+    /// Measurement (`--ignored`): steps 3 and 4 at dp Quattro size, card block against the processor, three
+    /// rounds in one process (the first pays for the card's first use).
+    #[test]
+    #[ignore]
+    fn measure_card_block() {
+        use crate::quattro_hi::polish::{Contrast, Polish};
+        let (gw, gh) = (2712, 1808);
+        let (grid, colour, top) = scene(gw, gh);
+        let p = Upscale { iso_factor: 64.0, luma_step: 2, detail_step: 3, white: 13000.0, pooled: false, exec: crate::quattro_hi::gpu::Exec::GraphicsCard };
+        let polish = Polish { contrast: Contrast::Boxes, step: 3, iso_factor: 64.0, pooled: false };
+        let cpu_p = Upscale { exec: crate::quattro_hi::gpu::Exec::Processor, ..p };
+        for round in 0..3 {
+            let t = std::time::Instant::now();
+            let card = upscale(&grid, &grid, &colour, gw, gh, &top, &p, &polish, 1.0);
+            let card_ms = t.elapsed().as_secs_f64() * 1e3;
+            let t = std::time::Instant::now();
+            let _ = upscale(&grid, &grid, &colour, gw, gh, &top, &cpu_p, &polish, 1.0);
+            eprintln!("round {round}: card {card_ms:.0} ms (polished on card: {}), processor {:.0} ms", card.detail.is_none(), t.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+
     /// Graphics card against processor: equal up to rounding (single values may differ by one where a sum lands
     /// on a whole number). Skipped without a card.
     #[test]
     fn graphics_card_matches_processor() {
-        if !crate::quattro_hi::gpu::available() {
+        if !crate::quattro_hi::gpu::available_for_test() {
             eprintln!("no graphics card: comparison skipped");
             return;
         }
         let (gw, gh) = (72, 52);
         let (grid, colour, top) = scene(gw, gh);
         for (pooled, luma_step) in [(false, 2), (false, 4), (true, 2)] {
-            let p = Upscale { iso_factor: 16.0, luma_step, detail_step: 3, white: 13000.0, pooled };
+            let p = Upscale { iso_factor: 16.0, luma_step, detail_step: 3, white: 13000.0, pooled, exec: crate::quattro_hi::gpu::Exec::GraphicsCard };
             let sharp = clamp_spikes(&top, 2 * gw, 2 * gh);
-            let card = on_card(&grid, &grid, &colour, gw, gh, &sharp, &p).expect("upscale on the card");
+            let Some(OnCard::Upscaled(card)) = on_card(Data::Host(&grid), Data::Host(&grid), Colour::Cells(&colour), gw, gh, Data::Host(&sharp), &p, None, 1.0) else { panic!("upscale on the card") };
             let cpu = on_processor(&grid, &grid, &colour, gw, gh, sharp, &p, &mut crate::quattro_hi::Clock::start());
             let mean = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.len() as f32;
             let worst = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs() / (1.0 + y.abs())).fold(0f32, f32::max);

@@ -118,11 +118,12 @@ fn add_folder_from_the_plus_while_viewing_and_a_job_runs() {
     }
     until(&mut a, &mut frame, "start jobs finished", &|a| !a.lib.work.lock().unwrap().running);
 
-    // 1. a job of the library runs while the folder is chosen: the folder waits for it, then comes in, with a window
+    // 1. a job of the user runs while the folder is chosen: the folder waits for it, then comes in, with a window
+    // (an automatic sync would give way instead, E9)
     {
         let mut w = a.lib.work.lock().unwrap();
         w.running = true;
-        w.kind = "sync";
+        w.kind = "check";
     }
     *crate::file_dialog::TEST_ANSWER.lock().unwrap() = Some(chosen.clone());
     click_plus(&mut a, &mut frame, &events);

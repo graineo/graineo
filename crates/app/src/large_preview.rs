@@ -201,8 +201,7 @@ fn to_rgb(img: develop::Rgb16, level: u32) -> Result<image::RgbImage, String> {
 fn render_foveon(path: &Path, settings: &Settings, level: u32) -> Result<image::RgbImage, String> {
     let s = for_render(settings)?;
     let mut session = develop::Session::open_for(path, settings).map_err(|e| e.to_string())?;
-    let img = session.render_full(&s);
-    to_rgb(develop::geometry::apply(img, &s, session.cal.orientation), level)
+    to_rgb(session.render_full_cropped(&s), level)
 }
 
 /// Develop `doc` at full resolution and reduce to `level` – for previews and copies that are stored or handed out.
@@ -213,8 +212,7 @@ pub fn render_doc(doc: &rawdev::RawDoc, settings: &Settings, level: u32) -> Resu
         return Err(rawdev::doc::MERGE_NOT_READY.into());
     }
     let s = for_render(settings)?;
-    let img = doc.render_full(&s)?;
-    to_rgb(develop::geometry::apply(img, &s, doc.orientation), level)
+    to_rgb(doc.render_full_cropped(&s)?, level)
 }
 
 /// Offline copy of a RAW or X3F in `level` ([`library::preview::set_developer`]): the development with the photo's own

@@ -14,7 +14,8 @@ pub fn version_label(process: u8) -> &'static str {
     match process {
         0 | develop::process::LEGACY => "1.6",
         develop::process::MODERN => "1.7",
-        _ => "1.8",
+        develop::process::V18 => "1.8",
+        _ => "1.9",
     }
 }
 
@@ -23,7 +24,7 @@ pub fn display_name(process: u8) -> String {
     crate::trf!("Bildberechnung {v}", v = version_label(process))
 }
 
-/// Menu entry and history name of the update: "Auf Bildberechnung 1.8 umstellen".
+/// Menu entry and history name of the update: "Auf Bildberechnung 1.9 umstellen".
 pub fn update_label() -> String {
     crate::trf!("Auf {name} umstellen", name = display_name(develop::process::CURRENT))
 }
@@ -177,9 +178,10 @@ mod tests {
     fn process_names_follow_the_app_version() {
         assert_eq!(version_label(develop::process::LEGACY), "1.6");
         assert_eq!(version_label(develop::process::MODERN), "1.7");
-        assert_eq!(version_label(develop::process::CURRENT), "1.8");
+        assert_eq!(version_label(develop::process::V18), "1.8");
+        assert_eq!(version_label(develop::process::CURRENT), "1.9");
         assert!(display_name(develop::process::MODERN).ends_with(" 1.7"));
-        assert!(update_label().contains("1.8"));
+        assert!(update_label().contains("1.9"));
     }
 
     /// New and unedited photos start on the current kernels; only Lightroom hand-overs stay on process 1.
@@ -243,13 +245,14 @@ mod tests {
     #[test]
     fn stored_edits_decide_whether_the_update_is_offered() {
         assert_eq!(stored_process(r#"{"exposure":0.2}"#), Some(develop::process::LEGACY));
-        assert_eq!(stored_process(r#"{"readerFormat":3,"process":3,"exposure":0.2}"#), Some(develop::process::CURRENT));
+        assert_eq!(stored_process(r#"{"readerFormat":3,"process":3,"exposure":0.2}"#), Some(develop::process::V18));
         assert_eq!(stored_process("kaputt"), None);
-        let current = r#"{"process":3}"#;
+        let current = r#"{"process":4}"#;
         assert!(!any_outdated([None, Some(current)]), "unedited and current photos: nothing to do");
         assert!(any_outdated([Some(current), Some(r#"{"process":2}"#)]));
+        assert!(any_outdated([Some(r#"{"process":3}"#)]), "1.8 edits are offered the update to 1.9");
         assert!(any_outdated([None, Some("{}")]));
-        assert!(already_current(1).contains("1.8") && already_current(4).contains("1.8") && already_current(1) != already_current(4));
+        assert!(already_current(1).contains("1.9") && already_current(4).contains("1.9") && already_current(1) != already_current(4));
     }
 
     /// Updating changes only the process version; an edit already current is left out of the command (no empty step).

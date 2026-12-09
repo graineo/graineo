@@ -193,7 +193,7 @@ pub fn section(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) {
         ui.push_id("favorites", |ui| {
             for e in &entries {
                 let top = ui.cursor().top();
-                // an ambiguous name ("Betrag", "Rot") with its group before it
+                // an ambiguous name (the fringe "Betrag", "Rot") with its group before it
                 let shown = e.group.map(|g| format!("{} · {}", crate::tr(g), crate::tr(e.label)));
                 DISPLAY.with(|d| *d.borrow_mut() = shown);
                 registry::draw_favorite(ui, e, s, doc);

@@ -238,7 +238,7 @@ impl OutputRow<'_> {
 /// output matrix, output transfer and toning, without grain; the retinex row
 /// of the SPP render is unity (LUT value 256), which the row leaves unchanged.
 #[allow(dead_code)] // The SPP render will build this for Monochrome/Sepia files.
-pub(crate) struct MonoRenderLuts {
+pub struct MonoRenderLuts {
     tone: Vec<u16>,
     gamma: Vec<u16>,
     fixed: [i32; 9],
@@ -280,7 +280,7 @@ impl MonoRenderLuts {
 
     /// Stage3 working sample (finite native count units) to RGB48, with
     /// Crop/rotate step rounding: +0.5, truncate, low 16 bits.
-    pub(crate) fn render(&self, working: [f32; 3]) -> [u16; 3] {
+    pub fn render(&self, working: [f32; 3]) -> [u16; 3] {
         let rgb = working.map(|v| (v as f64 + 0.5) as i64 as i16);
         self.row().pixel(rgb, None)
     }

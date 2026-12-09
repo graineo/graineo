@@ -2,6 +2,7 @@
 //! Built-in ICCs are generated from mathematical primaries/TRCs by moxcms (BSD/Apache);
 //! no Adobe profile files are read, copied or bundled. ICC PCS matrices use D50.
 pub mod cube;
+pub mod display;
 use moxcms::{ColorProfile, DataColorSpace, ParsingOptions, ToneReprCurve};
 use rayon::prelude::*;
 use serde::{Deserialize,Serialize};

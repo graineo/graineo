@@ -84,6 +84,8 @@ extern "C" {
     static kCGImagePropertyGPSDictionary: CFTypeRef;
     static kCGImagePropertyTIFFModel: CFTypeRef;
     static kCGImagePropertyTIFFCopyright: CFTypeRef;
+    static kCGImagePropertyTIFFArtist: CFTypeRef;
+    static kCGImagePropertyTIFFImageDescription: CFTypeRef;
     static kCGImagePropertyTIFFMake: CFTypeRef;
     static kCGImagePropertyTIFFDateTime: CFTypeRef;
     static kCGImagePropertyExifFNumber: CFTypeRef;
@@ -198,7 +200,21 @@ pub fn properties(path: &Path) -> Option<Properties> {
     if props.0.is_null() {
         return None;
     }
-    let p = props.0;
+    Some(properties_of(props.0))
+}
+
+/// Everything the library reads from a file header after a sync, from one look at the file: properties, text
+/// fields and GPS position (before 1.9 three passes opened every file three times).
+pub fn header_fields(path: &Path) -> HeaderFields {
+    let Some(src) = source(path) else { return HeaderFields::default() };
+    let props = Cf(unsafe { CGImageSourceCopyPropertiesAtIndex(src.0, 0, std::ptr::null()) });
+    if props.0.is_null() {
+        return HeaderFields::default();
+    }
+    HeaderFields { properties: Some(properties_of(props.0)), texts: texts_of(props.0), gps: gps_of(props.0) }
+}
+
+fn properties_of(p: CFTypeRef) -> Properties {
     let mut e = Properties {
         width: number(p, unsafe { kCGImagePropertyPixelWidth }).map(|v| v as u32),
         height: number(p, unsafe { kCGImagePropertyPixelHeight }).map(|v| v as u32),
@@ -222,7 +238,7 @@ pub fn properties(path: &Path) -> Option<Properties> {
             e.capture = text(tiff, unsafe { kCGImagePropertyTIFFDateTime }).and_then(|t| exif_date(&t));
         }
     }
-    Some(e)
+    e
 }
 
 /// GPS position (latitude, longitude in degrees, north and east positive) from the EXIF GPS block of a file;
@@ -233,7 +249,11 @@ pub fn gps_position(path: &Path) -> Option<(f64, f64)> {
     if props.0.is_null() {
         return None;
     }
-    let gps = unsafe { CFDictionaryGetValue(props.0, kCGImagePropertyGPSDictionary) };
+    gps_of(props.0)
+}
+
+fn gps_of(p: CFTypeRef) -> Option<(f64, f64)> {
+    let gps = unsafe { CFDictionaryGetValue(p, kCGImagePropertyGPSDictionary) };
     if gps.is_null() {
         return None;
     }
@@ -565,6 +585,8 @@ pub fn write_metadata(target: &Path, original: &Path, width: u32, height: u32, f
             set_md("dc:title", cf_text(t).0);
         }
         if let Some(t) = &fields.description {
+            // TIFF ImageDescription too: for TIFF, ImageIO keeps dc:description only in step with it
+            unsafe { CGImageMetadataSetValueMatchingImageProperty(m.0, kCGImagePropertyTIFFDictionary, kCGImagePropertyTIFFImageDescription, cf_text(t).0) };
             set_md("dc:description", cf_text(t).0);
             written.push("description".into());
         }
@@ -574,6 +596,14 @@ pub fn write_metadata(target: &Path, original: &Path, width: u32, height: u32, f
         let v = cf_text(c);
         unsafe { CGImageMetadataSetValueMatchingImageProperty(m.0, kCGImagePropertyTIFFDictionary, kCGImagePropertyTIFFCopyright, v.0) };
         written.push("copyright".into());
+    }
+    if let Some(c) = fields.creator.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        // EXIF Artist (TIFF tag 0x013B); ImageIO keeps dc:creator in step with it
+        let v = cf_text(c);
+        unsafe { CGImageMetadataSetValueMatchingImageProperty(m.0, kCGImagePropertyTIFFDictionary, kCGImagePropertyTIFFArtist, v.0) };
+        // the TIFF namespace as well: ImageIO writes EXIF Artist only from it
+        set_md("tiff:Artist", v.0);
+        written.push("creator".into());
     }
     let tmp = target.with_file_name(format!(".{}.meta", target.file_name().unwrap_or_default().to_string_lossy()));
     let url = cf_url(&tmp);
@@ -717,7 +747,8 @@ pub fn gain_map(path: &Path) -> Option<GainMap> {
     }
     let desc = unsafe { CFDictionaryGetValue(info.0, kCGImageAuxiliaryDataInfoDataDescription) };
     let data = unsafe { CFDictionaryGetValue(info.0, kCGImageAuxiliaryDataInfoData) };
-    if desc.is_null() || data.is_null() {
+    // both entries must exist and have the right type before anything is read through them
+    if desc.is_null() || data.is_null() || unsafe { CFGetTypeID(desc) != CFDictionaryGetTypeID() || CFGetTypeID(data) != CFDataGetTypeID() } {
         return None;
     }
     // sizes from the file's metadata: checked before any byte is addressed through them
@@ -1236,16 +1267,20 @@ fn all_texts_of(d: CFTypeRef, out: &mut Vec<String>) {
     }
 }
 
-/// Text fields from the image properties (IPTC, EXIF comment, TIFF description/artist/copyright, PNG texts).
+/// Text fields from the image properties (IPTC, EXIF comment, TIFF description/artist/copyright, PNG texts) for the
+/// search.
 /// Reads only the file header.
 pub fn text_fields(path: &Path) -> Vec<String> {
-    let mut out = Vec::new();
-    let Some(src) = source(path) else { return out };
+    let Some(src) = source(path) else { return Vec::new() };
     let props = Cf(unsafe { CGImageSourceCopyPropertiesAtIndex(src.0, 0, std::ptr::null()) });
     if props.0.is_null() {
-        return out;
+        return Vec::new();
     }
-    let p = props.0;
+    texts_of(props.0)
+}
+
+fn texts_of(p: CFTypeRef) -> Vec<String> {
+    let mut out = Vec::new();
     if let Some(d) = subword_vocab(p, "{IPTC}") {
         all_texts_of(d, &mut out);
     }
@@ -1253,7 +1288,7 @@ pub fn text_fields(path: &Path) -> Vec<String> {
         value_of(d, "UserComment", &mut out);
     }
     if let Some(d) = subword_vocab(p, "{TIFF}") {
-        for k in ["ImageDescription"] {
+        for k in ["ImageDescription", "Artist", "Copyright"] {
             value_of(d, k, &mut out);
         }
     }

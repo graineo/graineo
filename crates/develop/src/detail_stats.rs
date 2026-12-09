@@ -275,6 +275,12 @@ pub fn wait_ready(source: u64, s: &Settings, max: std::time::Duration) -> bool {
 /// rendering, read by all others; without a photo or stored value measured on `t` itself (the behaviour before, for
 /// tools, tests and photos opened without a source).
 pub fn resolve(t: &[f32], w: usize, h: usize, s: &Settings, scale: f32, at: Option<DetailRef>) -> DetailStats {
+    resolve_lazy(w, h, s, scale, at, || std::borrow::Cow::Borrowed(t))
+}
+
+/// [`resolve`] with the image fetched only when it has to be measured (the resident look stage reads it back from the
+/// card then).
+pub fn resolve_lazy<'t>(w: usize, h: usize, s: &Settings, scale: f32, at: Option<DetailRef>, t: impl FnOnce() -> std::borrow::Cow<'t, [f32]>) -> DetailStats {
     let at = if local_only() { None } else { at };
     match at {
         Some(r) if r.canonical => {
@@ -283,15 +289,15 @@ pub fn resolve(t: &[f32], w: usize, h: usize, s: &Settings, scale: f32, at: Opti
                 finish((r.source, settings_key(s)));
                 return v;
             }
-            let v = DetailStats::measure(t, w, h, scale);
+            let v = DetailStats::measure(&t(), w, h, scale);
             store(r.source, s, v);
             v
         }
         Some(r) => lookup(r.source, s).unwrap_or_else(|| {
             log_miss();
-            DetailStats::measure(t, w, h, scale)
+            DetailStats::measure(&t(), w, h, scale)
         }),
-        None => DetailStats::measure(t, w, h, scale),
+        None => DetailStats::measure(&t(), w, h, scale),
     }
 }
 

@@ -68,7 +68,6 @@ fn run_with(mode: Mode, ui: bool) {
         folders: ui.then(|| k.iter().filter_map(|c| c.path.parent().map(Path::to_path_buf)).collect::<BTreeSet<_>>().into_iter().collect()),
         files: ui.then(|| k.iter().skip(1).map(|c| c.path.clone()).collect()),
         fence: ui,
-        journal: true,
         ..Default::default()
     };
     let e = run_import(&open, &k, &opt, &|_| Ok(()), &AtomicBool::new(false), &|_| {});

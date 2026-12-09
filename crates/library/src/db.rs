@@ -34,10 +34,16 @@ fn main_thread() -> bool {
 /// Current schema version (`PRAGMA user_version`). 20: English names (graineo 1.0 had German ones up to 19, see
 /// `legacy_names::sql`). 21: folder model (`crate::folder_model`): no marker "+", runs of "+" count as imports, own
 /// root folders inside other own ones merged. Data only, no table changed: versions with schema 20 may still open it.
-pub const VERSION: i32 = 21;
-/// Oldest schema version that may open this library safely (stored in `info.schema_compatible`). 20: versions
-/// before the switch to English names must not open it (graineo 1.0 refuses it, it cannot read the marker).
-pub const SCHEMA_COMPATIBLE: i32 = 20;
+/// 22: table `import_origin` (where imported files came from, for recognising a card imported before without reading
+/// it; `crate::import_steps`). Only adds a table: versions with schema 20 or 21 may still open it, and the step needs
+/// neither a backup nor a migration window. 23: `file` and `image` give their ids with `AUTOINCREMENT` (an id is
+/// never given twice, `crate::id_sequence`): both tables rebuilt, ids unchanged (backup before, migration window).
+pub const VERSION: i32 = 23;
+/// The last schema step that changes data (a backup first, the migration window): later steps only add tables.
+const LAST_DATA_MIGRATION: i32 = 23;
+/// Oldest schema version that may open this library safely (stored in `info.schema_compatible`). 23: older
+/// versions assign row ids without AUTOINCREMENT and could hand a removed photo's id to a new one.
+pub const SCHEMA_COMPATIBLE: i32 = 23;
 
 /// The whole schema. Every statement is `IF NOT EXISTS`: a new library gets everything at once, an existing one
 /// whatever a newer version added without a version step (older versions ignore it).
@@ -57,7 +63,7 @@ CREATE TABLE IF NOT EXISTS folder (
     UNIQUE (root, path)
 );
 CREATE TABLE IF NOT EXISTS file (
-    id           INTEGER PRIMARY KEY,
+    id           INTEGER PRIMARY KEY AUTOINCREMENT, -- never given twice (schema 23, `crate::id_sequence`)
     folder       INTEGER NOT NULL REFERENCES folder(id) ON DELETE CASCADE,
     name         TEXT NOT NULL,          -- file name with extension (NFC)
     format       TEXT NOT NULL,          -- X3F, CR3, CR2, RAF, DNG, ARW, JPG, HEIC, TIFF, PNG, PSD, VIDEO …
@@ -100,7 +106,7 @@ CREATE TABLE IF NOT EXISTS run (
     report    TEXT                       -- JSON
 );
 CREATE TABLE IF NOT EXISTS image (
-    id         INTEGER PRIMARY KEY,
+    id         INTEGER PRIMARY KEY AUTOINCREMENT, -- never given twice (schema 23)
     file       INTEGER NOT NULL REFERENCES file(id) ON DELETE CASCADE,
     copy       TEXT,                     -- NULL = original, else name of the virtual copy
     stars      INTEGER NOT NULL DEFAULT 0,   -- 0–5
@@ -167,6 +173,15 @@ CREATE TABLE IF NOT EXISTS content_term_rejected (
     time      INTEGER,
     PRIMARY KEY (image, term)
 ) WITHOUT ROWID;
+-- descriptive texts of an image edited in graineo that have no column of their own (`crate::text_fields`; added
+-- without a version step: older versions ignore the table). key = English field key ("creator" …)
+CREATE TABLE IF NOT EXISTS image_field (
+    image     INTEGER NOT NULL REFERENCES image(id) ON DELETE CASCADE,
+    key       TEXT NOT NULL,
+    value     TEXT NOT NULL,
+    time      INTEGER,
+    PRIMARY KEY (image, key)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS image_keyword (
     image     INTEGER NOT NULL REFERENCES image(id) ON DELETE CASCADE,
     keyword   INTEGER NOT NULL REFERENCES keyword(id) ON DELETE CASCADE,
@@ -223,6 +238,11 @@ CREATE TABLE IF NOT EXISTS text_vector (file INTEGER PRIMARY KEY REFERENCES file
 CREATE TABLE IF NOT EXISTS text_vector_model (file INTEGER NOT NULL REFERENCES file(id) ON DELETE CASCADE, model TEXT NOT NULL, vec BLOB NOT NULL, PRIMARY KEY(file, model)) WITHOUT ROWID;
 -- image vectors of further search models (SigLIP 2, `crate::search_model`), per model so a switch keeps them
 CREATE TABLE IF NOT EXISTS image_vector_model (file INTEGER NOT NULL REFERENCES file(id) ON DELETE CASCADE, model TEXT NOT NULL, vec BLOB NOT NULL, PRIMARY KEY(file, model)) WITHOUT ROWID;
+-- aesthetic scores per file and scorer (crates/library: aesthetic::store; the rank 0–100 is computed in memory)
+CREATE TABLE IF NOT EXISTS aesthetic_score (file INTEGER NOT NULL REFERENCES file(id) ON DELETE CASCADE, scorer TEXT NOT NULL, version TEXT NOT NULL, raw REAL NOT NULL, source TEXT NOT NULL, computed INTEGER NOT NULL, PRIMARY KEY(file, scorer)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS aesthetic_score_rank ON aesthetic_score(scorer, raw);
+-- learned weights of the personal scorers (one row per scorer)
+CREATE TABLE IF NOT EXISTS aesthetic_model (scorer TEXT PRIMARY KEY, version TEXT NOT NULL, weights BLOB NOT NULL, n_pos INTEGER NOT NULL, n_neg INTEGER NOT NULL, auc REAL, trained INTEGER NOT NULL);
 -- Lightroom files removed in graineo (the import does not recreate them)
 CREATE TABLE IF NOT EXISTS removed_lr_file (lr_id INTEGER PRIMARY KEY, path TEXT, time INTEGER);
 -- people and faces (regenerable except for names and confirmations, which are also in the sidecars)
@@ -320,6 +340,18 @@ CREATE TABLE IF NOT EXISTS excluded_path (
     time INTEGER NOT NULL,
     PRIMARY KEY (root, rel)
 ) WITHOUT ROWID;
+-- where an imported file came from (schema 22): drive identity, path relative to the drive, size and modification
+-- time of the original. A card imported before is recognised by this alone (no file is read); removing the photo
+-- from the library removes the row, so it can be imported again.
+CREATE TABLE IF NOT EXISTS import_origin (
+    volume TEXT NOT NULL,
+    rel    TEXT NOT NULL,
+    size   INTEGER NOT NULL,
+    mtime  INTEGER NOT NULL,
+    file   INTEGER NOT NULL REFERENCES file(id) ON DELETE CASCADE,
+    PRIMARY KEY (volume, rel, size, mtime)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS import_origin_file ON import_origin(file);
 -- files moved by "Move to …" in jobs (`crate::move_job`): the Lightroom import keeps their folder
 CREATE TABLE IF NOT EXISTS moved_files (
     file     INTEGER PRIMARY KEY REFERENCES file(id) ON DELETE CASCADE,
@@ -399,6 +431,12 @@ CREATE TABLE IF NOT EXISTS exported_file (
     image    INTEGER NOT NULL,           -- the exported photo (original or virtual copy)
     created  INTEGER NOT NULL
 );
+-- RAW+JPEG pairs that show their camera JPEG (`crate::pair_version`; added without a version step: older versions
+-- ignore the table). No row: the RAW is shown (default). Keyed by the RAW's original image.
+CREATE TABLE IF NOT EXISTS pair_shown (
+    image    INTEGER PRIMARY KEY REFERENCES image(id) ON DELETE CASCADE,
+    time     INTEGER NOT NULL
+);
 -- per-file quality hints for reviewing (regenerable cache)
 CREATE TABLE IF NOT EXISTS image_quality (
     file        INTEGER PRIMARY KEY REFERENCES file(id) ON DELETE CASCADE,
@@ -452,8 +490,12 @@ pub struct Row {
     pub focal: Option<f64>,
     pub iso: Option<i64>,
     pub time: Option<f64>,
-    /// AI quality 0 reject, 1 medium, 2 good
+    /// AI quality 0 reject, 1 medium, 2 good (only descriptions taken over before 1.0.1; shown where present)
     pub ai_quality: Option<u8>,
+    /// aesthetic rank 0–100 of the chosen scorer (`crate::aesthetic`; `None`: no value)
+    pub aesthetic: Option<u8>,
+    /// aesthetic ranks of all scorers and combined (`crate::aesthetic::choice`; search fields `aesthetic.<choice>:`)
+    pub aesthetic_ranks: crate::aesthetic::choice::PhotoRanks,
     /// last change (own or in Lightroom), Unix seconds
     pub changed: Option<i64>,
     /// time the image was added to the library (import run), Unix seconds
@@ -468,31 +510,7 @@ pub struct Row {
     pub place: Option<String>,
 }
 
-/// Detect RAW+JPEG pairs: same folder, same name (without extension, case-insensitive); the JPEG
-/// was never an image of its own in the Lightroom catalog (so e.g. every X3F pair). Pairs that Lightroom
-/// already showed separately (both with `lr_id`) stay separate. Originals only, no copies.
-pub fn mark_pairs(rows: &mut [Row]) {
-    let root = |n: &str| n.rsplit_once('.').map_or(n, |(s, _)| s).to_lowercase();
-    let mut raws: HashMap<(i64, String), usize> = HashMap::new();
-    for (i, z) in rows.iter().enumerate() {
-        if z.copy.is_none() && crate::is_raw(&z.format) {
-            raws.insert((z.folder, root(&z.name)), i);
-        }
-    }
-    let mut pairs = Vec::new();
-    for (i, z) in rows.iter().enumerate() {
-        if z.copy.is_none() && z.format == "JPG" && !z.from_lightroom {
-            if let Some(&r) = raws.get(&(z.folder, root(&z.name))) {
-                pairs.push((r, i));
-            }
-        }
-    }
-    for (r, j) in pairs {
-        let (rb, jb) = (rows[r].image, rows[j].image);
-        rows[r].sidecar_jpeg = Some(jb);
-        rows[j].jpeg_for = Some(rb);
-    }
-}
+pub use crate::pair_version::mark_pairs;
 
 impl Row {
     pub fn year(&self) -> Option<u16> {
@@ -615,7 +633,7 @@ pub fn migration_needed(path: &Path) -> Option<i32> {
     }
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
     let v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).ok()?;
-    (1..VERSION).contains(&v).then_some(v)
+    (1..LAST_DATA_MIGRATION).contains(&v).then_some(v)
 }
 
 /// Where [`backup_before_migration`] puts the backup of this library.
@@ -623,25 +641,87 @@ pub fn migration_backup_path(path: &Path) -> PathBuf {
     path.parent().unwrap_or(Path::new(".")).join("backups").join(format!("library-before-schema-{VERSION}.sqlite"))
 }
 
-/// Back the library up before a schema migration (consistent snapshot via `VACUUM INTO`), once per target version:
-/// `backups/library-before-schema-<VERSION>.sqlite` next to the database. An existing backup is kept.
+/// Back the library up before a schema migration (consistent snapshot via `VACUUM INTO`):
+/// `backups/library-before-schema-<VERSION>.sqlite` next to the database. An existing backup is kept as it is when the
+/// library has not changed since (a repeated attempt right after a failed one); a library changed since (worked on
+/// with an older version after a failed attempt) gets a new backup, and the older one is kept under its time
+/// (`library-before-schema-<VERSION>-<time>.sqlite`), never overwritten.
+///
+/// The snapshot goes to a side file of this process (`.library-before-schema-<VERSION>-<pid>.tmp`: two processes never
+/// share it), is checked (`quick_check`) and only then renamed; on an error the side file and its journal are removed
+/// (a full disk stays no fuller than before).
 fn backup_before_migration(conn: &Connection, path: &Path, from: i32) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new(".")).join("backups");
     let target = dir.join(format!("library-before-schema-{VERSION}.sqlite"));
     progress(MigrationStep::Backup, 0.02);
-    if target.exists() {
-        return Ok(());
-    }
     let fail = |e: String| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN), Some(format!("Sicherung vor der Umstellung der Bibliothek fehlgeschlagen – nichts verändert: {e}")));
     std::fs::create_dir_all(&dir).map_err(|e| fail(format!("{}: {e}", dir.display())))?;
-    let tmp = dir.join(format!(".library-before-schema-{VERSION}.tmp"));
-    let _ = std::fs::remove_file(&tmp);
+    remove_stale_migration_tmp(&dir);
+    if target.exists() {
+        if !changed_since(path, &target) {
+            return Ok(());
+        }
+        let stamp = std::fs::metadata(&target).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        let kept = (0..).map(|n| dir.join(if n == 0 { format!("library-before-schema-{VERSION}-{stamp}.sqlite") } else { format!("library-before-schema-{VERSION}-{stamp}-{n}.sqlite") })).find(|p| !p.exists()).unwrap_or_default();
+        crate::files::rename_no_replace(&target, &kept).map_err(|e| fail(format!("{}: {e}", kept.display())))?;
+        eprintln!("library changed since the backup before migration: kept the older one as {}", kept.display());
+    }
+    let tmp = dir.join(format!(".library-before-schema-{VERSION}-{}.tmp", std::process::id()));
+    let remove_tmp = || {
+        for ext in ["", "-journal", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", tmp.display()));
+        }
+    };
+    remove_tmp();
     let t = std::time::Instant::now();
-    conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()]).map_err(|e| fail(e.to_string()))?;
-    std::fs::rename(&tmp, &target).map_err(|e| fail(e.to_string()))?;
+    let r = (|| -> std::result::Result<(), String> {
+        conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()]).map_err(|e| e.to_string())?;
+        let ok: String = Connection::open_with_flags(&tmp, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).and_then(|c| c.query_row("PRAGMA quick_check", [], |r| r.get(0))).map_err(|e| e.to_string())?;
+        if ok != "ok" {
+            return Err(format!("quick_check: {ok}"));
+        }
+        crate::files::rename_no_replace(&tmp, &target).map_err(|e| e.to_string())
+    })();
+    if let Err(e) = r {
+        remove_tmp();
+        return Err(fail(e));
+    }
     progress(MigrationStep::Backup, 0.2);
     eprintln!("library backed up before migration {from} → {VERSION}: {} ({} ms)", target.display(), t.elapsed().as_millis());
     Ok(())
+}
+
+/// After a failed migration: the backup before it counts as made now ([`changed_since`]).
+fn touch_migration_backup(path: &Path) {
+    let backup = migration_backup_path(path);
+    let wal = PathBuf::from(format!("{}-wal", path.display()));
+    let newest = [std::fs::metadata(path), std::fs::metadata(&wal)].into_iter().flatten().filter_map(|m| m.modified().ok()).max();
+    let at = newest.into_iter().chain(std::iter::once(std::time::SystemTime::now())).max().unwrap_or_else(std::time::SystemTime::now);
+    if let Ok(f) = std::fs::File::options().write(true).open(&backup) {
+        let _ = f.set_modified(at);
+    }
+}
+
+/// Has the library at `path` (or its `-wal`) been written after `backup` was made? An empty `-wal` (every open
+/// creates one) does not count.
+fn changed_since(path: &Path, backup: &Path) -> bool {
+    let modified = |p: &Path| std::fs::metadata(p).ok().filter(|m| m.len() > 0).and_then(|m| m.modified().ok());
+    let Some(made) = modified(backup) else { return true };
+    let wal = PathBuf::from(format!("{}-wal", path.display()));
+    [modified(path), modified(&wal)].into_iter().flatten().any(|t| t > made)
+}
+
+/// Side files of a backup before migration left by a process that ended (crash, full disk): older than an hour.
+fn remove_stale_migration_tmp(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let ours = name.starts_with(".library-before-schema-") && [".tmp", ".tmp-journal", ".tmp-wal", ".tmp-shm"].iter().any(|x| name.ends_with(x));
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 3600);
+        if ours && old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Libraries whose fixed-lens suffix was checked in this run of the app ([`fix_fixed_lens_suffix`]).
@@ -678,8 +758,20 @@ fn fix_fixed_lens_suffix(conn: &Connection, path: &Path) {
     }
 }
 
+// Test switches that make a migration fail. Thread-local: `Db::open` migrates on the calling thread, so a test that
+// sets one cannot break a migration in another test running in parallel.
+/// Tests that migrate run one after another (shared library files in some tests).
 #[cfg(test)]
-static FAIL_MIGRATION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static MIGRATION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[cfg(test)]
+pub(crate) fn migration_test_serial() -> std::sync::MutexGuard<'static, ()> {
+    MIGRATION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_MIGRATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static FAIL_ID_MIGRATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Rows per table (tables without rows count 0); names as given.
 fn row_counts(conn: &Connection, tables: &[&str]) -> Result<Vec<i64>> {
@@ -694,7 +786,8 @@ fn migration_error(msg: String) -> rusqlite::Error {
 /// 1. bring the library to schema 19 exactly as graineo 1.0 did ([`legacy_names::sql::upgrade_to_19`]),
 /// 2. rename tables and columns, drop the three columns unused since schema 16, translate stored values and `info`
 ///    keys ([`legacy_names::sql::rename_to_english`]),
-/// 3. rebuild `face` (its default status was German), translate the run reports,
+/// 3. rebuild `face` (its default status was German) and `file`/`image` (ids never given twice, schema 23,
+///    [`crate::id_sequence`]), translate the run reports,
 /// 4. create the current schema (indexes under their new names, the search vocabulary view),
 /// 5. check: `integrity_check`, `foreign_key_check` and the number of rows of every table before and after.
 ///
@@ -718,6 +811,7 @@ fn migrate_from_legacy(conn: Connection, path: &Path, from: i32) -> Result<Db> {
         old::rename_to_english(&conn)?;
         progress(MigrationStep::Convert, 0.6);
         rebuild_face(&conn)?;
+        crate::id_sequence::migrate(&conn, path)?;
         progress(MigrationStep::Convert, 0.75);
         // run reports: keys of the sync and Lightroom reports
         {
@@ -730,7 +824,7 @@ fn migrate_from_legacy(conn: Connection, path: &Path, from: i32) -> Result<Db> {
             }
         }
         #[cfg(test)]
-        if FAIL_MIGRATION.load(std::sync::atomic::Ordering::SeqCst) {
+        if FAIL_MIGRATION.with(|f| f.get()) {
             return Err(migration_error("test: migration interrupted".into()));
         }
         progress(MigrationStep::Convert, 0.82);
@@ -800,6 +894,78 @@ fn merge_after_migration(db: &Db) -> usize {
     n
 }
 
+/// Schema 21/22 → 23 ([`crate::id_sequence`]): `file` and `image` rebuilt with `AUTOINCREMENT`, in one transaction
+/// with foreign keys off, checked before the commit (rows of every table unchanged, `integrity_check` of the rebuilt
+/// tables, no new foreign key problems). Any error rolls everything back (backed up before, see
+/// [`backup_before_migration`]).
+fn migrate_ids(conn: &Connection, path: &Path, from: i32) -> Result<()> {
+    let t = std::time::Instant::now();
+    progress(MigrationStep::Convert, 0.3);
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
+    let r = (|| -> Result<(crate::id_sequence::Highest, usize, i64, i64)> {
+        let tx = conn.unchecked_transaction()?;
+        conn.execute_batch(SCHEMA)?;
+        let tables: Vec<String> = conn
+            // every table but `info` (`schema_compatible` is written with the version)
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'info' AND sql NOT LIKE 'CREATE VIRTUAL%' ORDER BY name")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_>>()?;
+        let names: Vec<&str> = tables.iter().map(String::as_str).collect();
+        let before = row_counts(conn, &names)?;
+        let fk_before: i64 = conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+        progress(MigrationStep::Convert, 0.4);
+        let h = crate::id_sequence::migrate(conn, path)?;
+        #[cfg(test)]
+        if FAIL_ID_MIGRATION.with(|f| f.get()) {
+            return Err(migration_error("test: migration interrupted".into()));
+        }
+        conn.pragma_update(None, "user_version", VERSION)?;
+        conn.execute("INSERT INTO info(name, value) VALUES('schema_compatible', ?1) ON CONFLICT(name) DO UPDATE SET value=excluded.value", [SCHEMA_COMPATIBLE.to_string()])?;
+        progress(MigrationStep::Check, 0.7);
+        for table in crate::id_sequence::TABLES {
+            let ok: String = conn.query_row(&format!("PRAGMA integrity_check(\"{table}\")"), [], |r| r.get(0))?;
+            if ok != "ok" {
+                return Err(migration_error(format!("integrity_check({table}): {ok}")));
+            }
+        }
+        progress(MigrationStep::Check, 0.85);
+        let fk_after: i64 = conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+        if fk_after != fk_before {
+            return Err(migration_error(format!("foreign_key_check: {fk_before} rows before, {fk_after} after")));
+        }
+        let after = row_counts(conn, &names)?;
+        let mut total = 0;
+        for ((name, b), a) in names.iter().zip(&before).zip(&after) {
+            if b != a {
+                return Err(migration_error(format!("{name}: {b} rows before, {a} after")));
+            }
+            total += a;
+        }
+        tx.commit()?;
+        Ok((h, names.len(), total, fk_after))
+    })();
+    progress_end();
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    match r {
+        Ok((h, tables, rows, fk)) => {
+            eprintln!(
+                "library migrated {from} → {VERSION} (ids never given twice): file sequence {}, image sequence {}, {tables} tables, {rows} rows unchanged, {fk} foreign key problems as before, {} ms",
+                h.file,
+                h.image,
+                t.elapsed().as_millis()
+            );
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!("library migration {from} → {VERSION} failed, nothing changed: {e}");
+            Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+                Some(format!("Umstellung der Bibliothek fehlgeschlagen – nichts verändert (Sicherung in „backups“): {e}")),
+            ))
+        }
+    }
+}
+
 /// Rebuild `face` with the current definition (its default status was German up to schema 19). Foreign keys must
 /// be off (dropping the old table must not cascade to `face_never`).
 fn rebuild_face(conn: &Connection) -> Result<()> {
@@ -863,37 +1029,58 @@ impl Db {
         // it), only then migrated; one migration at a time within the app (several threads open the library at start).
         let _one = MIGRATION.lock().unwrap_or_else(|e| e.into_inner());
         let v: i32 = if v < VERSION { conn.query_row("PRAGMA user_version", [], |r| r.get(0))? } else { v };
-        if (1..VERSION).contains(&v) {
+        if (1..LAST_DATA_MIGRATION).contains(&v) {
+            // the real library is migrated by the app only, never by a development tool (`crate::tool_guard`)
+            if let Err(why) = crate::tool_guard::may_migrate(path) {
+                return Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN), Some(why)));
+            }
             progress(MigrationStep::Backup, 0.0);
             if let Err(e) = backup_before_migration(&conn, path, v) {
                 progress_end();
                 return Err(e);
             }
-            if v < 20 {
-                let db = migrate_from_legacy(conn, path, v)?;
-                migrate_folder_model(&db);
-                return Ok(db);
-            }
-            // 20 → 21: the folder model (data only); the schema statements below run as for every open
-            let r = (|| -> Result<crate::folder_model::Migrated> {
-                let tx = conn.unchecked_transaction()?;
-                conn.execute_batch(SCHEMA)?;
-                let m = crate::folder_model::migrate_markers(&conn).map_err(migration_error)?;
-                conn.pragma_update(None, "user_version", VERSION)?;
-                tx.commit()?;
-                Ok(m)
+            let migrated = (move || -> Result<Db> {
+                if v < 20 {
+                    let db = migrate_from_legacy(conn, path, v)?;
+                    migrate_folder_model(&db);
+                    return Ok(db);
+                }
+                // 20 → 21: the folder model (data only), its own transaction; step 23 follows
+                let folder_model = if v < 21 {
+                    let r = (|| -> Result<crate::folder_model::Migrated> {
+                        let tx = conn.unchecked_transaction()?;
+                        conn.execute_batch(SCHEMA)?;
+                        let m = crate::folder_model::migrate_markers(&conn).map_err(migration_error)?;
+                        conn.pragma_update(None, "user_version", 21)?;
+                        tx.commit()?;
+                        Ok(m)
+                    })();
+                    let m = r.map_err(|e| {
+                        progress_end();
+                        eprintln!("library migration 20 → 21 failed, nothing changed: {e}");
+                        rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN), Some(format!("Umstellung der Bibliothek fehlgeschlagen – nichts verändert (Sicherung in „backups“): {e}")))
+                    })?;
+                    Some(m)
+                } else {
+                    None
+                };
+                // 21/22 → 23: ids never given twice
+                migrate_ids(&conn, path, v.max(21))?;
+                let mut conn = conn;
+                conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
+                let db = Db { conn, path: path.to_path_buf() };
+                if let Some(m) = folder_model {
+                    let merged = merge_after_migration(&db);
+                    eprintln!("library migrated 20 → 21 (folder model): {} runs of \"+\" now imports, {} markers \"+\" removed, {merged} nested root folders merged", m.runs, m.closed_markers);
+                }
+                Ok(db)
             })();
-            progress_end();
-            let m = r.map_err(|e| {
-                eprintln!("library migration 20 → {VERSION} failed, nothing changed: {e}");
-                rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN), Some(format!("Umstellung der Bibliothek fehlgeschlagen – nichts verändert (Sicherung in „backups“): {e}")))
-            })?;
-            let mut conn = conn;
-            conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
-            let db = Db { conn, path: path.to_path_buf() };
-            let merged = merge_after_migration(&db);
-            eprintln!("library migrated 20 → {VERSION} (folder model): {} runs of \"+\" now imports, {} markers \"+\" removed, {merged} nested root folders merged", m.runs, m.closed_markers);
-            return Ok(db);
+            if migrated.is_err() {
+                // a failed attempt (its own writes rolled back) does not count as a change for the next attempt: the
+                // backup stays the state before the migration (`backup_before_migration`)
+                touch_migration_backup(path);
+            }
+            return migrated;
         }
         // Schema already current (every open after the first): a deferred transaction – the CREATE … IF NOT EXISTS
         // statements then only read, no write lock and no WAL frame per open (a counter opens the library often);
@@ -977,6 +1164,8 @@ impl Db {
                 iso: r.get(21)?,
                 time: r.get(22)?,
                 ai_quality: r.get::<_, Option<i64>>(23)?.map(|q| q.clamp(0, 2) as u8),
+                aesthetic: None,
+                aesthetic_ranks: Default::default(),
                 changed: r.get::<_, Option<i64>>(24)?.filter(|t| *t > 0),
                 imported: r.get(25)?,
                 from_lightroom: r.get(26)?,
@@ -993,6 +1182,7 @@ impl Db {
             a.capture.is_none().cmp(&b.capture.is_none()).then_with(|| a.capture.cmp(&b.capture)).then_with(|| a.name.cmp(&b.name)).then_with(|| a.copy.cmp(&b.copy))
         });
         mark_pairs(&mut v);
+        crate::aesthetic::store::fill_ranks(self, &mut v);
         Ok(v)
     }
 
@@ -1127,14 +1317,19 @@ impl Db {
             .flatten()
     }
 
-    /// Caption (Lightroom) of an image.
     /// Copyright given to a photo (at import), if any.
     pub fn copyright_of(&self, image: i64) -> Option<String> {
         self.conn.query_row("SELECT copyright FROM image WHERE id=?1", [image], |r| r.get::<_, Option<String>>(0)).optional().ok().flatten().flatten().filter(|c| !c.trim().is_empty())
     }
 
+    /// Caption (Lightroom) of an image.
     pub fn image_text_of(&self, image: i64) -> Option<String> {
         self.conn.query_row("SELECT caption FROM image WHERE id=?1", [image], |r| r.get(0)).optional().ok().flatten().flatten()
+    }
+
+    /// Colour label name of an image as Lightroom named it, if any.
+    pub fn label_lr_of(&self, image: i64) -> Option<String> {
+        self.conn.query_row("SELECT label_lr FROM image WHERE id=?1", [image], |r| r.get::<_, Option<String>>(0)).optional().ok().flatten().flatten()
     }
 
     /// Title of an image (from Lightroom), if any.
@@ -1344,6 +1539,8 @@ impl Db {
                 UNION ALL SELECT p.id, e.name || ' › ' || p.name, e.parent, p.depth + 1 FROM p JOIN keyword e ON e.id = p.parent WHERE p.depth < 64)
              SELECT name FROM p WHERE parent IS NULL ORDER BY name COLLATE NOCASE",
         )?;
+        // the camera JPEG of a pair carries the keywords of its RAW (`crate::pair_version`)
+        let image = crate::pair_version::mark_owner(&self.conn, image);
         let rows = st.query_map([image], |r| r.get(0))?;
         rows.collect()
     }
@@ -1356,6 +1553,8 @@ impl Db {
                AND NOT EXISTS (SELECT 1 FROM face f WHERE f.person = s.id)
              ORDER BY s.name COLLATE NOCASE",
         )?;
+        // the camera JPEG of a pair carries the keywords of its RAW (`crate::pair_version`)
+        let image = crate::pair_version::mark_owner(&self.conn, image);
         let rows = st.query_map([image], |r| r.get(0))?;
         rows.collect()
     }
@@ -1411,6 +1610,7 @@ impl Db {
         let t = crate::now();
         let tx = self.conn.unchecked_transaction()?;
         let mut n = 0;
+        let mut gone = Vec::new();
         for &b in images.iter().chain(also_sidecar_jpeg) {
             let Some((file, copy)): Option<(i64, Option<String>)> = tx.query_row("SELECT file, copy FROM image WHERE id=?1", [b], |r| Ok((r.get(0)?, r.get(1)?))).optional()? else { continue };
             if copy.is_some() {
@@ -1429,8 +1629,10 @@ impl Db {
                 tx.execute("INSERT OR REPLACE INTO removed_lr_file(lr_id, path, time) VALUES(?1, ?2, ?3)", params![id, path, t])?;
             }
             tx.execute("DELETE FROM file WHERE id=?1", [file])?;
+            gone.push(file);
         }
         tx.commit()?;
+        crate::preview::forget_files(&gone);
         Ok(n)
     }
 
@@ -1453,6 +1655,8 @@ impl Db {
         {
             let mut st = tx.prepare("UPDATE image SET stars = ?2, flag = ?3, label = ?4, changed = ?5, rating_time = ?5 WHERE id = ?1")?;
             for &(b, s, m, e) in values {
+                // the camera JPEG of a pair: its RAW holds the pair's rating
+                let b = crate::pair_version::mark_owner(&tx, b);
                 st.execute(params![b, s as i64, m as i64, e as i64, t])?;
             }
         }
@@ -1466,7 +1670,7 @@ impl Db {
             let mut st = tx.prepare(
                 "UPDATE image SET stars = coalesce(?2, stars), flag = coalesce(?3, flag), label = coalesce(?4, label), changed = ?5, rating_time = ?5 WHERE id = ?1",
             )?;
-            for &b in images {
+            for b in crate::pair_version::mark_owners(&tx, images) {
                 st.execute(params![b, stars.map(|v| v as i64), flag.map(|v| v as i64), label.map(|v| v as i64), t])?;
             }
         }
@@ -1723,7 +1927,7 @@ mod migration_guard_tests {
     }
 
     /// Columns (name, type, not null, default, primary key) of every table, sorted: the schema without its SQL text.
-    fn shape(c: &Connection) -> Vec<String> {
+    pub(super) fn shape(c: &Connection) -> Vec<String> {
         let tables: Vec<String> = c.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().flatten().collect();
         let mut v = Vec::new();
         for t in tables {
@@ -1837,9 +2041,9 @@ mod migration_guard_tests {
         let p = dir.join("library.sqlite");
         let before = legacy_names::sql::create_schema_19_with_rows(&Connection::open(&p).unwrap()).unwrap();
         let schema_before: Vec<String> = Connection::open(&p).unwrap().prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().flatten().collect();
-        FAIL_MIGRATION.store(true, std::sync::atomic::Ordering::SeqCst);
+        FAIL_MIGRATION.with(|f| f.set(true));
         let e = Db::open(&p).err().expect("the interrupted migration must fail");
-        FAIL_MIGRATION.store(false, std::sync::atomic::Ordering::SeqCst);
+        FAIL_MIGRATION.with(|f| f.set(false));
         assert!(e.to_string().contains("nichts verändert"), "{e}");
         {
             let c = Connection::open(&p).unwrap();
@@ -2019,3 +2223,7 @@ mod smart_name_tests {
         assert_eq!(db.unique_smart_name("Neu").unwrap(), "Neu");
     }
 }
+
+#[cfg(test)]
+#[path = "id_sequence_tests.rs"]
+mod id_sequence_tests;

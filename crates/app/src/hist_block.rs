@@ -473,7 +473,7 @@ impl App {
         };
         match blocked {
             None if photos > 1 => crate::trf!("{t} – für {n} Fotos, jedes mit eigenem Ergebnis", t = lr::with_shortcut(a.title(), a.shortcut()), n = photos),
-            None => lr::with_shortcut(a.title(), a.shortcut()),
+            None => crate::trf!("{t} · ⇧-Klick: alle vier", t = lr::with_shortcut(a.title(), a.shortcut())),
             Some(why) => format!("{} – {}", crate::tr(a.title()), crate::tr(why)),
         }
     }
@@ -493,6 +493,8 @@ impl App {
         let now = ui.input(|i| i.time);
         let mut x = left;
         let mut run = None;
+        // ⇧-click: every automatic setting of the row at once (issue #12)
+        let mut all = false;
         for (i, a) in Auto::ALL.into_iter().enumerate() {
             let r = Rect::from_min_size(pos2(x, row.top()), vec2(widths[i], ROW_H));
             x += widths[i] + AUTO_GAP;
@@ -513,6 +515,7 @@ impl App {
             test_tip(ui, &resp, &format!("auto{i}"), &tip);
             if resp.clicked() && on {
                 run = Some(a);
+                all = ui.input(|i| i.modifiers.shift);
             }
         }
         // test hook (only with GRAINEO_DATA_DIR): GRAINEO_HIST_AUTO="<button 0…3>@<s>;…" presses the buttons as a click
@@ -523,12 +526,17 @@ impl App {
             let plan = plan.get_or_insert_with(|| {
                 crate::env::var("GRAINEO_HIST_AUTO").unwrap_or_default().split(';').filter_map(|p| {
                     let (i, t) = p.split_once('@')?;
-                    Some((i.trim().parse().ok()?, t.trim().parse().ok()?))
+                    // "all" = ⇧-click
+                    let i = if i.trim() == "all" { 9 } else { i.trim().parse().ok()? };
+                    Some((i, t.trim().parse().ok()?))
                 }).collect()
             });
             if let Some(k) = plan.iter().position(|(_, t)| now >= *t) {
                 let (i, _) = plan.remove(k);
-                if let Some(a) = Auto::ALL.get(i) {
+                if i == 9 {
+                    run = Some(Auto::WhiteBalance);
+                    all = true;
+                } else if let Some(a) = Auto::ALL.get(i) {
                     run = run.or(Some(*a));
                 }
             }
@@ -537,6 +545,26 @@ impl App {
             }
         }
         if let Some(a) = run {
+            if all {
+                self.run_all_autos(now);
+            } else {
+                self.run_auto(a, now);
+            }
+        }
+    }
+
+    /// ⇧-click on the auto row: all its automatic settings that can act, in the order of the row (each one step for
+    /// ⌘Z); with several photos selected each photo gets its own result as with "Auto anwenden ▸".
+    pub(crate) fn run_all_autos(&mut self, now: f64) {
+        let autos: Vec<Auto> = Auto::ALL.into_iter().filter(|a| self.auto_blocked(*a).is_none()).collect();
+        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
+            eprintln!("hist auto all: {autos:?}");
+        }
+        if !self.auto_selection().is_empty() {
+            self.run_auto_library(autos, now);
+            return;
+        }
+        for a in autos {
             self.run_auto(a, now);
         }
     }

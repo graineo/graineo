@@ -27,9 +27,12 @@ static LET_GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 /// a dialog shows the wait and closes the window once everything is written. If a write fails, the user decides
 /// (try again / quit without these changes / keep working). `pending`: writes on their way; `unsaved`: writes that
 /// failed and wait for another try. `save` is called once when the request comes in (current photo's settings).
-pub fn hold_close(ctx: &eframe::egui::Context, pending: bool, unsaved: usize, save: impl FnOnce()) {
+pub fn hold_close(ctx: &eframe::egui::Context, pending: bool, unsaved: usize, import: Option<(usize, usize)>, save: impl FnOnce()) {
     use eframe::egui;
     use std::sync::atomic::Ordering;
+    if hold_for_import(ctx, import) {
+        return;
+    }
     if hold_for_merge(ctx) {
         return;
     }
@@ -83,6 +86,66 @@ pub fn hold_close(ctx: &eframe::egui::Context, pending: bool, unsaved: usize, sa
         crate::dialog::Answer::Cancel => *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = None,
         crate::dialog::Answer::Open => ctx.request_repaint_after(Duration::from_millis(100)),
     }
+}
+
+/// The quit question for a running import is open.
+static IMPORT_ASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The user chose to quit during the import: do not ask again.
+static IMPORT_LET_GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Before the other questions: a request to close while an import copies is held back and asked about (how far it
+/// is; nothing is lost – it goes on at the next start). "Beenden" is the main button and quits (the import notes it in
+/// `on_exit`), "Weiter importieren" and Esc keep working. A waiting or halted import asks nothing (it stays in its
+/// journal). `import`: (photos copied and entered, photos of the order). Test aid `GRAINEO_QUIT_IMPORT=quit|keep`.
+fn hold_for_import(ctx: &eframe::egui::Context, import: Option<(usize, usize)>) -> bool {
+    use eframe::egui;
+    use std::sync::atomic::Ordering;
+    let requested = ctx.input(|i| i.viewport().close_requested()) && !LET_GO.load(Ordering::SeqCst) && !IMPORT_LET_GO.load(Ordering::SeqCst);
+    let Some((done, total)) = import else {
+        IMPORT_ASK.store(false, Ordering::SeqCst);
+        return false;
+    };
+    if requested {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if !IMPORT_ASK.swap(true, Ordering::SeqCst) {
+            crate::log("quit: import running, asking");
+        }
+    }
+    if !IMPORT_ASK.load(Ordering::SeqCst) {
+        return false;
+    }
+    let answer = crate::dialog::show(
+        ctx,
+        "beenden-import",
+        crate::tr("Import läuft"),
+        400.0,
+        |ui| {
+            crate::dialog::text(ui, &crate::trf!("{a} von {b} Fotos sind kopiert und eingetragen.", a = crate::dialog::number(done), b = crate::dialog::number(total)));
+            crate::dialog::progress(ui, Some(done as f32 / total.max(1) as f32), "");
+            crate::dialog::hint(ui, crate::tr("Beim nächsten Start geht der Import weiter."));
+        },
+        crate::dialog::Buttons { cancel: crate::tr("Weiter importieren"), primary: Some((crate::tr("Beenden"), crate::dialog::Style::Normal, true)) },
+    );
+    let test = crate::env::var("GRAINEO_DATA_DIR").ok().and(crate::env::var("GRAINEO_QUIT_IMPORT").ok());
+    let answer = match test.as_deref() {
+        Some("quit") => crate::dialog::Answer::Primary,
+        Some("keep") => crate::dialog::Answer::Cancel,
+        _ => answer,
+    };
+    match answer {
+        crate::dialog::Answer::Primary => {
+            crate::log("quit: user quits during the import (it goes on at the next start)");
+            IMPORT_ASK.store(false, Ordering::SeqCst);
+            IMPORT_LET_GO.store(true, Ordering::SeqCst);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        crate::dialog::Answer::Cancel => {
+            crate::log("quit: user keeps importing");
+            IMPORT_ASK.store(false, Ordering::SeqCst);
+        }
+        crate::dialog::Answer::Open => ctx.request_repaint_after(Duration::from_millis(200)),
+    }
+    true
 }
 
 /// Quitting while an HDR merge runs: `None` no question, `Some(false)` asked, `Some(true)` the user chose to wait.

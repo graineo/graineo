@@ -327,18 +327,9 @@ pub fn cancel_target() {
 
 // ───────────────────────────────────────────── Vectors
 
-/// Files that get a vector (as for the CLIP vectors: present, no videos).
-const ELIGIBLE: &str = "d.status = 0 AND d.format <> 'VIDEO'";
-
 /// Image vectors of a stage: done and total (photos). `None` if the library cannot be read.
 pub fn progress_of(db: &Db, s: Stage) -> Option<(i64, i64)> {
-    let n = |sql: &str, p: &[&dyn rusqlite::ToSql]| db.conn.query_row(sql, p, |r| r.get::<_, i64>(0)).ok();
-    let total = n(&format!("SELECT count(*) FROM file d WHERE {ELIGIBLE}"), &[])?;
-    let done = match s.siglip() {
-        None => n(&format!("SELECT count(*) FROM file d WHERE {ELIGIBLE} AND d.id IN (SELECT file FROM image_vector)"), &[])?,
-        Some(d) => n(&format!("SELECT count(*) FROM file d WHERE {ELIGIBLE} AND d.id IN (SELECT file FROM image_vector_model WHERE model = ?1)"), &[&d.repo])?,
-    };
-    Some((done, total))
+    crate::image_vectors::progress_of(db, crate::image_vectors::VectorModel::of_stage(s))
 }
 
 fn blob(v: &[f32]) -> Vec<u8> {
@@ -371,7 +362,7 @@ pub fn load_vectors(db: &Db, s: Stage) -> Result<(Vectors, Option<Vectors>), Str
         }
         Some(d) => {
             let dim = s.info().dim;
-            Ok((load_table(db, "image_vector_model", d.repo, dim)?, load_table(db, "text_vector_model", d.repo, dim).ok()))
+            Ok((crate::image_vectors::VectorModel::Siglip(d).load(db)?, load_table(db, "text_vector_model", d.repo, dim).ok()))
         }
     }
 }
@@ -512,67 +503,23 @@ pub fn run(db: &Db, stage: Stage, cancel: &AtomicBool, report: &dyn Fn(Progress)
     let d = stage.siglip().ok_or("„Schnell“ liest über den bisherigen Weg ein")?;
     let dir = stage.folder().ok_or("Suchmodell fehlt")?;
     let factor = throttle_factor();
-    let (mut done, total) = progress_of(db, stage).ok_or("Bibliothek nicht lesbar")?;
+    let (done, total) = progress_of(db, stage).ok_or("Bibliothek nicht lesbar")?;
     let since = Instant::now();
-    let mut run_done = 0i64;
     if done < total {
-        let tower = crate::siglip::ImageTower::load(&dir)?;
-        let dim = tower.dim();
-        report(Progress { stage, done, total, run_done, since, part: "Fotos" });
-        let sql = format!("SELECT d.id, s.path || o.path || d.name, d.format, coalesce(d.size, 0), coalesce(d.mtime, 0), d.orientation FROM file d JOIN folder o ON o.id=d.folder JOIN root_folder s ON s.id=o.root WHERE {ELIGIBLE} AND d.id NOT IN (SELECT file FROM image_vector_model WHERE model = ?1) LIMIT 16");
-        let use_cache = std::env::var_os("GRAINEO_REINDEX_NO_CACHE").is_none();
-        let (from_cache, from_file) = (std::cell::Cell::new(0usize), std::cell::Cell::new(0usize));
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Ok(false);
-            }
-            let list: Vec<(i64, PathBuf, String, i64, i64, Option<i64>)> = {
-                let mut st = db.conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
-                let r = st
-                    .query_map([d.repo], |r| Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?), r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
-                    .map_err(|e| e.to_string())?
-                    .flatten()
-                    .collect();
-                r
-            };
-            if list.is_empty() {
-                break;
-            }
-            for chunk in list.chunks(4) {
-                if cancel.load(Ordering::Relaxed) {
-                    return Ok(false);
-                }
-                let t = Instant::now();
-                // first the app's thumbnails (no access to the original, e.g. on the NAS), the file only as fallback
-                let imgs: Vec<Option<image::RgbImage>> = chunk
-                    .iter()
-                    .map(|(file, p, f, size, mtime, orient)| {
-                        let key = crate::preview::cache_key(&p.to_string_lossy(), *size, *mtime);
-                        let hit = use_cache.then(|| cached_preview(*file, key)).flatten();
-                        if hit.is_some() {
-                            from_cache.set(from_cache.get() + 1);
-                            return hit;
-                        }
-                        from_file.set(from_file.get() + 1);
-                        // upright as the cached preview (a rotation from the library included)
-                        crate::preview::load_upright(p, f, 512, *orient).ok().map(|x| x.0)
-                    })
-                    .collect();
-                let ok: Vec<&image::RgbImage> = imgs.iter().flatten().collect();
-                let mut vecs = tower.embed(&ok).into_iter();
-                let tx = db.conn.unchecked_transaction().map_err(|e| e.to_string())?;
-                for ((file, ..), img) in chunk.iter().zip(&imgs) {
-                    let v = if img.is_some() { vecs.next().unwrap_or_else(|| vec![0.0; dim]) } else { vec![0.0; dim] };
-                    tx.execute("INSERT OR REPLACE INTO image_vector_model(file, model, vec) VALUES(?1, ?2, ?3)", rusqlite::params![file, d.repo, blob(&v)]).map_err(|e| e.to_string())?;
-                }
-                tx.commit().map_err(|e| e.to_string())?;
-                done += chunk.len() as i64;
-                run_done += chunk.len() as i64;
-                report(Progress { stage, done, total: total.max(done), run_done, since, part: "Fotos" });
-                std::thread::sleep(t.elapsed().mul_f64(factor));
-            }
+        report(Progress { stage, done, total, run_done: 0, since, part: "Fotos" });
+        let model = crate::image_vectors::VectorModel::Siglip(d);
+        let opt = crate::image_vectors::Run {
+            files: None,
+            cancel,
+            background: false,
+            throttle: factor,
+            report: &|n| report(Progress { stage, done: done + n, total: total.max(done + n), run_done: n, since, part: "Fotos" }),
+            retry_failed: false,
+        };
+        let out = crate::image_vectors::run(db, model, &opt)?;
+        if !out.complete {
+            return Ok(false);
         }
-        eprintln!("search model {}: {} photos from the preview cache, {} from their files", stage.key(), from_cache.get(), from_file.get());
     }
     // description vectors of the AI descriptions (same model, text part)
     let open: Vec<(i64, String)> = {

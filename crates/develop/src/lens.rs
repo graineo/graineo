@@ -582,7 +582,10 @@ pub fn correct_base(path: &Path, key: &GeoKey, mut lin: crate::Linear) -> crate:
     let (w, h) = (lin.width, lin.height);
     let Some(c) = geometry_correction(path, key, w, h) else { return lin };
     let t = std::time::Instant::now();
-    c.apply(bytemuck::cast_slice_mut::<f32, [f32; 3]>(&mut lin.data), w, h);
+    // the card when it may and can (`geometry_gpu::Lens`), else the processor
+    let stage = crate::geometry_gpu::Lens { correction: &c, grid: c.grid(crate::geometry_gpu::LENS_GRID_STEP) };
+    let host = pools::HostImage { width: w as u32, height: h as u32, channels: 3, data: std::mem::take(&mut lin.data) };
+    lin.data = pools::gpu_stage::run(&stage, &host).0.data;
     if let Some(d) = lin.detail.take() {
         let mut plane: Vec<f32> = d.l.iter().map(|&v| f32::from(v)).collect();
         if plane.len() == w * h {

@@ -43,6 +43,11 @@ pub fn no_safe_adapter() -> bool {
     NO_SAFE_ADAPTER.load(Ordering::Relaxed)
 }
 
+/// Was a GPU device lost this session (see [`gpu_lost`])?
+pub fn lost() -> bool {
+    LOST.load(Ordering::Relaxed)
+}
+
 /// May the GPU be used?
 pub fn gpu_allowed() -> bool {
     if LOST.load(Ordering::Relaxed) || SOFTWARE.load(Ordering::Relaxed) || NO_SAFE_ADAPTER.load(Ordering::Relaxed) {
@@ -69,6 +74,7 @@ pub fn set_gpu_allowed(on: bool) {
 /// thread with a panic. Jobs compare [`gpu_errors`] before and after and fall back to the processor.
 pub fn gpu_error(source: &str, message: &str) {
     let n = ERRORS.fetch_add(1, Ordering::Relaxed) + 1;
+    crate::compute_path::note_fallback(crate::compute_path::Reason::GpuError);
     if is_out_of_memory(message) {
         note_out_of_memory();
     }
@@ -146,6 +152,7 @@ pub fn gpu_lost(source: &str, message: &str) {
     if !LOST.swap(true, Ordering::Relaxed) {
         eprintln!("GPU device lost ({source}), computing on the processor from now on: {message}");
     }
+    crate::gpu_buffers::release_idle_buffers();
     ERRORS.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -203,7 +210,15 @@ fn read_physical_memory() -> Option<u64> {
 pub fn gpu_fits_memory(pixels: usize) -> bool {
     test_lost_device();
     LAST_JOB_PIXELS.store(pixels as u64, Ordering::Relaxed);
-    fits(pixels, physical_memory()) && below_ceiling(pixels as u64, CEILING.load(Ordering::Relaxed))
+    let ok = fits(pixels, physical_memory()) && below_ceiling(pixels as u64, CEILING.load(Ordering::Relaxed));
+    if !ok {
+        crate::compute_path::note_fallback(crate::compute_path::Reason::Memory);
+    }
+    if ok {
+        // budget beforehand: idle pooled buffers make way before the job allocates, not after an out-of-memory error
+        crate::gpu_buffers::make_room((pixels as u64).saturating_mul(GPU_BYTES_PER_PIXEL));
+    }
+    ok
 }
 
 /// Largest job (pixels) the graphics card may still take this session; lowered when a job ran out of GPU memory
@@ -226,11 +241,29 @@ fn is_out_of_memory(message: &str) -> bool {
 /// A GPU job ran out of memory: from now on jobs of its size and larger compute on the processor (at least 1 MP
 /// stays allowed, the previews).
 fn note_out_of_memory() {
+    crate::gpu_buffers::release_idle_buffers();
     let last = LAST_JOB_PIXELS.load(Ordering::Relaxed);
     let ceiling = last.max(1 << 20);
     if CEILING.fetch_min(ceiling, Ordering::Relaxed) > ceiling {
         eprintln!("GPU out of memory: jobs of {ceiling} pixels and more compute on the processor from now on");
     }
+}
+
+/// A shader module of graineo's own WGSL without wgpu's loop counters (`force_loop_bounding: false`); bounds checks
+/// stay on.
+///
+/// wgpu otherwise puts a 64-bit countdown into every loop so that a loop that never ends cannot become undefined
+/// behaviour for the backend compiler (a few per cent of GPU time in loop-heavy kernels).
+///
+/// # Safety
+/// Every loop of `source` must end for any buffer contents: counting loops with a strict bound and a step ≥ 1,
+/// constant bounds, or inclusive bounds that are clamped in the shader so they cannot wrap. Each caller lists its
+/// audit next to the call.
+pub unsafe fn trusted_shader(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
+    let mut checks = wgpu::ShaderRuntimeChecks::checked();
+    checks.force_loop_bounding = false;
+    // SAFETY: the caller guarantees that every loop ends (see above); bounds checks stay on.
+    unsafe { device.create_shader_module_trusted(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) }, checks) }
 }
 
 /// A buffer filled with `contents`, like `DeviceExt::create_buffer_init`, but without its panic when the buffer

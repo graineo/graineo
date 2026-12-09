@@ -34,6 +34,8 @@ pub enum Rank {
     Photo,
     /// previews of the photos visible in the grid
     Visible,
+    /// an import halted or waiting for the user (calm: no spinner, still shown in the bar)
+    ImportHalted,
     Library,
     Backup,
     Settings,
@@ -48,6 +50,8 @@ impl Rank {
         match self {
             Rank::Import | Rank::Export | Rank::Move | Rank::Delete | Rank::ContactPrint | Rank::Merge | Rank::Started | Rank::FaceModel => 1,
             Rank::Photo | Rank::Visible => 2,
+            // halted: nothing runs, a calm line (the list has "Fortsetzen")
+            Rank::ImportHalted => 3,
             _ => 3,
         }
     }
@@ -56,6 +60,13 @@ impl Rank {
     pub fn quiet(self) -> bool {
         matches!(self, Rank::Backup | Rank::Settings | Rank::Faces | Rank::Series | Rank::Previews)
     }
+}
+
+/// Test aid: open the list behind the status at the next frame (`GRAINEO_IMPORT_LIST_TEST=list@<s>`).
+static OPEN_LIST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn open_list() {
+    OPEN_LIST.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Quiet work that runs longer than this shows in the bar anyway (with its progress).
@@ -92,7 +103,7 @@ const LIST_WIDTH: f32 = 420.0;
 /// Short word for a kind of work in the title bar.
 fn rank_word(rank: Rank) -> &'static str {
     match rank {
-        Rank::Import => "Import",
+        Rank::Import | Rank::ImportHalted => "Import",
         Rank::Export => "Export",
         Rank::Move => "Verschieben",
         Rank::Delete => "Löschen",
@@ -167,13 +178,39 @@ fn fit_label(ui: &mut egui::Ui, text: impl Into<String>, color: egui::Color32) {
     }
 }
 
+/// Width of a small label of the status.
+fn label_width(ui: &egui::Ui, text: &str) -> f32 {
+    let rich = egui::RichText::new(text).small();
+    egui::WidgetText::from(rich).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small).size().x
+}
+
+/// The running work after a message, separated by "·" (and a spinner): both or neither – never a lone "·" when the text
+/// does not fit whole.
+fn work_after(ui: &mut egui::Ui, text: String, spinner: bool) {
+    let gap = ui.spacing().item_spacing.x;
+    let need = label_width(ui, "·") + gap + if spinner { 9.0 + gap } else { 0.0 } + label_width(ui, &text);
+    if need > ui.available_width() + 0.5 {
+        return;
+    }
+    ui.add(egui::Label::new(egui::RichText::new("·").small().color(lr::TEXT_DIM())).selectable(false));
+    if spinner {
+        calm_spinner(ui, 9.0, lr::TEXT_DIM().gamma_multiply(0.8));
+    }
+    fit_label(ui, text, lr::TEXT_DIM());
+}
+
 /// The running work in the title bar: the word of the first task with its progress, "+n" for the others.
 pub fn short_summary(tasks: &[Task]) -> Option<String> {
     let first = tasks.first()?;
     let mut t = crate::tr(rank_word(first.rank)).to_string();
-    if let Some(p) = progress_of(&first.text) {
-        t.push(' ');
-        t.push_str(&p);
+    match progress_of(&first.text) {
+        Some(p) => {
+            t.push(' ');
+            t.push_str(&p);
+        }
+        // an import without numbers says what it waits for or why it stopped ("Import angehalten: Ziel voll")
+        None if matches!(first.rank, Rank::Import | Rank::ImportHalted) => t = short_text(&first.text),
+        None => {}
     }
     if tasks.len() > 1 {
         t.push_str(&format!("  +{}", tasks.len() - 1));
@@ -319,7 +356,9 @@ impl App {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         }
         let faults = self.notes.faults.len();
-        let active = faults > 0 || !all.is_empty();
+        // a finished import not looked at yet: stays until clicked (E3)
+        let import_note = self.lib.import_note();
+        let active = faults > 0 || !all.is_empty() || import_note.is_some();
         // never wider than the room before the module tabs: in a narrow window a text that does not fit whole is left
         // out (dot and tooltip only)
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(WIDTH.min(ui.available_width().max(0.0)), 18.0), if active { egui::Sense::click() } else { egui::Sense::hover() });
@@ -339,11 +378,26 @@ impl App {
             fit_label(&mut child, label, if hover { crate::lr::TEXT_STRONG() } else { lr::TEXT() });
             let mut tip = full;
             if let Some(t) = short_summary(&tasks) {
-                child.add(egui::Label::new(egui::RichText::new("·").small().color(lr::TEXT_DIM())).selectable(false));
-                calm_spinner(&mut child, 9.0, lr::TEXT_DIM().gamma_multiply(0.8));
-                fit_label(&mut child, t, lr::TEXT_DIM());
+                work_after(&mut child, t, true);
                 tip.push('\n');
                 tip.push_str(&full_texts(&tasks));
+            }
+            lr::hover_tip(ui, &resp, &tip);
+        } else if let Some((verdict, text)) = &import_note {
+            let c = match verdict {
+                crate::dialog::Verdict::Green => lr::STATE_OK(),
+                crate::dialog::Verdict::Yellow => lr::STATE_WARN(),
+                crate::dialog::Verdict::Red => lr::STATE_ERROR(),
+            };
+            dot(&mut child, c);
+            fit_label(&mut child, short_text(text), if hover { crate::lr::TEXT_STRONG() } else { lr::TEXT() });
+            let mut tip = text.clone();
+            if let Some(t) = short_summary(&tasks) {
+                tip.push('\n');
+                tip.push_str(&full_texts(&tasks));
+                // quiet work (tier 3) without a spinner, like on its own
+                let spinner = tasks.first().is_some_and(|x| x.rank.tier() < 3);
+                work_after(&mut child, t, spinner);
             }
             lr::hover_tip(ui, &resp, &tip);
         } else if let Some((text, since)) = &done {
@@ -382,18 +436,31 @@ impl App {
             return;
         }
         if resp.clicked() {
-            self.notes.open = !self.notes.open;
+            // only an import result: the click opens it at once
+            if faults == 0 && all.is_empty() && import_note.is_some() {
+                self.lib.import_note_open();
+            } else {
+                self.notes.open = !self.notes.open;
+            }
+        }
+        if OPEN_LIST.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.notes.open = true;
         }
         let auto_text = self.auto_text();
         // Test hook: GRAINEO_ACTIVITY_OPEN=1 opens the window as soon as there is an error, `=auto` as soon as an automatic
-        // setting for a selection runs (screenshots)
-        let test_open = crate::env::var("GRAINEO_ACTIVITY_OPEN").ok().map(|v| if v == "auto" { auto_text.is_some() } else { faults > 0 });
+        // setting for a selection runs, `=upkeep` as soon as the post-processing runs (screenshots)
+        let test_open = crate::env::var("GRAINEO_ACTIVITY_OPEN").ok().map(|v| match v.as_str() {
+            "auto" => auto_text.is_some(),
+            "upkeep" => self.lib.post_processing(),
+            _ => faults > 0,
+        });
         if test_open == Some(true) && crate::env::var_os("GRAINEO_DATA_DIR").is_some() && !self.notes.test_opened {
             self.notes.test_opened = true;
             self.notes.open = true;
         }
         let mut open = self.notes.open;
         let mut action = None;
+        let mut close_list = false;
         egui::Popup::from_response(&resp)
             .open_bool(&mut open)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -431,20 +498,18 @@ impl App {
                         }
                     });
                 }
+                // the imports of the service: progress with "Anhalten"/"Abbrechen …", the queue, results
+                if self.lib.import_list_ui(ui) {
+                    close_list = true;
+                }
                 if !all.is_empty() {
                     if faults > 0 {
                         ui.add_space(4.0);
                         ui.separator();
                     }
                     for t in &all {
-                        // an import running in the background: its window comes back from here
-                        if t.rank == Rank::Import {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(&t.text).small().color(lr::TEXT()));
-                                if crate::lr::secondary_button_sized(ui, None, "Fenster zeigen", 0.0, 20.0).clicked() {
-                                    action = Some(Click::ShowImport);
-                                }
-                            });
+                        // the import service's orders are listed above (with their buttons)
+                        if matches!(t.rank, Rank::Import | Rank::ImportHalted) {
                             continue;
                         }
                         // "Metadaten neu einlesen": cancellable here (what was read stays, ⌘Z covers it)
@@ -467,6 +532,23 @@ impl App {
                             });
                             continue;
                         }
+                        // post-processing after a sync: "Jetzt fertig rechnen" (full pace, E3)
+                        if matches!(t.rank, Rank::Library | Rank::Started) && self.lib.post_processing() && t.text.starts_with(crate::tr("Aufnahmedaten")) {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(&t.text).small().color(lr::TEXT()));
+                                let (enabled, tip) = crate::upkeep::button_state();
+                                // small symbol button at the end of the line (user, 05.12.2026: discreet, no text button)
+                                let clicked = ui.add_enabled_ui(enabled, |ui| crate::lr::icon_button_sized(ui, crate::lr::Icon::Flash, false, tip, egui::vec2(22.0, 20.0), 14.0)).inner;
+                                if !enabled {
+                                    let r = ui.interact(ui.min_rect().with_min_x(ui.min_rect().max.x - 22.0), ui.id().with("fast-tip"), egui::Sense::hover());
+                                    crate::lr::hover_tip(ui, &r, tip);
+                                }
+                                if clicked {
+                                    crate::upkeep::request_fast();
+                                }
+                            });
+                            continue;
+                        }
                         if t.rank == Rank::Merge {
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(&t.text).small().color(lr::TEXT()));
@@ -480,7 +562,7 @@ impl App {
                     }
                 }
             });
-        self.notes.open = open;
+        self.notes.open = open && !close_list;
         match action {
             Some(Click::Close(n)) => {
                 self.notes.faults.remove(n);
@@ -490,10 +572,6 @@ impl App {
             Some(Click::CancelMerge) => {
                 crate::hdr_ui::cancel_all();
                 develop::sfd::cancel_all();
-            }
-            Some(Click::ShowImport) => {
-                self.lib.import_show();
-                self.notes.open = false;
             }
             Some(Click::Reveal(n)) => {
                 if let Some(p) = self.notes.faults[n].reveal.clone() {
@@ -515,7 +593,7 @@ impl App {
             }
             None => {}
         }
-        if self.notes.faults.is_empty() && all.is_empty() {
+        if self.notes.faults.is_empty() && all.is_empty() && self.lib.import_note().is_none() {
             self.notes.open = false;
         }
     }
@@ -523,7 +601,6 @@ impl App {
 
 enum Click {
     /// show the window of an import running in the background
-    ShowImport,
     /// cancel the running merges (HDR)
     CancelMerge,
     /// cancel "Metadaten neu einlesen"
@@ -732,7 +809,7 @@ mod tests {
         let mut v = vec![Task::new(Rank::Faces, "f".into()), Task::new(Rank::Visible, "v".into()), Task::new(Rank::Delete, "d".into())];
         v.sort_by_key(|t| t.rank);
         assert_eq!(v.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["d", "v", "f"]);
-        let all = [Rank::Import, Rank::Export, Rank::Move, Rank::Delete, Rank::ContactPrint, Rank::Started, Rank::FaceModel, Rank::Photo, Rank::Visible, Rank::Library, Rank::Backup, Rank::Settings, Rank::Faces, Rank::Series, Rank::Previews];
+        let all = [Rank::Import, Rank::Export, Rank::Move, Rank::Delete, Rank::ContactPrint, Rank::Started, Rank::FaceModel, Rank::Photo, Rank::Visible, Rank::ImportHalted, Rank::Library, Rank::Backup, Rank::Settings, Rank::Faces, Rank::Series, Rank::Previews];
         assert!(all.windows(2).all(|w| w[0].tier() <= w[1].tier()));
     }
 

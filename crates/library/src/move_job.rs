@@ -1603,6 +1603,10 @@ pub(crate) fn merge_rows(tx: &rusqlite::Transaction, s: i64, t: i64) -> Result<(
                 .map_err(f)?;
             }
             tx.execute("UPDATE image SET caption = (SELECT caption FROM image WHERE id = ?1) WHERE id = ?2 AND coalesce(caption, '') = ''", params![si, ti]).map_err(f)?;
+            // title, copyright and the own text fields the same way (filled where the staying photo has none)
+            tx.execute("UPDATE image SET copyright = (SELECT copyright FROM image WHERE id = ?1) WHERE id = ?2 AND coalesce(copyright, '') = ''", params![si, ti]).map_err(f)?;
+            tx.execute("INSERT OR IGNORE INTO image_meta(image, title) SELECT ?2, title FROM image_meta WHERE image = ?1 AND coalesce(title, '') <> ''", params![si, ti]).map_err(f)?;
+            crate::text_fields::copy_missing(&tx, si, ti).map_err(f)?;
             tx.execute("UPDATE image SET keywords_time = max(coalesce(keywords_time, 0), (SELECT coalesce(keywords_time, 0) FROM image WHERE id = ?1)) WHERE id = ?2", params![si, ti]).map_err(f)?;
             let t_faces: i64 = tx.query_row("SELECT count(*) FROM face WHERE image = ?1", [ti], |r| r.get(0)).map_err(f)?;
             if t_faces == 0 {
@@ -1682,6 +1686,9 @@ pub(crate) fn merge_rows(tx: &rusqlite::Transaction, s: i64, t: i64) -> Result<(
     // a sidecar write still waiting for `s` is due for `t` now
     tx.execute("INSERT OR IGNORE INTO pending_sidecar_write(file, since, baseline) SELECT ?2, since, baseline FROM pending_sidecar_write WHERE file = ?1", params![s, t]).map_err(f)?;
     tx.execute("DELETE FROM file WHERE id = ?1", [s]).map_err(f)?;
+    // the developed previews of `s` are a cache of a row that is gone (`t` has its own); should the caller roll back,
+    // `s` only gets them again in the background
+    crate::preview::remove_all_developed(s);
     Ok(())
 }
 

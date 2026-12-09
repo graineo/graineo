@@ -1,9 +1,9 @@
 //! Labels of a grid cell (Bibliothek) in fixed zones, never overlapping.
 //!
 //! - Header: number on the left, quick collection on the right with a fixed width, in between the file name (its
-//!   extension stays visible: "IMG_85…34.JPG") followed by small marks: a virtual copy as a stack with its number,
-//!   a RAW+JPEG pair as "+JPG". The name gets only what is left; below its minimum it is left out (the marks stay
-//!   as long as they fit).
+//!   extension stays visible: "IMG_85…34.JPG") followed by a small mark: a virtual copy as a stack with its number
+//!   (a RAW+JPEG pair has its badge on the photo, `library_pair_view.rs`). The name gets only what is left; below its
+//!   minimum it is left out (the mark stays as long as it fits).
 //! - Bottom: stars on the left, flag on the right in a fixed zone. Narrow: "★5" instead of five stars, without stars
 //!   then nothing.
 //!
@@ -32,17 +32,16 @@ pub struct Header {
     /// the name was shortened (full name in the tooltip)
     pub shortened: bool,
     pub copy: bool,
-    pub pair: bool,
 }
 
 /// Header layout for a zone of `width` (without the quick-collection zone). `left`: width of the number (and what
-/// stands next to it: warning sign, search score), `copy_w`/`pair_w`: width of the marks (0 = none). Dropped in this
-/// order when space runs short: name, pair, number, copy.
-pub fn header(width: f32, left: f32, name: &str, copy_w: f32, pair_w: f32, measure: &dyn Fn(&str) -> f32) -> Header {
-    let mut h = Header { number: true, name: None, shortened: false, copy: copy_w > 0.0, pair: pair_w > 0.0 };
+/// stands next to it: warning sign, search score), `copy_w`: width of the copy mark (0 = none). Dropped in this
+/// order when space runs short: name, number, copy.
+pub fn header(width: f32, left: f32, name: &str, copy_w: f32, measure: &dyn Fn(&str) -> f32) -> Header {
+    let mut h = Header { number: true, name: None, shortened: false, copy: copy_w > 0.0 };
     // widths of the parts shown, with a gap between neighbours
     let used = |h: &Header| -> f32 {
-        let parts = [(h.number, left), (h.copy, copy_w), (h.pair, pair_w)];
+        let parts = [(h.number, left), (h.copy, copy_w)];
         let shown: Vec<f32> = parts.iter().filter(|p| p.0).map(|p| p.1).collect();
         shown.iter().sum::<f32>() + GAP * shown.len().saturating_sub(1) as f32
     };
@@ -56,14 +55,14 @@ pub fn header(width: f32, left: f32, name: &str, copy_w: f32, pair_w: f32, measu
         h.name = Some(shown);
         return h;
     }
-    for drop in [2, 0, 1] {
+    for number in [true, false] {
         if used(&h) <= width {
             break;
         }
-        match drop {
-            2 => h.pair = false,
-            0 => h.number = false,
-            _ => h.copy = false,
+        if number {
+            h.number = false;
+        } else {
+            h.copy = false;
         }
     }
     h
@@ -185,31 +184,21 @@ mod tests {
         let name = "IMG_8534.JPG";
         let copy = copy_width(Some(1), &m);
         // wide: everything, nothing shortened
-        let h = header(200.0, 6.0, name, copy, 0.0, &m);
+        let h = header(200.0, 6.0, name, copy, &m);
         assert_eq!((h.number, h.name.as_deref(), h.shortened, h.copy), (true, Some(name), false, true));
         // middle: name shortened, extension visible, never wider than its room
-        let h = header(80.0, 6.0, name, copy, 0.0, &m);
+        let h = header(80.0, 6.0, name, copy, &m);
         let shown = h.name.clone().unwrap();
         assert!(h.shortened && shown.ends_with(".JPG"), "{shown}");
         assert!(6.0 + GAP + copy + GAP + m(&shown) <= 80.0, "never wider than the zone");
         // narrow: name left out, copy mark stays
-        let h = header(40.0, 6.0, name, copy, 0.0, &m);
+        let h = header(40.0, 6.0, name, copy, &m);
         assert_eq!((h.name, h.copy, h.number), (None, true, true));
         // very narrow: then the number goes, the copy mark last
-        let h = header(20.0, 6.0, name, copy, 0.0, &m);
+        let h = header(20.0, 6.0, name, copy, &m);
         assert_eq!((h.number, h.copy), (false, true));
-        let h = header(5.0, 6.0, name, copy, 0.0, &m);
+        let h = header(5.0, 6.0, name, copy, &m);
         assert!(!h.number && !h.copy && h.name.is_none());
-    }
-
-    #[test]
-    fn pair_mark_goes_before_the_number() {
-        let pair = m("+JPG");
-        let h = header(120.0, 6.0, "DSCF0001.RAF", 0.0, pair, &m);
-        assert!(h.pair && h.name.is_some());
-        let h = header(36.0, 6.0, "DSCF0001.RAF", 0.0, pair, &m);
-        assert!(h.name.is_none() && h.number);
-        assert_eq!(h.pair, 6.0 + GAP + pair <= 36.0);
     }
 
     #[test]

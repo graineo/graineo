@@ -9,6 +9,7 @@ pub mod auto_wb_old;
 pub mod region;
 pub mod sliders;
 pub mod region_filter;
+pub mod region_gpu;
 pub mod region_scaling;
 pub mod dcraw;
 pub mod despeckle;
@@ -17,6 +18,7 @@ pub mod color;
 pub mod calibration;
 pub mod edge;
 pub mod chain;
+pub mod chain_gpu;
 pub mod correction;
 pub mod meta;
 pub mod tanh_table;
@@ -175,7 +177,9 @@ pub(crate) fn correction_new(img: &mut [i32], w: usize, h: usize, m: &Meta, wb: 
     dcraw::sensor(img, w, h, &d, &k, &pre.drift)
 }
 
-pub(crate) fn highlights_new(img: &mut [i32], w: usize, h: usize, m: &Meta, wb: &str) -> Result<(), String> {
+/// The highlight step for this image (`None` for a monochrome matrix): own fade into grey, see
+/// [`dcraw::highlights_gray`]; `img` only for the diagnostics of `GRAINEO_CLASSIC_DUMP`.
+pub(crate) fn highlights_new(img: &[i32], m: &Meta, wb: &str) -> Result<Option<dcraw::LightGray>, String> {
     let d = calibration::Data { camf: m.camf };
     let k0 = cal(m, wb)?;
     // incandescent at high ISO: the gains are mixed with the grey mean of the sensor correction
@@ -185,7 +189,7 @@ pub(crate) fn highlights_new(img: &mut [i32], w: usize, h: usize, m: &Meta, wb: 
     };
     // white level in codes = saturation level times the layer gains; nothing for a monochrome matrix
     if k.color.degenerate {
-        return Ok(());
+        return Ok(None);
     }
     if std::env::var_os("GRAINEO_CLASSIC_DUMP").is_some() {
         let sat = d.triple("SaturationLevel", [0.0; 3]);
@@ -193,9 +197,7 @@ pub(crate) fn highlights_new(img: &mut [i32], w: usize, h: usize, m: &Meta, wb: 
         eprintln!("White level: {:?}", std::array::from_fn::<f64, 3, _>(|c| sat[c] * g[c]));
         eprintln!("Kappgrenzen: {:?}", dcraw::clip_limits(img));
     }
-    // own fade into grey (see `dcraw::highlights_gray`)
-    dcraw::highlights_gray(img, w, h, dcraw::LIGHT_GRAY);
-    Ok(())
+    Ok(Some(dcraw::LIGHT_GRAY))
 }
 
 /// Defective pixels from the camera's list and, for the cameras whose data list it
@@ -207,12 +209,12 @@ pub(crate) fn repair(img: &mut [i32], w: usize, h: usize, m: &Meta) {
     }
 }
 
-/// Speckle removal; `lang` is true for a long exposure or bulb mode (old way per layer). Flag
-/// 0x4000 of `SkipStepFlags` switches the step off.
-pub(crate) fn despeckle(img: &mut [i32], w: usize, h: usize, m: &Meta, lang: bool) {
+/// Way of the speckle removal; `lang` is true for a long exposure or bulb mode (old way per layer). Flag
+/// 0x4000 of `SkipStepFlags` switches the step off (`None`).
+pub(crate) fn despeckle(m: &Meta, lang: bool) -> Option<despeckle::Variant> {
     let d = calibration::Data { camf: m.camf };
     if d.integer("SkipStepFlags") & 0x4000 != 0 {
-        return;
+        return None;
     }
     // old way for long exposure mode or an exposure over the camera's limit (default 0.15 s)
     let lang = match calibration::model(m.props.get("CAMMODEL").unwrap_or("")) {
@@ -225,7 +227,7 @@ pub(crate) fn despeckle(img: &mut [i32], w: usize, h: usize, m: &Meta, lang: boo
         }
         None => lang,
     };
-    despeckle::run(img, w, h, if lang { despeckle::Variant::Old } else { despeckle::Variant::New });
+    Some(if lang { despeckle::Variant::Old } else { despeckle::Variant::New })
 }
 
 #[cfg(test)]

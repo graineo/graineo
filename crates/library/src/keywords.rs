@@ -84,6 +84,8 @@ pub fn shown_path(conn: &Connection, id: i64) -> R<String> {
 
 /// Ids of the keywords an image carries itself (not the inherited parent terms).
 pub fn ids_of(conn: &Connection, image: i64) -> R<Vec<i64>> {
+    // the camera JPEG of a pair carries the keywords of its RAW (`crate::pair_version`)
+    let image = crate::pair_version::mark_owner(conn, image);
     let mut st = conn.prepare_cached("SELECT keyword FROM image_keyword WHERE image = ?1 ORDER BY keyword").map_err(f)?;
     let v = st.query_map([image], |r| r.get(0)).map_err(f)?.collect::<rusqlite::Result<Vec<i64>>>().map_err(f)?;
     Ok(v)
@@ -301,6 +303,8 @@ pub fn ambiguous_message(text: &str, paths: &[String]) -> String {
 /// number of files touched and the snapshot for ⌘Z ([`crate::manage::undo`] + [`crate::manage::after_keyword_undo`]).
 pub fn change(db: &Db, images: &[i64], add: &[i64], remove: &[i64]) -> R<(usize, crate::manage::Snapshot)> {
     let t = crate::now();
+    // keywords of a RAW+JPEG pair belong to its RAW: the camera JPEG's change goes there (once per pair)
+    let images = &crate::pair_version::mark_owners(&db.conn, images);
     let file_of = |b: i64| -> R<Option<i64>> { db.conn.query_row("SELECT file FROM image WHERE id = ?1", [b], |r| r.get(0)).optional().map_err(f) };
     // remember the sidecar state of files on unreachable locations before anything changes (for merging later)
     let all_files: Vec<i64> = images.iter().filter_map(|&b| file_of(b).ok().flatten()).collect();

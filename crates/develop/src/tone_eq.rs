@@ -119,6 +119,38 @@ pub fn brightness(p: [f32; 3]) -> f32 {
     ((p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) * (1.0 / 3.0)).sqrt()
 }
 
+/// Cell size and grid size of the analysis of an image of `w × h`: at most ≈ 768 cells on the long edge, at least
+/// 2 × 2 pixels per cell.
+pub fn grid_cells(w: usize, h: usize) -> (usize, usize, usize) {
+    let cell = w.max(h).max(1).div_ceil(768).max(2);
+    (cell, w.div_ceil(cell).max(1), h.div_ceil(cell).max(1))
+}
+
+/// Lowest brightness the analysis takes the logarithm of, for white `white`.
+pub fn floor_of(white: f32) -> f32 {
+    white.max(1e-12) * FLOOR_EV.exp2()
+}
+
+/// Mean log2 brightness per cell of interleaved RGB `data` (`w × h`).
+pub fn cell_means(data: &[f32], w: usize, h: usize, white: f32, cell: usize, gw: usize, gh: usize) -> Vec<f32> {
+    let floor = floor_of(white);
+    (0..gw * gh)
+        .into_par_iter()
+        .map(|k| {
+            let (cx, cy) = (k % gw, k / gw);
+            let (mut s, mut n) = (0f32, 0f32);
+            for y in cy * cell..((cy + 1) * cell).min(h) {
+                for x in cx * cell..((cx + 1) * cell).min(w) {
+                    let i = (y * w + x) * 3;
+                    s += brightness([data[i], data[i + 1], data[i + 2]]).max(floor).log2();
+                    n += 1.0;
+                }
+            }
+            if n > 0.0 { s / n } else { floor.log2() }
+        })
+        .collect()
+}
+
 /// Guided-filter coefficients of a whole image on a reduced grid: mask(EV) = a · log2(brightness) + b.
 /// Depends only on the image and the mask settings, never on the zone sliders or the exposure.
 #[derive(Debug)]
@@ -132,6 +164,15 @@ pub struct Grid {
     cell: usize,
     a: Vec<f32>,
     b: Vec<f32>,
+    /// Mean log2 brightness per cell (the local mean the detail limit measures fine detail against, [`DetailLimit`])
+    g: Vec<f32>,
+    /// Mean log2 brightness per block of [`MID_CELLS`] × [`MID_CELLS`] cells (the coarser local mean the mid level of
+    /// the detail limit measures against) and its size
+    g2: Vec<f32>,
+    /// Spread (variance, EV²) of the cell means inside each block: high where a hard edge crosses the block
+    v2: Vec<f32>,
+    gw2: usize,
+    gh2: usize,
     /// Data value of white (0 EV before exposure) in the units of the analysed data
     white: f32,
     /// [`ToneEq::mask_key`] the grid was computed for
@@ -190,27 +231,15 @@ impl Grid {
     /// Analyse interleaved RGB `data` (`w × h`, linear, any scale): `white` is the data value of white before
     /// exposure (e.g. 1 for values normalised to sensor saturation).
     pub fn analyze(data: &[f32], w: usize, h: usize, white: f32, t: &ToneEq) -> Self {
+        let (cell, gw, gh) = grid_cells(w, h);
+        Self::from_cell_means(cell_means(data, w, h, white, cell, gw, gh), w, h, white, t)
+    }
+
+    /// The grid from the mean log2 brightness per cell ([`cell_means`], or the same computed on the card,
+    /// `analysis_gpu::ToneCells`) of an image of `w × h`.
+    pub fn from_cell_means(g: Vec<f32>, w: usize, h: usize, white: f32, t: &ToneEq) -> Self {
         let long = w.max(h).max(1);
-        // grid of at most ≈ 768 cells on the long edge (at least 2 × 2 pixels per cell)
-        let cell = long.div_ceil(768).max(2);
-        let (gw, gh) = (w.div_ceil(cell).max(1), h.div_ceil(cell).max(1));
-        let floor = white.max(1e-12) * FLOOR_EV.exp2();
-        // mean log2 brightness per cell
-        let g: Vec<f32> = (0..gw * gh)
-            .into_par_iter()
-            .map(|k| {
-                let (cx, cy) = (k % gw, k / gw);
-                let (mut s, mut n) = (0f32, 0f32);
-                for y in cy * cell..((cy + 1) * cell).min(h) {
-                    for x in cx * cell..((cx + 1) * cell).min(w) {
-                        let i = (y * w + x) * 3;
-                        s += brightness([data[i], data[i + 1], data[i + 2]]).max(floor).log2();
-                        n += 1.0;
-                    }
-                }
-                if n > 0.0 { s / n } else { floor.log2() }
-            })
-            .collect();
+        let (cell, gw, gh) = grid_cells(w, h);
         // radius of the guided filter in grid cells (diameter in percent of the long edge)
         let diameter = t.smoothing.clamp(0.5, 50.0) / 100.0 * long as f32;
         let r = ((diameter / 2.0) / cell as f32).round().max(1.0) as usize;
@@ -229,7 +258,8 @@ impl Grid {
             .unzip();
         let a = box_mean(&a, gw, gh, r);
         let b = box_mean(&b, gw, gh, r);
-        Self { width: w, height: h, gw, gh, cell, a, b, white: white.max(1e-12), key: t.mask_key() }
+        let (g2, v2, gw2, gh2) = block_means(&g, gw, gh, MID_CELLS);
+        Self { width: w, height: h, gw, gh, cell, a, b, g, g2, v2, gw2, gh2, white: white.max(1e-12), key: t.mask_key() }
     }
 
     /// Does this grid fit the mask settings?
@@ -253,6 +283,97 @@ impl Grid {
         };
         (lerp(&self.a), lerp(&self.b))
     }
+
+    /// Local mean log2 brightness around a position in analysed pixels for a pixel of log2 brightness `l` at one
+    /// level of the [`DetailLimit`] (`mid`: the coarse block means, else the cell means): the means within
+    /// `level.radius` of that grid, weighted by a tent over the distance and by their likeness to `l`,
+    /// `1 / (1 + ((g − l)/τ)²)²`, so means across an edge (much brighter or darker than the pixel) hardly count and
+    /// the mean stays on the pixel's side; and the spread (variance, EV²) of those means. `l` itself (spread 0) when
+    /// no mean is near.
+    #[inline]
+    fn local_mean(&self, x: f32, y: f32, l: f32, level: &DetailLevel, mid: bool) -> (f32, f32) {
+        let (g, gw, gh, c) = if mid { (&self.g2, self.gw2, self.gh2, (self.cell * MID_CELLS) as f32) } else { (&self.g, self.gw, self.gh, self.cell as f32) };
+        let fx = (x / c - 0.5).clamp(0.0, (gw - 1) as f32);
+        let fy = (y / c - 0.5).clamp(0.0, (gh - 1) as f32);
+        let r = level.radius;
+        let (x0, x1) = ((fx - r).ceil().max(0.0) as usize, ((fx + r).floor() as usize).min(gw - 1));
+        let (y0, y1) = ((fy - r).ceil().max(0.0) as usize, ((fy + r).floor() as usize).min(gh - 1));
+        let inv_tau = 1.0 / level.tau;
+        let (mut sw, mut sg, mut sgg) = (0f32, 0f32, 0f32);
+        for cy in y0..=y1 {
+            let wy = 1.0 - (cy as f32 - fy).abs() / r;
+            if wy <= 0.0 {
+                continue;
+            }
+            for cx in x0..=x1 {
+                let wx = 1.0 - (cx as f32 - fx).abs() / r;
+                if wx <= 0.0 {
+                    continue;
+                }
+                let v = g[cy * gw + cx];
+                let t = (v - l) * inv_tau;
+                let q = 1.0 / (1.0 + t * t);
+                let mut w = wx * wy * q * q;
+                if mid && level.inner_inv_kappa2 > 0.0 {
+                    // blocks a hard edge crosses (cell means disagree inside) hardly count
+                    let u = self.v2[cy * gw + cx] * level.inner_inv_kappa2;
+                    w /= 1.0 + u * u;
+                }
+                sw += w;
+                sg += w * v;
+                sgg += w * v * v;
+            }
+        }
+        if sw > 1e-6 {
+            let m = sg / sw;
+            (m, (sgg / sw - m * m).max(0.0))
+        } else {
+            (l, 0.0)
+        }
+    }
+
+    /// The detail of `l` at one level: its deviation from that level's local mean, softly limited with
+    /// [`detail_shape`] and divided by `1 + (spread/κ²)²` ([`DetailLevel`]); and the spread.
+    #[inline]
+    fn level_detail(&self, x: f32, y: f32, l: f32, level: &DetailLevel, mid: bool) -> (f32, f32) {
+        let (mean, spread) = self.local_mean(x, y, l, level, mid);
+        let q = spread * level.inv_kappa2;
+        (detail_shape(l - mean, level.sigma) / (1.0 + q * q), spread)
+    }
+
+    /// `l` with its detail taken out at the levels of `limit` ([`DetailLimit`]).
+    #[inline]
+    fn limit_detail(&self, x: f32, y: f32, l: f32, limit: &DetailLimit) -> f32 {
+        let (fine, spread) = self.level_detail(x, y, l, &limit.fine, false);
+        let d = l - fine;
+        match &limit.mid {
+            // only where the cell means vary (texture): a flat surface next to a soft edge keeps the fine decision
+            Some(mid) => d - self.level_detail(x, y, d, mid, true).0 * texture_gate(spread, mid.texture_kappa2),
+            None => d,
+        }
+    }
+}
+
+/// Means and spreads (variance) of blocks of `f × f` values of a `w × h` grid (the last blocks may be smaller), with
+/// the block grid's size.
+fn block_means(g: &[f32], w: usize, h: usize, f: usize) -> (Vec<f32>, Vec<f32>, usize, usize) {
+    let (bw, bh) = (w.div_ceil(f).max(1), h.div_ceil(f).max(1));
+    let (m, v) = (0..bw * bh)
+        .map(|k| {
+            let (bx, by) = (k % bw, k / bw);
+            let (mut s, mut ss, mut n) = (0f32, 0f32, 0f32);
+            for y in by * f..((by + 1) * f).min(h) {
+                for x in bx * f..((bx + 1) * f).min(w) {
+                    let v = g[y * w + x];
+                    s += v;
+                    ss += v * v;
+                    n += 1.0;
+                }
+            }
+            if n > 0.0 { (s / n, (ss / n - (s / n) * (s / n)).max(0.0)) } else { (0.0, 0.0) }
+        })
+        .unzip();
+    (m, v, bw, bh)
 }
 
 /// The mask of an image or of a part of it: a view into the [`Grid`] of the whole image. Crops and downscaled copies
@@ -312,6 +433,18 @@ impl Mask {
         let l = brightness(p).max(g.white * FLOOR_EV.exp2()).log2();
         let (a, b) = g.ab(self.x0 + (x as f32 + 0.5) * self.step, self.y0 + (y as f32 + 0.5) * self.step);
         a * l + b - g.white.log2()
+    }
+
+    /// [`Self::ev`] with fine detail taken out ([`DetailLimit`]): the mask of the pixel's brightness minus its softly
+    /// limited deviation from the local mean, `a · (l − shape(l − mean, σ) / (1 + (spread/κ²)²)) + b`; with a mid
+    /// level the same step once more on the result, against the block means, scaled by [`texture_gate`].
+    #[inline]
+    pub fn ev_detail_limited(&self, x: usize, y: usize, p: [f32; 3], limit: &DetailLimit) -> f32 {
+        let g = &*self.grid;
+        let l = brightness(p).max(g.white * FLOOR_EV.exp2()).log2();
+        let (px, py) = (self.x0 + (x as f32 + 0.5) * self.step, self.y0 + (y as f32 + 0.5) * self.step);
+        let (a, b) = g.ab(px, py);
+        a * g.limit_detail(px, py, l, limit) + b - g.white.log2()
     }
 }
 
@@ -415,7 +548,26 @@ pub const PACK_CURVE_LEN: usize = 16;
 pub const PACK_EXTRA: usize = 17;
 pub const PACK_EXTRA_LEN: usize = 18;
 pub const PACK_EXTRA_LO: usize = 19;
-pub const PACK_HEADER: usize = 20;
+pub const PACK_G: usize = 20;
+pub const PACK_DETAIL_ON: usize = 21;
+pub const PACK_DETAIL_SIGMA: usize = 22;
+pub const PACK_DETAIL_TAU: usize = 23;
+pub const PACK_DETAIL_RADIUS: usize = 24;
+pub const PACK_BRAKE: usize = 25;
+pub const PACK_DETAIL_INV_KAPPA2: usize = 26;
+pub const PACK_MID_ON: usize = 27;
+pub const PACK_MID_SIGMA: usize = 28;
+pub const PACK_MID_TAU: usize = 29;
+pub const PACK_MID_RADIUS: usize = 30;
+pub const PACK_MID_INV_KAPPA2: usize = 31;
+pub const PACK_G2: usize = 32;
+pub const PACK_GW2: usize = 33;
+pub const PACK_GH2: usize = 34;
+pub const PACK_MID_CELL: usize = 35;
+pub const PACK_V2: usize = 36;
+pub const PACK_MID_INNER: usize = 37;
+pub const PACK_MID_TEXTURE: usize = 38;
+pub const PACK_HEADER: usize = 39;
 /// Table resolution of [`ExtraCurve`] (entries per EV, as the fine adjustment).
 pub const EXTRA_PER_EV: usize = LUT_PER_EV;
 
@@ -464,6 +616,77 @@ impl ExtraCurve {
         self.lut[i] + f * (self.lut[i + 1] - self.lut[i])
     }
 }
+
+/// Soft limit of the deviation `d` (EV) with width `sigma`: `d / (1 + (d/σ)²)`. Follows `d` for small deviations,
+/// peaks at `σ/2` for `d = σ` and falls back towards 0 for large ones.
+#[inline]
+pub fn detail_shape(d: f32, sigma: f32) -> f32 {
+    let t = d / sigma;
+    d / (1.0 + t * t)
+}
+
+/// Detail limit of an added curve ([`Apply::with_detail_limit`]): the curve decides by the surroundings, fine detail
+/// keeps its contrast.
+///
+/// The edge-preserving mask (small ε) follows every pixel by its coefficient a (mask = a · l + b): fully at an edge
+/// (wanted, no halo), but also largely inside strong texture (grass, foliage, fur with 0.2–0.4 EV between blades),
+/// where the curve then acts on each pixel like a global tone curve and its falling stretches compress the texture.
+/// With the limit the mask sees the pixel's brightness `l` minus its fine detail: the deviation from the local mean
+/// (the grid's cell means, a few pixels of the analysed image), softly limited with [`detail_shape`]. Small deviations
+/// (texture) leave the decision, so a patch of grass gets one gain and keeps its contrast; large ones (an edge
+/// crossing the cell) fall back to the pixel itself, so the mask follows the edge as before and no halo forms; so do
+/// pixels on the transition of a hard edge, whose surrounding cell means disagree strongly (their spread). Away
+/// from edges and texture (pixel = local mean) the decision is exactly the plain mask. Idea after RapidRAW's
+/// Shadows/Highlights (region = log luminance − 0.9 · shape(detail)), here inside the guided filter's mask.
+///
+/// Two levels, like two steps of a Laplacian pyramid with a soft limit per step: the fine level takes out texture of a
+/// few pixels against the cell means; the optional mid level then takes out the shading of leaves and clumps (tens
+/// of pixels) against the means of blocks of cells, so it keeps its contrast too (a lifted field of leaves stays
+/// three-dimensional instead of flattening where the curve falls). Blocks a hard edge crosses hardly count in the mid
+/// mean ([`DetailLevel::inner_inv_kappa2`]), so flat surfaces next to an edge keep their own mean, and the mid level
+/// only acts inside texture ([`DetailLevel::texture_kappa2`]).
+#[derive(Clone, Copy, Debug)]
+pub struct DetailLimit {
+    /// Fine level: deviations from the cell means (texture of a few pixels: blades, needles)
+    pub fine: DetailLevel,
+    /// Mid level (optional): deviations of the fine-limited brightness from the block means of [`MID_CELLS`] ×
+    /// [`MID_CELLS`] cells (the shading of leaves, clumps and folds over tens of pixels), taken out after the fine level
+    pub mid: Option<DetailLevel>,
+}
+
+/// One level of the [`DetailLimit`].
+#[derive(Clone, Copy, Debug)]
+pub struct DetailLevel {
+    /// Width of the soft limit in EV
+    pub sigma: f32,
+    /// Range width of the local mean in EV ([`Grid::local_mean`])
+    pub tau: f32,
+    /// Reach of the local mean in means of this level (cells or blocks)
+    pub radius: f32,
+    /// 1/κ² (EV⁻²): the removal is divided by `1 + (spread/κ²)²` (spread = variance of the weighted means), so
+    /// where the means around the pixel disagree (a pixel on the transition of a hard edge, between both sides)
+    /// the mask follows the pixel as without the limit, while the milder spread inside texture hardly counts
+    pub inv_kappa2: f32,
+    /// Mid level only, 1/κ² (EV⁻²) of the spread inside a block: a block's weight in the local mean is divided by
+    /// `1 + (inner spread/κ²)²`, so blocks a hard edge crosses (half one side, half the other) hardly count and a
+    /// flat surface next to the edge keeps its own mean; 0 = off
+    pub inner_inv_kappa2: f32,
+    /// Mid level only, κ² (EV²) of the texture gate: its removal is scaled by `spread / (spread + κ²)` with the
+    /// spread of the fine level's cell means ([`texture_gate`]), so it acts inside texture (leaves, clumps) but not on
+    /// a flat surface next to a soft edge (a lit field beside a shaded one), where it would draw a rim; 0 = off
+    pub texture_kappa2: f32,
+}
+
+/// Share of the mid level's removal at a pixel whose cell means spread by `spread` (EV²): `spread / (spread + κ²)`,
+/// 1 without a threshold (`kappa2` 0).
+#[inline]
+pub fn texture_gate(spread: f32, kappa2: f32) -> f32 {
+    if kappa2 > 0.0 { spread / (spread + kappa2) } else { 1.0 }
+}
+
+/// Cells per block (each direction) of the mid level of the [`DetailLimit`].
+pub const MID_CELLS: usize = 4;
+
 
 #[inline]
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -576,6 +799,10 @@ pub struct Apply<'a> {
     offset: f32,
     /// Added correction over the uncompensated zone brightness (Shadows/Highlights of non-Sigma RAWs, process 3)
     extra: Option<ExtraCurve>,
+    /// Detail limit of the added correction (process 4, [`DetailLimit`])
+    detail: Option<DetailLimit>,
+    /// The added correction counts as brightening for the noise brake ([`Self::brightening_ev`], process 4)
+    brake: bool,
     /// Show the mask instead of the image ("Maske zeigen")
     pub show: bool,
 }
@@ -584,13 +811,43 @@ impl<'a> Apply<'a> {
     /// `exposure`: exposure in EV acting after this stage (slider plus base exposure of the pipeline).
     pub fn new(t: &ToneEq, mask: &'a Mask, exposure: f32, show: bool) -> Self {
         let comp = (!t.mask_neutral()).then(|| t.mask_compensation());
-        Self { mask, comp, curve: t.zones_active().then(|| Curve::new(&t.zones)), amount: t.amount, offset: exposure, extra: None, show }
+        Self { mask, comp, curve: t.zones_active().then(|| Curve::new(&t.zones)), amount: t.amount, offset: exposure, extra: None, detail: None, brake: false, show }
     }
 
     /// With an added correction over the uncompensated zone brightness (mask EV + exposure, see [`ExtraCurve`]).
     pub fn with_extra(mut self, extra: Option<ExtraCurve>) -> Self {
         self.extra = extra;
         self
+    }
+
+    /// With the added correction deciding by the surroundings without the fine detail ([`DetailLimit`]).
+    pub fn with_detail_limit(mut self, limit: Option<DetailLimit>) -> Self {
+        self.detail = limit;
+        self
+    }
+
+    /// Mark the added correction as brightening the noise brake has to know about ([`Self::brightening_ev`]).
+    pub fn with_brake(mut self, on: bool) -> Self {
+        self.brake = on;
+        self
+    }
+
+    /// Positive part of the added correction at pixel (x, y) in EV, for the noise brake (0 unless [`Self::with_brake`]).
+    #[inline]
+    pub fn brightening_ev(&self, x: usize, y: usize, p: [f32; 3]) -> f32 {
+        match &self.extra {
+            Some(c) if self.brake => c.ev(self.decision(x, y, p)).max(0.0),
+            _ => 0.0,
+        }
+    }
+
+    /// Brightness the added correction decides by: the uncompensated zone brightness, with the detail limit taken off.
+    #[inline]
+    fn decision(&self, x: usize, y: usize, p: [f32; 3]) -> f32 {
+        match &self.detail {
+            Some(l) => self.mask.ev_detail_limited(x, y, p, l) + self.offset,
+            None => self.mask.ev(x, y, p) + self.offset,
+        }
     }
 
     /// Does this render change anything?
@@ -620,15 +877,19 @@ impl<'a> Apply<'a> {
         if self.amount != 0.0 {
             ev += balance_ev(self.amount, self.mask.pixel_ev(p) + self.offset, zone);
         }
-        if let Some(x) = &self.extra {
-            ev += x.ev(raw);
+        if let Some(c) = &self.extra {
+            ev += match self.detail {
+                None => c.ev(raw),
+                Some(_) => c.ev(self.decision(x, y, p)),
+            };
         }
         if ev == 0.0 { 1.0 } else { ev.exp2() }
     }
 
     /// Everything [`Self::gain`] needs as one flat array, for the GPU output stage of non-Sigma RAWs
     /// (`rawdev/src/gpu_out.wgsl`, `teq_gain`, which mirrors [`Self::gain`]). Layout: a header of [`PACK_HEADER`]
-    /// values (indices `PACK_*`), then the coefficient grids a and b, the fine-adjustment table and the added table.
+    /// values (indices `PACK_*`), then the coefficient grids a and b, the fine-adjustment table, the added table and,
+    /// with a detail limit, the grid of cell means and, with its mid level, the grids of block means and block spreads.
     pub fn pack(&self) -> Vec<f32> {
         let g = &*self.mask.grid;
         let n = g.gw * g.gh;
@@ -640,6 +901,10 @@ impl<'a> Apply<'a> {
         let b_off = a_off + n;
         let curve_off = b_off + n;
         let extra_off = curve_off + curve.len();
+        let g_off = extra_off + extra.len();
+        let g2_off = g_off + if self.detail.is_some() { n } else { 0 };
+        let fine = self.detail.as_ref().map(|l| &l.fine);
+        let mid = self.detail.as_ref().and_then(|l| l.mid.as_ref());
         let header: [(usize, f32); PACK_HEADER] = [
             (PACK_GW, g.gw as f32),
             (PACK_GH, g.gh as f32),
@@ -661,6 +926,25 @@ impl<'a> Apply<'a> {
             (PACK_EXTRA, if extra.is_empty() { 0.0 } else { extra_off as f32 }),
             (PACK_EXTRA_LEN, extra.len() as f32),
             (PACK_EXTRA_LO, self.extra.as_ref().map_or(0.0, |x| x.lo)),
+            (PACK_G, if self.detail.is_some() { g_off as f32 } else { 0.0 }),
+            (PACK_DETAIL_ON, if self.detail.is_some() { 1.0 } else { 0.0 }),
+            (PACK_DETAIL_SIGMA, fine.map_or(1.0, |l| l.sigma)),
+            (PACK_BRAKE, if self.brake && self.extra.is_some() { 1.0 } else { 0.0 }),
+            (PACK_DETAIL_TAU, fine.map_or(1.0, |l| l.tau)),
+            (PACK_DETAIL_RADIUS, fine.map_or(1.0, |l| l.radius)),
+            (PACK_DETAIL_INV_KAPPA2, fine.map_or(0.0, |l| l.inv_kappa2)),
+            (PACK_MID_ON, if mid.is_some() { 1.0 } else { 0.0 }),
+            (PACK_MID_SIGMA, mid.map_or(1.0, |l| l.sigma)),
+            (PACK_MID_TAU, mid.map_or(1.0, |l| l.tau)),
+            (PACK_MID_RADIUS, mid.map_or(1.0, |l| l.radius)),
+            (PACK_MID_INV_KAPPA2, mid.map_or(0.0, |l| l.inv_kappa2)),
+            (PACK_G2, if mid.is_some() { g2_off as f32 } else { 0.0 }),
+            (PACK_GW2, g.gw2 as f32),
+            (PACK_GH2, g.gh2 as f32),
+            (PACK_MID_CELL, (g.cell * MID_CELLS) as f32),
+            (PACK_V2, if mid.is_some() { (g2_off + g.g2.len()) as f32 } else { 0.0 }),
+            (PACK_MID_INNER, mid.map_or(0.0, |l| l.inner_inv_kappa2)),
+            (PACK_MID_TEXTURE, mid.map_or(0.0, |l| l.texture_kappa2)),
         ];
         for (i, val) in header {
             v[i] = val;
@@ -669,6 +953,13 @@ impl<'a> Apply<'a> {
         v.extend_from_slice(&g.b);
         v.extend_from_slice(curve);
         v.extend_from_slice(extra);
+        if self.detail.is_some() {
+            v.extend_from_slice(&g.g);
+        }
+        if mid.is_some() {
+            v.extend_from_slice(&g.g2);
+            v.extend_from_slice(&g.v2);
+        }
         v
     }
 

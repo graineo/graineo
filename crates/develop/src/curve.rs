@@ -160,6 +160,11 @@ impl CurveLut {
         Some(Self { lut })
     }
 
+    /// The three tables (red, green, blue), [`Self::N`] values each (the look stage on the GPU).
+    pub fn tables(&self) -> &[Vec<f32>; 3] {
+        &self.lut
+    }
+
     #[inline]
     pub fn apply(&self, c: [f32; 3]) -> [f32; 3] {
         std::array::from_fn(|k| {

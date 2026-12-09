@@ -22,7 +22,7 @@ use rayon::prelude::*;
 use super::region_filter as filter;
 use super::region_scaling::{self as scaling, Rgb};
 use super::calibration::{self, cam2rimm, diag, inv, mm, mv, Data, Calibration, Mat, D65};
-use super::tanh_table;
+use super::{region_gpu, tanh_table};
 
 thread_local! {
     /// Noise slider positions (luminance, colour) of the chain run on this thread, 0 … 1
@@ -342,6 +342,13 @@ pub fn black_level(b: &Rgb, amp: [f64; 3]) -> [f64; 3] {
 /// Runs the step on the layer image (`w × h × 3`, 16-bit values) and returns the working codes.
 pub fn run(img: &[i32], w: usize, h: usize, p: &Parameter) -> Vec<i32> {
     let f = p.factor;
+    // brightness weights: reciprocal of the layer gains (with the limited ISO factor), / 3
+    let gw: [f32; 3] = std::array::from_fn(|c| 1.0f32 / ((p.gain_pre[c] * p.iso_factor1) * 3.0f32));
+    // brightness of the original layers, smoothed at full size (two diffusion steps and the removal of single peaks):
+    // started first, so the graphics card works while the processor computes the reduced image
+    let short = |v: i32| f32::from(v as i16);
+    let bright: Vec<f32> = img.par_chunks_exact(3).map(|q| (short(q[0]) * gw[0] + short(q[1]) * gw[1]) + short(q[2]) * gw[2]).collect();
+    let smoothing = region_gpu::Smoothing { noise_passes: p.noise_passes, bright_model: p.bright_model, diffusion_passes: p.diffusion_passes, conductance: p.conductance, lambda: p.lambda }.start(bright, w, h);
     let small = scaling::shrink(img, w, h, f);
     let (wk, hk) = (small.w, small.h);
     // black level of the reduced image, as the deviation from its grey
@@ -355,7 +362,6 @@ pub fn run(img: &[i32], w: usize, h: usize, p: &Parameter) -> Vec<i32> {
     drop(small);
     let mut edge = filter::edge_map(&bf, p.edges_scale, &p.color_model);
     // brightness weights: reciprocal of the layer gains (with the limited ISO factor), / 3
-    let gw: [f32; 3] = std::array::from_fn(|c| 1.0f32 / ((p.gain_pre[c] * p.iso_factor1) * 3.0f32));
     let edge2 = filter::edge_map2(&bf, gw);
     if f <= hk && f <= wk {
         for (k1, k2) in edge.iter_mut().zip(&edge2) {
@@ -369,26 +375,7 @@ pub fn run(img: &[i32], w: usize, h: usize, p: &Parameter) -> Vec<i32> {
     drop(edge);
     let large = scaling::enlarge(&bf, w, h, f);
     drop(bf);
-    // brightness of the original layers
-    let short = |v: i32| f32::from(v as i16);
-    let bright: Vec<f32> = img.par_chunks_exact(3).map(|q| (short(q[0]) * gw[0] + short(q[1]) * gw[1]) + short(q[2]) * gw[2]).collect();
-    // two diffusion steps and the removal of single peaks; the buffers keep earlier contents where
-    // the steps do not write (needed for identical results)
-    let smoothed = if p.diffusion_passes != 0 {
-        let mut b = vec![0.0f32; w * h];
-        filter::diffusion_noise_model(&mut b, &bright, w, h, p.noise_passes, p.bright_model, p.lambda);
-        let mut a = bright;
-        let b_in = b.clone();
-        filter::diffusion_fixed(&mut a, &b_in, w, h, p.diffusion_passes, p.conductance, p.lambda);
-        filter::peaks(&mut b, &a, w, h);
-        b
-    } else {
-        let mut a = vec![0.0f32; w * h];
-        filter::diffusion_noise_model(&mut a, &bright, w, h, p.noise_passes, p.bright_model, p.lambda);
-        let mut b = bright;
-        filter::peaks(&mut b, &a, w, h);
-        b
-    };
+    let smoothed = smoothing.finish();
     // matrix, coring and the brightness ratio
     let amp_t: [f64; 3] = std::array::from_fn(|c| f64::from(p.digital.min(8.0)) * p.amp[c]);
     let lut = tanh_table::build(amp_t, [0.8; 3]);

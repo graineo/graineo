@@ -164,11 +164,15 @@ pub struct SppKey {
     /// Distortion and vignetting from a lens profile, applied to the finished base ([`crate::lens::correct_base`]);
     /// `None` = off (the default for Foveon photos)
     pub lens: Option<crate::lens::GeoKey>,
+    /// Way of computing Sigma's Merrill base ([`crate::spp::SppEngine`]): the bit-exact reference or the fast way,
+    /// visually indistinguishable from it. Part of the key, so bases of the two ways are never confused (memory, disk
+    /// cache). Monochrome bases always use the reference.
+    pub engine: crate::spp::SppEngine,
 }
 
 impl Default for SppKey {
     fn default() -> Self {
-        Self { mode: None, nr: (0, 0), detail: 0, ca: Default::default(), mono: false, mono_mix: [0; 3], prepared: false, binning: Default::default(), ai: 0, highlight: Default::default(), texture: TEXTURE_NEUTRAL, lens: None }
+        Self { mode: None, nr: (0, 0), detail: 0, ca: Default::default(), mono: false, mono_mix: [0; 3], prepared: false, binning: Default::default(), ai: 0, highlight: Default::default(), texture: TEXTURE_NEUTRAL, lens: None, engine: crate::spp::SppEngine::Reference }
     }
 }
 
@@ -206,11 +210,20 @@ impl SppKey {
         } else {
             self.binning = Binning::Auto;
             self.detail = 0;
+            // the grey base of a Merrill is computed the reference way
+            if mono {
+                self.engine = crate::spp::SppEngine::Reference;
+            }
         }
         if mono {
             self.texture = TEXTURE_NEUTRAL;
         }
         self
+    }
+
+    /// This key computed the way `engine` (measurements and tests; the application takes the way of the settings).
+    pub fn with_engine(&self, engine: crate::spp::SppEngine) -> Self {
+        Self { engine, ..self.clone() }.for_class(self.prepared)
     }
 }
 
@@ -761,12 +774,10 @@ pub struct Settings {
     /// not applied (doubling and shrinking exclude each other)
     #[serde(skip)]
     pub output_upscale: bool,
-    /// Never saved: compute Sigma's Merrill base the bit-exact reference way (noise reduction on the processor) instead
-    /// of the application's choice (graphics card where usable). For checks that need one fixed way
-    /// (`graineo-dev develop --reference`, used by `scripts/check.sh`); the base key does not tell the two ways apart,
-    /// so a session keeps to one of them.
+    /// Way of computing Sigma's Merrill base for this computation, never saved: `None` = the application's choice
+    /// ([`crate::spp::preferred_engine`]); `Some` for measurements and tests that need one way.
     #[serde(skip)]
-    pub sigma_reference: bool,
+    pub sigma_engine: Option<crate::spp::SppEngine>,
 }
 
 /// HDR rendition of a photo: how far its highlights may shine above SDR white on an HDR display (gain map). The
@@ -931,7 +942,7 @@ pub struct RawAdjust {
     /// while off, so the JSON of existing photos stays byte-identical; older versions ignore the field.
     #[serde(rename = "aiDenoise", default, skip_serializing_if = "is_zero")]
     pub ai_denoise: f32,
-    /// Camera profile (DCP) installed locally, as its path: replaces the camera matrices and applies its HueSatMap and
+    /// Camera profile (DCP) installed locally, as its file name (resolved against the profile folders, `raw::dcp::resolve`; older settings held the full path): replaces the camera matrices and applies its HueSatMap and
     /// LookTable (`raw::dcp`). Not written while unset, so existing documents stay byte-identical.
     #[serde(rename = "cameraProfile", default, skip_serializing_if = "Option::is_none")]
     pub camera_profile: Option<String>,
@@ -1115,7 +1126,7 @@ impl Settings {
             || self.local.as_ref().is_some_and(|d| d.layers.iter().any(|l| l.adjustments.skin_smooth != 0.0 || l.adjustments.skin_pores != 0.0))
             || (self.raw.linear_highlight_recovery && !self.raw.highlight_recovery.is_standard())
             || !is_hsl_width_default(&self.hsl_width)
-            || self.process >= crate::process::CURRENT
+            || self.process >= crate::process::V18
             || self.chart.is_some()
     }
 
@@ -1334,7 +1345,7 @@ impl Default for Settings {
             output_filter: Default::default(),
             output_sharpen: Default::default(),
             output_upscale: false,
-            sigma_reference: false,
+            sigma_engine: None,
         }
     }
 }
@@ -1598,7 +1609,7 @@ impl Settings {
         // lens section off: no CA correction, no lens profile (see `effective`)
         let ca = if b.lens { crate::lens::CaKey::default() } else { self.ca_key() };
         let lens = if b.lens { None } else { self.lens_geo_key() };
-        SppKey { texture: [pct(det.detail_fine), pct(det.detail_structure)], mode: matrix_mode(self.color_mode.as_deref()).map(str::to_string), nr: (step(det.nr_luma), step(det.nr_chroma)), detail: det.quattro_detail.clamp(-QUATTRO_DETAIL_RANGE, QUATTRO_DETAIL_RANGE), ca, mono, mono_mix: if mono { crate::mono::key_mix(if b.bw_mix { d.normalized_mix() } else { self.normalized_mix() }) } else { [0; 3] }, prepared, binning: self.binning, ai, highlight: if crate::highlight_rebuild::enabled_for(prepared) && !mono { HighlightSliders::new(hc, hs) } else { HighlightSliders::default() }, lens }
+        SppKey { texture: [pct(det.detail_fine), pct(det.detail_structure)], mode: matrix_mode(self.color_mode.as_deref()).map(str::to_string), nr: (step(det.nr_luma), step(det.nr_chroma)), detail: det.quattro_detail.clamp(-QUATTRO_DETAIL_RANGE, QUATTRO_DETAIL_RANGE), ca, mono, mono_mix: if mono { crate::mono::key_mix(if b.bw_mix { d.normalized_mix() } else { self.normalized_mix() }) } else { [0; 3] }, prepared, binning: self.binning, ai, highlight: if crate::highlight_rebuild::enabled_for(prepared) && !mono { HighlightSliders::new(hc, hs) } else { HighlightSliders::default() }, lens, engine: self.sigma_engine.unwrap_or_else(crate::spp::preferred_engine) }
             .for_class(prepared)
     }
 

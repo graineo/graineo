@@ -460,9 +460,9 @@ fn eq_output(@builtin(global_invocation_id) g: vec3<u32>) {
         let ob = f6[4u * k + 2u];
         let tn = back_steady(ph, ps, pb);
         let to = back_steady(oh, os, ob);
-        f1[3u * o] = max(f0[3u * k] + tn.x - to.x, 0.0);
-        f1[3u * o + 1u] = max(f0[3u * k + 1u] + tn.y - to.y, 0.0);
-        f1[3u * o + 2u] = max(f0[3u * k + 2u] + tn.z - to.z, 0.0);
+        f1[3u * o] = max(f0[3u * k] + tn.x - to.x, min(f0[3u * k], 0.0));
+        f1[3u * o + 1u] = max(f0[3u * k + 1u] + tn.y - to.y, min(f0[3u * k + 1u], 0.0));
+        f1[3u * o + 2u] = max(f0[3u * k + 2u] + tn.z - to.z, min(f0[3u * k + 2u], 0.0));
         return;
     }
     if ps <= BACK_MAX && pb <= BACK_MAX {

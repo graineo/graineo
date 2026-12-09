@@ -130,9 +130,22 @@ fn apply(db: &Db, it: &Item, raw: bool, c: Content) -> R<Vec<&'static str>> {
         ReadResult::Ok(w) => Some(w.copies_json.clone()),
         _ => None,
     };
+    let texts = match &c.result.0 {
+        ReadResult::Ok(w) => vec![(crate::meta_fields::FieldId::Title, w.title.clone()), (crate::meta_fields::FieldId::Description, w.description.clone()), (crate::meta_fields::FieldId::Creator, w.creator.clone()), (crate::meta_fields::FieldId::Copyright, w.copyright.clone())],
+        _ => Vec::new(),
+    };
     let t_file = c.result.1.unwrap_or(0);
     let e = crate::sync::reconcile_file_read(db, it.id, &it.path, &it.format, raw, false, c.result)?;
     taken.extend(e.from_file);
+    // title, description, creator, copyright of the sidecar: only where the library has none (own values stay)
+    if let Some(image) = db.conn.query_row("SELECT id FROM image WHERE file=?1 AND copy IS NULL", [it.id], |r| r.get::<_, i64>(0)).ok() {
+        for (id, v) in texts {
+            if v.is_some() && crate::text_fields::get(&db.conn, image, id).is_none() {
+                crate::text_fields::put_quiet(&db.conn, image, id, v.as_deref())?;
+                taken.push("Texte");
+            }
+        }
+    }
     let Some(copies_json) = copies_json else { return Ok(taken) };
     let conn = &db.conn;
     let cur = store::get(conn, it.id, None).map_err(f)?;
@@ -484,6 +497,36 @@ mod tests {
         let r = import_unread(&db, 100, &|| {}).unwrap();
         assert_eq!(r.files, 1);
         assert_eq!(unread_count(&db.conn), 0);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Reading a sidecar once takes over title, description, creator and copyright, but never over a value set in
+    /// graineo.
+    #[test]
+    fn sidecar_texts_fill_only_empty_fields() {
+        use crate::meta_fields::FieldId;
+        let dir = std::env::temp_dir().join(format!("graineo-xmptexts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sub = dir.join("fotos");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("a.jpg"), b"x").unwrap();
+        std::fs::write(sub.join("a.xmp"), "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:creator><rdf:Seq><rdf:li>Aus XMP</rdf:li></rdf:Seq></dc:creator><dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Titel XMP</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>").unwrap();
+        let db = Db::open(&dir.join("library.sqlite")).unwrap();
+        let root = format!("{}/", sub.display());
+        db.conn.execute("INSERT INTO root_folder(path, name, origin) VALUES(?1, 'fotos', 'own')", [&root]).unwrap();
+        let s: i64 = db.conn.last_insert_rowid();
+        db.conn.execute("INSERT INTO folder(root, path) VALUES(?1, '')", [s]).unwrap();
+        let o: i64 = db.conn.last_insert_rowid();
+        db.conn.execute("INSERT INTO file(folder, name, format, status) VALUES(?1, 'a.jpg', 'JPG', 0)", [o]).unwrap();
+        let file = db.conn.last_insert_rowid();
+        db.conn.execute("INSERT INTO image(file) VALUES(?1)", [file]).unwrap();
+        let image = db.conn.last_insert_rowid();
+        crate::text_fields::set(&db.conn, &[image], FieldId::Title, Some("Eigener Titel")).unwrap();
+        db.conn.execute("UPDATE file SET xmp_read = NULL", []).unwrap();
+        import_unread(&db, 100, &|| {}).unwrap();
+        assert_eq!(crate::text_fields::get(&db.conn, image, FieldId::Creator).as_deref(), Some("Aus XMP"));
+        assert_eq!(crate::text_fields::get(&db.conn, image, FieldId::Title).as_deref(), Some("Eigener Titel"), "own value stays");
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

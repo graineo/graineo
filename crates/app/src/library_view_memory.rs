@@ -39,6 +39,7 @@ impl SortOrder {
             SortOrder::CaptureTime => "captureTime",
             SortOrder::Name => "name",
             SortOrder::Stars => "stars",
+            SortOrder::Aesthetic => "aesthetic",
         }
     }
     fn from_key(k: &str) -> Option<Self> {
@@ -46,6 +47,7 @@ impl SortOrder {
             "captureTime" => SortOrder::CaptureTime,
             "name" => SortOrder::Name,
             "stars" => SortOrder::Stars,
+            "aesthetic" => SortOrder::Aesthetic,
             _ => return None,
         })
     }

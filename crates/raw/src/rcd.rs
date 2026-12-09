@@ -11,16 +11,52 @@
 //! below 0 is added back afterwards with a linear interpolation and the output is not clipped at 0 (keeps the mean
 //! of the shadows),
 //! the border (9 px) is filled by the caller with the simple averaging method instead of `border_interpolate`.
-//! Computation steps 1–4.3 are taken over unchanged.
+//! Computation steps 1–4.3 are taken over unchanged, except for the green estimate at R/B sites (step 3), see
+//! [`cardinal_eps`].
 
 use rayon::prelude::*;
 
 const TILE_BORDER: usize = 9;
-pub(crate) const RCD_BORDER: usize = 9;
+/// Border (pixels) that RCD leaves to the mean demosaic.
+pub const RCD_BORDER: usize = 9;
 const TS: usize = 194;
 const TSN: usize = TS - 2 * TILE_BORDER;
 const EPS: f32 = 1e-5;
 const EPSSQ: f32 = 1e-10;
+
+/// Epsilon added to the numerator of the cardinal green estimates.
+///
+/// Origin: darktable commit 72caeec823 (Hanno Schwalm, 2026-11-18, `src/iop/demosaicing/rcd.c`, `_cardinal_eps`),
+/// license GPL-3.0-or-later. Without an eps in the numerator, `g · 2·lpf_i / (eps + lpf_i + lpf_n)` lands slightly
+/// below the neighbour's ratio-corrected value, most in flat dark areas: a bit of chroma noise and a stronger maze
+/// pattern. A fixed eps fixes flat areas but amplifies overshoot at edges, so the eps fades out with the strongest
+/// cardinal gradient `grad` (smoothstep between eps + 1e-4 and eps + 1e-3; values normalized to 0…1 as in darktable).
+#[inline(always)]
+fn cardinal_eps(grad: f32) -> f32 {
+    // full correction below this
+    let flat_end = EPS + 1e-4;
+    // no correction at or above this
+    let edge_start = EPS + 1e-3;
+    let u = ((grad - flat_end) / (edge_start - flat_end)).clamp(0.0, 1.0);
+    EPS * (1.0 - u * u * (3.0 - 2.0 * u))
+}
+
+/// Upper clip of the mosaic as RCD sees it (the lower one is 0): none, except for the legacy highlight path.
+pub fn input_ceiling() -> f32 {
+    if crate::highlights::legacy() {
+        1.0
+    } else {
+        f32::MAX
+    }
+}
+
+/// RCD with its border filled by the mean demosaic: the complete CPU demosaic of a Bayer mosaic (reference of the GPU
+/// version in `rawdev`). `pat[y & 1][x & 1]` is the colour (0 R, 1 G, 2 B).
+pub fn demosaic(norm: &[f32], w: usize, h: usize, pat: [[usize; 2]; 2]) -> crate::Result<Vec<[f32; 3]>> {
+    let mut out = rcd(norm, w, h, pat);
+    crate::demosaic_mean_in(norm, w, h, 2, &|x: usize, y: usize| pat[y % 2][x % 2], &mut out, Some(RCD_BORDER))?;
+    Ok(out)
+}
 
 #[inline(always)]
 fn sqr(x: f32) -> f32 {
@@ -118,7 +154,7 @@ impl Tile {
         let cfa = &mut self.cfa;
         // no upper limit: after the white balance red and blue reach up to their gain (and reconstructed highlights
         // beyond); clipping at 1 here threw away everything above white in those channels
-        let hi = if crate::highlights::legacy() { 1.0 } else { f32::INFINITY };
+        let hi = input_ceiling();
         for row in row_start..row_end {
             let c0 = fc(row, col_start);
             let c1 = fc(row, col_start + 1);
@@ -193,10 +229,11 @@ impl Tile {
                 let w_deg = EPS + ((at(indx, -1) - at(indx, 1)).abs() + (cfai - at(indx, -2)).abs()) + ((at(indx, -1) - at(indx, -3)).abs() + (at(indx, -2) - at(indx, -4)).abs());
                 let e_deg = EPS + ((at(indx, -1) - at(indx, 1)).abs() + (cfai - at(indx, 2)).abs()) + ((at(indx, 1) - at(indx, 3)).abs() + (at(indx, 2) - at(indx, 4)).abs());
                 let lpfi = lpf[lp];
-                let n_est = at(indx, -w1) * (lpfi + lpfi) / (EPS + lpfi + lpf[lp - TS]);
-                let s_est = at(indx, w1) * (lpfi + lpfi) / (EPS + lpfi + lpf[lp + TS]);
-                let w_est = at(indx, -1) * (lpfi + lpfi) / (EPS + lpfi + lpf[lp - 1]);
-                let e_est = at(indx, 1) * (lpfi + lpfi) / (EPS + lpfi + lpf[lp + 1]);
+                let num = lpfi + lpfi + cardinal_eps(n_deg.max(s_deg).max(w_deg).max(e_deg));
+                let n_est = at(indx, -w1) * num / (EPS + lpfi + lpf[lp - TS]);
+                let s_est = at(indx, w1) * num / (EPS + lpfi + lpf[lp + TS]);
+                let w_est = at(indx, -1) * num / (EPS + lpfi + lpf[lp - 1]);
+                let e_est = at(indx, 1) * num / (EPS + lpfi + lpf[lp + 1]);
                 let v_est = (s_deg * n_est + n_deg * s_est) / (n_deg + s_deg);
                 let h_est = (w_deg * e_est + e_deg * w_est) / (e_deg + w_deg);
                 let c = vh[indx];

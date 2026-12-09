@@ -186,7 +186,7 @@ pub fn active(s: &Settings) -> bool {
             || s.grade_shadows[1] > 0.0
             || s.grade_midtones[1] > 0.0
             || s.grade_highlights[1] > 0.0
-            || (s.process >= crate::process::CURRENT && s.grade_global[1] > 0.0)
+            || (s.process >= crate::process::V18 && s.grade_global[1] > 0.0)
             || (crate::process::modern(s) && (s.raw.texture != 0.0 || !s.grade_fine.is_default())))
 }
 
@@ -227,14 +227,14 @@ pub(crate) fn hue_offset(hue: f32) -> [f32; 3] {
     rgb.map(|c| c - y)
 }
 
-fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
 /// Lattice noise: deterministic value per lattice point, approximately normally distributed (−1 … 1).
 #[inline]
-fn lattice(ix: i64, iy: i64, seed: u64) -> f32 {
+pub(crate) fn lattice(ix: i64, iy: i64, seed: u64) -> f32 {
     let mut h = (ix as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (iy as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ seed;
     h ^= h >> 31;
     h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -247,7 +247,7 @@ fn lattice(ix: i64, iy: i64, seed: u64) -> f32 {
 
 /// Value noise with bilinear interpolation, cell size `cell` (pixels).
 #[inline]
-fn value_noise(x: f32, y: f32, cell: f32, seed: u64) -> f32 {
+pub(crate) fn value_noise(x: f32, y: f32, cell: f32, seed: u64) -> f32 {
     let (fx, fy) = (x / cell, y / cell);
     let (ix, iy) = (fx.floor(), fy.floor());
     let (tx, ty) = (fx - ix, fy - iy);
@@ -262,7 +262,7 @@ fn value_noise(x: f32, y: f32, cell: f32, seed: u64) -> f32 {
 }
 
 /// Box blur (three times ≈ Gaussian) on one channel, radius in pixels.
-fn blur(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
+pub(crate) fn blur(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
     let mut a = src.to_vec();
     let mut b = vec![0f32; w * h];
     let r = radius.max(1);
@@ -355,22 +355,9 @@ fn local_contrast(img: &mut Rgb16, clarity: f32, s: &Settings, geo: Geo) {
     });
 }
 
-pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
-    // tone equalizer "show mask": the mask is shown as it is
-    if s.tone_eq_mask {
-        return;
-    }
-    // a crop at full resolution: the local adjustments follow the whole image (see `local::apply_view`)
-    let view = (geo.scale == 1.0 && [img.width, img.height] != [geo.full_w, geo.full_h])
-        .then_some(masks::View { full: [geo.full_w, geo.full_h], offset: [geo.off_x, geo.off_y] });
-    crate::local::apply_view(img, s, view);
-    // Remove colour fringes before all look steps (own detection on the output of the
-    // Sigma tone curve, see there); no effect without an amount
-    crate::defringe::apply(img, s, geo);
-    if !active(s) {
-        return;
-    }
-    // process 2: clarity and texture as a multi-scale decomposition ([`crate::local_contrast`]); sharpening stays
+/// Clarity and texture of process 2 ([`crate::local_contrast`]), then clarity of process 1, lens blur removal and
+/// sharpening on the luminance ([`local_contrast`]).
+fn luminance_block(img: &mut Rgb16, s: &Settings, geo: Geo) {
     let modern = crate::process::modern(s);
     let texture = if modern { s.raw.texture } else { 0.0 };
     if modern && crate::local_contrast::active(s.clarity, texture) {
@@ -380,16 +367,36 @@ pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
     if clarity != 0.0 || s.sharpen > 0.0 || s.lens_deblur > 0.0 {
         local_contrast(img, clarity, s, geo);
     }
+}
+
+pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
+    // tone equalizer "show mask": the mask is shown as it is
+    if s.tone_eq_mask {
+        return;
+    }
+    // a crop at full resolution: the local adjustments follow the whole image (see `local::apply_view`)
+    let view = (geo.scale == 1.0 && [img.width, img.height] != [geo.full_w, geo.full_h])
+        .then_some(masks::View { full: [geo.full_w, geo.full_h], offset: [geo.off_x, geo.off_y] });
+    crate::local::apply_view(img, s, view);
+    if !active(s) {
+        crate::defringe::apply(img, s, geo);
+        return;
+    }
+    // the whole rest of the stage resident on the graphics card when it can ([`crate::look_chain`], from the colour
+    // fringes on); the processor computes everything when the card cannot
+    if crate::look_chain::Chain::plan(s, geo, img.width, img.height).is_some_and(|chain| chain.run(img)) {
+        return;
+    }
+    // Remove colour fringes before all look steps (own detection on the output of the
+    // Sigma tone curve, see there); no effect without an amount
+    crate::defringe::apply(img, s, geo);
+    luminance_block(img, s, geo);
     // glow of bright areas (1.8, linear light, [`crate::glow`]) before the tone curve: an optical effect of the scene
     crate::glow::apply_rgb16(img, s, &geo);
     // ⌥ on a glow slider: its grey preview is shown as it is
     if crate::glow::previewing(s) {
         return;
     }
-    let grades = [s.grade_shadows, s.grade_midtones, s.grade_highlights].map(|[h, sat]| {
-        let o = hue_offset(h);
-        o.map(|c| c * sat.clamp(0.0, 1.0) * 0.35)
-    });
     // Tone curve as a table (None = diagonal, step skipped). It acts as the first
     // colour step after clarity/sharpening: as in common photo apps it belongs to the base tonality on
     // which colour mixer and color grading build (so the grading zones follow the
@@ -417,23 +424,9 @@ pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
         d
     });
     let hsl_on = hsl_on && pre.is_none();
-    let skin_on = crate::skin::active(s);
-    // process 2: colour grading with luminance masks and lift/power/gain ([`crate::color_balance`])
-    let grade = if crate::process::modern(s) { crate::color_balance::Grade::new(s) } else { None };
-    let grading = grade.is_none() && !crate::process::modern(s) && (s.grade_shadows[1] > 0.0 || s.grade_midtones[1] > 0.0 || s.grade_highlights[1] > 0.0);
-    let pivot = (0.5 - 0.3 * s.grade_balance).clamp(0.15, 0.85);
-    let fade = s.fade.clamp(0.0, 0.4);
-    let frame = crate::geometry::Frame::from_settings(s, geo.full_w, geo.full_h, geo.camera);
-    let vig = s.vignette.clamp(-1.0, 1.0);
-    let vmid = s.vignette_mid.clamp(0.0, 1.0);
-    // Grain size relative to the image width (at 4704 px: size 1 ≈ 1.6 px)
-    let cell = (s.grain_size.clamp(0.3, 4.0) * 1.6 * geo.full_w as f32 / 4704.0).max(0.6);
-    // In the preview fine grains average out; dampen the strength accordingly
-    let grain_amp = s.grain_amount.clamp(0.0, 1.0) * 0.16 * (cell / geo.scale.max(1.0)).min(1.0).sqrt();
-    let rough = s.grain_rough.clamp(0.0, 1.0);
     let width = img.width;
     // skin-tone weights after tone curve and colour mixer, smoothed edge-preserving (empty when the stage is off)
-    let skin_w: Vec<f32> = if skin_on {
+    let skin_w: Vec<f32> = if crate::skin::active(s) {
         let pre = |i: usize| {
             if let Some(p) = &pre {
                 return [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]];
@@ -452,63 +445,68 @@ pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
     } else {
         Vec::new()
     };
-    img.data.par_chunks_mut(width * 3).enumerate().for_each(|(y, line)| {
-        let fy = geo.off_y as f32 + (y as f32 + 0.5) * geo.scale;
-        for x in 0..width {
-            let fx = geo.off_x as f32 + (x as f32 + 0.5) * geo.scale;
-            let px = &mut line[x * 3..x * 3 + 3];
-            let mut c = [px[0] as f32 / 65535.0, px[1] as f32 / 65535.0, px[2] as f32 / 65535.0];
-            if let Some(p) = &pre {
-                let i = (y * width + x) * 3;
-                c = [p[i], p[i + 1], p[i + 2]];
-            } else if let Some(lut) = &curve {
-                c = lut.apply(c);
-            }
-            if hsl_on {
-                c = apply_hsl(c, &s.hsl, &s.hsl_width);
-            }
-            if skin_on {
-                c = crate::skin::apply_weighted(c, s.skin_hue, s.skin_sat, skin_w[y * width + x]);
-            }
-            let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-            if let Some(g) = &grade {
-                c = g.apply(c);
-            }
-            if grading {
-                c = crate::look::legacy_grade(c, l, &grades, pivot);
-            }
-            if vig != 0.0 {
-                // "After crop": relative to the (rotated) crop
-                let u = frame.from_src([fx, fy]);
-                let (dx, dy) = ((u[0] - 0.5) * 2.0, (u[1] - 0.5) * 2.0);
-                let d = ((dx * dx + dy * dy) * 0.5).sqrt();
-                let f = smoothstep(vmid * 0.8, 1.05, d);
-                for v in &mut c {
-                    *v = if vig < 0.0 { *v * (1.0 + vig * f) } else { *v + vig * f * (1.0 - *v) };
-                }
-            }
-            if grain_amp > 0.0 {
-                let mut n = value_noise(fx, fy, cell, 0x5157);
-                if rough > 0.0 {
-                    n = n * (1.0 - 0.5 * rough) + rough * value_noise(fx, fy, cell * 0.5, 0xA11CE);
-                }
-                // Grain is most visible in the midtones, hardly in deep black and white
-                let m = (4.0 * l * (1.0 - l)).clamp(0.0, 1.0).sqrt() * 0.85 + 0.15;
-                let g = n * grain_amp * m;
-                for v in &mut c {
-                    *v += g;
-                }
-            }
-            if fade > 0.0 {
-                for v in &mut c {
-                    *v = fade + *v * (1.0 - fade);
-                }
-            }
-            for k in 0..3 {
-                px[k] = (c[k].clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
+    // the per-pixel loop (curve, colour mixer 1, skin, grading, vignette, grain, matte): card or processor
+    let height = img.data.len() / 3 / width.max(1);
+    let plan = crate::look_pixel::Plan::new(s, geo, width, height, pre.as_deref(), hsl_on, &skin_w);
+    crate::look_pixel::run(img, &plan);
+}
+
+/// [`apply`] on the output of Sigma's stage that is still on the card ([`crate::sigma_out_gpu`]): when nothing before
+/// the chain needs the image on the processor (local adjustments, the tone equalizer's mask view; colour fringes without any other look step) and
+/// the chain covers the whole stage, the image goes from the output stage into the look chain on the card and comes
+/// back once. Otherwise (or when the chain fails) it is read back and [`apply`] runs as usual. `None` only when the
+/// read back fails.
+pub fn apply_resident(out: &crate::sigma_out_gpu::Output, s: &Settings, geo: Geo) -> Option<Rgb16> {
+    apply_resident_then(out, s, geo, None).map(|(img, _)| img)
+}
+
+/// [`apply_resident`] followed on the card by `tail` (the crop of [`crate::geometry_gpu::Crop`]) before the single
+/// read back. The flag says whether `tail` was applied; `false` (look on the processor, or the tail could not run on
+/// the card): the caller applies it on the processor.
+pub fn apply_resident_then(out: &crate::sigma_out_gpu::Output, s: &Settings, geo: Geo, tail: Option<&dyn pools::GpuStage>) -> Option<(Rgb16, bool)> {
+    apply_on_card(&out.image, s, geo, tail)
+}
+
+/// The entry of the look chain for any finished 16-bit sRGB image that is already on the card (packed two per word,
+/// `channels == 3`, format `U16`): Sigma's output stage ([`apply_resident_then`]) and the output stage of the other
+/// raw formats (`rawdev`). As [`apply_resident_then`]: look chain and `tail` on the card with one read back; otherwise
+/// the image comes back and [`apply`] (and not the tail, flag `false`) runs on the processor. `None` only when the
+/// read back fails.
+pub fn apply_on_card(image: &pools::GpuImage, s: &Settings, geo: Geo, tail: Option<&dyn pools::GpuStage>) -> Option<(Rgb16, bool)> {
+    let (w, h) = (image.width as usize, image.height as usize);
+    // without the look the colour fringes run on the processor ([`apply`])
+    let card_only = !s.tone_eq_mask && !crate::local::active(s) && (active(s) || !crate::defringe::active(s));
+    if card_only && active(s) {
+        if let Some(chain) = crate::look_chain::Chain::plan_resident(s, geo, w, h) {
+            if let Some(done) = chain.run_from_then(&image.buffer, tail) {
+                return Some(done);
             }
         }
-    });
+    }
+    let dev = pools::shared_gpu().ok()?;
+    // no look at all: output → tail on the card
+    if let (true, false, Some(stage)) = (card_only, active(s), tail) {
+        match stage.run_gpu(dev, image) {
+            Ok(done) => {
+                if let Some(img) = read_card(dev, &done) {
+                    return Some((img, true));
+                }
+            }
+            Err(pools::GpuError::Unavailable | pools::GpuError::TooLarge) => {}
+            Err(e) => eprintln!("look: {} not on the card ({e:?}), the processor computes it", stage.name()),
+        }
+    }
+    let mut img = read_card(dev, image)?;
+    apply(&mut img, s, geo);
+    Some((img, false))
+}
+
+/// Reads a packed 16-bit RGB image back from the card (blocking; worker threads only).
+fn read_card(dev: &pools::GpuDevice, image: &pools::GpuImage) -> Option<Rgb16> {
+    let _t = pools::gpu_timing::Span::start("look read back");
+    let bytes = image.read_back(dev).wait(dev, pools::gpu_stage::PATIENCE).ok()?;
+    let n = image.pixels() * 3;
+    Some(Rgb16 { width: image.width as usize, height: image.height as usize, data: bytemuck::pod_collect_to_vec::<u8, u16>(bytes.get(..n * 2)?) })
 }
 
 /// Extended-range export path; the legacy RGB16 path stays unchanged.

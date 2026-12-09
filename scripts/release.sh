@@ -23,6 +23,17 @@ if [ -n "${GRAINEO_UPDATE_TEST_PUBKEY_BUILD:-}" ]; then
   echo "ERROR: GRAINEO_UPDATE_TEST_PUBKEY_BUILD is set; unset it before building a release" >&2
   exit 1
 fi
+
+# Known vulnerabilities in the dependencies stop the release (exceptions with reasons: .cargo/audit.toml)
+# (unmaintained/unsound/yanked crates are listed as warnings and do not stop it)
+if ! cargo audit --version >/dev/null 2>&1; then
+  echo "ERROR: cargo audit is missing (cargo install cargo-audit)" >&2
+  exit 1
+fi
+if ! cargo audit; then
+  echo "ERROR: cargo audit reports vulnerabilities; update the dependency or add a reasoned exception to .cargo/audit.toml" >&2
+  exit 1
+fi
 source scripts/app-identity.sh
 export PATH=~/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH
 export MACOSX_DEPLOYMENT_TARGET=12.0
@@ -41,6 +52,13 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 for N in NOTES.md NOTES.de.md; do if [[ -f "$NOTES_TMP/$N" ]]; then cp "$NOTES_TMP/$N" "$OUT/"; fi; done
 rm -rf "$NOTES_TMP"
+
+# 0. The workspace test run builds develop without `spp-gpu`, so it never tests the Merrill graphics-card path:
+#    run the develop tests once with the feature (without GRAINEO_NO_XMP: several tests write sidecars in their
+#    own temporary folders). Skip with SKIP_GPU_TESTS=1.
+if [ -z "${SKIP_GPU_TESTS:-}" ]; then
+  cargo test --release -j 4 -p develop --features spp-gpu
+fi
 
 # 1. macOS: build both architectures (bundle-macos.sh with TARGET builds the .app without installing it)
 for Z in aarch64-apple-darwin x86_64-apple-darwin; do

@@ -36,13 +36,7 @@ pub fn file() -> Option<PathBuf> {
 }
 
 fn curl() -> std::process::Command {
-    #[allow(unused_mut)]
-    let mut c = std::process::Command::new("curl");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    let mut c = sysdirs::system_command("curl");
     c.args(["-sSfL", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5", "--connect-timeout", "20", "-A"]).arg(format!("graineo/{}", env!("CARGO_PKG_VERSION")));
     c
 }

@@ -1,7 +1,8 @@
 //! Local timing log of normal use (setting "Zeitprotokoll", default on): one line per opened photo in `timings.log`
 //! in the logs folder of the app – time, camera family and format, ISO class, time until the first picture and until
 //! the exact view, GPU or processor path, rough load of the system, memory of the app and the operating mode. Never a
-//! file name or a path.
+//! file name or a path. Exports add one line per written photo and one per batch ([`export`], built by
+//! `crate::export_diagnosis`).
 //!
 //! Written quietly by one background thread (no fsync per line, the UI thread only hands the line over). At 2 MB the
 //! file becomes `timings.log.1` (one previous file, the older one is dropped). The performance report appends the last
@@ -145,9 +146,7 @@ pub fn exact(ms: f64) {
 /// One line: time stamp, family, ISO class, times, path, load. Pure (tests).
 #[allow(clippy::too_many_arguments)]
 pub fn line(at: &library::platform::LocalTime, version: &str, family: &str, iso: Option<u32>, first_ms: f64, exact_ms: Option<f64>, sigma: bool, gpu: bool, cpu_busy: Option<f64>, memory: Option<u64>) -> String {
-    let off = at.offset_val;
-    let sign = if off < 0 { '-' } else { '+' };
-    let stamp = format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{sign}{:02}:{:02}", at.year, at.month, at.tag, at.hour, at.minute, at.second, off.abs() / 3600, off.abs() % 3600 / 60);
+    let stamp = stamp(at);
     let family: String = family.chars().map(|c| if c.is_whitespace() { '_' } else { c }).collect();
     let exact = match (sigma, exact_ms) {
         (false, _) => "n/a".to_string(),
@@ -163,8 +162,27 @@ pub fn line(at: &library::platform::LocalTime, version: &str, family: &str, iso:
     )
 }
 
+/// ISO 8601 time stamp with offset.
+fn stamp(at: &library::platform::LocalTime) -> String {
+    let off = at.offset_val;
+    let sign = if off < 0 { '-' } else { '+' };
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{sign}{:02}:{:02}", at.year, at.month, at.tag, at.hour, at.minute, at.second, off.abs() / 3600, off.abs() % 3600 / 60)
+}
+
 enum Msg {
     Line { family: String, iso: Option<u32>, first_ms: f64, exact_ms: Option<f64>, sigma: bool, gpu: bool, busy: Option<f64> },
+    /// an export line without time stamp and version (`export …`)
+    Export(String),
+}
+
+/// Writes one export line (`fields` start with `export`); the writer adds time stamp, version and operating mode.
+pub fn export(fields: String) {
+    if !enabled() {
+        return;
+    }
+    if let Some(tx) = writer() {
+        let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Export(fields));
+    }
 }
 
 fn emit(p: Pending, exact_ms: Option<f64>) {
@@ -189,9 +207,13 @@ fn writer() -> Option<&'static Mutex<Sender<Msg>>> {
                 library::platform::background_priority();
                 let version = library::update::current_version();
                 let mut out = Log::new(dir);
-                for Msg::Line { family, iso, first_ms, exact_ms, sigma, gpu, busy } in rx {
+                for msg in rx {
                     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-                    let l = line(&library::platform::local_time(now), &version, &family, iso, first_ms, exact_ms, sigma, gpu, busy, library::platform::info::process_memory());
+                    let at = library::platform::local_time(now);
+                    let l = match msg {
+                        Msg::Line { family, iso, first_ms, exact_ms, sigma, gpu, busy } => line(&at, &version, &family, iso, first_ms, exact_ms, sigma, gpu, busy, library::platform::info::process_memory()),
+                        Msg::Export(fields) => format!("{} v={version} {fields}", stamp(&at)),
+                    };
                     // the operating mode the app computed in (`perf_mode`): "exact" or "saving"
                     out.append(&format!("{l} mode={}", crate::perf_mode::tier_key()));
                 }

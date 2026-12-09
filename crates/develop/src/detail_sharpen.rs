@@ -170,7 +170,7 @@ impl Kernel {
 /// Whole taps `n` and edge weight `a` of a box with fractional radius `r`: the weight is chosen so the box has the
 /// variance of a continuous box of that radius, r(r + 1)/3 (exact for whole radii, where a = 0), so the blur scales
 /// with the image (a quarter-size image with a quarter radius blurs alike).
-fn fractional_taps(r: f32) -> (isize, f64) {
+pub(crate) fn fractional_taps(r: f32) -> (isize, f64) {
     let r = r.max(0.0) as f64;
     let n = r.floor();
     let v = r * (r + 1.0) / 3.0;
@@ -244,10 +244,10 @@ fn edge_weight(t: &[f32], w: usize, h: usize, mask: f32) -> Option<Vec<f32>> {
 /// Foveon photo: mean change against the unsharpened image within −11 … +18 % of the classic method). Each step is
 /// limited to the range of the neighbourhood of radius r + 1 (one pixel wider than the blur): wide enough for the
 /// edge to steepen, too narrow for a visible rim.
-const HALO_FREE_GAIN: f32 = 2.2;
+pub(crate) const HALO_FREE_GAIN: f32 = 2.2;
 
 /// Number of diffusion steps of the halo-free method.
-const STEPS: usize = 4;
+pub(crate) const STEPS: usize = 4;
 
 /// Halo-free sharpening: reversed diffusion in [`STEPS`] steps, each limited to the neighbourhood range of the
 /// unsharpened image (see the module text).
@@ -277,8 +277,8 @@ fn halo_free(t: &mut [f32], w: usize, h: usize, kernel: &Kernel, amount: f32, ka
 
 /// Median gradient magnitude × 4 (at least 0.01): the scale of the conductance.
 pub(crate) fn gradient_scale(t: &[f32], w: usize, h: usize) -> f32 {
-    let step = ((w * h) / 20_000).max(1);
-    let mut g: Vec<f32> = (0..w * h)
+    let step = gradient_step(w * h);
+    let g: Vec<f32> = (0..w * h)
         .step_by(step)
         .map(|i| {
             let (x, y) = (i % w, i / w);
@@ -287,6 +287,16 @@ pub(crate) fn gradient_scale(t: &[f32], w: usize, h: usize) -> f32 {
             (gx * gx + gy * gy).sqrt()
         })
         .collect();
+    gradient_scale_from(g)
+}
+
+/// Pixels between two samples of [`gradient_scale`].
+pub(crate) fn gradient_step(pixels: usize) -> usize {
+    (pixels / 20_000).max(1)
+}
+
+/// [`gradient_scale`] from its sampled gradient magnitudes.
+pub(crate) fn gradient_scale_from(mut g: Vec<f32>) -> f32 {
     if g.is_empty() {
         return 0.01;
     }
@@ -344,6 +354,11 @@ impl NoiseLevel {
     /// From a known noise model `var = a·Y + b` (e.g. [`crate::detail_stats::DetailStats::noise_at`]).
     pub(crate) fn from_model((a, b): (f32, f32), kernel: &Kernel, factor: f32) -> Self {
         NoiseLevel { a, b, response: kernel_response(kernel), factor }
+    }
+
+    /// The model `[a, b, response, factor]` (for the GPU version of the threshold).
+    pub(crate) fn model(&self) -> [f32; 4] {
+        [self.a, self.b, self.response, self.factor]
     }
 
     /// Noise σ of the detail layer at brightness `y`.

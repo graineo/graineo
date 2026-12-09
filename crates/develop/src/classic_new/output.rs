@@ -226,6 +226,63 @@ impl Output {
     }
 }
 
+/// The tables of the output step as the graphics card takes them (`sigma_out_gpu.wgsl`, Classic part).
+pub(crate) mod gpu {
+    use super::*;
+
+    /// Offsets of the constant tables in [`constant_tables`] (one `u32` per entry; signed values sign-extended,
+    /// floats as bit patterns).
+    pub const ROOT: usize = 0;
+    pub const EXPONENT: usize = ROOT + 65536;
+    pub const RUNS: usize = EXPONENT + 65536;
+    pub const RUN_ENTRIES: usize = (0x7fff + RUN_OFFSET + 1) as usize;
+    pub const GAMMA: usize = RUNS + RUN_ENTRIES;
+    pub const INPUT: usize = GAMMA + 65536;
+    pub const CURVE: usize = INPUT + 65536;
+    pub const CURVE_ENTRIES: usize = 1024;
+    pub const BUCKETS: usize = CURVE + CURVE_ENTRIES;
+    pub const LEN: usize = BUCKETS + SEGMENT_BUCKETS;
+
+    /// The slider-independent tables: cube root, its inverse, the runs of the inverse ([`code_with_position`]), the
+    /// gamma table, the ROMM decoding and the sampled sRGB curve with its segment starts.
+    pub fn constant_tables() -> Vec<u32> {
+        let mut t = Vec::with_capacity(LEN);
+        t.extend(detail::root().iter().map(|&v| i32::from(v) as u32));
+        t.extend(detail::exponent().iter().map(|&v| i32::from(v) as u32));
+        t.extend(runs().iter().map(|&(start, n)| u32::from(start) | (u32::from(n) << 16)));
+        t.extend(gamma_table().iter().map(|&v| u32::from(v)));
+        let s = srgb();
+        t.extend(s.inp.iter().map(|v| v.to_bits()));
+        let OutputCurve::Table(curve, start) = &s.outp else { unreachable!("sRGB has a sampled curve") };
+        debug_assert_eq!(curve.len(), CURVE_ENTRIES);
+        t.extend(curve.iter().map(|&v| (v as f32).to_bits()));
+        t.extend(start.0.iter().map(|&v| u32::from(v)));
+        debug_assert_eq!(t.len(), LEN);
+        t
+    }
+
+    /// What one slider state adds: the three tone tables, the saturation matrix, the colour management matrix and,
+    /// for Adobe RGB, the gamma of the output curve (`None` = the sampled sRGB curve).
+    pub struct Slice<'a> {
+        pub tone: [&'a [u16]; 3],
+        pub matrix: [i32; 9],
+        pub space: [f32; 9],
+        pub gamma: Option<f32>,
+    }
+
+    pub fn slice(o: &Output) -> Slice<'_> {
+        Slice {
+            tone: [&o.tone[0], &o.tone[1], &o.tone[2]],
+            matrix: o.matrix,
+            space: o.space.m.map(|v| v as f32),
+            gamma: match o.space.outp {
+                OutputCurve::Gamma(g) => Some(g as f32),
+                OutputCurve::Table(..) => None,
+            },
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // exact index behind a linear code
 

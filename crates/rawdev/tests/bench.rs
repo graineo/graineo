@@ -116,7 +116,7 @@ fn table_row(n: &str) -> (usize, &'static str) {
 fn compare() {
     let Ok(files) = std::env::var("GRAINEO_BENCH_FILES") else { return };
     let n: usize = std::env::var("GRAINEO_BENCH_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(7);
-    let g = rawdev::gpu::gpu().map(|g| g.name.clone()).unwrap_or_else(|| "no GPU".into());
+    let g = rawdev::gpu::gpu_for_test().map(|g| g.name.clone()).unwrap_or_else(|| "no GPU".into());
     println!("GPU: {g}; runs per variant: {n} (after one warm-up run); the variant changes in every round\n");
     for file in files.split(',') {
         let p = std::path::PathBuf::from(file);

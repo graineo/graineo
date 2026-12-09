@@ -43,6 +43,8 @@ pub fn build(amp: [f64; 3], steep: [f64; 3]) -> TanhTable {
     let mut t = [vec![0i16; n], vec![0i16; n], vec![0i16; n]];
     for x in 0..half {
         let xf = x as f64;
+        // 3.1416 (not π) is the calibrated cut-off of the table; changing it would change results
+        #[allow(clippy::approx_constant)]
         let outp = if factor * xf < 3.1416 { ((factor * xf).cos() + 1.0) * 0.5 } else { 0.0 };
         for c in 0..3 {
             let v = (steep[c] * xf / amp[c]).tanh() * amp[c] * outp + 0.5;

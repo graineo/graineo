@@ -22,18 +22,78 @@
 
 use crate::control::{Control, Error, Result};
 
-std::thread_local! {
-    /// graineo addition: the patch fits of [`correct`] on this thread may run on the GPU (set for
-    /// the GPU path of the SPP working image; the CPU path stays the bit-exact reference).
-    static ON_GPU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+/// graineo addition: where the patch fits of [`correct_with`] run (chosen by the way of computing,
+/// `process::spp::SppEngine`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fits {
+    /// the bit-exact reference
+    #[default]
+    Processor,
+    /// one pass per patch over row moments, solved analytically ([`moments`]); not bit-exact, the decisions and row
+    /// offsets agree with the reference
+    Moments,
+    /// as [`Fits::Moments`], with despeckle and the row offsets on the graphics card and the prepared image kept there
+    /// (`crate::prepare_card`, feature `spp-gpu`); the processor's [`Fits::Moments`] where the card cannot
+    Card,
 }
 
-/// graineo addition: runs `f` with the patch fits of [`correct`] on the GPU (`gpu`) or the CPU.
-pub(crate) fn with_gpu<R>(gpu: bool, f: impl FnOnce() -> R) -> R {
-    let before = ON_GPU.replace(gpu);
-    let r = f();
-    ON_GPU.set(before);
-    r
+mod moments;
+
+/// graineo addition: the outcome of one patch fit, shared by the implementations of the fits.
+#[derive(Clone, Debug, PartialEq)]
+enum PatchFit {
+    /// the channels correlate too strongly: the patch adds nothing
+    Rejected,
+    /// accepted: first image row `y0` of the patch and per patch row the mean residual over the valid columns
+    /// (`None` where no column is valid)
+    Accepted { y0: usize, rows: Vec<Option<[f32; 3]>> },
+}
+
+/// graineo addition: the patches (`y0`, `x0`, patch column `px`) of one worker at one patch size, in the documented
+/// order (patch rows, then columns ascending), with the native worker geometry.
+fn worker_patches(size: u32, rect: [i32; 4], height: usize, thread: usize) -> Vec<(usize, usize, u32)> {
+    let size_f = size as f32;
+    let cols = (((rect[2] - rect[0]) as f32) / size_f).floor() as u32;
+    let segment = (((rect[3] - rect[1]) / 8) as u16) as u32;
+    let row_start = thread * (height / 8);
+    let rows = if thread == 7 {
+        ((segment as f32 / size_f).floor()) as u32
+    } else {
+        (((segment as f32 / size_f).ceil() * size_f / size_f).floor()) as u32
+    };
+    let mut patches = Vec::with_capacity((rows * cols) as usize);
+    for py in 0..rows {
+        let mut yy = (py as f32).mul_add(size_f, rect[1] as f32) + row_start as f32;
+        if thread != 0 {
+            yy = (py as f32).mul_add(size_f, row_start as f32);
+        }
+        let y0 = yy as u32 as usize;
+        for px in 0..cols {
+            let x0 = ((px as f32).mul_add(size_f, rect[0] as f32)) as u32 as usize;
+            patches.push((y0, x0, px));
+        }
+    }
+    patches
+}
+
+/// graineo addition: adds the patch fits to the shared shifted accumulators in the given (documented) order.
+fn accumulate(fits: &[PatchFit], accum: &mut [f32], counts: &mut [u16]) -> OffsetStats {
+    let mut stats = OffsetStats::default();
+    for fit in fits {
+        stats.patches += 1;
+        let PatchFit::Accepted { y0, rows } = fit else { continue };
+        stats.accepted += 1;
+        for (y, v) in rows.iter().enumerate() {
+            let Some(v) = v else { continue };
+            let accum_row = (y0 + y + 1) * 3;
+            for c in 0..3 {
+                accum[accum_row + c] += v[c];
+            }
+            counts[y0 + y + 1] += 1;
+            stats.rows += 1;
+        }
+    }
+    stats
 }
 
 /// The native fixed patch sizes, in dispatch order.
@@ -782,10 +842,9 @@ fn run_patches(
     Ok(stats)
 }
 
-/// graineo addition: like [`run_patches`], but the (mutually independent)
-/// patch adjustments run in parallel; the contributions to the shared accumulators are
-/// then added in exactly the original order (py, px ascending). This makes
-/// the result bit-identical to the serial version.
+/// graineo addition: like [`run_patches`] for one worker, but the (mutually independent) patch fits run in parallel
+/// and are returned in the original order (py, px ascending) instead of being added to the shared accumulators;
+/// [`accumulate`] adds them in exactly that order, which makes the result bit-identical to the serial version.
 #[allow(clippy::too_many_arguments)]
 fn run_patches_parallel(
     data: &[f32],
@@ -793,55 +852,32 @@ fn run_patches_parallel(
     basis: &[f32],
     inverse: &[f32],
     terms: usize,
-    accum: &mut [f32],
-    counts: &mut [u16],
     size: u32,
     x_limit: u16,
     rect: [i32; 4],
-    row_start: usize,
+    height: usize,
     thread: usize,
     control: Control<'_>,
-) -> Result<OffsetStats> {
+) -> Result<Vec<PatchFit>> {
     use rayon::prelude::*;
     control.check()?;
     let n = size as usize;
     let size_f = size as f32;
-    let cols = (((rect[2] - rect[0]) as f32) / size_f).floor() as u32;
-    let segment = (((rect[3] - rect[1]) / 8) as u16) as u32;
-    let rows = if thread == 7 {
-        ((segment as f32 / size_f).floor()) as u32
-    } else {
-        (((segment as f32 / size_f).ceil() * size_f / size_f).floor()) as u32
-    };
-    let patches: Vec<(u32, u32)> = (0..rows).flat_map(|py| (0..cols).map(move |px| (py, px))).collect();
-    // Per patch: None = discarded, otherwise (y0, row contributions per y: mean over the valid columns)
-    type Contribution = Option<(usize, Vec<Option<[f32; 3]>>)>;
-    let results: Vec<Contribution> = patches
+    let patches = worker_patches(size, rect, height, thread);
+    // per patch: None = cancelled
+    let results: Vec<Option<PatchFit>> = patches
         .par_iter()
         .map_init(
             || vec![0.0_f32; n * n * 3],
-            |residual, &(py, px)| {
+            |residual, &(y0, x0, px)| {
                 if control.check().is_err() {
                     return None;
                 }
-                let mut yy = (py as f32).mul_add(size_f, rect[1] as f32) + row_start as f32;
-                if thread != 0 {
-                    yy = (py as f32).mul_add(size_f, row_start as f32);
-                }
-                let y0 = yy as u32 as usize;
-                let x0 = ((px as f32).mul_add(size_f, rect[0] as f32)) as u32 as usize;
-                let mut coef = [[0.0_f32; 3]; 10];
-                for k in 0..terms {
-                    for x in 0..n {
-                        for y in 0..n {
-                            let weight = inverse[k * (n * n) + x * n + y];
-                            let base = (y0 + y) * row_stride + 3 * (x0 + x);
-                            for c in 0..3 {
-                                coef[k][c] = weight.mul_add(data[base + c], coef[k][c]);
-                            }
-                        }
-                    }
-                }
+                let coef = match terms {
+                    3 => patch_coefficients::<3>(data, row_stride, inverse, n, y0, x0),
+                    6 => patch_coefficients::<6>(data, row_stride, inverse, n, y0, x0),
+                    _ => patch_coefficients_any(data, row_stride, inverse, terms, n, y0, x0),
+                };
                 let mut raw_sum = [0.0_f64; 3];
                 let mut residual_sum = [0.0_f64; 3];
                 for x in 0..n {
@@ -895,7 +931,7 @@ fn run_patches_parallel(
                     f64::from_bits(0x3fae_b851_e000_0000)
                 };
                 if !(correlation < threshold) {
-                    return Some((usize::MAX, Vec::new())); // discarded
+                    return Some(PatchFit::Rejected);
                 }
                 let mut rows_out = Vec::with_capacity(n);
                 for y in 0..n {
@@ -911,127 +947,70 @@ fn run_patches_parallel(
                     }
                     rows_out.push((count != 0.0).then(|| [sum[0] / count, sum[1] / count, sum[2] / count]));
                 }
-                Some((y0, rows_out))
+                Some(PatchFit::Accepted { y0, rows: rows_out })
             },
         )
         .collect();
     control.check()?;
-    let mut stats = OffsetStats::default();
-    for r in results {
-        let Some((y0, rows_out)) = r else { continue };
-        stats.patches += 1;
-        if y0 == usize::MAX {
-            continue; // discarded
-        }
-        stats.accepted += 1;
-        for (y, v) in rows_out.into_iter().enumerate() {
-            let Some(v) = v else { continue };
-            let accum_row = (y0 + y + 1) * 3;
-            for c in 0..3 {
-                accum[accum_row + c] += v[c];
-            }
-            counts[y0 + y + 1] += 1;
-            stats.rows += 1;
-        }
-    }
-    Ok(stats)
+    results.into_iter().map(|r| r.ok_or(Error::Cancelled)).collect()
 }
 
-/// graineo addition: the patch fits of all sizes on the GPU (f32 instead of the partly f64
-/// sums of the CPU; not bit-exact), accumulated on the CPU in the documented order (sizes,
-/// workers 0..=7, patch rows and columns ascending), as in [`run_patches_parallel`].
-#[cfg(all(feature = "spp-gpu", not(target_arch = "wasm32")))]
-#[allow(clippy::too_many_arguments)]
-fn correct_gpu(
-    data: &[f32],
-    row_stride: usize,
-    height: usize,
-    x_limit: u16,
-    rect: [i32; 4],
-    accum: &mut [f32],
-    counts: &mut [u16],
-    control: Control<'_>,
-) -> Result<OffsetStats> {
-    let segment = (((rect[3] - rect[1]) / 8) as u16) as u32;
-    // basis and pseudoinverse depend only on the patch size: computed once per process
-    static FITS: std::sync::OnceLock<Vec<(usize, Vec<f32>, Vec<f32>)>> = std::sync::OnceLock::new();
-    let fits = match FITS.get() {
-        Some(f) => f,
-        None => {
-            let mut v = Vec::new();
-            for &size in &SCALES {
-                let (terms, basis) = polynomial_basis(size);
-                let inverse = calculate_pinv(&basis, terms, size as usize * size as usize)?;
-                v.push((terms, basis, inverse));
-            }
-            FITS.get_or_init(|| v)
-        }
-    };
-    let mut tables = Vec::new();
-    for (&size, (terms, basis, inverse)) in SCALES.iter().zip(fits) {
-        let terms = *terms;
-        let size_f = size as f32;
-        let cols = (((rect[2] - rect[0]) as f32) / size_f).floor() as u32;
-        let mut patches = Vec::new();
-        for thread in 0..8_usize {
-            let row_start = thread * (height / 8);
-            let rows = if thread == 7 {
-                ((segment as f32 / size_f).floor()) as u32
-            } else {
-                (((segment as f32 / size_f).ceil() * size_f / size_f).floor()) as u32
-            };
-            for py in 0..rows {
-                let mut yy = (py as f32).mul_add(size_f, rect[1] as f32) + row_start as f32;
-                if thread != 0 {
-                    yy = (py as f32).mul_add(size_f, row_start as f32);
-                }
-                let y0 = yy as u32;
-                for px in 0..cols {
-                    let x0 = ((px as f32).mul_add(size_f, rect[0] as f32)) as u32;
-                    patches.push([x0, y0, px]);
-                }
-            }
-        }
-        tables.push((size, terms, basis.as_slice(), inverse.as_slice(), patches));
-    }
-    let scales: Vec<crate::spp_denoise::gpu::OffsetScale<'_>> = tables
-        .iter()
-        .map(|(size, terms, basis, inverse, patches)| crate::spp_denoise::gpu::OffsetScale {
-            n: *size,
-            terms: *terms,
-            inverse: *inverse,
-            basis: *basis,
-            patches: patches.clone(),
-        })
-        .collect();
-    let results = crate::spp_denoise::gpu::offset_fits(data, row_stride, x_limit, &scales, control)?;
-    let mut stats = OffsetStats::default();
-    for (scale, values) in scales.iter().zip(&results) {
-        let n = scale.n as usize;
-        let per = 1 + 4 * n;
-        for (k, patch) in scale.patches.iter().enumerate() {
-            let v = &values[k * per..(k + 1) * per];
-            stats.patches += 1;
-            if v[0] == 0.0 {
-                continue;
-            }
-            stats.accepted += 1;
-            let y0 = patch[1] as usize;
-            for y in 0..n {
-                let row = &v[1 + 4 * y..5 + 4 * y];
-                if row[3] == 0.0 {
-                    continue;
-                }
-                let accum_row = (y0 + y + 1) * 3;
+/// graineo addition: the polynomial coefficients of one patch (`coef[k][c] = Σ inverse[k][x][y]·d[c]`), bit-identical to
+/// the native loop order "term, then x, then y": every sum still adds its products in x, then y order with the same
+/// fused multiply-adds, but all `T × 3` sums advance together per pixel instead of one after the other, so the
+/// processor overlaps the otherwise serial chains (the order inside each sum, and with it every bit, is unchanged).
+fn patch_coefficients<const T: usize>(data: &[f32], row_stride: usize, inverse: &[f32], n: usize, y0: usize, x0: usize) -> [[f32; 3]; 10] {
+    let area = n * n;
+    let mut sums = [[0.0_f32; 3]; T];
+    for x in 0..n {
+        for y in 0..n {
+            let base = (y0 + y) * row_stride + 3 * (x0 + x);
+            let d = [data[base], data[base + 1], data[base + 2]];
+            let index = x * n + y;
+            for (k, sum) in sums.iter_mut().enumerate() {
+                let weight = inverse[k * area + index];
                 for c in 0..3 {
-                    accum[accum_row + c] += row[c];
+                    sum[c] = weight.mul_add(d[c], sum[c]);
                 }
-                counts[y0 + y + 1] += 1;
-                stats.rows += 1;
             }
         }
     }
-    Ok(stats)
+    let mut coef = [[0.0_f32; 3]; 10];
+    coef[..T].copy_from_slice(&sums);
+    coef
+}
+
+/// [`patch_coefficients`] for any number of terms (≤ 10), in the native loop order.
+fn patch_coefficients_any(data: &[f32], row_stride: usize, inverse: &[f32], terms: usize, n: usize, y0: usize, x0: usize) -> [[f32; 3]; 10] {
+    let mut coef = [[0.0_f32; 3]; 10];
+    for k in 0..terms {
+        for x in 0..n {
+            for y in 0..n {
+                let weight = inverse[k * (n * n) + x * n + y];
+                let base = (y0 + y) * row_stride + 3 * (x0 + x);
+                for c in 0..3 {
+                    coef[k][c] = weight.mul_add(data[base + c], coef[k][c]);
+                }
+            }
+        }
+    }
+    coef
+}
+
+/// graineo addition: the bit-exact reference fits of all sizes (31, 73, 151) and workers 0..=7, in the documented
+/// order.
+fn reference_fits(data: &[f32], row_stride: usize, height: usize, x_limit: u16, rect: [i32; 4], control: Control<'_>) -> Result<Vec<PatchFit>> {
+    let mut fits = Vec::new();
+    for &size in &SCALES {
+        control.check()?;
+        let (terms, basis) = polynomial_basis(size);
+        let inverse = calculate_pinv(&basis, terms, size as usize * size as usize)?;
+        for thread in 0..8_usize {
+            control.check()?;
+            fits.extend(run_patches_parallel(data, row_stride, &basis, &inverse, terms, size, x_limit, rect, height, thread, control)?);
+        }
+    }
+    Ok(fits)
 }
 
 /// The final row-offset application with the native
@@ -1051,21 +1030,8 @@ fn final_apply(
     gains: [f64; 3],
     rect: [i32; 4],
 ) {
-    let scale = if iso < 800.0 {
-        0.75_f64
-    } else {
-        f64::from_bits(0x3ff3_3333_4000_0000)
-    };
     for y in 0..(rect[3] - rect[1]) as usize {
-        let count = (u32::from(counts[y + 1])).max(1);
-        let mut offset = [0.0_f32; 3];
-        for c in 0..3 {
-            let mut v = accum[(y + 1) * 3 + c] / count as f32;
-            if count < 20 || f64::from(v.abs()) > scale * gains[c] {
-                v = 0.0;
-            }
-            offset[c] = v;
-        }
+        let offset = row_offset(accum, counts, iso, gains, y);
         for x in rect[0] as usize..(rect[2] - rect[0]) as usize {
             let base = y * row_stride + 3 * x;
             for c in 0..3 {
@@ -1073,6 +1039,25 @@ fn final_apply(
             }
         }
     }
+}
+
+/// The offset [`final_apply`] subtracts from image row `y` (graineo: factored out so the fits can be compared).
+fn row_offset(accum: &[f32], counts: &[u16], iso: f32, gains: [f64; 3], y: usize) -> [f32; 3] {
+    let scale = if iso < 800.0 {
+        0.75_f64
+    } else {
+        f64::from_bits(0x3ff3_3333_4000_0000)
+    };
+    let count = (u32::from(counts[y + 1])).max(1);
+    let mut offset = [0.0_f32; 3];
+    for c in 0..3 {
+        let mut v = accum[(y + 1) * 3 + c] / count as f32;
+        if count < 20 || f64::from(v.abs()) > scale * gains[c] {
+            v = 0.0;
+        }
+        offset[c] = v;
+    }
+    offset
 }
 
 /// Run the full stage in place: per scale (31, 73, 151) build the
@@ -1096,7 +1081,37 @@ pub fn correct(
     rect: [i32; 4],
     control: Control<'_>,
 ) -> Result<OffsetStats> {
+    correct_with(data, width, height, row_stride, iso, gains, rect, control, Fits::Processor)
+}
+
+/// graineo addition: [`correct`] with the patch fits where `fits` says.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn correct_with(
+    data: &mut [f32],
+    width: usize,
+    height: usize,
+    row_stride: usize,
+    iso: f32,
+    gains: [f64; 3],
+    rect: [i32; 4],
+    control: Control<'_>,
+    fits: Fits,
+) -> Result<OffsetStats> {
     control.check()?;
+    let x_limit = validate(data.len(), width, height, row_stride, rect)?;
+    let mut accum = vec![0.0_f32; height * 3];
+    let mut counts = vec![0_u16; height];
+    let fitted = match fits {
+        Fits::Processor => reference_fits(data, row_stride, height, x_limit, rect, control)?,
+        Fits::Moments | Fits::Card => moments::fits(data, row_stride, height, x_limit, rect, control)?,
+    };
+    let stats = accumulate(&fitted, &mut accum, &mut counts);
+    final_apply(data, row_stride, &accum, &counts, iso, gains, rect);
+    Ok(stats)
+}
+
+/// graineo: the geometry checks of [`correct_with`] (factored out for the fits on the card); returns the column limit.
+fn validate(len: usize, width: usize, height: usize, row_stride: usize, rect: [i32; 4]) -> Result<u16> {
     if height < 8 {
         // The native splits height into eight worker ranges.
         return Err(Error::InvalidData("invalid Merrill offset image size"));
@@ -1118,7 +1133,7 @@ pub fn correct(
     if (rect[2] - rect[0]) > u16::MAX as i32 || (rect[3] - rect[1]) / 8 > u16::MAX as i32 {
         return Err(Error::InvalidData("invalid Merrill offset rectangle"));
     }
-    if row_stride < width * 3 || data.len() < row_stride * (height - 1) + width * 3 {
+    if row_stride < width * 3 || len < row_stride * (height - 1) + width * 3 {
         return Err(Error::InvalidData("invalid Merrill offset layout"));
     }
     let x_limit = (rect[2] - rect[0]) as u16;
@@ -1161,55 +1176,81 @@ pub fn correct(
             }
         }
     }
-    let mut accum = vec![0.0_f32; height * 3];
-    let mut counts = vec![0_u16; height];
-    let mut stats = OffsetStats::default();
-    #[cfg(all(feature = "spp-gpu", not(target_arch = "wasm32")))]
-    if ON_GPU.get() {
-        match correct_gpu(data, row_stride, height, x_limit, rect, &mut accum, &mut counts, control) {
-            Ok(stats) => {
-                final_apply(data, row_stride, &accum, &counts, iso, gains, rect);
-                return Ok(stats);
-            }
-            Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Err(error) => {
-                eprintln!("Merrill offset correction: GPU not usable, computing on the CPU: {error}");
-                accum.fill(0.0);
-                counts.fill(0);
-            }
-        }
+    Ok(x_limit)
+}
+
+/// graineo addition: the row offset correction with the row sums of the fits computed on the graphics card
+/// (`crate::prepare_card`): the patches to sum, then the offsets from the sums. Same fits as [`Fits::Moments`] from
+/// sums of another precision (f32 per patch row, f64 over the rows).
+pub(crate) struct CardFits {
+    plan: moments::Plan,
+    height: usize,
+    iso: f32,
+    gains: [f64; 3],
+    rect: [i32; 4],
+}
+
+impl CardFits {
+    /// `None` where the geometry needs the processor (a patch with partial columns); errors as [`correct_with`].
+    pub(crate) fn new(len: usize, width: usize, height: usize, row_stride: usize, iso: f32, gains: [f64; 3], rect: [i32; 4]) -> Result<Option<CardFits>> {
+        let x_limit = validate(len, width, height, row_stride, rect)?;
+        Ok(moments::Plan::new(height, x_limit, rect)?.map(|plan| CardFits { plan, height, iso, gains, rect }))
     }
-    for &size in &SCALES {
-        control.check()?;
-        let (terms, basis) = polynomial_basis(size);
-        let area = size as usize * size as usize;
-        let inverse = calculate_pinv(&basis, terms, area)?;
-        let _ = area;
-        for thread in 0..8_usize {
-            control.check()?;
-            let row_start = thread * (height / 8);
-            let worker = run_patches_parallel(
-                data,
-                row_stride,
-                &basis,
-                &inverse,
-                terms,
-                &mut accum,
-                &mut counts,
-                size,
-                x_limit,
-                rect,
-                row_start,
-                thread,
-                control,
-            )?;
-            stats.patches += worker.patches;
-            stats.accepted += worker.accepted;
-            stats.rows += worker.rows;
-        }
+
+    /// Per patch `[y0, x0, size, first row in the row sums, first coordinate]`.
+    pub(crate) fn patches(&self) -> &[[u32; 5]] {
+        &self.plan.patches
     }
-    final_apply(data, row_stride, &accum, &counts, iso, gains, rect);
-    Ok(stats)
+
+    /// The normalised column coordinates of all patch sizes.
+    pub(crate) fn coordinates(&self) -> &[f32] {
+        &self.plan.coordinates
+    }
+
+    /// Rows of the row sums in all.
+    pub(crate) fn rows(&self) -> usize {
+        self.plan.rows
+    }
+
+    /// The columns the offsets are subtracted from (`final_apply`'s literal bounds).
+    pub(crate) fn columns(&self) -> [u32; 2] {
+        [self.rect[0] as u32, (self.rect[2] - self.rect[0]).max(self.rect[0]) as u32]
+    }
+
+    /// Measuring aid: compares the fits from the card's sums with the processor's moment fits on `data` (decisions that
+    /// differ, largest difference of a row offset, offsets applied in one and not the other) on stderr.
+    pub(crate) fn compare(&self, data: &[f32], width: usize, row_stride: usize, sums: &[f32], first: &[f32]) -> Result<()> {
+        let _ = width;
+        let x_limit = (self.rect[2] - self.rect[0]) as u16;
+        let cpu = moments::fits(data, row_stride, self.height, x_limit, self.rect, Control::none())?;
+        let card = self.plan.fits(sums, first)?;
+        let flipped = cpu.iter().zip(&card).filter(|(a, b)| matches!(a, PatchFit::Rejected) != matches!(b, PatchFit::Rejected)).count();
+        let offsets = |fits: &[PatchFit]| {
+            let mut accum = vec![0.0_f32; self.height * 3];
+            let mut counts = vec![0_u16; self.height];
+            accumulate(fits, &mut accum, &mut counts);
+            (0..(self.rect[3] - self.rect[1]) as usize).flat_map(|y| row_offset(&accum, &counts, self.iso, self.gains, y)).collect::<Vec<_>>()
+        };
+        let (a, b) = (offsets(&cpu), offsets(&card));
+        let max = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0_f32, f32::max);
+        let switched = a.iter().zip(&b).filter(|(x, y)| (**x == 0.0) != (**y == 0.0)).count();
+        eprintln!("SPP card offset check: patches {} decisions differing {flipped} | row offset max |Δ| {max:.6} switched {switched}", cpu.len());
+        Ok(())
+    }
+
+    /// The offsets `final_apply` subtracts (3 per row, rows `0 .. rect height`) from the row sums and first samples.
+    pub(crate) fn offsets(&self, sums: &[f32], first: &[f32]) -> Result<(Vec<f32>, OffsetStats)> {
+        let fitted = self.plan.fits(sums, first)?;
+        let mut accum = vec![0.0_f32; self.height * 3];
+        let mut counts = vec![0_u16; self.height];
+        let stats = accumulate(&fitted, &mut accum, &mut counts);
+        let rows = (self.rect[3] - self.rect[1]) as usize;
+        let mut offsets = Vec::with_capacity(rows * 3);
+        for y in 0..rows {
+            offsets.extend(row_offset(&accum, &counts, self.iso, self.gains, y));
+        }
+        Ok((offsets, stats))
+    }
 }
 
 #[cfg(test)]
@@ -1677,6 +1718,30 @@ mod tests {
         assert_eq!(stats.rows, 0);
         assert!(accum.iter().all(|&v| v == 0.0));
         assert!(counts.iter().all(|&v| v == 0));
+    }
+
+    /// graineo: the reordered coefficient sums are bit-identical to the native loop order on all three bases.
+    #[test]
+    fn reordered_coefficients_are_bit_identical() {
+        let mut rng = Mt19937::new(7);
+        let (width, height) = (160_usize, 160_usize);
+        let stride = width * 3 + 3;
+        let data: Vec<f32> = (0..stride * height).map(|_| 200.0 + (rng.next() % 40_000) as f32 * 0.1).collect();
+        for &size in &SCALES {
+            let (terms, basis) = polynomial_basis(size);
+            let n = size as usize;
+            let inverse = calculate_pinv(&basis, terms, n * n).unwrap();
+            for (y0, x0) in [(0, 0), (3, 5), (160 - n, 160 - n)] {
+                let fast = if terms == 3 {
+                    patch_coefficients::<3>(&data, stride, &inverse, n, y0, x0)
+                } else {
+                    patch_coefficients::<6>(&data, stride, &inverse, n, y0, x0)
+                };
+                let native = patch_coefficients_any(&data, stride, &inverse, terms, n, y0, x0);
+                let bits = |c: &[[f32; 3]; 10]| c.iter().flatten().map(|v| v.to_bits()).collect::<Vec<_>>();
+                assert_eq!(bits(&fast), bits(&native), "size {size} at {y0},{x0}");
+            }
+        }
     }
 
     /// Zero polynomial terms bypass the fit and keep the original

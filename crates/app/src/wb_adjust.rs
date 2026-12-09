@@ -226,13 +226,61 @@ pub fn photo_mode(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter,
     drop(guard);
     let Some(p) = pointer else { return };
     let size = egui::vec2(on_image::BOX.x, BOX_H);
-    let rect = match beside {
-        // below the loupe, else above it
-        Some(l) if l.bottom() + 6.0 + size.y <= area.bottom() - 4.0 => egui::Rect::from_min_size(egui::pos2(l.left(), l.bottom() + 6.0), size),
-        Some(l) => egui::Rect::from_min_size(egui::pos2(l.left(), (l.top() - 6.0 - size.y).max(area.top() + 4.0)), size),
-        None => on_image::box_at(area, p, size),
-    };
+    let rect = beside.map_or_else(|| on_image::box_at(area, p, size), |l| beside_loupe(area, p, l, size));
     paint(ui, painter, rect, kind, kind.read(s), tint);
+}
+
+/// Where the box goes next to the pipette's loupe `l`: on the side of the loupe away from the pointer `p` (the loupe
+/// stands below right of the pointer or flipped at the edges), its edge nearer to the pointer in line with the
+/// loupe's. So the box, wider than the loupe, never lies over the point being sampled.
+fn beside_loupe(area: egui::Rect, p: egui::Pos2, l: egui::Rect, size: egui::Vec2) -> egui::Rect {
+    let x = if l.center().x >= p.x { l.left() } else { l.right() - size.x };
+    let x = x.clamp(area.left() + 4.0, (area.right() - 4.0 - size.x).max(area.left() + 4.0));
+    let below = l.bottom() + 6.0;
+    let above = l.top() - 6.0 - size.y;
+    let fits = |y: f32| y >= area.top() + 4.0 && y + size.y <= area.bottom() - 4.0;
+    let clear = |y: f32| !egui::Rect::from_min_size(egui::pos2(x, y), size).expand(8.0).contains(p);
+    let order = if l.center().y >= p.y { [below, above] } else { [above, below] };
+    match order.into_iter().find(|&y| fits(y) && clear(y)) {
+        Some(y) => egui::Rect::from_min_size(egui::pos2(x, y), size),
+        // no room above or below the loupe: beside it, on the side away from the pointer
+        None => {
+            let x = if l.center().x >= p.x { l.right() + 6.0 } else { l.left() - 6.0 - size.x };
+            let x = x.clamp(area.left() + 4.0, (area.right() - 4.0 - size.x).max(area.left() + 4.0));
+            let y = l.top().clamp(area.top() + 4.0, (area.bottom() - 4.0 - size.y).max(area.top() + 4.0));
+            egui::Rect::from_min_size(egui::pos2(x, y), size)
+        }
+    }
+}
+
+#[cfg(test)]
+mod beside_loupe_tests {
+    use super::*;
+
+    /// The box never covers the pointer, wherever the loupe was flipped to (GitHub issue 15: pointer near the right
+    /// edge, loupe above left, the box below the loupe lay over the pointer).
+    #[test]
+    fn box_never_covers_the_pointer() {
+        let area = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(600.0, 330.0));
+        let size = egui::vec2(on_image::BOX.x, BOX_H);
+        let lens = egui::vec2(150.0, 147.0);
+        let mut y = area.top() + 1.0;
+        while y < area.bottom() {
+            let mut x = area.left() + 1.0;
+            while x < area.right() {
+                let p = egui::pos2(x, y);
+                // the loupe's own placement (`wb_picker::paint_loupe`)
+                let lx = if p.x + 22.0 + lens.x <= area.right() - 4.0 { p.x + 22.0 } else { p.x - 22.0 - lens.x };
+                let ly = if p.y + 22.0 + lens.y <= area.bottom() - 4.0 { p.y + 22.0 } else { p.y - 22.0 - lens.y };
+                let l = egui::Rect::from_min_size(egui::pos2(lx.max(area.left() + 4.0), ly.max(area.top() + 4.0)), lens);
+                let r = beside_loupe(area, p, l, size);
+                assert!(!r.contains(p), "box {r:?} over the pointer {p:?} (loupe {l:?})");
+                assert!(r.left() >= area.left() && r.right() <= area.right(), "box {r:?} leaves the area");
+                x += 7.0;
+            }
+            y += 7.0;
+        }
+    }
 }
 
 /// The gestures of photo `index`: those of another photo (changed while the mode stays on) never go on here.

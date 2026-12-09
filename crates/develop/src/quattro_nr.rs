@@ -31,12 +31,14 @@ pub struct Params {
     pub step: usize,
     /// White of the raw range in the units of the stage
     pub white: f32,
+    /// where the range filter of the stage computes (processor = bit-exact reference, see [`crate::quattro_hi::gpu::Exec`])
+    pub exec: crate::quattro_hi::gpu::Exec,
 }
 
 /// Noise reduction of one grid `img` (`w × h`, units see module) in place ([`crate::quattro_noise`]).
 pub fn stage1(img: &mut [Px], w: usize, h: usize, p: &Params) {
     let noise_div = if p.binned { (p.bin as f32 / 2.0).powi(2).max(1.0) } else { 1.0 } / p.var_scale.max(1e-3);
-    let image = crate::quattro_noise::Image { gains: p.gains, iso: p.capture_iso, noise_div, white: p.white };
+    let image = crate::quattro_noise::Image { gains: p.gains, iso: p.capture_iso, noise_div, white: p.white, exec: p.exec };
     crate::quattro_noise::denoise(img, w, h, &image, &crate::quattro_noise::MODEL, &crate::quattro_noise::PARAMETER);
 }
 
@@ -125,17 +127,21 @@ pub fn enlarge(src: &[f32], gw: usize, gh: usize, w: usize, h: usize) -> Vec<f32
     };
     let cols: Vec<([usize; 4], [f32; 4])> = (0..w).map(|x| taps(x, gw)).collect();
     let mut tmp = vec![0f32; gh * w];
+    // the sums run as iterator sums over the four taps in the same order as the plain form (same bits); the inner
+    // loops only avoid the index lookups where the taps are not clamped, so the compiler can vectorise them
     tmp.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        for (x, o) in row.iter_mut().enumerate() {
-            let (i, wt) = &cols[x];
-            *o = (0..4).map(|j| wt[j] * src[y * gw + i[j]]).sum();
+        let s = &src[y * gw..(y + 1) * gw];
+        for (o, (i, wt)) in row.iter_mut().zip(&cols) {
+            let v = if i[3] == i[0] + 3 { [s[i[0]], s[i[0] + 1], s[i[0] + 2], s[i[0] + 3]] } else { i.map(|j| s[j]) };
+            *o = [wt[0] * v[0], wt[1] * v[1], wt[2] * v[2], wt[3] * v[3]].into_iter().sum();
         }
     });
     let mut out = vec![0f32; w * h];
     out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         let (i, wt) = taps(y, gh);
+        let r: [&[f32]; 4] = i.map(|j| &tmp[j * w..(j + 1) * w]);
         for (x, o) in row.iter_mut().enumerate() {
-            *o = (0..4).map(|j| wt[j] * tmp[i[j] * w + x]).sum();
+            *o = [wt[0] * r[0][x], wt[1] * r[1][x], wt[2] * r[2][x], wt[3] * r[3][x]].into_iter().sum();
         }
     });
     out
@@ -221,6 +227,43 @@ pub fn layers_from_grid(x: &mut [Vec<f32>; 3], w: usize, h: usize, before: &[Px]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enlarge_is_bit_identical_to_the_plain_form() {
+        let (gw, gh) = (37, 23);
+        let src: Vec<f32> = (0..gw * gh).map(|i| ((i * 7919) % 1013) as f32 * 0.37 - 150.0).collect();
+        for (w, h) in [(74, 46), (73, 45)] {
+            let a = enlarge(&src, gw, gh, w, h);
+            // plain form: every tap through the index table
+            const A: f32 = -0.75;
+            let k = |d: f32| {
+                let d = d.abs();
+                if d <= 1.0 { ((A + 2.0) * d - (A + 3.0)) * d * d + 1.0 } else if d < 2.0 { ((A * d - 5.0 * A) * d + 8.0 * A) * d - 4.0 * A } else { 0.0 }
+            };
+            let taps = |x: usize, n: usize| -> ([usize; 4], [f32; 4]) {
+                let s = (x as f32 + 0.5) * 0.5 - 0.5;
+                let i = s.floor();
+                let t = s - i;
+                let i = i as isize;
+                let c = |j: isize| j.clamp(0, n as isize - 1) as usize;
+                ([c(i - 1), c(i), c(i + 1), c(i + 2)], [k(1.0 + t), k(t), k(1.0 - t), k(2.0 - t)])
+            };
+            let mut tmp = vec![0f32; gh * w];
+            for y in 0..gh {
+                for x in 0..w {
+                    let (i, wt) = taps(x, gw);
+                    tmp[y * w + x] = (0..4).map(|j| wt[j] * src[y * gw + i[j]]).sum();
+                }
+            }
+            for y in 0..h {
+                let (i, wt) = taps(y, gh);
+                for x in 0..w {
+                    let b: f32 = (0..4).map(|j| wt[j] * tmp[i[j] * w + x]).sum();
+                    assert_eq!(a[y * w + x].to_bits(), b.to_bits(), "{x},{y}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn limited_enlargement_stays_within_its_cells() {

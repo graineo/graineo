@@ -41,15 +41,13 @@ pub struct SppBase {
     pub counts: Linear,
     /// The photo the base belongs to: [`Self::fits`] resolves its default lens rule like [`Settings::spp_key`]
     path: PathBuf,
-    fill_map: std::sync::OnceLock<Vec<f32>>,
-    haze: std::sync::OnceLock<std::sync::Arc<crate::dehaze::HazeField>>,
-    /// Tone equalizer analysis of the whole base for the last mask setting (smoothing, edge sharpness)
-    toneq: std::sync::Mutex<Option<std::sync::Arc<crate::tone_eq::Grid>>>,
+    /// Fill Light map, dehaze and tone equalizer analyses of the whole base
+    companions: crate::companions::Companions,
 }
 
 impl SppBase {
     pub fn new(key: crate::SppKey, counts: Linear, path: &Path) -> Self {
-        Self { key, counts, path: path.to_path_buf(), fill_map: std::sync::OnceLock::new(), haze: std::sync::OnceLock::new(), toneq: std::sync::Mutex::new(None) }
+        Self { key, counts, path: path.to_path_buf(), companions: crate::companions::Companions::new() }
     }
 
     /// Tone equalizer mask of the whole base (computed once per mask setting; crops take their part of it). `None`
@@ -58,26 +56,18 @@ impl SppBase {
         if !crate::tone_eq::wanted(s) {
             return None;
         }
-        let mut g = self.toneq.lock().unwrap_or_else(|e| e.into_inner());
-        let grid = match g.as_ref().filter(|g| g.fits(&s.tone_eq)) {
-            Some(grid) => grid.clone(),
-            None => {
-                let grid = std::sync::Arc::new(crate::tone_eq::Grid::analyze(&self.counts.data, self.counts.width, self.counts.height, cal.max_count(), &s.tone_eq));
-                *g = Some(grid.clone());
-                grid
-            }
-        };
+        let grid = self.companions.toneq(crate::companions::Picture::of(&self.counts), cal.max_count(), &s.tone_eq);
         Some(crate::tone_eq::Mask::full(grid))
     }
 
     /// Fill Light map of the whole base (computed once).
     pub fn fill_map(&self) -> &[f32] {
-        self.fill_map.get_or_init(|| filllight::log_gain_map_counts(&self.counts))
+        self.companions.fill_map(|| crate::companions::fill_map_counts(&self.counts))
     }
 
     /// Dehaze analysis of the whole base (computed once; crops take their part of it).
     pub fn haze(&self) -> &std::sync::Arc<crate::dehaze::HazeField> {
-        self.haze.get_or_init(|| std::sync::Arc::new(crate::dehaze::HazeField::analyze(&self.counts.data, self.counts.width, self.counts.height, 1.0)))
+        self.companions.haze(|| crate::companions::Picture::of(&self.counts))
     }
 
     /// Colour matrix the base was created with.
@@ -146,7 +136,7 @@ impl Session {
             // x3fuse-core result) and replaces the picture when it is ready (`GRAINEO_QUATTRO_OPEN_STAGE1=1`: wait
             // for it as before)
             let q = if std::env::var("GRAINEO_QUATTRO_OPEN_STAGE1").is_ok_and(|x| x == "1") {
-                crate::quattro::prepared(path.as_ref())
+                crate::quattro::prepared(path.as_ref(), crate::spp::preferred_engine())
             } else {
                 crate::quattro::prepared_quick(path.as_ref())
             }
@@ -262,7 +252,7 @@ impl Session {
         self.linear(s);
         if self.fill_map.is_none() {
             let lin = &self.current.as_ref().unwrap().1;
-            self.fill_map = Some(filllight::log_gain_map(lin, &self.cal));
+            self.fill_map = Some(crate::companions::fill_map_own(lin, &self.cal));
         }
         self.fill_map.as_deref().unwrap()
     }
@@ -282,9 +272,8 @@ impl Session {
         if let Some(b) = self.spp_snapshot().filter(|b| b.key == key) {
             return Ok(b);
         }
-        // GPU if compiled in and available (otherwise CPU automatically); the reference way on request (checks)
-        let gpu = !s.sigma_reference;
-        let counts = crate::diskcache::working_key(&self.path, &key, gpu, &std::sync::atomic::AtomicBool::new(false))?;
+        // the way of computing of the key (graphics card where usable for the fast way)
+        let counts = crate::diskcache::working_key(&self.path, &key, &std::sync::atomic::AtomicBool::new(false))?;
         let base = std::sync::Arc::new(SppBase::new(key, counts, &self.path));
         self.install_spp_base(base.clone());
         Ok(base)
@@ -347,18 +336,64 @@ impl Session {
         Some(render_from_spp(&self.cal, &base, s, region))
     }
 
-    /// Develop at full resolution, with Sigma's exact base if the settings allow it.
+    /// Develop at full resolution, with Sigma's exact base if the settings allow it (Sigma's integer tone and gamma
+    /// tables, as the reference output).
     pub fn render_full(&mut self, s: &Settings) -> Rgb16 {
+        self.render_full_with(s, false)
+    }
+
+    /// Like [`Self::render_full`], but with true 16-bit gradations on either pipeline (tone curve interpolated between
+    /// its table entries, see [`crate::render_fine`]); for 16-bit exports. Differs from the table output by at most
+    /// about 0.2 of an 8-bit step.
+    pub fn render_full_fine(&mut self, s: &Settings) -> Rgb16 {
+        self.render_full_with(s, true)
+    }
+
+    /// [`Self::render_full`] with crop, rotation and perspective applied ([`crate::geometry::apply`]), as exports and
+    /// large previews need it. From Sigma's base on the card the whole chain base → output → look → geometry runs there
+    /// with one read back.
+    pub fn render_full_cropped(&mut self, s: &Settings) -> Rgb16 {
+        self.render_full_cropped_with(s, false)
+    }
+
+    /// [`Self::render_full_fine`] with the geometry applied (see [`Self::render_full_cropped`]).
+    pub fn render_full_fine_cropped(&mut self, s: &Settings) -> Rgb16 {
+        self.render_full_cropped_with(s, true)
+    }
+
+    fn render_full_cropped_with(&mut self, s: &Settings, fine: bool) -> Rgb16 {
+        let [w, h] = self.size();
+        let frame = crate::geometry::Frame::from_settings(s, w, h, self.cal.orientation);
+        if frame.is_identity() {
+            return self.render_full_with(s, fine);
+        }
+        let crop = crate::geometry_gpu::Crop { frame };
+        let (img, cropped) = self.render_full_then(s, fine, Some(&crop));
+        if cropped {
+            img
+        } else {
+            crate::geometry::apply(img, s, self.cal.orientation)
+        }
+    }
+
+    fn render_full_with(&mut self, s: &Settings, fine: bool) -> Rgb16 {
+        self.render_full_then(s, fine, None).0
+    }
+
+    /// The whole image, followed by `tail` on the card when the image is there anyway; the flag says whether `tail`
+    /// was applied.
+    fn render_full_then(&mut self, s: &Settings, fine: bool, tail: Option<&dyn pools::GpuStage>) -> (Rgb16, bool) {
         let s = &*s.effective();
         // as `render_spp` for the whole image: export computes a missing base
         let base = (Self::uses_spp(s) && s.view == View::Developed).then(|| self.ensure_spp(s).ok()).flatten();
-        let (mut img, detail) = match &base {
-            Some(b) => (render_from_spp(&self.cal, b, s, None), detail_spp(&self.cal, b, s)),
-            None => (self.render_full_own_base(s, false), self.detail_own(s)),
-        };
         let [w, h] = self.size();
-        crate::look::apply(&mut img, s, crate::look::Geo { camera: self.cal.orientation, detail, ..crate::look::Geo::full(w, h) });
-        img
+        if let Some(b) = &base {
+            let geo = crate::look::Geo { camera: self.cal.orientation, detail: detail_spp(&self.cal, b, s), ..crate::look::Geo::full(w, h) };
+            return spp_with_look_then(&self.cal, b, s, None, fine, geo, tail);
+        }
+        let mut img = self.render_full_own_base(s, fine);
+        crate::look::apply(&mut img, s, crate::look::Geo { camera: self.cal.orientation, detail: self.detail_own(s), ..crate::look::Geo::full(w, h) });
+        (img, false)
     }
 
     /// Sharpening statistics of this photo for a rendering with the own pipeline ([`crate::detail_stats`]): measured
@@ -408,11 +443,16 @@ impl Session {
             let base = self.ensure_spp(s)?;
             let cal = self.cal.clone();
             detail = detail_spp(&cal, &base, s);
+            let [w, h] = size_of(&cal);
+            let geo = crate::look::Geo { camera: cal.orientation, detail, ..crate::look::Geo::full(w, h) };
+            if let Some(img) = wide_on_card(&cal, &base, s, None, true, geo) {
+                return Ok(Some(img));
+            }
             let m = base.matrix(&cal);
             let fill = (s.fill_light != 0.0).then(|| base.fill_map());
             let haze = (s.dehaze != 0.0).then(|| base.haze());
             let toneq = base.toneq(&cal, s);
-            crate::profile::mix_f32(s, n.as_ref(), |t| crate::render_counts_wide_with_haze(&base.counts, &cal, t, &m, fill, haze.map(|h| &**h), toneq.as_ref()))
+            crate::profile::mix_f32(s, n.as_ref(), |t| crate::render_counts_wide_fine_with_haze(&base.counts, &cal, t, &m, fill, haze.map(|h| &**h), toneq.as_ref()))
         } else {
             detail = self.detail_own(s);
             crate::profile::mix_f32(s, n.as_ref(), |t| self.render_own_wide(t))
@@ -594,15 +634,13 @@ impl Session {
         let s = &*s.effective();
         let [w, h] = self.size();
         // as `render_region_base`, with the statistics of the path taken
-        let (mut img, detail) = match self.fitting_base(s) {
-            Some(b) => (render_from_spp(&self.cal, &b, s, Some(region)), detail_spp(&self.cal, &b, s)),
-            None => {
-                let n = crate::profile::neutral(&self.cal, s);
-                (crate::profile::mix(s, n.as_ref(), |t| self.render_region_own(t, region)), self.detail_own(s))
-            }
-        };
-        let geo = crate::look::Geo { full_w: w, full_h: h, off_x: region[0], off_y: region[1], scale: 1.0, camera: self.cal.orientation, detail };
-        crate::look::apply(&mut img, s, geo);
+        let geo = crate::look::Geo { full_w: w, full_h: h, off_x: region[0], off_y: region[1], scale: 1.0, camera: self.cal.orientation, detail: None };
+        if let Some(b) = self.fitting_base(s) {
+            return spp_with_look(&self.cal, &b, s, Some(region), false, crate::look::Geo { detail: detail_spp(&self.cal, &b, s), ..geo });
+        }
+        let n = crate::profile::neutral(&self.cal, s);
+        let mut img = crate::profile::mix(s, n.as_ref(), |t| self.render_region_own(t, region));
+        crate::look::apply(&mut img, s, crate::look::Geo { detail: self.detail_own(s), ..geo });
         img
     }
 
@@ -669,6 +707,12 @@ pub fn detail_spp(cal: &Calibration, base: &SppBase, s: &Settings) -> Option<cra
 }
 
 pub fn render_from_spp(cal: &Calibration, base: &SppBase, s: &Settings, region: Option<[usize; 4]>) -> Rgb16 {
+    render_from_spp_with(cal, base, s, region, false)
+}
+
+/// [`render_from_spp`] with the choice of output gradations: `fine` interpolates the tone curve (16-bit export),
+/// otherwise Sigma's integer tables (display, 8-bit export, reference checks).
+fn render_from_spp_with(cal: &Calibration, base: &SppBase, s: &Settings, region: Option<[usize; 4]>, fine: bool) -> Rgb16 {
     let m = base.matrix(cal);
     let fill = (s.fill_light != 0.0).then(|| base.fill_map());
     let haze = (s.dehaze != 0.0).then(|| base.haze());
@@ -676,7 +720,7 @@ pub fn render_from_spp(cal: &Calibration, base: &SppBase, s: &Settings, region: 
     // Profile amount: the neutral reference (different colour mode) comes from the same
     // base, converted linearly as when switching colour modes (see [`crate::profile`]).
     let n = crate::profile::neutral(cal, s);
-    crate::profile::mix(s, n.as_ref(), |t| spp_output(cal, &base.counts, fill, haze, toneq.as_ref(), &m, t, region))
+    crate::profile::mix(s, n.as_ref(), |t| spp_output(cal, &base.counts, fill, haze, toneq.as_ref(), &m, t, region, fine))
 }
 
 /// Size of the image area of a calibration (as [`Session::size`]).
@@ -692,11 +736,9 @@ pub fn full_from_base(cal: &Calibration, base: &SppBase, s: &Settings) -> Option
     if !Session::uses_spp(s) || s.view != View::Developed || !base.fits(s) {
         return None;
     }
-    let mut img = render_from_spp(cal, base, s, None);
     let [w, h] = size_of(cal);
     let detail = detail_spp(cal, base, s);
-    crate::look::apply(&mut img, s, crate::look::Geo { camera: cal.orientation, detail, ..crate::look::Geo::full(w, h) });
-    Some(img)
+    Some(spp_with_look(cal, base, s, None, false, crate::look::Geo { camera: cal.orientation, detail, ..crate::look::Geo::full(w, h) }))
 }
 
 /// Crop at full resolution from a shared base (like [`Session::render_region`]); `None` as in [`full_from_base`].
@@ -723,9 +765,29 @@ fn region_plain_from_base(cal: &Calibration, base: &SppBase, s: &Settings, regio
     }
     let [w, h] = size_of(cal);
     let geo = crate::look::Geo { full_w: w, full_h: h, off_x: region[0], off_y: region[1], scale: 1.0, camera: cal.orientation, detail: detail_spp(cal, base, s) };
-    let mut img = render_from_spp(cal, base, s, Some(region));
+    Some(spp_with_look(cal, base, s, Some(region), false, geo))
+}
+
+/// Output stage on Sigma's base plus the look stage, for the whole image or a crop (`fine` as in
+/// [`render_from_spp_with`]). On the graphics card when it can: the base stays resident there, the output goes into the
+/// look chain on the card and comes back once ([`crate::gpu_output`], [`crate::look::apply_resident`]); otherwise the
+/// processor path. Film and the profile amount always take the processor path.
+fn spp_with_look(cal: &Calibration, base: &SppBase, s: &Settings, region: Option<[usize; 4]>, fine: bool, geo: crate::look::Geo) -> Rgb16 {
+    spp_with_look_then(cal, base, s, region, fine, geo, None).0
+}
+
+/// [`spp_with_look`] followed by `tail` (the crop) on the card before the single read back; the flag says whether
+/// `tail` was applied (otherwise the caller applies it on the processor).
+fn spp_with_look_then(cal: &Calibration, base: &SppBase, s: &Settings, region: Option<[usize; 4]>, fine: bool, geo: crate::look::Geo, tail: Option<&dyn pools::GpuStage>) -> (Rgb16, bool) {
+    if !s.film.is_active() && crate::profile::neutral(cal, s).is_none() {
+        let fill = (s.fill_light != 0.0).then(|| base.fill_map());
+        if let Some(done) = crate::gpu_output(&base.counts, region, cal, s, &base.matrix(cal), fill, fine, true).and_then(|out| crate::look::apply_resident_then(&out, s, geo, tail)) {
+            return done;
+        }
+    }
+    let mut img = render_from_spp_with(cal, base, s, region, fine);
     crate::look::apply(&mut img, s, geo);
-    Some(img)
+    (img, false)
 }
 
 /// Is there a wide-gamut output for these (effective) settings? Not for film (its output is defined in sRGB),
@@ -754,6 +816,15 @@ pub fn wide_from_base(cal: &Calibration, base: &SppBase, s: &Settings, region: O
     let [w, h] = size_of(cal);
     // a crop: plus the reach of every stage with a neighbourhood ([`crate::region::margin`]), cut off afterwards
     let outer = region.map(|r| crate::local::expand(r, crate::region::margin(s, [w, h]), [w, h]));
+    let (ox, oy) = outer.map_or((0, 0), |r| (r[0], r[1]));
+    let geo = crate::look::Geo { full_w: w, full_h: h, off_x: ox, off_y: oy, scale: 1.0, camera: cal.orientation, detail: detail_spp(cal, base, s) };
+    let crop = |img: Linear| match (outer, region) {
+        (Some(o), Some(r)) => crop_margin(img, o, r),
+        _ => img,
+    };
+    if let Some(img) = wide_on_card(cal, base, s, outer, false, geo) {
+        return Some(crop(img));
+    }
     let mut img = crate::profile::mix_f32(s, n.as_ref(), |t| match outer {
         None => crate::render_counts_wide_with_haze(&base.counts, cal, t, &m, fill, haze.map(|h| &**h), toneq.as_ref()),
         Some(r) => {
@@ -761,13 +832,25 @@ pub fn wide_from_base(cal: &Calibration, base: &SppBase, s: &Settings, region: O
             crate::render_counts_wide_with_haze(&counts, cal, t, &m, map.as_deref(), haze.as_deref(), toneq.as_ref())
         }
     });
-    let (ox, oy) = outer.map_or((0, 0), |r| (r[0], r[1]));
-    let geo = crate::look::Geo { full_w: w, full_h: h, off_x: ox, off_y: oy, scale: 1.0, camera: cal.orientation, detail: detail_spp(cal, base, s) };
     crate::look::wide::apply(&mut img.data, img.width, img.height, s, geo).ok()?;
-    Some(match (outer, region) {
-        (Some(o), Some(r)) => crop_margin(img, o, r),
-        _ => img,
-    })
+    Some(crop(img))
+}
+
+/// The wide-gamut output on Sigma's base plus the look stage on the card, for the whole image or `region`
+/// ([`crate::gpu_output_wide`], [`crate::look::wide::apply_resident`]): the base stays resident, the output goes into the
+/// look chain on the card and comes back once. `None` when the card cannot or the profile amount mixes two renderings
+/// (the processor path then computes it).
+fn wide_on_card(cal: &Calibration, base: &SppBase, s: &Settings, region: Option<[usize; 4]>, fine: bool, geo: crate::look::Geo) -> Option<Linear> {
+    if crate::profile::neutral(cal, s).is_some() {
+        return None;
+    }
+    let fill = (s.fill_light != 0.0).then(|| base.fill_map());
+    let haze = (s.dehaze != 0.0).then(|| base.haze());
+    let toneq = base.toneq(cal, s);
+    let out = crate::gpu_output_wide(&base.counts, region, cal, s, &base.matrix(cal), fill, haze.map(|h| &**h), toneq.as_ref(), fine, true)?;
+    let (width, height) = (out.width(), out.height());
+    let data = crate::look::wide::apply_resident(&out, s, geo)?;
+    Some(Linear { width, height, data, detail: None, haze: None, toneq: None, mono: false })
 }
 
 /// The crop `region` of an image computed for the larger crop `outer` (`region` plus its margin, see
@@ -830,7 +913,7 @@ pub fn grain_region_from_base(cal: &Calibration, base: &SppBase, s: &Settings, r
 /// part of it). The own pipeline's data are normalised to sensor saturation (white = 1).
 fn attach_toneq(lin: &mut Linear, s: &Settings) {
     if crate::tone_eq::wanted(s) && !lin.toneq.as_ref().is_some_and(|m| m.grid().fits(&s.tone_eq) && (m.width, m.height) == (lin.width, lin.height)) {
-        let grid = crate::tone_eq::Grid::analyze(&lin.data, lin.width, lin.height, 1.0, &s.tone_eq);
+        let grid = crate::companions::toneq(crate::companions::Picture::of(lin), 1.0, &s.tone_eq);
         lin.toneq = Some(crate::tone_eq::Mask::full(std::sync::Arc::new(grid)));
     }
 }
@@ -838,14 +921,14 @@ fn attach_toneq(lin: &mut Linear, s: &Settings) {
 /// Dehaze analysis of the whole image, computed once and kept with the image (crops take their part of it).
 fn attach_haze(lin: &mut Linear, s: &Settings) {
     if s.dehaze != 0.0 && lin.haze.is_none() {
-        lin.haze = Some(std::sync::Arc::new(crate::dehaze::HazeField::analyze(&lin.data, lin.width, lin.height, 1.0)));
+        lin.haze = Some(std::sync::Arc::new(crate::companions::haze(crate::companions::Picture::of(lin))));
     }
 }
 
 /// Output stage on the SPP base `lin` (full image or crop): film or Sigma's tone curve. `haze`: the dehaze analysis
-/// of the whole base (crops take their part of it).
+/// of the whole base (crops take their part of it). `fine`: interpolated tone curve instead of Sigma's tables.
 #[allow(clippy::too_many_arguments)]
-fn spp_output(cal: &Calibration, lin: &Linear, fill_map: Option<&[f32]>, haze: Option<&std::sync::Arc<crate::dehaze::HazeField>>, toneq: Option<&crate::tone_eq::Mask>, m: &crate::matrix::Mat3, s: &Settings, region: Option<[usize; 4]>) -> Rgb16 {
+fn spp_output(cal: &Calibration, lin: &Linear, fill_map: Option<&[f32]>, haze: Option<&std::sync::Arc<crate::dehaze::HazeField>>, toneq: Option<&crate::tone_eq::Mask>, m: &crate::matrix::Mat3, s: &Settings, region: Option<[usize; 4]>, fine: bool) -> Rgb16 {
     if s.film.is_active() {
         // Film simulation instead of Sigma's tone curve; crops with margin (halation, DIR)
         let film = film_region(cal, lin.width, lin.height, cal.orientation, s, region, |r| {
@@ -856,11 +939,12 @@ fn spp_output(cal: &Calibration, lin: &Linear, fill_map: Option<&[f32]>, haze: O
             return img;
         }
     }
+    let output = if fine { crate::render_counts_fine_with_haze } else { crate::render_counts_with_haze };
     match region {
-        None => crate::render_counts_with_haze(lin, cal, s, m, fill_map, haze.map(|h| &**h), toneq),
+        None => output(lin, cal, s, m, fill_map, haze.map(|h| &**h), toneq),
         Some(r) => {
             let (counts, map, haze, toneq) = crop_with_map_haze(lin, fill_map, haze, toneq, r);
-            crate::render_counts_with_haze(&counts, cal, s, m, map.as_deref(), haze.as_deref(), toneq.as_ref())
+            output(&counts, cal, s, m, map.as_deref(), haze.as_deref(), toneq.as_ref())
         }
     }
 }
@@ -965,8 +1049,8 @@ impl FillMap {
             return None;
         }
         Some(self.get_or_compute(|| match self.kind {
-            FillKind::Own => filllight::log_gain_map(lin, cal),
-            _ => filllight::log_gain_map_counts(lin),
+            FillKind::Own => crate::companions::fill_map_own(lin, cal),
+            _ => crate::companions::fill_map_counts(lin),
         }))
     }
 
@@ -1023,7 +1107,7 @@ impl Preview {
     /// (radii and noise model scaled by the factor) plus Fill Light map.
     pub fn developed(mut lin: Linear, factor: usize, cal: &Calibration, s: &Settings) -> Self {
         if s.denoise {
-            denoise::denoise_scaled(&mut lin, cal, DenoiseSliders::new(s.nr_luma, s.nr_chroma), factor);
+            crate::denoise_gpu::denoise_scaled(&mut lin, cal, DenoiseSliders::new(s.nr_luma, s.nr_chroma), factor);
         }
         Self { lin, fill_map: FillMap::new(FillKind::Own), factor, spp: None, rescue_rows: None, detail: None }
     }
@@ -1034,7 +1118,7 @@ impl Preview {
     pub fn developed_at(mut lin: Linear, factor: usize, cal: &Calibration, s: &Settings, path: &Path) -> Self {
         let s = &*s.effective();
         if s.denoise {
-            denoise::denoise_scaled(&mut lin, cal, DenoiseSliders::new(s.nr_luma, s.nr_chroma), factor);
+            crate::denoise_gpu::denoise_scaled(&mut lin, cal, DenoiseSliders::new(s.nr_luma, s.nr_chroma), factor);
         }
         if let Some(g) = s.lens_geo_key_at(path) {
             lin = crate::lens::correct_base(path, &g, lin);
@@ -1094,6 +1178,9 @@ impl Preview {
         if let Some(r) = self.detail.filter(|r| r.canonical) {
             crate::detail_stats::begin(r.source, s);
         }
+        if let Some(img) = self.render_resident(cal, s) {
+            return img;
+        }
         let mut img = self.render_base_effective(cal, s);
         if let (true, Some(rows)) = (s.view_rescue && s.view != View::Developed && !s.view.is_stage(), &self.rescue_rows) {
             crate::damaged::mark_rows(&mut img, rows, s.view);
@@ -1102,6 +1189,28 @@ impl Preview {
         let geo = crate::look::Geo { full_w: self.lin.width * f, full_h: self.lin.height * f, off_x: 0, off_y: 0, scale: f as f32, camera: cal.orientation, detail: self.detail };
         crate::look::apply(&mut img, s, geo);
         img
+    }
+
+    /// [`Self::render`] of a preview from Sigma's base on the graphics card: the preview's counts stay on the card, a
+    /// slider move uploads only the parameters and the tone table, output and look chain run there and the image comes
+    /// back once ([`crate::gpu_output`]). `None`: the processor path (film, profile amount, a step the card does not
+    /// have).
+    fn render_resident(&self, cal: &Calibration, s: &Settings) -> Option<Rgb16> {
+        let (_, matrix) = self.spp.as_ref()?;
+        if s.view != View::Developed || s.film.is_active() || crate::profile::neutral(cal, s).is_some() {
+            return None;
+        }
+        // noise brake only at full resolution, as in [`Self::render_base_core`]
+        let no_brake;
+        let s = if self.factor > 1 && s.noise_brake != crate::NoiseBrake::Off {
+            no_brake = Settings { noise_brake: crate::NoiseBrake::Off, ..s.clone() };
+            &no_brake
+        } else {
+            s
+        };
+        let map = self.fill_map.for_settings(&self.lin, cal, s);
+        let out = crate::gpu_output(&self.lin, None, cal, s, matrix, map, false, true)?;
+        crate::look::apply_resident(&out, s, self.geo(cal))
     }
 
     /// Like [`Self::render`], but as extended (unclipped) sRGB-encoded floats for a wide-gamut display:
@@ -1114,10 +1223,34 @@ impl Preview {
         if s.view != View::Developed || s.film.is_active() || s.monochrome || cal.is_classic() {
             return Ok(None);
         }
+        if let Some(img) = self.render_wide_resident(cal, s) {
+            return Ok(Some(img));
+        }
         let n = crate::profile::neutral(cal, s);
         let mut img = crate::profile::mix_f32(s, n.as_ref(), |t| self.render_wide_core(cal, t));
         crate::look::wide::apply(&mut img.data, img.width, img.height, s, self.geo(cal))?;
         Ok(Some(img))
+    }
+
+    /// [`Self::render_wide`] on the graphics card as [`Self::render_resident`]: the wide output of the preview's counts
+    /// ([`crate::gpu_output_wide`]) goes into the look chain on floats and comes back once. `None`: the processor path.
+    fn render_wide_resident(&self, cal: &Calibration, s: &Settings) -> Option<Linear> {
+        let (_, matrix) = self.spp.as_ref()?;
+        if crate::profile::neutral(cal, s).is_some() {
+            return None;
+        }
+        let no_brake;
+        let s = if self.factor > 1 && s.noise_brake != crate::NoiseBrake::Off {
+            no_brake = Settings { noise_brake: crate::NoiseBrake::Off, ..s.clone() };
+            &no_brake
+        } else {
+            s
+        };
+        let map = self.fill_map.for_settings(&self.lin, cal, s);
+        let out = crate::gpu_output_wide(&self.lin, None, cal, s, matrix, map, None, None, false, true)?;
+        let (width, height) = (out.width(), out.height());
+        let data = crate::look::wide::apply_resident(&out, s, self.geo(cal))?;
+        Some(Linear { width, height, data, detail: None, haze: None, toneq: None, mono: false })
     }
 
     fn render_wide_core(&self, cal: &Calibration, s: &Settings) -> Linear {
@@ -1323,6 +1456,44 @@ mod tests {
     }
 }
 
+/// 16-bit export from a Merrill base: true 16-bit gradations instead of Sigma's tables (at most 4096 levels per
+/// channel), deviating from the table output by a fraction of an 8-bit step. Photo: `GRAINEO_TEST_MERRILL_PHOTO`
+/// (a Merrill X3F, e.g. a still life); skipped without it.
+#[cfg(test)]
+mod fine_output_tests {
+    use super::*;
+
+    fn levels(img: &Rgb16, c: usize) -> usize {
+        let mut seen = vec![false; 65536];
+        img.data.iter().skip(c).step_by(3).for_each(|&v| seen[v as usize] = true);
+        seen.iter().filter(|&&b| b).count()
+    }
+
+    #[test]
+    fn fine_against_tables() {
+        let Some(path) = std::env::var_os("GRAINEO_TEST_MERRILL_PHOTO").map(PathBuf::from).filter(|p| p.is_file()) else { return };
+        let s = Settings::default();
+        let mut session = Session::open(&path).unwrap();
+        let base = session.ensure_spp(&s).unwrap();
+        let cal = session.cal.clone();
+        let tables = render_from_spp(&cal, &base, &s, None);
+        let fine = render_from_spp_with(&cal, &base, &s, None, true);
+        assert_eq!(tables.data, render_from_spp(&cal, &base, &s, None).data, "table output stays as it was");
+        assert_eq!(tables.data.len(), fine.data.len());
+        let (mut sum, mut max) = (0u64, 0u16);
+        for (&a, &b) in tables.data.iter().zip(&fine.data) {
+            let d = a.abs_diff(b);
+            sum += d as u64;
+            max = max.max(d);
+        }
+        let mean = sum as f64 / tables.data.len() as f64;
+        let lv: Vec<(usize, usize)> = (0..3).map(|c| (levels(&tables, c), levels(&fine, c))).collect();
+        eprintln!("fine against tables: mean {mean:.2}, max {max} of 65535, levels (tables, fine) {lv:?}");
+        assert!(mean < 257.0 * 0.1 && max <= 64, "mean {mean}, max {max}");
+        assert!(lv.iter().all(|&(_, f)| f > 30_000), "levels {lv:?}");
+    }
+}
+
 /// The Sigma base is shared: rendering from it needs no session lock.
 #[cfg(test)]
 mod session_shared_tests {
@@ -1348,7 +1519,7 @@ mod session_shared_tests {
         let mut session = Session::open(&path).unwrap();
         let s = Settings::default();
         assert!(!session.has_spp_for(&s));
-        let counts = crate::diskcache::working_key(&path, &s.spp_key(&path), false, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        let counts = crate::diskcache::working_key(&path, &s.spp_key(&path), &std::sync::atomic::AtomicBool::new(false)).unwrap();
         session.install_spp(s.spp_key(&path), counts);
         assert!(session.has_spp_for(&s));
         let mut other = s.clone();

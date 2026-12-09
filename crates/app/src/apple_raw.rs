@@ -405,7 +405,7 @@ impl AppleView {
                 return false;
             }
             _ => {
-                crate::spinner(painter, r.intersect(rect).center(), 6.5, now, 1.0);
+                crate::spinner(painter, r.intersect(rect).center(), 6.5, now, 1.0, None);
                 return true;
             }
         };
@@ -433,7 +433,7 @@ impl AppleView {
             }
             None => {
                 clip.rect_filled(r.intersect(rect), 0.0, crate::lr::gray(24));
-                crate::spinner(painter, r.intersect(rect).center(), 6.5, now, 1.0);
+                crate::spinner(painter, r.intersect(rect).center(), 6.5, now, 1.0, None);
                 loading = true;
             }
         }

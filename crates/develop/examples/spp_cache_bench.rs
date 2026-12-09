@@ -21,14 +21,14 @@ fn main() {
     let cancel = AtomicBool::new(false);
     develop::diskcache::clear();
     let t = Instant::now();
-    let a = develop::spp::working_key(&path, &key, true, &cancel).unwrap();
+    let a = develop::spp::working_key(&path, &key.with_engine(develop::SppEngine::Fast), &cancel).unwrap();
     println!("recompute 1: {:.0?} (GPU {})  hash {:016x}", t.elapsed(), develop::spp::last_used_gpu(), fnv(&a.data));
     let t = Instant::now();
-    let b = develop::spp::working_key(&path, &key, true, &cancel).unwrap();
+    let b = develop::spp::working_key(&path, &key.with_engine(develop::SppEngine::Fast), &cancel).unwrap();
     println!("recompute 2: {:.0?}  hash {:016x}", t.elapsed(), fnv(&b.data));
     // cache miss: computes and stores in the background
     let t = Instant::now();
-    let c = develop::diskcache::working_key(&path, &key, true, &cancel).unwrap();
+    let c = develop::diskcache::working_key(&path, &key.with_engine(develop::SppEngine::Fast), &cancel).unwrap();
     println!("cache miss: {:.0?}  hash {:016x}", t.elapsed(), fnv(&c.data));
     let mut last = (0, 0);
     for _ in 0..200 {
@@ -43,7 +43,7 @@ fn main() {
     println!("cache: {:.1} MB for {} image(s), raw {:.1} MB (of which detail image {:.1} MB)", last.0 as f64 / 1e6, last.1, (a.data.len() * 4 + raw_l) as f64 / 1e6, raw_l as f64 / 1e6);
     for i in 0..3 {
         let t = Instant::now();
-        let d = develop::diskcache::working_key(&path, &key, true, &cancel).unwrap();
+        let d = develop::diskcache::working_key(&path, &key.with_engine(develop::SppEngine::Fast), &cancel).unwrap();
         let el = t.elapsed();
         let same = d.width == a.width && d.height == a.height && d.data.iter().zip(&c.data).all(|(x, y)| x.to_bits() == y.to_bits());
         // detail image "L" for the sharpness slider must be stored too

@@ -1,0 +1,9 @@
+# cargo audit configuration (scripts/release.sh runs `cargo audit` and stops on any vulnerability).
+# Every ignored advisory needs a reason why graineo cannot reach it; remove the entry once the dependency is updated.
+[advisories]
+ignore = [
+    # curve25519-dalek 4.x, AVX-512 backend of the scalar multiplication. graineo only verifies Ed25519 signatures
+    # (update list) and signs on the release Mac (Apple silicon, no AVX-512); the AVX-512 backend is only built with
+    # a special configuration (nightly + cfg). Fix: move to ed25519-dalek with curve25519-dalek >= 5.1.
+    "RUSTSEC-2026-0620",
+]

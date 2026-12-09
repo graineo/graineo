@@ -138,6 +138,10 @@ struct Watch {
     probe: Option<(u64, u64)>,
     /// reports of the current hang (ms of the last), pass count it belongs to, number
     reported: Option<(u64, u64, u32)>,
+    /// the window was a background window at the last frame (not focused or minimized, so no input reached it):
+    /// macOS lets such a window go without frames (tester logs 1.8.0: false hang reports with samples). No probe and
+    /// no report outside the frame code then; a hang inside the frame code is still reported, marked as such.
+    background: bool,
 }
 
 impl Watch {
@@ -155,6 +159,10 @@ impl Watch {
         let stuck = match where_now(begin, end, now) {
             Where::Start => false,
             Where::FrameCode(ms) => ms >= hang_ms,
+            Where::After(_) if self.background => {
+                self.probe = None;
+                false
+            }
             Where::After(ms) => {
                 match self.probe {
                     // a pass came after the probe: idle (or hidden), all well
@@ -196,6 +204,7 @@ fn start() {
         loop {
             std::thread::sleep(Duration::from_secs(1));
             let (begin, end, beat, now) = (FRAME_BEGIN.load(Ordering::Relaxed), FRAME_END.load(Ordering::Relaxed), BEAT.load(Ordering::Relaxed), now_ms());
+            w.background = background_window();
             match w.step(begin, end, beat, now) {
                 Step::Nothing => {}
                 Step::Probe => {
@@ -211,6 +220,11 @@ fn start() {
             }
         }
     });
+}
+
+/// Not focused or minimized at the last frame (see [`Watch::background`]).
+fn background_window() -> bool {
+    !FOCUSED.load(Ordering::Relaxed) || MINIMIZED.load(Ordering::Relaxed)
 }
 
 fn report(at: Where, n: u32) {
@@ -235,7 +249,8 @@ fn report(at: Where, n: u32) {
     // Windows: did messages reach the UI thread at all (an idle event loop that gets them but runs no pass, or none)?
     #[cfg(windows)]
     let state = format!("{state}; {}", windows_stack::messages_text());
-    let head = format!("ui watchdog: the UI thread does not answer ({n}. report): {what}");
+    let background = if background_window() { " [background window]" } else { "" };
+    let head = format!("ui watchdog: the UI thread does not answer ({n}. report){background}: {what}");
     crate::log(&format!("{head}; {state}"));
     let stack = ui_stack();
     for l in stack.lines() {
@@ -466,6 +481,7 @@ mod tests {
     fn no_answer_to_the_probe_is_a_hang() {
         let mut w = Watch::default();
         assert_eq!(w.step(1_000, 1_010, 1, 11_500), Step::Probe);
+        // (a background window going without frames is never probed or reported: see background_window_is_not_probed)
         assert_eq!(w.step(1_000, 1_010, 1, 15_000), Step::Nothing);
         assert_eq!(w.step(1_000, 1_010, 1, 21_500), Step::Report);
         assert_eq!(w.step(1_000, 1_010, 1, 22_500), Step::Nothing);
@@ -485,5 +501,16 @@ mod tests {
             }
         }
         assert!(beat > 2, "probed while hidden");
+    }
+
+    #[test]
+    fn background_window_is_not_probed() {
+        let mut w = Watch { background: true, ..Watch::default() };
+        // no frame for a long time while unfocused: neither a probe nor a report
+        for t in [12_000, 30_000, 120_000] {
+            assert_eq!(w.step(1_000, 1_010, 1, t), Step::Nothing);
+        }
+        // stuck inside the frame code: still reported
+        assert_eq!(w.step(200_000, 1_010, 1, 215_000), Step::Report);
     }
 }

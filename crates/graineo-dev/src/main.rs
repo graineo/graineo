@@ -41,7 +41,10 @@ use tiff::encoder::{colortype, TiffEncoder};
 use x3f::{CamfEntry, MatrixData, X3fFile};
 
 mod preview_probe;
+mod wide_card_cmd;
+mod false_color_cmd;
 mod look_kernels;
+mod raw_look_card;
 mod detail_stats_check;
 mod hl_speed;
 mod classic_output;
@@ -77,6 +80,7 @@ mod lenscheck;
 mod baseline_compare;
 mod perf;
 mod gpu_b;
+mod visual_eq;
 mod lens_measure;
 mod noise_measure;
 mod hotpixel;
@@ -85,6 +89,8 @@ mod camera_color;
 mod focus_cmd;
 mod lr_handover;
 mod gpu_measure;
+mod sigma_out_cmd;
+mod classic_gpu_cmd;
 mod qa;
 mod bench_data;
 
@@ -96,6 +102,7 @@ pub(crate) fn dev_catalog() -> std::path::PathBuf {
         .unwrap_or_else(|| sysdirs::home().unwrap_or_default().join("Pictures/Lightroom/Lightroom Catalog.lrcat"))
 }
 mod formats_cmd;
+mod big_export_cmd;
 mod rawapp;
 mod dcp_cmd;
 mod ai_denoise_cmd;
@@ -205,6 +212,22 @@ fn main() -> Result<()> {
         return hotpixel::run(&args[1..]);
     }
     // GPU vs. CPU path of the Foveon development: time, deviation, memory, see gpu_measure.rs
+    // Sigma's output stage on the card against the processor: equivalence and times, see sigma_out_cmd.rs
+    // the Classic chain's card steps and the Classic output on the card against the processor, see classic_gpu_cmd.rs
+    if args.first().map(String::as_str) == Some("classic-gpu") {
+        return classic_gpu_cmd::run(&args[1..]);
+    }
+    // the wide-gamut display (P3/HDR) paths: times and equivalence against the processor, see wide_card_cmd.rs
+    // X-Trans false colours on display and export: crops, equivalence, times, see false_color_cmd.rs
+    if args.first().map(String::as_str) == Some("false-color") {
+        return false_color_cmd::run(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("wide-card") {
+        return wide_card_cmd::run(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("sigma-out") {
+        return sigma_out_cmd::run(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("gpu-measure") {
         return gpu_measure::run(&args[1..]);
     }
@@ -231,6 +254,8 @@ fn main() -> Result<()> {
     if cmd == "scene-segments" { return scene_cmd::segments(&args[1..]); }
     if cmd == "mask-ref" { return scene_cmd::mask_ref(&args[1..]); }
     if cmd == "gpub" { return gpu_b::run(&args[1..]); }
+    if cmd == "dcp-make" { return dcp_cmd::make(&args[1..]); }
+    if cmd == "visual-eq" { return visual_eq::run(&args[1..]); }
     if cmd == "perf-reference" { return baseline_compare::reference(&args[1..]); }
     if cmd == "hl-speed" { return hl_speed::run(&args[1..]); }
     if cmd == "preview-probe" { return preview_probe::run(args.get(1).context("file missing")?, args.get(2).context("output prefix missing")?, &args[3..]); }
@@ -400,6 +425,10 @@ fn main() -> Result<()> {
         return ai_denoise_cmd::run(&args[1..]);
     }
     // format check over a folder of sample files (grid, previews, info, develop, export, import), see formats_cmd.rs
+    // very large finished images: strip export against the whole image (memory, time, equality), see big_export_cmd.rs
+    if cmd == "big-export" {
+        return big_export_cmd::run(&args[0..]);
+    }
     if cmd == "formats" {
         return formats_cmd::run(&args[1..]);
     }
@@ -432,6 +461,9 @@ fn main() -> Result<()> {
         let dng = raw::workarounds::lossy_dng::write_test_dng(img.as_raw(), img.width() as usize, img.height() as usize, 256, 92);
         std::fs::write(args.get(2).context("output file missing")?, dng)?;
         return Ok(());
+    }
+    if cmd == "raw-look-card" {
+        return raw_look_card::run(file, &args[2..]);
     }
     if cmd == "rawapp" {
         return rawapp::run(file, &args[2..]);
@@ -621,7 +653,9 @@ fn main() -> Result<()> {
         // fingerprint of the SPP base (checks that optimizations stay bit-identical)
         "spphash" => {
             let t = Instant::now();
-            let c = develop::spp::working(std::path::Path::new(file), None).map_err(anyhow::Error::msg)?;
+            // `--fast`: the fast way (graphics card) instead of the bit-exact reference
+            let engine = develop::spp::engine(args.iter().any(|a| a == "--fast"));
+            let c = develop::spp::working_with(std::path::Path::new(file), None, engine).map_err(anyhow::Error::msg)?;
             let mut h: u64 = 0xcbf29ce484222325;
             for v in &c.data {
                 for b in v.to_bits().to_le_bytes() {
@@ -669,7 +703,7 @@ fn main() -> Result<()> {
 }
 
 /// `sppsharp <X3F>`: checks the sharpness slider.
-/// 1. Base without sharpening (`X3F_SPP_TEST=sharpen=0`) + `sharpen_px(L, base)` must give the
+/// 1. Base without sharpening (test override `sharpen=0`) + `sharpen_px(L, base)` must give the
 ///    normal SPP base bit-identically (detail image and computation exact).
 /// 2. For s ≠ 0: incremental (base + Δ, as SPP does when the slider is moved) against
 ///    single-step (`sharpen = amt(s)`, as SPP does when developing fresh with s).
@@ -679,13 +713,12 @@ fn sppsharp(file: &str) -> Result<()> {
     let key = develop::SppKey { mode: None, nr: (2, 2), ..Default::default() };
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let run = |amt: Option<f32>| -> Result<develop::Linear> {
+        let key = key.with_engine(develop::SppEngine::Reference);
         match amt {
-            Some(a) => std::env::set_var("X3F_SPP_TEST", format!("sharpen={a:e}")),
-            None => std::env::remove_var("X3F_SPP_TEST"),
+            Some(a) => develop::spp::working_key_test(path, &key, &format!("sharpen={a:e}"), &cancel),
+            None => develop::spp::working_key(path, &key, &cancel),
         }
-        let r = develop::spp::working_key(path, &key, false, &cancel).map_err(anyhow::Error::msg);
-        std::env::remove_var("X3F_SPP_TEST");
-        r
+        .map_err(anyhow::Error::msg)
     };
     let base = run(None)?;
     let d = base.detail.clone().context("no detail image")?;
@@ -732,7 +765,7 @@ fn sppsharp(file: &str) -> Result<()> {
         println!("    vs. single-step – incremental: {} | reversed+single-step: {}", fmt(st[0]), fmt(st[1]));
     }
     // GPU version: detail image vs. CPU
-    let gpu = develop::spp::working_key(path, &key, true, &cancel).map_err(anyhow::Error::msg)?;
+    let gpu = develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Fast), &cancel).map_err(anyhow::Error::msg)?;
     if develop::spp::last_used_gpu() {
         let g = gpu.detail.clone().context("no detail image (GPU)")?;
         let (mut n, mut max) = (0usize, 0i32);
@@ -789,7 +822,8 @@ fn sppsharp(file: &str) -> Result<()> {
     Ok(())
 }
 
-/// `sppgpu <X3F>`: compute the SPP working image on CPU and GPU, print times and deviation.
+/// `sppgpu <X3F>`: compute the SPP working image on CPU and GPU, print times and the criterion "visually
+/// indistinguishable" ([`develop::visual_equivalence`]) of both rendered with default settings.
 fn sppgpu(file: &str, sliders: &[String]) -> Result<()> {
     let path = std::path::Path::new(file);
     // values 0…1; negative (e.g. −0.25) = level "Off"
@@ -808,26 +842,17 @@ fn sppgpu(file: &str, sliders: &[String]) -> Result<()> {
         Err(e) => eprintln!("no GPU: {e}"),
     }
     let t = Instant::now();
-    let cpu = develop::spp::working_key(path, &key, false, &cancel).map_err(anyhow::Error::msg)?;
+    let cpu = develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Reference), &cancel).map_err(anyhow::Error::msg)?;
     let t_cpu = t.elapsed();
     let mut gpu = None;
     let mut times = Vec::new();
     for _ in 0..4 {
         let t = Instant::now();
         // `GRAINEO_SPP_COMPARE_NUDGE=…`: instead of the GPU, a second CPU run with this
-        // X3F_SPP_TEST value (sensitivity test).
+        // test override of the noise parameters (sensitivity test).
         gpu = Some(match std::env::var("GRAINEO_SPP_COMPARE_NUDGE") {
-            Ok(spec) => {
-                let old = std::env::var("X3F_SPP_TEST").ok();
-                std::env::set_var("X3F_SPP_TEST", spec);
-                let r = develop::spp::working_key(path, &key, false, &cancel);
-                match old {
-                    Some(v) => std::env::set_var("X3F_SPP_TEST", v),
-                    None => std::env::remove_var("X3F_SPP_TEST"),
-                }
-                r
-            }
-            Err(_) => develop::spp::working_key(path, &key, true, &cancel),
+            Ok(spec) => develop::spp::working_key_test(path, &key.with_engine(develop::SppEngine::Reference), &spec, &cancel),
+            Err(_) => develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Fast), &cancel),
         }
         .map_err(anyhow::Error::msg)?);
         times.push(t.elapsed());
@@ -838,91 +863,28 @@ fn sppgpu(file: &str, sliders: &[String]) -> Result<()> {
         times.iter().min().unwrap(), times, develop::spp::last_used_gpu()
     );
     anyhow::ensure!(cpu.width == gpu.width && cpu.height == gpu.height, "sizes differ");
-    let peak = cpu.data.iter().cloned().fold(0f32, f32::max) as f64;
-    let (mut se, mut sae, mut max, mut at, mut se_g) = (0f64, 0f64, 0f64, 0, 0f64);
-    let w = cpu.width;
-    let mut col = vec![0f64; w];
-    let mut row = vec![0f64; cpu.height];
-    for (i, (a, b)) in cpu.data.iter().zip(&gpu.data).enumerate() {
-        let d = (*a as f64 - *b as f64).abs();
-        se += d * d;
-        sae += d;
-        if d > max {
-            max = d;
-            at = i / 3;
-        }
-        col[(i / 3) % w] += d;
-        row[i / 3 / w] += d;
-        // gamma-encoded comparison (≈ rendered image, peak = 1).
-        let g = |v: f32| (v.max(0.0) as f64 / peak).powf(1.0 / 2.2);
-        let dg = g(*a) - g(*b);
-        se_g += dg * dg;
+    // both rendered with default settings and held to the criterion "visually indistinguishable"
+    let session = develop::Session::open(file)?;
+    let s = develop::Settings::default();
+    let m = session.cal.mode(key.mode.as_deref()).cam_to_srgb;
+    let a = develop::render_counts(&cpu, &session.cal, &s, &m, None);
+    let b = develop::render_counts(&gpu, &session.cal, &s, &m, None);
+    let r = develop::visual_equivalence::compare(&a, &b).map_err(anyhow::Error::msg)?;
+    visual_eq::report("GPU against CPU", &r);
+    // `GRAINEO_SPP_SAVE=<file>`: keep the GPU rendering (16-bit RGB, raw); `GRAINEO_SPP_AGAINST=<file>`: compare
+    // with one kept by another run (e.g. `X3F_SPP_KEPT_CARD=0`, the previous way)
+    if let Ok(out) = std::env::var("GRAINEO_SPP_SAVE") {
+        std::fs::write(&out, b.data.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?;
     }
-    let n = cpu.data.len() as f64;
-    println!(
-        "counts: PSNR {:.1} dB (peak {peak:.0}), mean |Δ| {:.4}, max |Δ| {max:.2} at ({}, {}) – CPU {:?} GPU {:?}",
-        10.0 * (peak * peak / (se / n)).log10(),
-        sae / n,
-        at % w,
-        at / w,
-        cpu.pixel(at % w, at / w),
-        gpu.pixel(at % w, at / w),
-    );
-    println!("gamma 1/2.2 encoded: PSNR {:.1} dB", 10.0 * (1.0 / (se_g / n)).log10());
-    // systematic offset (mean of the signed deviation, relative).
-    let (mut sd, mut sc) = (0f64, 0f64);
-    for (a, b) in cpu.data.iter().zip(&gpu.data) {
-        sd += *b as f64 - *a as f64;
-        sc += *a as f64;
+    if let Ok(other) = std::env::var("GRAINEO_SPP_AGAINST") {
+        let bytes = std::fs::read(&other)?;
+        let data: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        anyhow::ensure!(data.len() == b.data.len(), "kept rendering has another size");
+        let identical = data == b.data;
+        let old = develop::Rgb16 { width: b.width, height: b.height, data };
+        let r = develop::visual_equivalence::compare(&old, &b).map_err(anyhow::Error::msg)?;
+        visual_eq::report(&format!("GPU against the kept rendering (bit-identical: {identical})"), &r);
     }
-    println!("mean deviation GPU−CPU: {:+.2e} (relative {:+.2e})", sd / n, sd / sc);
-    // tile edge check: columns/rows with the largest mean deviation.
-    let top = |v: &[f64], len: usize| {
-        let mut idx: Vec<usize> = (0..v.len()).collect();
-        idx.sort_by(|a, b| v[*b].total_cmp(&v[*a]));
-        let mean = v.iter().sum::<f64>() / v.len() as f64 / (len * 3) as f64;
-        let list: Vec<String> = idx[..6].iter().map(|&i| format!("{i}:{:.4}", v[i] / (len * 3) as f64)).collect();
-        format!("mean {mean:.4}, largest {}", list.join(" "))
-    };
-    if std::env::var_os("GRAINEO_SPP_DIFFMAP").is_some() {
-        // coarse map of the mean |Δ| in 32×24 blocks.
-        let (bw, bh) = (cpu.width.div_ceil(32), cpu.height.div_ceil(24));
-        for by in 0..24 {
-            let mut line = String::new();
-            for bx in 0..32 {
-                let (mut sum, mut cnt) = (0f64, 0f64);
-                for y in by * bh..((by + 1) * bh).min(cpu.height) {
-                    for x in bx * bw..((bx + 1) * bw).min(w) {
-                        for c in 0..3 {
-                            let i = (y * w + x) * 3 + c;
-                            sum += (cpu.data[i] as f64 - gpu.data[i] as f64).abs();
-                            cnt += 1.0;
-                        }
-                    }
-                }
-                let m = sum / cnt.max(1.0);
-                line.push(if m < 0.001 { '.' } else if m < 0.01 { '1' } else if m < 0.1 { '2' } else if m < 1.0 { '3' } else { '#' });
-            }
-            println!("  {line}");
-        }
-    }
-    if let Some(prefix) = std::env::var_os("GRAINEO_SPP_DIFF_PPM") {
-        // images for visual comparison: CPU and GPU in display gamma, |Δ| amplified ×40
-        let prefix = prefix.to_string_lossy().into_owned();
-        let h = cpu.height;
-        let enc = |v: f32| ((v.max(0.0) as f64 / peak).powf(1.0 / 2.2) * 255.0).round().min(255.0) as u8;
-        let write = |name: &str, f: &dyn Fn(usize) -> u8| -> Result<()> {
-            let mut bytes = format!("P6\n{w} {h}\n255\n").into_bytes();
-            bytes.extend((0..cpu.data.len()).map(f));
-            std::fs::write(format!("{prefix}-{name}.ppm"), bytes)?;
-            Ok(())
-        };
-        write("cpu", &|i| enc(cpu.data[i]))?;
-        write("gpu", &|i| enc(gpu.data[i]))?;
-        write("diff", &|i| (((cpu.data[i] as f64 - gpu.data[i] as f64).abs() * 40.0).min(255.0)) as u8)?;
-    }
-    println!("columns mean |Δ|: {}", top(&col, cpu.height));
-    println!("rows    mean |Δ|: {}", top(&row, w));
     Ok(())
 }
 
@@ -998,6 +960,8 @@ fn develop_cmd(file: &str, out: &str, flags: &[String]) -> Result<()> {
         match a.split_once('=') {
             None if a == "--mono" => s.monochrome = true,
             None if a == "--reference" => reference = true,
+            // 16-bit output from Sigma's base with Sigma's integer tables (reference output of scripts/check.sh)
+            None if a == "--sigma-tables" => opts.sigma_tables = true,
             // initial values as in the app for a photo without own settings (SPP/camera values in the X3F)
             None if a == "--baseline" => s = develop::sppa::baseline(file).unwrap_or_default(),
             // colour even if the camera was set to black and white (after --baseline)
@@ -1114,7 +1078,9 @@ fn develop_cmd(file: &str, out: &str, flags: &[String]) -> Result<()> {
         }
     }
     // after the loop: `--baseline` and `--settings` replace the settings
-    s.sigma_reference = reference;
+    if reference {
+        s.sigma_engine = Some(develop::SppEngine::Reference);
+    }
     let path = std::path::Path::new(out);
     let mut format = develop::export::Format::from_path(path).context("unknown output format (jpg, jxl, tif, png, dng)")?;
     if profiles && format == develop::export::Format::Dng {
@@ -1883,7 +1849,7 @@ fn camera_samples(args: &[String]) -> Result<()> {
 /// root first.
 fn sync_cmd(args: &[String]) -> Result<()> {
     anyhow::ensure!(std::env::var_os("GRAINEO_DATA_DIR").is_some(), "only with GRAINEO_DATA_DIR (test folder)");
-    let db = library::db::Db::standard().map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let db = library::tool_guard::open_for_tool(false).map_err(anyhow::Error::msg)?;
     if let Some(i) = args.iter().position(|a| a == "--folder") {
         let p = args.get(i + 1).context("--folder <path>")?;
         let t = Instant::now();
@@ -1928,7 +1894,7 @@ fn sync_cmd(args: &[String]) -> Result<()> {
 fn apple_photos_sync_cmd() -> Result<()> {
     anyhow::ensure!(std::env::var_os("GRAINEO_DATA_DIR").is_some(), "only with GRAINEO_DATA_DIR (test folder)");
     let m = library::apple_photos::standard().context("no Apple Photos library found")?;
-    let db = library::db::Db::standard().map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let db = library::tool_guard::open_for_tool(false).map_err(anyhow::Error::msg)?;
     let t = Instant::now();
     let b = library::apple_photos::reconcile(&db, &m).map_err(anyhow::Error::msg)?;
     println!("photos: {} total, {} new, {} removed, {} collections ({:.1} s)", b.total, b.new, b.removed, b.albums, t.elapsed().as_secs_f32());

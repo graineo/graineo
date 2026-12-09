@@ -155,7 +155,8 @@ fn write_atomic_with(target: &Path, content: &[u8], sync: bool) -> std::io::Resu
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     for _ in 0..8 {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp = dir.join(format!(".{name}.{}-{n}-{:x}.tmp", std::process::id(), nanos));
+        let marker = format!(".{}-{n}-{:x}.tmp", std::process::id(), nanos);
+        let tmp = dir.join(format!(".{}{marker}", fit_name(&name, 1 + marker.len())));
         let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -189,7 +190,25 @@ fn side_name(target: &Path, extension_of: &str) -> std::io::Result<std::path::Pa
     let name = target.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "kein Dateiname"))?.to_string_lossy().into_owned();
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    Ok(dir.join(format!(".{name}.{}-{n}-{:x}.{extension_of}", std::process::id(), nanos)))
+    let marker = format!(".{}-{n}-{:x}.{extension_of}", std::process::id(), nanos);
+    Ok(dir.join(format!(".{}{marker}", fit_name(&name, 1 + marker.len()))))
+}
+
+/// Longest name a file system takes (bytes; APFS, NTFS and ext4 take 255).
+const NAME_MAX: usize = 255;
+
+/// `name` shortened (at a character boundary) so that `extra` more bytes still fit into one file name: a side file of
+/// a photo with a long name must not fail for its own longer name.
+fn fit_name(name: &str, extra: usize) -> &str {
+    let room = NAME_MAX.saturating_sub(extra);
+    if name.len() <= room {
+        return name;
+    }
+    let mut end = room;
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    &name[..end]
 }
 
 /// Path for a side file that another writer creates itself (e.g. an image export): next to `target`,
@@ -200,7 +219,69 @@ pub fn side_path(target: &Path) -> std::io::Result<std::path::PathBuf> {
     let name = target.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "kein Dateiname"))?.to_string_lossy().into_owned();
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    Ok(dir.join(format!(".{}-{n}-{:x}-{name}", std::process::id(), nanos)))
+    let prefix = format!(".{}-{n}-{:x}-", std::process::id(), nanos);
+    // keep the extension (the writer chooses its format by it), shorten the stem
+    let ext = target.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let stem = name.strip_suffix(ext.as_str()).unwrap_or(&name);
+    Ok(dir.join(format!("{prefix}{}{ext}", fit_name(stem, prefix.len() + ext.len()))))
+}
+
+/// Open a new side file for a copy whose bytes are checked afterwards (`create_new`). On macOS the written pages do
+/// not stay in the file cache (`F_NOCACHE`): the check that reads the copy back ([`crate::card_import::sha256_uncached`])
+/// must get its bytes from the drive, not from the memory that just wrote them.
+fn create_copy_file(tmp: &Path) -> std::io::Result<std::fs::File> {
+    let f = std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: plain fcntl on an open descriptor
+        unsafe { libc::fcntl(f.as_raw_fd(), libc::F_NOCACHE, 1) };
+    }
+    Ok(f)
+}
+
+/// Flush a written copy to the drive (`sync_all`, on macOS `F_FULLFSYNC`) and drop its pages from the file cache,
+/// so reading it again reads the drive ([`drop_cached_pages`]).
+fn finish_copy_file(f: &std::fs::File) -> std::io::Result<()> {
+    f.sync_all()?;
+    drop_cached_pages(f);
+    Ok(())
+}
+
+/// Drop the cached pages of the open file `f` (best effort): a following read comes from the drive.
+/// - macOS: a mapping of the file is invalidated (`msync` with `MS_INVALIDATE` discards its cached pages);
+/// - Linux: written pages are flushed (`fdatasync`), then dropped (`POSIX_FADV_DONTNEED` only drops clean pages);
+/// - Windows: nothing to do, the check reads with `FILE_FLAG_NO_BUFFERING`, which bypasses the cache.
+pub(crate) fn drop_cached_pages(f: &std::fs::File) {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::os::fd::AsRawFd;
+        let fd = f.as_raw_fd();
+        #[cfg(target_os = "linux")]
+        // SAFETY: plain calls on an open descriptor
+        unsafe {
+            libc::fdatasync(fd);
+            libc::posix_fadvise(fd, 0, 0, libc::POSIX_FADV_DONTNEED);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+            if len == 0 || len > isize::MAX as u64 {
+                return;
+            }
+            // a read-only shared mapping of the whole file; `MS_INVALIDATE` discards the cached pages of the file
+            // SAFETY: the mapping is created, invalidated and removed here; nothing reads through it
+            unsafe {
+                let m = libc::mmap(std::ptr::null_mut(), len as usize, libc::PROT_READ, libc::MAP_SHARED, fd, 0);
+                if m != libc::MAP_FAILED {
+                    libc::msync(m, len as usize, libc::MS_INVALIDATE);
+                    libc::munmap(m, len as usize);
+                }
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = f;
 }
 
 /// Creates a new side file next to `target` (`create_new`: follows no existing link, overwrites nothing)
@@ -209,12 +290,12 @@ pub fn side_path(target: &Path) -> std::io::Result<std::path::PathBuf> {
 pub fn side_copy(source: &Path, target: &Path) -> std::io::Result<std::path::PathBuf> {
     for _ in 0..8 {
         let tmp = side_name(target, PARTIAL_COPY)?;
-        let mut out = match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+        let mut out = match create_copy_file(&tmp) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         };
-        let r = std::fs::File::open(source).and_then(|mut entry| std::io::copy(&mut entry, &mut out)).and_then(|_| out.sync_all());
+        let r = std::fs::File::open(source).and_then(|mut entry| std::io::copy(&mut entry, &mut out)).and_then(|_| finish_copy_file(&out));
         if let Err(e) = r {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
@@ -231,7 +312,7 @@ pub fn side_copy_with_sum(source: &Path, target: &Path, bytes: &mut dyn FnMut(u6
     use std::io::{Read, Write};
     for _ in 0..8 {
         let tmp = side_name(target, PARTIAL_COPY)?;
-        let mut out = match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+        let mut out = match create_copy_file(&tmp) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -251,7 +332,7 @@ pub fn side_copy_with_sum(source: &Path, target: &Path, bytes: &mut dyn FnMut(u6
                 n += k as u64;
                 bytes(n);
             }
-            out.sync_all()
+            finish_copy_file(&out)
         })();
         if let Err(e) = r {
             let _ = std::fs::remove_file(&tmp);
@@ -350,6 +431,29 @@ mod tests {
         let d = std::env::temp_dir().join(format!("graineo-atomar-{}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(), TEST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// I8 (review 1.9.0): a photo with a long name (244 bytes, also with multi-byte characters) is copied; the side
+    /// file of the copy does not fail for its own longer name, and is still recognised as a partial copy.
+    #[test]
+    fn long_names_get_side_files_that_fit() {
+        let d = tmp();
+        for name in ["a".repeat(240) + ".JPG", "ä".repeat(120) + ".JPG"] {
+            assert!(name.len() >= 244);
+            let src = d.join(&name);
+            std::fs::write(&src, b"Inhalt").unwrap();
+            let target = d.join("ziel").join(&name);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            let (part, _) = side_copy_with_sum(&src, &target, &mut |_| {}).unwrap();
+            let part_name = part.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(part_name.len() <= NAME_MAX && partial_copy_stem(&part_name).is_some(), "{part_name}");
+            rename_no_replace(&part, &target).unwrap();
+            assert_eq!(std::fs::read(&target).unwrap(), b"Inhalt");
+            write_atomic(&target.with_extension("xmp"), b"x").unwrap();
+            let p = side_path(&target).unwrap();
+            assert!(p.file_name().unwrap().len() <= NAME_MAX && p.extension().unwrap() == "JPG");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -13,13 +13,13 @@ fn texture_bands_gpu_matches_cpu() {
     let path = dir.join("DP2M5418.X3F");
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let key = develop::SppKey { texture: [30, 120], ..Default::default() };
-    let gpu = develop::spp::working_key(&path, &key, true, &cancel).expect("GPU base");
+    let gpu = develop::spp::working_key(&path, &key.with_engine(develop::SppEngine::Fast), &cancel).expect("GPU base");
     if !develop::spp::last_used_gpu() {
         eprintln!("no GPU used, skipped");
         return;
     }
-    let cpu = develop::spp::working_key(&path, &key, false, &cancel).expect("CPU base");
-    let neutral = develop::spp::working_key(&path, &develop::SppKey::default(), false, &cancel).expect("CPU base 100/100");
+    let cpu = develop::spp::working_key(&path, &key.with_engine(develop::SppEngine::Reference), &cancel).expect("CPU base");
+    let neutral = develop::spp::working_key(&path, &develop::SppKey::default().with_engine(develop::SppEngine::Reference), &cancel).expect("CPU base 100/100");
     assert_eq!((cpu.width, cpu.height), (gpu.width, gpu.height));
     let (mut sum, mut max, mut effect) = (0f64, 0f64, 0f64);
     for ((a, b), n) in cpu.data.iter().zip(&gpu.data).zip(&neutral.data) {

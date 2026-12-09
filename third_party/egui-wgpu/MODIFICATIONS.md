@@ -24,3 +24,6 @@ Made for graineo (November 2026). Everything else is unchanged.
   there.
 - `src/lib.rs`, `src/winit.rs` (29.11.2026): test hook `TEST_SURFACE_INVALID` (static flag, clears itself) – the next
   frame is handled as if `get_current_texture` had returned `CurrentSurfaceTexture::Validation`.
+- `src/renderer.rs`, `src/egui.wgsl` (07.12.2026): `Renderer::set_display_profile` and `Locals.display_profile` – last
+  step of every pixel (`display_transform()`): sRGB → monitor profile (matrix linear sRGB → display RGB, inverse
+  transfer curve per channel as a 64-node table). All zero: off (macOS, sRGB monitors).

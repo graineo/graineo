@@ -69,9 +69,18 @@ pub const STRIP_OFFSETS: u16 = 273;
 pub const STRIP_BYTE_COUNTS: u16 = 279;
 
 /// Writes a TIFF file. `tags` must not contain StripOffsets/StripByteCounts.
-pub fn write(mut w: impl Write, mut tags: Vec<(u16, Value)>, image: &[u8]) -> io::Result<()> {
+pub fn write(mut w: impl Write, tags: Vec<(u16, Value)>, image: &[u8]) -> io::Result<()> {
+    w.write_all(&header(tags, image.len())?)?;
+    w.write_all(image)?;
+    w.flush()
+}
+
+/// Everything of a [`write`] file before its image data (one strip of `image_len` bytes): the image itself can then be
+/// written piece by piece right after it (streaming export of very large images).
+pub fn header(mut tags: Vec<(u16, Value)>, image_len: usize) -> io::Result<Vec<u8>> {
+    let len = u32::try_from(image_len).map_err(|_| io::Error::other("TIFF: image larger than 4 GB"))?;
     tags.push((STRIP_OFFSETS, Value::Long(vec![0])));
-    tags.push((STRIP_BYTE_COUNTS, Value::Long(vec![image.len() as u32])));
+    tags.push((STRIP_BYTE_COUNTS, Value::Long(vec![len])));
     tags.sort_by_key(|t| t.0);
 
     let ifd_offset = 8u32;
@@ -120,9 +129,7 @@ pub fn write(mut w: impl Write, mut tags: Vec<(u16, Value)>, image: &[u8]) -> io
     out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&extra);
     out.resize(image_offset as usize, 0);
-    w.write_all(&out)?;
-    w.write_all(image)?;
-    w.flush()
+    Ok(out)
 }
 
 // ---- Several IFDs, several strips, compression -------------------------------------------
@@ -216,7 +223,7 @@ pub fn write_ifd(mut w: impl Write, root: Ifd) -> io::Result<()> {
         strip_off.push(v);
     }
     if pos > u32::MAX as u64 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Datei größer als 4 GB (TIFF-Grenze)"));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "file larger than 4 GB (TIFF limit)"));
     }
     // fill the placeholders
     let fills: Vec<(Vec<u32>, Vec<u32>, Option<u32>)> = flat
@@ -311,7 +318,46 @@ pub enum Samples {
     F32,
 }
 
-/// Splits `data` (little-endian rows of `width` × `spp` samples) into strips of `rows` rows,
+/// Rows per strip of [`strips`] for rows of `row_bytes` bytes in an image of `height` rows: all for no compression,
+/// else ≈ 256 KiB per strip.
+pub fn rows_per_strip(row_bytes: usize, height: usize, c: Compression) -> usize {
+    if c == Compression::None { height.max(1) } else { (256 * 1024 / row_bytes.max(1)).clamp(1, height.max(1)) }
+}
+
+/// Tags Compression, Predictor (when compressed) and RowsPerStrip of a [`strips`] layout.
+pub fn strip_tags(rows: usize, samples: Samples, c: Compression) -> Vec<(u16, Value)> {
+    let mut tags = vec![(259, Value::Short(vec![c.tag()])), (278, Value::Long(vec![rows as u32]))];
+    if c != Compression::None {
+        tags.push((317, Value::Short(vec![if samples == Samples::U16 { 2 } else { 3 }]))); // Predictor
+    }
+    tags
+}
+
+/// One strip (whole rows of `row_bytes` bytes, `spp` samples per pixel) compressed with `c` and its predictor.
+pub fn compress_strip(chunk: &[u8], row_bytes: usize, spp: usize, samples: Samples, c: Compression) -> Vec<u8> {
+    if c == Compression::None {
+        return chunk.to_vec();
+    }
+    let mut buf = chunk.to_vec();
+    for row in buf.chunks_mut(row_bytes.max(1)) {
+        match samples {
+            Samples::U16 => predict_u16(row, spp),
+            Samples::F16 => predict_float(row, spp, 2),
+            Samples::F32 => predict_float(row, spp, 4),
+        }
+    }
+    match c {
+        Compression::Deflate => {
+            let mut e = flate2::write::ZlibEncoder::new(Vec::with_capacity(buf.len() / 2), flate2::Compression::new(6));
+            let _ = e.write_all(&buf);
+            e.finish().unwrap_or_default()
+        }
+        Compression::Lzw => lzw(&buf),
+        Compression::None => buf,
+    }
+}
+
+/// Splits `data` (little-endian rows of `width` × `spp` samples) into strips of [`rows_per_strip`] rows,
 /// compressed with `c` (Deflate/LZW with predictor 2 for integers, 3 for floating point).
 /// Returns the strips and the tags Compression, Predictor, RowsPerStrip.
 pub fn strips(data: &[u8], width: usize, spp: usize, samples: Samples, c: Compression) -> (Vec<Vec<u8>>, Vec<(u16, Value)>) {
@@ -321,36 +367,95 @@ pub fn strips(data: &[u8], width: usize, spp: usize, samples: Samples, c: Compre
     };
     let row_bytes = width * spp * bps;
     let height = if row_bytes == 0 { 0 } else { data.len() / row_bytes };
-    // ≈ 256 KiB per strip
-    let rows = if c == Compression::None { height.max(1) } else { (256 * 1024 / row_bytes.max(1)).clamp(1, height.max(1)) };
-    let mut tags = vec![(259, Value::Short(vec![c.tag()])), (278, Value::Long(vec![rows as u32]))];
+    let rows = rows_per_strip(row_bytes, height, c);
+    let tags = strip_tags(rows, samples, c);
     if c == Compression::None {
         return (vec![data.to_vec()], tags);
     }
-    tags.push((317, Value::Short(vec![if samples == Samples::U16 { 2 } else { 3 }]))); // Predictor
-    let out = data
-        .par_chunks(rows * row_bytes)
-        .map(|chunk| {
-            let mut buf = chunk.to_vec();
-            for row in buf.chunks_mut(row_bytes) {
-                match samples {
-                    Samples::U16 => predict_u16(row, spp),
-                    Samples::F16 => predict_float(row, spp, 2),
-                    Samples::F32 => predict_float(row, spp, 4),
-                }
-            }
-            match c {
-                Compression::Deflate => {
-                    let mut e = flate2::write::ZlibEncoder::new(Vec::with_capacity(buf.len() / 2), flate2::Compression::new(6));
-                    let _ = e.write_all(&buf);
-                    e.finish().unwrap_or_default()
-                }
-                Compression::Lzw => lzw(&buf),
-                Compression::None => buf,
-            }
-        })
-        .collect();
+    let out = data.par_chunks(rows * row_bytes).map(|chunk| compress_strip(chunk, row_bytes, spp, samples, c)).collect();
     (out, tags)
+}
+
+/// A single-IFD TIFF written strip by strip (streaming export of very large images): the strips go to the file as
+/// they come, the directory follows them at the end ([`StreamWriter::finish`]), and the header's pointer to it is
+/// patched last. Same layout rules as [`write_ifd`] (word-aligned strips, classic TIFF up to 4 GiB).
+pub struct StreamWriter<W: Write + io::Seek> {
+    w: W,
+    pos: u64,
+    offsets: Vec<u32>,
+    counts: Vec<u32>,
+}
+
+impl<W: Write + io::Seek> StreamWriter<W> {
+    pub fn new(mut w: W) -> io::Result<Self> {
+        w.write_all(b"II")?;
+        w.write_all(&42u16.to_le_bytes())?;
+        w.write_all(&0u32.to_le_bytes())?;
+        Ok(Self { w, pos: 8, offsets: Vec::new(), counts: Vec::new() })
+    }
+
+    fn align(&mut self) -> io::Result<()> {
+        if self.pos & 1 == 1 {
+            self.w.write_all(&[0])?;
+            self.pos += 1;
+        }
+        Ok(())
+    }
+
+    /// Append the next strip (already compressed).
+    pub fn push(&mut self, strip: &[u8]) -> io::Result<()> {
+        self.align()?;
+        let too_large = || io::Error::new(io::ErrorKind::InvalidInput, "file larger than 4 GB (TIFF limit)");
+        let off = u32::try_from(self.pos).map_err(|_| too_large())?;
+        self.offsets.push(off);
+        self.counts.push(u32::try_from(strip.len()).map_err(|_| too_large())?);
+        self.w.write_all(strip)?;
+        self.pos += strip.len() as u64;
+        Ok(())
+    }
+
+    /// Write the directory with `tags` (without StripOffsets/StripByteCounts) after the strips and point the header at
+    /// it; returns the writer (flushed).
+    pub fn finish(mut self, mut tags: Vec<(u16, Value)>) -> io::Result<W> {
+        tags.retain(|t| t.0 != STRIP_OFFSETS && t.0 != STRIP_BYTE_COUNTS);
+        tags.push((STRIP_OFFSETS, Value::Long(std::mem::take(&mut self.offsets))));
+        tags.push((STRIP_BYTE_COUNTS, Value::Long(std::mem::take(&mut self.counts))));
+        tags.sort_by_key(|t| t.0);
+        self.align()?;
+        let ifd = self.pos;
+        let (dir, extra_len) = entries_size(&tags);
+        if ifd + (dir + extra_len) as u64 > u32::MAX as u64 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "file larger than 4 GB (TIFF limit)"));
+        }
+        let mut out = Vec::with_capacity((dir + extra_len) as usize);
+        let mut extra = Vec::new();
+        out.extend_from_slice(&(tags.len() as u16).to_le_bytes());
+        for (tag, value) in &tags {
+            let (ty, count) = value.type_and_count();
+            let data = value.bytes();
+            out.extend_from_slice(&tag.to_le_bytes());
+            out.extend_from_slice(&ty.to_le_bytes());
+            out.extend_from_slice(&count.to_le_bytes());
+            if data.len() <= 4 {
+                let mut field = [0u8; 4];
+                field[..data.len()].copy_from_slice(&data);
+                out.extend_from_slice(&field);
+            } else {
+                out.extend_from_slice(&(ifd as u32 + dir + extra.len() as u32).to_le_bytes());
+                extra.extend_from_slice(&data);
+                if data.len() % 2 == 1 {
+                    extra.push(0);
+                }
+            }
+        }
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&extra);
+        self.w.write_all(&out)?;
+        self.w.seek(io::SeekFrom::Start(4))?;
+        self.w.write_all(&(ifd as u32).to_le_bytes())?;
+        self.w.flush()?;
+        Ok(self.w)
+    }
 }
 
 /// Horizontal differencing (predictor 2) on little-endian 16-bit samples.

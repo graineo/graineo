@@ -153,7 +153,13 @@ struct UniformBuffer {
 
     /// graineo: colour proof of photo textures (see [`Renderer::set_photo_proof`]).
     photo_proof: [f32; 32],
+
+    /// graineo: display profile transform of every pixel (see [`Renderer::set_display_profile`]).
+    display_profile: [f32; DISPLAY_PROFILE_LEN],
 }
+
+/// graineo: floats of the display profile uniform (matrix rows 3 × vec4, flags vec4, 3 tables of 64).
+pub const DISPLAY_PROFILE_LEN: usize = 16 + 3 * 64;
 
 struct SlicedBuffer {
     buffer: wgpu::Buffer,
@@ -264,6 +270,8 @@ pub struct Renderer {
 
     /// graineo: colour proof of photo textures, written into the uniform buffer on change.
     photo_proof: [f32; 32],
+    /// graineo: display profile transform, written into the uniform buffer on change.
+    display_profile: [f32; DISPLAY_PROFILE_LEN],
 
     /// graineo: the last `update_buffers` could not fill the GPU buffers (device lost or invalid after a
     /// graphics switch / sleep): `render` then draws nothing instead of panicking.
@@ -303,6 +311,7 @@ impl Renderer {
                 dithering: u32::from(options.dithering),
                 predictable_texture_filtering: u32::from(options.predictable_texture_filtering),
                 photo_proof: [0.0; 32],
+                display_profile: [0.0; DISPLAY_PROFILE_LEN],
             }]),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -497,6 +506,7 @@ impl Renderer {
             texture_bind_group_layout,
             texture_flag_buffers,
             photo_proof: [0.0; 32],
+            display_profile: [0.0; DISPLAY_PROFILE_LEN],
             skip_frame: false,
             textures: HashMap::default(),
             next_user_texture_id: 0,
@@ -903,6 +913,13 @@ impl Renderer {
         self.photo_proof = proof;
     }
 
+    /// graineo: transform of every drawn pixel into the monitor profile (8-bit surfaces on Windows and Linux; macOS
+    /// converts itself). Rows of the matrix linear sRGB → linear display RGB as vec4, flags (x = on), then per
+    /// channel 64 display encodings over sRGB-encoded linear values. All zero: off.
+    pub fn set_display_profile(&mut self, profile: [f32; DISPLAY_PROFILE_LEN]) {
+        self.display_profile = profile;
+    }
+
     /// Registers a [`wgpu::Texture`] with an existing [`epaint::TextureId`].
     ///
     /// This enables applications to reuse [`epaint::TextureId`]s.
@@ -1058,6 +1075,7 @@ impl Renderer {
             dithering: u32::from(self.options.dithering),
             predictable_texture_filtering: u32::from(self.options.predictable_texture_filtering),
             photo_proof: self.photo_proof,
+            display_profile: self.display_profile,
         };
         if uniform_buffer_content != self.previous_uniform_buffer_content {
             profiling::scope!("update uniforms");

@@ -208,8 +208,9 @@ impl LibraryView {
             }
         } else if click && s.duplicates {
             self.show_duplicates();
+            self.want_grid(true);
         } else if click {
-            self.set_source(if s.kind == 2 { Source::Smart(s.id) } else { Source::Collection(s.id) });
+            self.show_source(if s.kind == 2 { Source::Smart(s.id) } else { Source::Collection(s.id) });
         }
         if s.kind == 1 && self.open_collections.contains(&s.id) {
             let children: Vec<usize> = self.collection_tree.children(Some(s.id)).to_vec();

@@ -76,9 +76,22 @@ impl OutputSharpen {
 
 /// Sharpens the encoded image `img` (samples in `space`) in place.
 pub fn apply(img: &mut Rgb16, o: OutputSharpen, space: graineo_color::Space) {
-    let Some((sigma, amount)) = o.parameters(img.width.max(img.height)) else { return };
+    apply_part(img, o, space, img.width.max(img.height));
+}
+
+/// [`apply`] on a part of an image whose long edge is `long_edge` pixels (the streaming export of very large images):
+/// with [`margin`] pixels of the image around the part on every side that has any, the part's interior comes out as in
+/// the whole image (the blurs reach no further; at the image edge both repeat the same edge pixels).
+pub fn apply_part(img: &mut Rgb16, o: OutputSharpen, space: graineo_color::Space, long_edge: usize) {
+    let Some((sigma, amount)) = o.parameters(long_edge) else { return };
     let (w, h) = (img.width, img.height);
     print::sharpen::unsharp_linear_ratio(&mut img.data, w, h, sigma, amount, &|x| space.decode(x), &|x| space.encode(x));
+}
+
+/// Reach in pixels of the sharpening of an image with long edge `long_edge` (0 when off): the radius of the wider of
+/// its two blurs ([`print::sharpen::unsharp_linear_ratio`]: luminance at sigma, highlight guard at 2 sigma).
+pub fn margin(o: OutputSharpen, long_edge: usize) -> usize {
+    o.parameters(long_edge).map_or(0, |(sigma, _)| print::sharpen::reach(sigma))
 }
 
 #[cfg(test)]

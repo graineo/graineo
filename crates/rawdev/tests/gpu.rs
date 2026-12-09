@@ -83,7 +83,7 @@ pub fn de2000(a: [f32; 3], b: [f32; 3]) -> f32 {
 fn gpu_vs_cpu() {
     let Ok(p) = std::env::var("GRAINEO_BENCH_RAW") else { return };
     let p = std::path::PathBuf::from(p);
-    let Some(g) = rawdev::gpu::gpu() else {
+    let Some(g) = rawdev::gpu::gpu_for_test() else {
         println!("no GPU");
         return;
     };
@@ -139,7 +139,7 @@ fn gpu_vs_cpu() {
 #[ignore]
 fn whites_roll_gpu_matches_cpu() {
     let Ok(p) = std::env::var("GRAINEO_BENCH_RAW") else { return };
-    if rawdev::gpu::gpu().is_none() {
+    if rawdev::gpu::gpu_for_test().is_none() {
         println!("no GPU");
         return;
     }
@@ -170,7 +170,7 @@ fn whites_roll_gpu_matches_cpu() {
 #[ignore]
 fn primaries_gpu_matches_cpu() {
     let Ok(p) = std::env::var("GRAINEO_BENCH_RAW") else { return };
-    if rawdev::gpu::gpu().is_none() {
+    if rawdev::gpu::gpu_for_test().is_none() {
         println!("no GPU");
         return;
     }
@@ -221,7 +221,7 @@ fn primaries_timing() {
         let cpu = median(&mut || {
             let _ = doc.render_stage(&st, &s);
         });
-        let gpu = if rawdev::gpu::gpu().is_some() {
+        let gpu = if rawdev::gpu::gpu_for_test().is_some() {
             median(&mut || {
                 let _ = doc.render_stage_gpu(&st, &s).expect("GPU path");
             })

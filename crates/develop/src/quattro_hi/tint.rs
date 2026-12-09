@@ -160,6 +160,34 @@ impl Curves {
     }
 }
 
+/// Settings and tables of `tint.wgsl` for the setup `t` and the fine correction `fine` (layout: see the shader).
+pub(super) fn card_numbers(t: &Tint, fine: Option<&crate::quattro_color::Axes>) -> Vec<f32> {
+    let curves = Curves::new(t);
+    let mut s = vec![0f32; 72];
+    s[2..5].copy_from_slice(&t.gains);
+    s[5] = t.sensor;
+    s[6] = t.iso_factor;
+    s[7] = 8000.0 + 2400.0 * t.highlights;
+    s[8] = 11000.0 + 3000.0 * t.highlights;
+    for (o, m) in s[9..18].iter_mut().zip(t.matrix) {
+        *o = m as f32;
+    }
+    s[18] = curves.reach;
+    s[19] = if curves.quick { 1.0 } else { 0.0 };
+    if let Some(f) = fine {
+        let (shift, sat, inverse) = f.tables();
+        s[20] = 1.0;
+        s[21..42].copy_from_slice(&shift);
+        s[42..63].copy_from_slice(&sat);
+        s[63..72].copy_from_slice(&inverse);
+    }
+    debug_assert_eq!(curves.brightness.len(), BRIGHTNESS_STEPS + 1);
+    s.extend_from_slice(&curves.brightness);
+    s.extend_from_slice(&curves.exponent);
+    s.extend_from_slice(&curves.coring);
+    s
+}
+
 /// Bright cells towards their channel mean (white-balanced result).
 #[inline]
 pub(super) fn neutralise(p: &Px, t: &Tint) -> Px {
@@ -187,12 +215,14 @@ fn from_yuv(y: f32, u: f32, v: f32) -> Px {
 const CLAMP_RADIUS: isize = 3;
 
 /// The two largest and the two smallest values seen so far, for both colour differences.
+#[cfg(test)]
 #[derive(Clone, Copy)]
 struct Extremes {
     high: [[f32; 2]; 2],
     low: [[f32; 2]; 2],
 }
 
+#[cfg(test)]
 impl Extremes {
     const NONE: Self = Self { high: [[f32::NEG_INFINITY; 2]; 2], low: [[f32::INFINITY; 2]; 2] };
 
@@ -211,6 +241,95 @@ impl Extremes {
 /// (edge cells repeated); the luma stays. `yuv` in, RGB out; a cell whose result is not finite takes `fallback`.
 /// The extremes of each cell's column of seven are formed once and merged along the rows.
 fn clamp_chroma(yuv: &[[f32; 3]], fallback: &[Px], w: usize, h: usize) -> Vec<Px> {
+    clamp_chroma_columns(yuv, fallback, w, h)
+}
+
+/// Two largest (`hi`) and two smallest (`lo`) values of a multiset, one lane per column; `add` keeps them without
+/// branches (`max`/`min` are exact, so the result does not depend on the order) and ignores NaN like the
+/// comparisons of [`Extremes::add`].
+#[derive(Clone)]
+struct Lanes {
+    hi0: Vec<f32>,
+    hi1: Vec<f32>,
+    lo0: Vec<f32>,
+    lo1: Vec<f32>,
+}
+
+impl Lanes {
+    fn new(n: usize) -> Self {
+        Self { hi0: vec![f32::NEG_INFINITY; n], hi1: vec![f32::NEG_INFINITY; n], lo0: vec![f32::INFINITY; n], lo1: vec![f32::INFINITY; n] }
+    }
+
+    /// Add `v[i]` to lane `i` for all lanes.
+    #[inline(always)]
+    fn add(&mut self, v: &[f32]) {
+        let n = self.hi0.len();
+        let (hi0, hi1, lo0, lo1) = (&mut self.hi0[..n], &mut self.hi1[..n], &mut self.lo0[..n], &mut self.lo1[..n]);
+        let v = &v[..n];
+        for i in 0..n {
+            let (a, b) = if v[i].is_nan() { (f32::NEG_INFINITY, f32::INFINITY) } else { (v[i], v[i]) };
+            hi1[i] = hi1[i].max(hi0[i].min(a));
+            hi0[i] = hi0[i].max(a);
+            lo1[i] = lo1[i].min(lo0[i].max(b));
+            lo0[i] = lo0[i].min(b);
+        }
+    }
+}
+
+/// [`clamp_chroma`] with planar colour differences and lanes per column (vectorised; the same values as merging
+/// [`Extremes`] cell by cell, see `clamp_columns_match_the_cell_form`).
+fn clamp_chroma_columns(yuv: &[[f32; 3]], fallback: &[Px], w: usize, h: usize) -> Vec<Px> {
+    const R: usize = CLAMP_RADIUS as usize;
+    let row_at = |y: usize, dy: isize| (y as isize + dy).clamp(0, h as isize - 1) as usize;
+    // colour differences as planes, each row padded by R repeated edge cells on both sides
+    let wp = w + 2 * R;
+    let plane = |c: usize| -> Vec<f32> {
+        let mut p = vec![0f32; wp * h];
+        p.par_chunks_mut(wp).enumerate().for_each(|(y, row)| {
+            for (x, o) in row.iter_mut().enumerate() {
+                *o = yuv[y * w + (x as isize - R as isize).clamp(0, w as isize - 1) as usize][c + 1];
+            }
+        });
+        p
+    };
+    let planes = [plane(0), plane(1)];
+    let mut out = vec![[0f32; 3]; w * h];
+    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        let mut bounds = [[vec![0f32; w], vec![0f32; w]], [vec![0f32; w], vec![0f32; w]]];
+        for c in 0..2 {
+            let p = &planes[c];
+            // column extremes of the seven rows (padded width)
+            let mut col = Lanes::new(wp);
+            for dy in -CLAMP_RADIUS..=CLAMP_RADIUS {
+                let r = row_at(y, dy);
+                col.add(&p[r * wp..(r + 1) * wp]);
+            }
+            // merge the six neighbouring columns and the own column without the cell
+            let mut win = Lanes::new(w);
+            for dx in (0..=2 * R).filter(|&d| d != R) {
+                for part in [&col.hi0, &col.hi1, &col.lo0, &col.lo1] {
+                    win.add(&part[dx..dx + w]);
+                }
+            }
+            for dy in (-CLAMP_RADIUS..=CLAMP_RADIUS).filter(|&dy| dy != 0) {
+                let r = row_at(y, dy);
+                win.add(&p[r * wp + R..r * wp + R + w]);
+            }
+            bounds[c] = [win.lo1, win.hi1];
+        }
+        for (x, o) in row.iter_mut().enumerate() {
+            let centre = &yuv[y * w + x];
+            let limit = |c: usize| if centre[c + 1] <= bounds[c][1][x] { centre[c + 1].max(bounds[c][0][x]) } else { bounds[c][1][x] };
+            let rgb = from_yuv(centre[0], limit(0), limit(1));
+            *o = if rgb.iter().all(|v| v.is_finite()) { rgb } else { fallback[y * w + x] };
+        }
+    });
+    out
+}
+
+/// The clamp merging [`Extremes`] cell by cell (reference for [`clamp_chroma_columns`]).
+#[cfg(test)]
+fn clamp_chroma_cells(yuv: &[[f32; 3]], fallback: &[Px], w: usize, h: usize) -> Vec<Px> {
     let row_at = |y: usize, dy: isize| (y as isize + dy).clamp(0, h as isize - 1) as usize * w;
     let mut columns = vec![Extremes::NONE; w * h];
     columns.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
@@ -270,6 +389,26 @@ pub(super) fn blend_to_yuv(balanced: &[Px], t: &Tint) -> Vec<[f32; 3]> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn clamp_columns_match_the_cell_form() {
+        for (w, h) in [(1, 1), (5, 3), (9, 8), (41, 29)] {
+            let mut seed = 7u32;
+            let mut rnd = || {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                ((seed >> 12) % 64) as f32 * 0.25 - 8.0
+            };
+            let mut yuv: Vec<[f32; 3]> = (0..w * h).map(|_| [rnd() + 20.0, rnd(), rnd()]).collect();
+            if w * h > 10 {
+                yuv[7][1] = f32::NAN;
+                yuv[3][2] = f32::INFINITY;
+            }
+            let fallback = vec![[1.0f32, 2.0, 3.0]; w * h];
+            let a = clamp_chroma_columns(&yuv, &fallback, w, h);
+            let b = clamp_chroma_cells(&yuv, &fallback, w, h);
+            assert!(a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| x.to_bits() == y.to_bits()), "{w}x{h}");
+        }
+    }
+
     fn sample() -> Tint {
         Tint { matrix: [1.6, -0.4, -0.2, -0.3, 1.5, -0.2, -0.1, -0.4, 1.5], gains: [1.0; 3], sensor: 1.0, iso_factor: 1.0, highlights: 0.0, compact: true, pooled: false }
     }
@@ -293,6 +432,35 @@ mod tests {
         assert_eq!(neutralise(&[100.0, 200.0, 300.0], &t), [100.0, 200.0, 300.0]);
         let p = neutralise(&[12000.0, 11000.0, 13000.0], &t);
         assert!((p[0] - 12000.0).abs() < 1e-2 && (p[1] - 12000.0).abs() < 1e-2 && (p[2] - 12000.0).abs() < 1e-2, "{p:?}");
+    }
+
+    /// The colour stage on the card against the processor: bright, dark, saturated and grey cells, with and without
+    /// the fine correction by hue, compact and system camera. f32 against f64 in the matrix: up to rounding.
+    #[test]
+    fn colour_stage_on_the_card_matches() {
+        if !super::super::gpu::available_for_test() {
+            return;
+        }
+        let (w, h) = (97, 61);
+        let grid: Vec<Px> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let level = [20.0, 300.0, 2500.0, 9000.0, 14000.0][x * 5 / w];
+                let tint = [[1.0, 1.0, 1.0], [1.5, 0.9, 0.6], [0.6, 1.0, 1.4], [1.2, 1.3, 0.5]][y * 4 / h];
+                std::array::from_fn(|c| level * tint[c] * (1.0 + 0.08 * crate::quattro_hi::tests::noise(3 * i + c)))
+            })
+            .collect();
+        let axes = crate::quattro_color::Axes::from_table(&(0..210).map(|i| if i < 105 { 4.0 * ((i % 21) as f64 * 0.7).sin() } else { 1.0 + 0.1 * ((i % 21) as f64 * 0.5).cos() }).collect::<Vec<_>>()).expect("axes");
+        for (compact, fine) in [(true, None), (false, Some(&axes))] {
+            let t = Tint { compact, iso_factor: 32.0, ..sample() };
+            let mut reference = tint(&grid, w, h, &t);
+            if let Some(f) = fine {
+                reference.iter_mut().for_each(|p| f.apply(p));
+            }
+            let on_card = super::super::gpu::tint_for_test(&grid, w, h, &card_numbers(&t, fine)).expect("colour stage on the card");
+            let worst = reference.iter().zip(&on_card).flat_map(|(r, c)| (0..3).map(move |k| (r[k] - c[k]).abs() / r[k].abs().max(100.0))).fold(0f32, f32::max);
+            assert!(worst < 0.01, "compact {compact}: largest relative difference {worst}");
+        }
     }
 
     #[test]

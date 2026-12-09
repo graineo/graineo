@@ -34,6 +34,11 @@ pub fn gps_position(path: &Path) -> Option<(f64, f64)> {
     crate::exif_header::gps_position(path)
 }
 
+/// Properties and GPS position of a file header (see the macOS version); the text fields come from ImageIO only.
+pub fn header_fields(path: &Path) -> HeaderFields {
+    HeaderFields { properties: properties(path), texts: Vec::new(), gps: gps_position(path) }
+}
+
 /// Apply EXIF orientation (1–8).
 fn upright(img: image::DynamicImage, o: u32) -> image::DynamicImage {
     match o {
@@ -77,7 +82,7 @@ fn open(path: &Path, thumbnail: bool) -> Option<image::DynamicImage> {
         let buf: Vec<u8> = px.iter().flat_map(|p| p.map(enc)).collect();
         return Some(image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(w as u32, h as u32, buf)?));
     }
-    image::open(path).ok()
+    decode_unlimited(path).map_err(|e| eprintln!("image {}: {e}", path.display())).ok()
 }
 
 fn load_upright(path: &Path, thumbnail: bool) -> Option<image::DynamicImage> {
@@ -134,10 +139,13 @@ pub fn linear_full(path: &Path) -> Option<(usize, usize, Vec<[f32; 3]>, u32)> {
         let (w, h, px) = heif_linear(path, false)?;
         return Some((w, h, px, o));
     }
-    let img = image::DynamicImage::ImageRgb8(over_white(&image::open(path).ok()?)).to_rgb32f();
+    // straight from the 8-bit values into linear floats (a table of 256), without a floating-point copy of the image
+    // in between (12 bytes per pixel, ≈ 2.4 GB at 200 MP); the same values as the conversion via `to_rgb32f`
+    let img = over_white(&open(path, false)?);
     let lin = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+    let table: [f32; 256] = std::array::from_fn(|v| lin(v as f32 / 255.0));
     let (w, h) = (img.width() as usize, img.height() as usize);
-    let px = img.pixels().map(|p| [lin(p[0]), lin(p[1]), lin(p[2])]).collect();
+    let px = img.pixels().map(|p| p.0.map(|v| table[v as usize])).collect();
     Some((w, h, px, o))
 }
 
@@ -183,4 +191,17 @@ pub fn append_gain_map(_target: &Path, _original: &Path, _mapping: Option<&Mappi
 
 pub fn text_fields(_path: &Path) -> Vec<String> {
     Vec::new()
+}
+
+#[cfg(test)]
+mod linear_table_tests {
+    /// The table of [`super::linear_full`] reads the 8-bit values as `to_rgb32f` does.
+    #[test]
+    fn eight_bit_values_as_to_rgb32f() {
+        let img = image::RgbImage::from_fn(256, 1, |x, _| image::Rgb([x as u8; 3]));
+        let f = image::DynamicImage::ImageRgb8(img).to_rgb32f();
+        for (v, p) in f.pixels().enumerate() {
+            assert_eq!(p[0], v as f32 / 255.0);
+        }
+    }
 }

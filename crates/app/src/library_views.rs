@@ -23,7 +23,7 @@ const ADD_FOLDER: &str = "bib-ordner-hinzufuegen";
 
 /// Is this source a restriction of its own kind (shown as a chip)?
 fn special(q: &Source) -> bool {
-    matches!(q, Source::Similar(_) | Source::Duplicates | Source::Series)
+    matches!(q, Source::Similar(_) | Source::Duplicates | Source::Series | Source::Best)
 }
 
 impl LibraryView {
@@ -74,6 +74,7 @@ impl LibraryView {
             }
             Source::Duplicates => Some(crate::tr("Duplikate").to_string()),
             Source::Series => Some(crate::tr("Serien").to_string()),
+            Source::Best => Some(crate::trf!("Beste Fotos · {a}", a = self.best_scope_label())),
             _ => None,
         }
     }
@@ -143,7 +144,8 @@ impl LibraryView {
         if self.queued_folders.is_empty() {
             return;
         }
-        let running = self.work.lock().unwrap_or_else(|e| e.into_inner()).running;
+        // an automatic sync gives way to adding a folder (E9): `start_job` stops it and starts this after it
+        let running = self.running_blocking().is_some() || self.pending_job.is_some();
         if !running {
             let folder = self.queued_folders.remove(0);
             crate::log(&format!("add folder: start job for {}", folder.display()));

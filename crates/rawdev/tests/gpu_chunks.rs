@@ -50,7 +50,7 @@ fn finished_jpeg_full_resolution_timing() {
 
 #[test]
 fn chunked_submits_give_the_same_pixels() {
-    if rawdev::gpu::gpu().is_none() {
+    if rawdev::gpu::gpu_for_test().is_none() {
         eprintln!("no GPU, skipped");
         return;
     }

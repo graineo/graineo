@@ -152,6 +152,8 @@ pub(crate) enum Choice {
     SigmaMono,
     /// film look (recipe): the whole film part
     Recipe(develop::film::FilmSettings),
+    /// camera profile (DCP) at this path, on the neutral development
+    CameraProfile(String),
 }
 impl Choice {
     pub(crate) fn apply(&self, s: &Settings) -> Settings {
@@ -165,6 +167,7 @@ impl Choice {
             Self::Look(n) => {
                 t.film.active = false;
                 t.raw.look = n.clone();
+                t.raw.camera_profile = None;
                 // linear scene rendering: start values without noise reduction and extra sharpening; every slider
                 // stays free afterwards. A look never touches the white balance (it is a separate decision: a fixed
                 // D65 rendered daylight scenes clearly too warm and switched the mode to "custom").
@@ -192,6 +195,11 @@ impl Choice {
                 t.monochrome = true;
             }
             Self::Recipe(f) => t.film = f.clone(),
+            Self::CameraProfile(path) => {
+                t.film.active = false;
+                t.raw.look = String::new();
+                t.raw.camera_profile = Some(path.clone());
+            }
         }
         t
     }
@@ -274,6 +282,14 @@ fn look_groups(
             entries,
             package: false,
         });
+        // camera profiles (DCP) for this camera: graineo's own folder, Adobe's and RawTherapee's (raw::dcp)
+        let dcp: Vec<Entry> = raw_app::camera_profile_entries(doc)
+            .into_iter()
+            .map(|(key, name, path)| Entry { key, name, choice: Choice::CameraProfile(path), available: true })
+            .collect();
+        if !dcp.is_empty() {
+            groups.push(Group { name: crate::tr("Kameraprofile").into(), entries: dcp, package: false });
+        }
         for (name, entries) in raw_app::film_profile_groups() {
             let entries = entries
                 .into_iter()
@@ -742,7 +758,8 @@ impl App {
         crate::darkroom::film_data_missing_hint(ui);
         // Order: camera or Sigma, film looks (grid), plain films (collapsed), look packs
         let mut groups = look_groups(&s, foreign.as_deref(), &camera_mode, &modes);
-        let after_camera = groups.len().min(1);
+        // camera group and camera profiles (DCP) come before the films
+        let after_camera = groups.iter().take_while(|g| !g.package).count();
         for (n, g) in film_groups().into_iter().enumerate() {
             groups.insert(after_camera + n, g);
         }

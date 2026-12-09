@@ -130,8 +130,10 @@ impl Reader {
 
         // SAFETY: x3f is valid; area is a stack sink x3f_get_image populates;
         // wb pointer (if any) outlives the call.
+        // graineo: the switch of the Merrill SPP render (crate `x3f-spp`); every other conversion is `x3f-sys`'s.
+        let convert = if opts.spp_denoise { x3f_spp::get_image_controlled } else { sys::get_image_controlled };
         let info = unsafe {
-            sys::get_image_controlled(
+            convert(
                 self.x3f.as_ptr(),
                 &mut area,
                 ilevels_ptr,

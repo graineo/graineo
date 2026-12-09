@@ -122,7 +122,7 @@ fn results_never_land_on_another_photo_after_a_list_change() {
     // the stored developed views belong to their photos: compare with a fresh development of each photo
     let photos: Vec<(i64, PathBuf, Settings)> = a.entries.iter().map(|e| (e.image, e.path.clone(), e.settings.clone())).collect();
     for (image, path, settings) in photos {
-        let Some(view) = developed_cache::load(image) else { continue };
+        let Some(view) = developed_cache::load(image, crate::browse::owner(&path, None)) else { continue };
         let stored = image::RgbImage::from_raw(view.size[0] as u32, view.size[1] as u32, view.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]).collect()).unwrap();
         let fresh = crate::large_preview::render(&path, &settings, 512).unwrap();
         let (m1, m2) = (mean(&stored), mean(&fresh));

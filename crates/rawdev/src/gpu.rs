@@ -10,6 +10,7 @@ use std::sync::{Mutex, OnceLock};
 
 
 pub mod false_color;
+pub mod rcd;
 pub mod xtrans;
 
 pub struct Gpu {
@@ -20,6 +21,7 @@ pub struct Gpu {
     module_main: wgpu::ShaderModule,
     module_output: wgpu::ShaderModule,
     module_xtrans: wgpu::ShaderModule,
+    module_rcd: wgpu::ShaderModule,
     pub name: String,
     max_buffer: u64,
     /// unified memory (Apple Silicon): write and read image buffers directly
@@ -28,7 +30,10 @@ pub struct Gpu {
     timestamps: bool,
 }
 
-static GPU: OnceLock<Option<Gpu>> = OnceLock::new();
+static GPU: pools::GpuPath<Gpu> = pools::GpuPath::new("rawdev");
+
+/// Warm-up entry of this path ([`pools::gpu_warm`]).
+pub static WARM: pools::Warm = pools::Warm { label: "rawdev", formats: &[pools::WarmFormat::Mosaic], run: || warm_up() };
 
 /// The GPU, if present and allowed (`GRAINEO_GPU=0` disables it).
 pub fn gpu() -> Option<&'static Gpu> {
@@ -36,11 +41,23 @@ pub fn gpu() -> Option<&'static Gpu> {
     if !pools::gpu_allowed() {
         return None;
     }
-    if std::env::var("GRAINEO_GPU_STAGES").as_deref() == Ok("1") {
+    if pools::gpu_timing::enabled() {
         STAGE_TIMING.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    GPU.get_or_init(Gpu::new).as_ref()
+    GPU.get(Gpu::new)
 }
+
+/// For tests: the GPU, `None` (skip) without a card or with GPU computing switched off; shaders that do not build
+/// panic instead of skipping the comparison.
+pub fn gpu_for_test() -> Option<&'static Gpu> {
+    if !pools::gpu_allowed() {
+        return None;
+    }
+    GPU.for_test(Gpu::new)
+}
+
+/// The main shader: `gpu.wgsl` with the shared lens kernels (`raw::lens::GRID_WGSL`) appended.
+static MAIN_WGSL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("{}\n{}", include_str!("gpu.wgsl"), raw::lens::GRID_WGSL));
 
 /// Names of the compute entry points (`@compute … fn name(`) of a shader.
 fn entry_points(source: &'static str) -> impl Iterator<Item = &'static str> {
@@ -51,47 +68,24 @@ fn entry_points(source: &'static str) -> impl Iterator<Item = &'static str> {
 }
 
 impl Gpu {
-    fn new() -> Option<Gpu> {
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
-        let backends = desc.backends;
-        let instance = wgpu::Instance::new(desc);
-        let adapter = // the card chosen in the settings ("Grafikkarte"), else the high-performance one
-        pollster::block_on(pools::request_adapter(&instance, backends))
-        .ok()?;
-        // Software renderers (e.g. WARP on Windows in a virtual machine): slower than the CPU and unreliable
-        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
-            return None;
-        }
-        let al = adapter.limits();
-        let mut limits = wgpu::Limits::default();
-        limits.max_storage_buffer_binding_size = al.max_storage_buffer_binding_size;
-        limits.max_buffer_size = al.max_buffer_size;
-        limits.max_storage_buffers_per_shader_stage = al.max_storage_buffers_per_shader_stage.max(8);
-        let info = adapter.get_info();
-        let timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-        let direct = info.device_type == wgpu::DeviceType::IntegratedGpu && adapter.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("rawdev"),
-            required_features: (if direct { wgpu::Features::MAPPABLE_PRIMARY_BUFFERS } else { wgpu::Features::empty() }) | (adapter.features() & wgpu::Features::TIMESTAMP_QUERY),
-            required_limits: limits,
-            memory_hints: wgpu::MemoryHints::Performance,
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            trace: wgpu::Trace::Off,
-        }))
-        .ok()?;
-        // wgpu ends the thread with a panic on an uncaught GPU error: count it instead (the job falls back to the
-        // processor, see `pools::gpu_errors`); a lost device switches every GPU path off
-        device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| pools::gpu_error("rawdev", &e.to_string())));
-        device.set_device_lost_callback(|reason, message| {
-            if reason != wgpu::DeviceLostReason::Destroyed {
-                pools::gpu_lost("rawdev", &message);
-            }
-        });
+    /// Shaders and pipelines on the shared compute device (`pools::gpu_device`); a shader the driver rejects is a
+    /// setup failure (the CPU computes, tests fail).
+    fn new(dev: &'static pools::GpuDevice) -> Result<Gpu, pools::NoDevice> {
+        let (device, queue) = (dev.device.clone(), dev.queue.clone());
+        let timestamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let direct = dev.direct_mapping();
 
-        let module_main = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rawdev"), source: wgpu::ShaderSource::Wgsl(include_str!("gpu.wgsl").into()) });
-        let module_output = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rawdev-ausgabe"), source: wgpu::ShaderSource::Wgsl(include_str!("gpu_out.wgsl").into()) });
-        let module_xtrans = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rawdev-xtrans"), source: wgpu::ShaderSource::Wgsl(include_str!("gpu_xtrans.wgsl").into()) });
+        // SAFETY (loops of the four files, audited December 2026; `gpu_rcd.wgsl` only has constant bounds): constant bounds (`< 3`, `< 4`, `−2 ≤ t ≤ 2`,
+        // `−1 ≤ d ≤ 1`, radius 1 or 2), counting loops `t < n`/`x < x1` with step 1, and inclusive bounds built from
+        // invocation indices and image sizes clamped with `min(…, h − 1)` – none can wrap or run forever.
+        let (module_main, module_output, module_xtrans, module_rcd) = unsafe {
+            (
+                pools::trusted_shader(&device, "rawdev", &MAIN_WGSL),
+                pools::trusted_shader(&device, "rawdev-ausgabe", include_str!("gpu_out.wgsl")),
+                pools::trusted_shader(&device, "rawdev-xtrans", include_str!("gpu_xtrans.wgsl")),
+                pools::trusted_shader(&device, "rawdev-rcd", include_str!("gpu_rcd.wgsl")),
+            )
+        };
         let entry = |binding: u32, read_only_flag: bool| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -100,20 +94,19 @@ impl Gpu {
         };
         let entries: Vec<_> = (0..7).map(|i| entry(i, i == 0)).collect();
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rawdev"), entries: &entries });
-        let max_buffer = (al.max_storage_buffer_binding_size as u64).min(al.max_buffer_size);
-        let name = adapter.get_info().name;
-        let gpu = Gpu { device, queue, layout, pipelines: Mutex::new(HashMap::new()), module_main, module_output, module_xtrans, name, max_buffer, direct, timestamps };
+        let max_buffer = dev.max_buffer;
+        let name = dev.info.name.clone();
+        let gpu = Gpu { device, queue, layout, pipelines: Mutex::new(HashMap::new()), module_main, module_output, module_xtrans, module_rcd, name, max_buffer, direct, timestamps };
         // Compile all shaders right here: if one fails (e.g. in the driver's compiler), the CPU computes –
         // instead of crashing later in the middle of developing with a validation error.
         let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        for e in entry_points(include_str!("gpu.wgsl")).chain(entry_points(include_str!("gpu_out.wgsl"))).chain(entry_points(include_str!("gpu_xtrans.wgsl"))) {
+        for e in entry_points(&MAIN_WGSL).chain(entry_points(include_str!("gpu_out.wgsl"))).chain(entry_points(include_str!("gpu_xtrans.wgsl"))).chain(entry_points(include_str!("gpu_rcd.wgsl"))) {
             gpu.pipeline(e);
         }
         if let Some(f) = pollster::block_on(scope.pop()) {
-            eprintln!("GPU shaders not usable ({}), development computes on the CPU: {f}", gpu.name);
-            return None;
+            return Err(pools::NoDevice::Failed(format!("shaders not usable ({}): {f}", gpu.name)));
         }
-        Some(gpu)
+        Ok(gpu)
     }
 
     fn pipeline(&self, entry: &'static str) -> wgpu::ComputePipeline {
@@ -129,12 +122,14 @@ impl Gpu {
                 &self.module_output
             } else if entry.starts_with("xt_") {
                 &self.module_xtrans
+            } else if entry.starts_with("rcd_") {
+                &self.module_rcd
             } else {
                 &self.module_main
             },
             entry_point: Some(entry),
             compilation_options: Default::default(),
-            cache: None,
+            cache: pools::pipeline_cache(),
         });
         m.insert(entry, p.clone());
         p
@@ -232,7 +227,7 @@ pub fn adapters() -> Vec<AdapterSummary> {
 
 /// Name of the adapter the development uses, if one is open already (never opens one).
 pub fn adapter_in_use() -> Option<String> {
-    GPU.get().and_then(|g| g.as_ref()).map(|g| g.name.clone())
+    GPU.ready().map(|g| g.name.clone())
 }
 
 /// Largest storage buffer (bytes) a kernel can bind.
@@ -252,6 +247,8 @@ pub fn warm_up() {
 
 /// A job: many kernels in sequence in one command buffer.
 struct Run<'a> {
+    /// the card's turn for this job (`pools::card`); `None` when the wait ran out (the job runs beside the other)
+    _turn: Option<pools::card::Turn>,
     g: &'a Gpu,
     enc: wgpu::CommandEncoder,
     w: usize,
@@ -272,6 +269,10 @@ struct Run<'a> {
     /// longest wait for one submitted chunk in this job (log line with `GRAINEO_LOG`)
     longest_chunk: std::time::Duration,
 }
+
+/// Card time per invocation of this path, learnt from its slices: a submit holds about `pools::gpu_budget::SLICE`
+/// of card time (never more than [`chunk_limit`]), so a job of higher purpose waits at most that long.
+static PACER: pools::gpu_budget::SlicePacer = pools::gpu_budget::SlicePacer::new();
 
 /// Work per submit before the job hands its command buffer to the GPU and waits for it, in invocations (default
 /// 48 M ≈ two kernels over a 24-MP image).
@@ -323,7 +324,8 @@ impl<'a> Run<'a> {
         let enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("rawdev") });
         let timestamp_qs = (profiling() && g.timestamps).then(|| g.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("time"), ty: wgpu::QueryType::Timestamp, count: (2 * MAX_TIMESTAMPS) as u32 }));
         let errors_before = pools::gpu_errors();
-        Run { g, enc, w, h, empty: g.buffer(1), params: Vec::new(), started: std::time::Instant::now(), timestamp_qs, timer_names: Vec::new(), cpass: None, errors_before, pending_work: 0, longest_chunk: std::time::Duration::ZERO }
+        let _turn = pools::card::turn("rawdev");
+        Run { _turn, g, enc, w, h, empty: g.buffer(1), params: Vec::new(), started: std::time::Instant::now(), timestamp_qs, timer_names: Vec::new(), cpass: None, errors_before, pending_work: 0, longest_chunk: std::time::Duration::ZERO }
     }
 
     /// Kernel `name` with parameters (p[0..2] = width, height are set) on buffers a…f.
@@ -380,7 +382,8 @@ impl<'a> Run<'a> {
         self.params.push(pb);
         self.pending_work += (dx * dy * dz.max(1)) as u64;
         // (not while profiling: the timestamps of one job are resolved from one encoder at the end)
-        if self.pending_work >= chunk_limit() && self.timestamp_qs.is_none() {
+        let limit = PACER.units_per_slice().map_or(chunk_limit(), |u| u.min(chunk_limit()));
+        if self.pending_work >= limit && self.timestamp_qs.is_none() {
             self.flush();
         }
     }
@@ -392,10 +395,14 @@ impl<'a> Run<'a> {
         let new = self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("rawdev") });
         let prev = std::mem::replace(&mut self.enc, new);
         let t = std::time::Instant::now();
-        self.g.queue.submit([prev.finish()]);
-        let _ = self.g.device.poll(wgpu::PollType::wait_indefinitely());
+        if pools::gpu_queue::submit_and_wait(&self.g.device, &self.g.queue, prev.finish(), pools::gpu_stage::PATIENCE, "rawdev").is_ok() {
+            PACER.learn(self.pending_work, t.elapsed());
+        }
         self.longest_chunk = self.longest_chunk.max(t.elapsed());
         self.pending_work = 0;
+        // between two slices: a job of higher purpose (the slider of the photo on screen while this one computes
+        // ahead) gets the card first (`pools::card`)
+        let _ = pools::card::between_slices();
     }
 
     /// End the open pass (before any other work on the command encoder).
@@ -426,14 +433,9 @@ impl<'a> Run<'a> {
     }
 
     /// After waiting: fetch the times from the readback buffer.
-    fn read_timestamps(g: &Gpu, names: &[&'static str], readback: wgpu::Buffer, n: usize) {
+    fn read_timestamps(g: &Gpu, names: &[&'static str], readback: wgpu::Buffer, n: usize, index: &wgpu::SubmissionIndex) {
         let sl = readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        sl.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
-        if !matches!(rx.recv(), Ok(Ok(()))) {
+        if pools::gpu_queue::map_read(&g.device, sl, index, pools::gpu_stage::PATIENCE, "rawdev timestamps").is_err() {
             return;
         }
         let Ok(data) = sl.get_mapped_range() else { return };
@@ -467,8 +469,7 @@ impl<'a> Run<'a> {
         self.end_pass();
         let new = self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("rawdev") });
         let prev = std::mem::replace(&mut self.enc, new);
-        self.g.queue.submit([prev.finish()]);
-        let _ = self.g.device.poll(wgpu::PollType::wait_indefinitely());
+        let _ = pools::gpu_queue::submit_and_wait(&self.g.device, &self.g.queue, prev.finish(), pools::gpu_stage::PATIENCE, "rawdev");
         crate::timings::lap(name, self.started.elapsed());
         self.started = std::time::Instant::now();
     }
@@ -483,14 +484,9 @@ impl<'a> Run<'a> {
         let new = self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("rawdev") });
         let mut prev = std::mem::replace(&mut self.enc, new);
         prev.copy_buffer_to_buffer(buf, 0, &readback, 0, bytes);
-        self.g.queue.submit([prev.finish()]);
+        let index = self.g.queue.submit([prev.finish()]);
         let sl = readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        sl.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        let _ = self.g.device.poll(wgpu::PollType::wait_indefinitely());
-        rx.recv().ok()?.ok()?;
+        pools::gpu_queue::map_read(&self.g.device, sl, &index, pools::gpu_stage::PATIENCE, "rawdev").ok()?;
         // a GPU error during the job (caught instead of a panic): the result is not trustworthy
         if pools::gpu_errors() != self.errors_before {
             return None;
@@ -508,13 +504,13 @@ impl<'a> Run<'a> {
         let log = std::env::var_os("GRAINEO_LOG").is_some();
         let t = std::time::Instant::now();
         let zt = self.resolve_timestamps();
-        self.g.queue.submit([self.enc.finish()]);
-        let _ = self.g.device.poll(wgpu::PollType::wait_indefinitely());
+        let index = self.g.queue.submit([self.enc.finish()]);
+        let _ = pools::gpu_queue::wait_for(&self.g.device, &index, pools::gpu_stage::PATIENCE, "rawdev");
         if log {
             eprintln!("gpu: longest submit {:.0?} (last {:.0?})", self.longest_chunk.max(t.elapsed()), t.elapsed());
         }
         if let Some((l, n)) = zt {
-            Run::read_timestamps(self.g, &self.timer_names, l, n);
+            Run::read_timestamps(self.g, &self.timer_names, l, n, &index);
         }
         if !stage_timing() {
             crate::timings::lap("GPU Rechnen (Detail, ein Auftrag)", self.started.elapsed());
@@ -526,14 +522,9 @@ impl<'a> Run<'a> {
         let readback = self.g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (n * 4) as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let mut enc = self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
         enc.copy_buffer_to_buffer(rgb, 0, &readback, 0, (n * 4) as u64);
-        self.g.queue.submit([enc.finish()]);
+        let index = self.g.queue.submit([enc.finish()]);
         let sl = readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        sl.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        let _ = self.g.device.poll(wgpu::PollType::wait_indefinitely());
-        rx.recv().ok()?.ok()?;
+        pools::gpu_queue::map_read(&self.g.device, sl, &index, pools::gpu_stage::PATIENCE, "rawdev").ok()?;
         // a GPU error during the job (caught instead of a panic): the result is not trustworthy
         if pools::gpu_errors() != self.errors_before {
             return None;
@@ -560,14 +551,39 @@ impl Run<'_> {
         Some(bytemuck::cast_slice::<u32, u16>(&v)[..n * 3].to_vec())
     }
 
-    /// Submit and read back the output: 16-bit encoded, or the scene (f32, three per pixel) for the film.
-    fn finish_out(self, out: &wgpu::Buffer, n: usize, scene: bool) -> Option<Developed> {
-        if scene {
-            let v = self.finish_words(out, n * 3)?;
-            Some(Developed::Scene(v.into_iter().map(f32::from_bits).collect()))
-        } else {
-            Some(Developed::Encoded(self.finish_u16(out, n)?))
+    /// Submit and read back the output: 16-bit encoded, or the scene (f32, three per pixel) for the film; with `keep`
+    /// (and no scene) the encoded output stays on the card.
+    fn finish_out(self, out: &wgpu::Buffer, n: usize, kind: OutKind, keep: bool) -> Option<Developed> {
+        if keep && kind != OutKind::Scene {
+            let (w, h) = (self.w, self.h);
+            let format = if kind == OutKind::Wide { pools::GpuFormat::F32 } else { pools::GpuFormat::U16 };
+            return self.finish_card(out, w, h, format).map(Developed::Card);
         }
+        let floats = |v: Vec<u32>| v.into_iter().map(f32::from_bits).collect();
+        match kind {
+            OutKind::Encoded => Some(Developed::Encoded(self.finish_u16(out, n)?)),
+            OutKind::Scene => Some(Developed::Scene(floats(self.finish_words(out, n * 3)?))),
+            OutKind::Wide => Some(Developed::Wide(floats(self.finish_words(out, n * 3)?))),
+        }
+    }
+
+    /// Submit and wait without reading back: the output `out` of a `w` × `h` job (16-bit packed or extended floats, as
+    /// `format` says) stays on the card as a [`pools::GpuImage`] (same device as the look chain, `pools::shared_gpu`).
+    /// `None` after a GPU error during the job.
+    fn finish_card(mut self, out: &wgpu::Buffer, w: usize, h: usize, format: pools::GpuFormat) -> Option<pools::GpuImage> {
+        let zt = self.resolve_timestamps();
+        let index = self.g.queue.submit([self.enc.finish()]);
+        let _ = pools::gpu_queue::wait_for(&self.g.device, &index, pools::gpu_stage::PATIENCE, "rawdev");
+        if let Some((l, n)) = zt {
+            Run::read_timestamps(self.g, &self.timer_names, l, n, &index);
+        }
+        if !stage_timing() {
+            crate::timings::lap("GPU Rechnen (Detail + Ausgabe, ein Auftrag)", self.started.elapsed());
+        }
+        if pools::gpu_errors() != self.errors_before {
+            return None;
+        }
+        Some(pools::GpuImage { buffer: out.clone(), width: w as u32, height: h as u32, channels: 3, format, key: 0, booking: None })
     }
 
     /// Submit and read back the first `words` 32-bit words of `out`.
@@ -575,10 +591,10 @@ impl Run<'_> {
         let log = std::env::var_os("GRAINEO_LOG").is_some();
         let t = std::time::Instant::now();
         let zt = self.resolve_timestamps();
-        self.g.queue.submit([self.enc.finish()]);
-        let _ = self.g.device.poll(wgpu::PollType::wait_indefinitely());
+        let index = self.g.queue.submit([self.enc.finish()]);
+        let _ = pools::gpu_queue::wait_for(&self.g.device, &index, pools::gpu_stage::PATIENCE, "rawdev");
         if let Some((l, n)) = zt {
-            Run::read_timestamps(self.g, &self.timer_names, l, n);
+            Run::read_timestamps(self.g, &self.timer_names, l, n, &index);
         }
         if !stage_timing() {
             crate::timings::lap("GPU Rechnen (Detail + Ausgabe, ein Auftrag)", self.started.elapsed());
@@ -590,14 +606,9 @@ impl Run<'_> {
         let readback = self.g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (words * 4) as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let mut enc = self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
         enc.copy_buffer_to_buffer(out, 0, &readback, 0, (words * 4) as u64);
-        self.g.queue.submit([enc.finish()]);
+        let index = self.g.queue.submit([enc.finish()]);
         let sl = readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        sl.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        let _ = self.g.device.poll(wgpu::PollType::wait_indefinitely());
-        rx.recv().ok()?.ok()?;
+        pools::gpu_queue::map_read(&self.g.device, sl, &index, pools::gpu_stage::PATIENCE, "rawdev").ok()?;
         // a GPU error during the job (caught instead of a panic): the result is not trustworthy
         if pools::gpu_errors() != self.errors_before {
             return None;
@@ -726,6 +737,12 @@ fn detail_kernels(g: &Gpu, l: &mut Run, rgb: wgpu::Buffer, w: usize, h: usize, a
 /// Noise reduction, base sharpening, lens correction on the GPU. None: no GPU or image too large
 /// (then the CPU computes).
 pub fn detail(px: &[[f32; 3]], w: usize, h: usize, a: &Job) -> Option<Vec<[f32; 3]>> {
+    detail_resident(px, w, h, a).map(|(px, _)| px)
+}
+
+/// [`detail`], with the result also kept on the GPU ([`Resident`]) for the output kernels of later renderings of the
+/// same detail state ([`output_resident`], [`output_resident_region`]).
+pub fn detail_resident(px: &[[f32; 3]], w: usize, h: usize, a: &Job) -> Option<(Vec<[f32; 3]>, Resident)> {
     let g = gpu()?;
     let n = w * h;
     if (n * 3 * 4) as u64 > g.max_buffer || w < 16 || h < 16 || !pools::gpu_fits_memory(n) {
@@ -749,14 +766,14 @@ pub fn detail(px: &[[f32; 3]], w: usize, h: usize, a: &Job) -> Option<Vec<[f32; 
     if log {
         eprintln!("gpu: done {:.0?}", t0.elapsed());
     }
-    Some(r)
+    Some((r, Resident { _booking: book_resident(&result_buf, false).flatten(), buf: result_buf, w, h, tone: Mutex::new(None) }))
 }
 
-/// Mosaic (X-Trans) → demosaic → crop → detail stage → output stage in one job, without the
+/// Mosaic (X-Trans: Markesteijn, Bayer: RCD) → demosaic → crop → detail stage → output stage in one job, without the
 /// demosaiced image ever coming back to the CPU. `None`: no GPU, pattern/buffers do not fit – the CPU computes.
 pub fn full_mosaic(m: &raw::development::MosaicPart, a: &Job, out_data: &OutputData) -> Option<(Developed, Resident)> {
     let g = gpu()?;
-    if m.sensor != raw::Sensor::XTrans || m.norm.len() != m.w * m.h {
+    if !matches!(m.sensor, raw::Sensor::XTrans | raw::Sensor::Bayer) || m.norm.len() != m.w * m.h {
         return None;
     }
     let r = m.crop;
@@ -770,7 +787,10 @@ pub fn full_mosaic(m: &raw::development::MosaicPart, a: &Job, out_data: &OutputD
     crate::timings::lap("GPU Hochladen", t0.elapsed());
     let mut l = Run::new(g, r.w, r.h);
     l.started = std::time::Instant::now();
-    let full = xtrans::kernels(g, &mut l, &mos, m.w, m.h, m.pat)?;
+    let full = match m.sensor {
+        raw::Sensor::Bayer => rcd::kernels(g, &mut l, &mos, m.w, m.h, [[m.pat[0][0], m.pat[0][1]], [m.pat[1][0], m.pat[1][1]]])?,
+        _ => xtrans::kernels(g, &mut l, &mos, m.w, m.h, m.pat)?,
+    };
     l.stage_boundary("GPU Demosaik");
     let rgb = if (r.x, r.y, r.w, r.h) == (0, 0, m.w, m.h) {
         full
@@ -784,11 +804,11 @@ pub fn full_mosaic(m: &raw::development::MosaicPart, a: &Job, out_data: &OutputD
     if log {
         eprintln!("gpu: built {:.0?} ({} kernels)", t0.elapsed(), l.params.len());
     }
-    let res = l.finish_out(&out, n, out_data.scene)?;
+    let res = l.finish_out(&out, n, out_data.kind, out_data.keep)?;
     if log {
         eprintln!("gpu: done {:.0?}", t0.elapsed());
     }
-    Some((res, Resident { buf: result_buf, w: r.w, h: r.h, tone: Mutex::new(None) }))
+    Some((res, Resident { _booking: book_resident(&result_buf, false).flatten(), buf: result_buf, w: r.w, h: r.h, tone: Mutex::new(None) }))
 }
 
 /// Everything the output stage needs from the sliders (see `render::Params`).
@@ -832,8 +852,26 @@ pub struct OutputData {
     pub toneq: Option<Vec<f32>>,
     /// Noise brake (render.rs `prepare`): the base layer is computed on the GPU from the image of this job
     pub brake: Option<GpuBrake>,
-    /// Film: deliver the scene-linear sRGB (render.rs `scene_linear`) instead of the encoded 16-bit image
-    pub scene: bool,
+    /// What the stage delivers: 16-bit sRGB, the scene for the film, or extended sRGB for the wide-gamut display
+    pub kind: OutKind,
+    /// Leave the result on the card ([`Developed::Card`]) for the look chain (`develop::look::apply_on_card`, or
+    /// `develop::look::wide::apply_on_card` for [`OutKind::Wide`]) instead of reading it back; ignored for the scene
+    pub keep: bool,
+    /// X-Trans false colour suppression with this strength (`crate::false_color`) on the finished output, in the same
+    /// job (16-bit and wide output; ignored for the scene, whose film runs on the processor). Only for output pixels
+    /// that are image pixels (full resolution or a crop of it), see [`crate::RawDoc::false_color_strength`].
+    pub false_color: Option<f32>,
+}
+
+/// The result of the output stage ([`OutputData::kind`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OutKind {
+    /// finished 16-bit sRGB (render.rs `Params::pixel`)
+    Encoded,
+    /// scene-linear sRGB for the film simulation (render.rs `scene_linear`)
+    Scene,
+    /// extended sRGB-encoded floats, unclipped (render.rs `Params::pixel_extended`): the wide-gamut display
+    Wide,
 }
 
 /// Result of the output stage on the GPU.
@@ -842,19 +880,24 @@ pub enum Developed {
     Encoded(Vec<u16>),
     /// scene-linear sRGB for the film simulation (3·w·h, [`OutputData::scene`])
     Scene(Vec<f32>),
+    /// extended sRGB-encoded floats (3·w·h, [`OutKind::Wide`])
+    Wide(Vec<f32>),
+    /// the result still on the card ([`OutputData::keep`]): 16-bit sRGB packed two per word (`GpuFormat::U16`) or
+    /// extended floats (`GpuFormat::F32`, [`OutKind::Wide`]); computed and checked, not read back
+    Card(pools::GpuImage),
 }
 
 impl Developed {
     pub fn encoded(self) -> Option<Vec<u16>> {
         match self {
             Developed::Encoded(v) => Some(v),
-            Developed::Scene(_) => None,
+            _ => None,
         }
     }
     pub fn scene(self) -> Option<Vec<f32>> {
         match self {
             Developed::Scene(v) => Some(v),
-            Developed::Encoded(_) => None,
+            _ => None,
         }
     }
 }
@@ -893,11 +936,11 @@ pub fn full(px: &[[f32; 3]], w: usize, h: usize, a: &Job, out_data: &OutputData)
     if log {
         eprintln!("gpu: built {:.0?} ({} kernels)", t0.elapsed(), l.params.len());
     }
-    let r = l.finish_out(&out, n, out_data.scene)?;
+    let r = l.finish_out(&out, n, out_data.kind, out_data.keep)?;
     if log {
         eprintln!("gpu: done {:.0?}", t0.elapsed());
     }
-    Some((r, Resident { buf: result_buf, w, h, tone: Mutex::new(None) }))
+    Some((r, Resident { _booking: book_resident(&result_buf, false).flatten(), buf: result_buf, w, h, tone: Mutex::new(None) }))
 }
 
 /// Output stage only, for a detail stage that is already computed (cached stage, zoomed view): the same kernels as
@@ -911,7 +954,7 @@ pub fn output(px: &[[f32; 3]], w: usize, h: usize, out_data: &OutputData) -> Opt
     let t0 = std::time::Instant::now();
     let rgb = g.image_buffer(Some(bytemuck::cast_slice(px)), n * 3);
     crate::timings::lap("GPU Hochladen", t0.elapsed());
-    output_from(g, &rgb, w, h, out_data, None)
+    output_from(g, &rgb, w, h, None, out_data, None)
 }
 
 /// A stage kept on the GPU (the editable preview while sliders move): each slider step then only uploads the
@@ -923,6 +966,19 @@ pub struct Resident {
     /// tone table of this stage: only the table (32 KB) is written per step; the lock is held until the result is
     /// back, so that concurrent renders do not overwrite each other's table.
     tone: Mutex<Option<wgpu::Buffer>>,
+    /// its bytes in the device's memory book (`pools::gpu_ledger`)
+    _booking: Option<pools::gpu_ledger::Booking>,
+}
+
+/// Books a resident stage of `buf`'s size in the memory book: `refuse` = only when it fits (a new upload; else the
+/// processor computes), otherwise a stage that is on the card already is booked as it is.
+fn book_resident(buf: &wgpu::Buffer, refuse: bool) -> Option<Option<pools::gpu_ledger::Booking>> {
+    let Ok(dev) = pools::shared_gpu() else { return Some(None) };
+    if refuse {
+        dev.ledger.book(pools::gpu_ledger::Class::Resident, buf.size()).map(Some)
+    } else {
+        Some(Some(dev.ledger.book_anyway(pools::gpu_ledger::Class::Resident, buf.size())))
+    }
 }
 
 /// Upload a stage once for [`output_resident`]. None: no GPU or image too large.
@@ -934,11 +990,21 @@ pub fn upload(px: &[[f32; 3]], w: usize, h: usize) -> Option<Resident> {
     let t0 = std::time::Instant::now();
     let buf = g.image_buffer(Some(bytemuck::cast_slice(px)), w * h * 3);
     crate::timings::lap("GPU Hochladen (einmal je Stufe)", t0.elapsed());
-    Some(Resident { buf, w, h, tone: Mutex::new(None) })
+    let _booking = book_resident(&buf, true)?;
+    Some(Resident { buf, w, h, tone: Mutex::new(None), _booking })
 }
 
 /// Like [`output`] on a stage already on the GPU ([`upload`]): the same kernels, the same result.
 pub fn output_resident(r: &Resident, out_data: &OutputData) -> Option<Developed> {
+    output_resident_region(r, None, out_data)
+}
+
+/// [`output_resident`] for the rectangle `region` (x, y, w, h, inside the stage) only: the pixels of the whole-stage
+/// output there (luminance map, noise brake and tone equalizer of the whole stage), result of the rectangle's size.
+pub fn output_resident_region(r: &Resident, region: Option<[usize; 4]>, out_data: &OutputData) -> Option<Developed> {
+    if region.is_some_and(|[x, y, w, h]| w == 0 || h == 0 || x + w > r.w || y + h > r.h) {
+        return None;
+    }
     let g = gpu()?;
     let mut cached = r.tone.lock().unwrap_or_else(|e| e.into_inner());
     match cached.as_ref() {
@@ -946,14 +1012,15 @@ pub fn output_resident(r: &Resident, out_data: &OutputData) -> Option<Developed>
         _ => *cached = Some(g.buffer_with(&out_data.tone)),
     }
     let buf = cached.clone();
-    output_from(g, &r.buf, r.w, r.h, out_data, buf.as_ref())
+    output_from(g, &r.buf, r.w, r.h, region, out_data, buf.as_ref())
 }
 
-fn output_from(g: &Gpu, rgb: &wgpu::Buffer, w: usize, h: usize, out_data: &OutputData, tone_buf: Option<&wgpu::Buffer>) -> Option<Developed> {
-    let mut l = Run::new(g, w, h);
+fn output_from(g: &Gpu, rgb: &wgpu::Buffer, w: usize, h: usize, region: Option<[usize; 4]>, out_data: &OutputData, tone_buf: Option<&wgpu::Buffer>) -> Option<Developed> {
+    let [_, _, rw, rh] = region.unwrap_or([0, 0, w, h]);
+    let mut l = Run::new(g, rw, rh);
     l.started = std::time::Instant::now();
-    let out = output_kernels_with(g, &mut l, rgb, w, h, out_data, tone_buf)?;
-    l.finish_out(&out, w * h, out_data.scene)
+    let out = output_kernels_with(g, &mut l, rgb, w, h, region, out_data, tone_buf)?;
+    l.finish_out(&out, rw * rh, out_data.kind, out_data.keep)
 }
 
 /// Base layer of the noise brake on the GPU (`develop::lift::base_layer`, radius 6, k 3; above 4 MP at half size
@@ -991,13 +1058,17 @@ fn brake_base_kernels(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: usi
 
 /// Luminance map and pixel kernel of the output stage; returns: output buffer (16 bit, two per word).
 fn output_kernels(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: usize, out_data: &OutputData) -> Option<wgpu::Buffer> {
-    output_kernels_with(g, l, rgb, w, h, out_data, None)
+    output_kernels_with(g, l, rgb, w, h, None, out_data, None)
 }
 
-/// [`output_kernels`] with an optional finished tone buffer.
+/// [`output_kernels`] with an optional finished tone buffer, for the whole `w` × `h` stage or a rectangle `region`
+/// (x, y, w, h) of it: the luminance map, the noise brake's base layer and the tone equalizer are those of the whole
+/// stage (so a crop shows exactly the pixels of the whole image), only the pixel kernel runs over the rectangle.
 /// `None`: the GPU did not deliver the noise model's readback (device lost) – the CPU computes.
-fn output_kernels_with(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: usize, out_data: &OutputData, tone_buf: Option<&wgpu::Buffer>) -> Option<wgpu::Buffer> {
-    let n = w * h;
+#[allow(clippy::too_many_arguments)]
+fn output_kernels_with(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: usize, region: Option<[usize; 4]>, out_data: &OutputData, tone_buf: Option<&wgpu::Buffer>) -> Option<wgpu::Buffer> {
+    let [ox, oy, rw, rh] = region.unwrap_or([0, 0, w, h]);
+    let n = rw * rh;
     let k = (w.max(h) / 128).max(1);
     let (sw, sh) = (w.div_ceil(k), h.div_ceil(k));
     let kl = out_data.camera_lum;
@@ -1032,7 +1103,7 @@ fn output_kernels_with(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: us
         Some(b) => Some((b, brake_base_kernels(g, l, rgb, w, h)?)),
         None => None,
     };
-    let out = g.buffer(if out_data.scene { n * 3 } else { (n * 3).div_ceil(2) });
+    let out = g.buffer(if out_data.kind == OutKind::Encoded { (n * 3).div_ceil(2) } else { n * 3 });
     l.end_pass();
     l.enc.clear_buffer(&out, 0, None);
     let mut e: Vec<(usize, f32)> = vec![
@@ -1062,6 +1133,11 @@ fn output_kernels_with(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: us
         (62, out_data.look_tetrahedral as u8 as f32),
         (63, out_data.roll_reach),
         (64, out_data.roll_white),
+        // rectangle of the stage the pixel kernel covers (work size = its size in p[0], p[1]) and the stage's size
+        (89, ox as f32),
+        (90, oy as f32),
+        (91, w as f32),
+        (92, h as f32),
     ];
     if let Some((b, (_, bw, bh, f))) = &brake {
         e.extend_from_slice(&[(54, 1.0), (55, b.luma_exp), (56, b.chroma_exp), (57, b.exposure), (58, *f as f32), (59, *bw as f32), (60, *bh as f32)]);
@@ -1085,8 +1161,19 @@ fn output_kernels_with(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: us
         }
     }
     let base_buf = brake.as_ref().map_or(&l.empty, |(_, (buf, ..))| buf).clone();
-    l.dispatch(match (out_data.scene, out_data.toneq.is_some()) { (true, false) => "aus_szene", (true, true) => "aus_szene_teq", (false, false) => "aus_pixel", (false, true) => "aus_pixel_teq" }, &e, &[rgb, &g1, &tone, &looks, &base_buf, &out]);
+    let kernel = match (out_data.kind, out_data.toneq.is_some()) {
+        (OutKind::Scene, false) => "aus_szene",
+        (OutKind::Scene, true) => "aus_szene_teq",
+        (OutKind::Encoded, false) => "aus_pixel",
+        (OutKind::Encoded, true) => "aus_pixel_teq",
+        (OutKind::Wide, false) => "aus_wide",
+        (OutKind::Wide, true) => "aus_wide_teq",
+    };
+    l.dispatch_dim(kernel, (rw, rh), &e, &[rgb, &g1, &tone, &looks, &base_buf, &out]);
     l.stage_boundary("GPU Ausgabe");
+    if let Some(strength) = out_data.false_color.filter(|v| *v > 0.0 && out_data.kind != OutKind::Scene && rw >= 5 && rh >= 5) {
+        false_color::kernels(g, l, &out, rw, rh, strength, out_data.kind == OutKind::Wide);
+    }
     Some(out)
 }
 

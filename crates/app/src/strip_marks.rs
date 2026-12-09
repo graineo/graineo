@@ -105,7 +105,7 @@ pub fn paint_bar(painter: &egui::Painter, bar: Rect, px: f32, m: Marks, bright: 
                 if k < n {
                     lr::paint_star_filled(&painter, c, px * 0.5, fg);
                 } else {
-                    lr::paint_icon(&painter, Rect::from_center_size(c, egui::vec2(px, px)), lr::Icon::Star, dim);
+                    lr::paint_icon(&painter, Rect::from_center_size(c, egui::vec2(px, px)), lr::Icon::Star, lr::STAR_OFF());
                 }
             }
         } else {

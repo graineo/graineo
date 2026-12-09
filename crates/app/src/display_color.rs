@@ -1,4 +1,4 @@
-//! Display color management (macOS).
+//! Display color management. macOS below; Windows and Linux convert in egui's shader (`display_profile.rs`).
 //!
 //! The UI is sRGB (sRGB gamma). With the float surface (see `photo_display.rs`) wgpu tags the layer as extended
 //! sRGB itself; the 8-bit surface (Windows, `GRAINEO_SURFACE=8`) is handled as follows.
@@ -16,9 +16,11 @@
 //! The computed pixels stay untouched: only how macOS shows the finished
 //! framebuffer values on screen changes (export, histogram, color picker stay the same).
 
+#[cfg(target_os = "macos")]
 use std::sync::OnceLock;
 
 /// How the framebuffer content is interpreted on screen.
+#[cfg(target_os = "macos")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     /// Content is sRGB, macOS converts to the monitor profile (always, no setting).
@@ -28,6 +30,7 @@ enum Mode {
     Native,
 }
 
+#[cfg(target_os = "macos")]
 fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| match crate::env::var("GRAINEO_DISPLAY").as_deref() {
@@ -41,7 +44,7 @@ pub fn apply(frame: &eframe::Frame) {
     #[cfg(target_os = "macos")]
     mac::apply(frame, mode());
     #[cfg(not(target_os = "macos"))]
-    let _ = (frame, mode());
+    crate::display_profile::apply(frame);
 }
 
 /// Every frame: the window asks for EDR (brightness above SDR white) only while an HDR photo is shown. wgpu turns

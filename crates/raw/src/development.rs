@@ -120,6 +120,16 @@ pub fn parse_look(text: &str) -> Option<Look> {
     rows.try_into().ok()
 }
 
+/// Nikon (1.9, `graineo-dev camera-color` against the embedded camera JPEGs in Picture Control "Standard": Z 8, Df,
+/// D850, D7200, D700; 8 shots): our development had +1.5 C* more than the camera (median ΔE00 2.95); 0.90 brings it
+/// to −0.3 C* (median ΔE00 2.57). The D850 alone already matched (−0.15 C*); one factor for the maker, since the
+/// spread between bodies is no larger than between shots. Edits stored before process 4 (1.8 and older) keep 1.0,
+/// see [`camera_saturation_for`].
+const NIKON_SATURATION: f32 = 0.90;
+
+/// Process version (`develop::process::V19`) from which Nikon RAWs get [`NIKON_SATURATION`].
+pub const NIKON_SATURATION_PROCESS: u8 = 4;
+
 /// Even saturation factor after the tone curve (around the luminance, all hues alike) for the
 /// standard development; 1.0 = unchanged. The per-channel tone curve raises the chroma of every
 /// camera by roughly +10 C*. Most cameras' color matrices are slightly undersaturated on their own,
@@ -129,10 +139,19 @@ pub fn parse_look(text: &str) -> Option<Look> {
 /// standard picture style; for GR III and X100 in addition to [`camera_look`].
 /// Test hook: `GRAINEO_CAMERA_SATURATION=<factor>` replaces the value for every camera.
 pub fn camera_saturation(maker: &str, model: &str) -> f32 {
+    camera_saturation_for(maker, model, NIKON_SATURATION_PROCESS)
+}
+
+/// [`camera_saturation`] for an edit of process version `process` (`develop::process`): factors added in a later
+/// version only act on edits of that version or later, so older edits render as before.
+pub fn camera_saturation_for(maker: &str, model: &str, process: u8) -> f32 {
     if let Some(v) = std::env::var("GRAINEO_CAMERA_SATURATION").ok().and_then(|v| v.parse::<f32>().ok()) {
         return v;
     }
     let h = maker.to_ascii_uppercase();
+    if h.contains("NIKON") {
+        return if process >= NIKON_SATURATION_PROCESS { NIKON_SATURATION } else { 1.0 };
+    }
     if !h.contains("RICOH") && !h.contains("FUJI") {
         return 1.0;
     }
@@ -807,9 +826,7 @@ impl RawFile {
                     _ if from_hook.is_some() => from_hook.unwrap(),
                     (Demosaic::Rcd, Sensor::Bayer) => {
                         let p2 = [[pat[0][0] as usize, pat[0][1] as usize], [pat[1][0] as usize, pat[1][1] as usize]];
-                        let mut out = crate::rcd::rcd(&norm, w, h, p2);
-                        crate::demosaic_mean_in(&norm, w, h, per, &color_at, &mut out, Some(crate::rcd::RCD_BORDER))?;
-                        out
+                        crate::rcd::demosaic(&norm, w, h, p2)?
                     }
                     (Demosaic::Markesteijn1 | Demosaic::Markesteijn3, Sensor::XTrans) => {
                         crate::markesteijn::markesteijn(&norm, w, h, pat, if used_method == Demosaic::Markesteijn1 { 1 } else { 3 })
@@ -987,9 +1004,7 @@ pub fn demosaic_mosaic(m: &[f32], w: usize, h: usize, pat: [[u8; 6]; 6], d: Demo
     match (d, sensor) {
         (Demosaic::Rcd, Sensor::Bayer) => {
             let p2 = [[pat[0][0] as usize, pat[0][1] as usize], [pat[1][0] as usize, pat[1][1] as usize]];
-            let mut out = crate::rcd::rcd(m, w, h, p2);
-            let _ = crate::demosaic_mean_in(m, w, h, per, &color_at, &mut out, Some(crate::rcd::RCD_BORDER));
-            out
+            crate::rcd::demosaic(m, w, h, p2).unwrap_or_else(|_| vec![[0.0; 3]; w * h])
         }
         (Demosaic::Markesteijn1 | Demosaic::Markesteijn3, Sensor::XTrans) => {
             crate::markesteijn::markesteijn(m, w, h, pat, if d == Demosaic::Markesteijn1 { 1 } else { 3 })
@@ -1017,6 +1032,9 @@ mod camera_saturation_tests {
         assert_eq!(camera_saturation(r, "RICOH GR IV                     "), 0.90);
         assert_eq!(camera_saturation("FUJIFILM", "FinePix X100"), 0.85);
         assert_eq!(camera_saturation("FUJIFILM", "X100"), 0.85);
+        assert_eq!(camera_saturation("NIKON CORPORATION", "NIKON D850"), 0.90);
+        assert_eq!(super::camera_saturation_for("NIKON CORPORATION", "NIKON D850", 3), 1.0);
+        assert_eq!(super::camera_saturation_for("RICOH IMAGING COMPANY, LTD.", "GR II", 1), 0.85);
         for (h, m) in [(r, "GR DIGITAL 4"), ("FUJIFILM", "X100F"), ("FUJIFILM", "X100V"), ("FUJIFILM", "X100S"), ("FUJIFILM", "X-T30"), ("Canon", "GR"), ("SONY", "ILCE-7M3")] {
             assert_eq!(camera_saturation(h, m), 1.0, "{h} {m}");
         }

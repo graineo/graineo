@@ -148,20 +148,11 @@ pub fn run(a: &[String]) -> Result<()> {
 /// (`GRAINEO_DATA_DIR`) that have none.
 pub fn fill(_a: &[String]) -> Result<()> {
     anyhow::ensure!(std::env::var_os("GRAINEO_DATA_DIR").is_some(), "only with GRAINEO_DATA_DIR (test folder)");
-    let db = library::db::Db::standard().map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    let enc = ImageEncoder::load(&library::semantic::image_folder().context("image encoder missing")?).map_err(anyhow::Error::msg)?;
-    let mut n = 0;
-    loop {
-        let list = library::similar::without_vector(&db, 32);
-        if list.is_empty() {
-            break;
-        }
-        for (file, path, format) in list {
-            let v = library::preview::load(&path, &format, 512).ok().map(|(img, _)| enc.embed(&img)).unwrap_or_else(|| vec![0.0; 512]);
-            library::similar::save(&db, file, &v).map_err(anyhow::Error::msg)?;
-            n += 1;
-        }
-    }
+    let db = library::tool_guard::open_for_tool(false).map_err(anyhow::Error::msg)?;
+    library::semantic::image_folder().context("image encoder missing")?;
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let opt = library::image_vectors::Run { files: None, cancel: &never, background: false, throttle: 0.0, report: &|_| {}, retry_failed: false };
+    let n = library::image_vectors::run(&db, library::image_vectors::VectorModel::ClipB32, &opt).map_err(anyhow::Error::msg)?.computed;
     println!("{n} vectors computed");
     Ok(())
 }

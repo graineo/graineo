@@ -81,3 +81,46 @@ fn search_counts_as_filter_and_a_partial_hit_is_no_empty_state() {
     assert!(!b.filters_hide_all());
     assert_eq!(b.filter_parts().len(), 1);
 }
+
+/// The filmstrip's filter field and shortcuts (strip_filter.rs) write the same state as the filter block: the stars
+/// button's cycle filters the grid's list, labels count as filters, "Alle Filter aufheben" clears all of it.
+#[test]
+fn strip_filter_shares_the_library_state() {
+    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    let _app_lock = crate::ui_test::app_lock();
+    let mut b = library("strip");
+    assert!(!b.any_filter());
+    // stars button: 0 → 1 … → 3 shows only the photo with three stars, in the very list the grid shows
+    for _ in 0..3 {
+        let n = crate::strip_filter::next_stars(b.stars_min());
+        b.set_stars_min(n);
+    }
+    assert_eq!(b.filter.stars_min, 3, "the filter block's own field");
+    b.apply_filter();
+    assert_eq!(b.list().len(), 1);
+    assert!(b.any_filter());
+    assert!(b.filter_parts().iter().any(|p| p.name.contains('★')));
+    // two more clicks: 5 → off
+    for _ in 0..3 {
+        let n = crate::strip_filter::next_stars(b.stars_min());
+        b.set_stars_min(n);
+    }
+    assert_eq!(b.stars_min(), 0);
+    // label and flag from the strip, then "Alle Filter aufheben"
+    b.toggle_label_filter(2);
+    b.toggle_flag_filter(0);
+    assert_eq!(b.filter.labels, 1 << 2);
+    b.apply_filter();
+    assert!(b.list().is_empty());
+    b.clear_filters();
+    b.apply_filter();
+    assert!(!b.any_filter());
+    assert_eq!(b.list().len(), 4);
+    // sort order: the field and the drop-down share it
+    b.set_sort_index(2);
+    assert_eq!(b.sort_order, SortOrder::Stars);
+    assert_eq!(b.sort_index(), 2);
+    let r = b.sort_reversed();
+    b.toggle_sort_reversed();
+    assert_eq!(b.sort_reversed(), !r);
+}

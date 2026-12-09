@@ -10,6 +10,7 @@ name = "graineo"
 path = "src/main.rs"
 
 [dependencies]
+unicode-normalization = "0.1"
 sysdirs ={ path = "../sysdirs" }
 # old (German) names of stored files and values: translated once at the first start
 legacy_names = { path = "../legacy_names" }
@@ -55,6 +56,8 @@ unic-langid = "0.9"
 
 # display color management: tag the CAMetalLayer as sRGB (display_color.rs)
 [target.'cfg(target_os = "macos")'.dependencies]
+# native menu bar (macOS only; Windows and Linux show the in-window flyout menu, menu_flyout.rs)
+muda = "0.17"
 raw-window-handle = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSArray", "NSString", "NSError", "NSURL", "NSData", "NSDate", "NSDictionary", "NSProgress", "NSValue"] }
@@ -64,14 +67,16 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = ["st
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace", "CGImage"] }
 
-# Native menu bar (macOS, Windows). Not on Linux: muda would pull in the GTK3 bindings (glib 0.18, GHSA-wrw7-89jp-8q8g)
-[target.'cfg(any(target_os = "macos", windows))'.dependencies]
-muda = "0.17"
 
 # Windows: menu bar on the window (HWND); preferred UI languages of the user (i18n/locale.rs)
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_Foundation", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_UI_ColorSystem"] }
+
+# Linux: monitor profile (display_profile.rs) – X11 root property, colord over D-Bus; both already in the tree via winit/accesskit
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11rb = "0.13"
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
 # tests of the print files: read the compressed streams back

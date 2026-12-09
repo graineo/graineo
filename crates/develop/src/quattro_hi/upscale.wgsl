@@ -3,7 +3,8 @@
 //
 // `numbers` starts with 16 settings, then the tables:
 //   [0] grid width  [1] grid height  [2] weights per class  [3] 1 = block means (constant share)
-//   [4] brightness → share index  [5] constant share  [6] first row of the band the joint filter computes
+//   [4] brightness → share index  [5] constant share  [6] first row of the band the smoothing or the joint filter
+//   computes
 //   [16 ..] reach per class (1024), weights (1024 × span), share by brightness (16384), spatial weights (4 × 25)
 
 @group(0) @binding(0) var<storage, read> numbers: array<f32>;
@@ -13,7 +14,7 @@
 // top layer with its spikes clamped
 @group(0) @binding(4) var<storage, read> top: array<f32>;
 @group(0) @binding(5) var<storage, read_write> smooth_top: array<f32>;
-// colour and brightness ratio per pixel of the band
+// colour and brightness ratio per pixel (whole image; the joint filter computes it band by band)
 @group(0) @binding(6) var<storage, read_write> joined: array<vec4<f32>>;
 
 const SETTINGS: u32 = 16u;
@@ -42,8 +43,10 @@ fn class_of(v: f32) -> u32 {
 }
 
 @compute @workgroup_size(16, 16)
-fn calm_top(@builtin(global_invocation_id) id: vec3<u32>) {
+fn calm_top(@builtin(global_invocation_id) band: vec3<u32>) {
     let size = grid_size() * 2u;
+    // band by band like the joint filter (a job can stop or give way between two bands)
+    let id = vec2<u32>(band.x, band.y + u32(numbers[6]));
     if (id.x >= size.x || id.y >= size.y) {
         return;
     }
@@ -159,5 +162,5 @@ fn join(@builtin(global_invocation_id) band: vec3<u32>) {
     let gate = 1.0 - 0.3 / (exp(excess * -4.0 + 7.0) + 1.0);
     ratio = clamp(pow(ratio, gate), 0.001, 1000.0);
     let rgb = trunc(min(clamp(sum / weight, vec3<f32>(0.0), vec3<f32>(65535.0)) + 0.5, vec3<f32>(65535.0)));
-    joined[band.y * size.x + band.x] = vec4<f32>(rgb, ratio);
+    joined[here] = vec4<f32>(rgb, ratio);
 }

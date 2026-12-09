@@ -1,5 +1,6 @@
 //! "Advance after flagging" (menu Photo, toolbar below the photo; off by default, kept in `settings.json`): after a
-//! rating key on a single photo the view moves on by itself.
+//! rating key on a single photo the view moves on by itself. Flags, stars and colour labels have a switch each (the
+//! toolbar's menu "MEHR" and the context menu of the arrow); the toolbar arrow and the shortcut switch all at once.
 //!
 //! - P and X go to the next photo that is still undecided (neither picked nor rejected), forward in the current sort
 //!   and filter; when there is none ahead the view stays and the status line says so.
@@ -14,35 +15,110 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::rating::Change;
 
-/// Settings key (`settings.json`).
+/// Settings key (`settings.json`): `true`/`false` (all kinds, up to 1.8) or `{"flag": …, "stars": …, "label": …}`.
 const KEY: &str = "autoAdvance";
 /// Shortcut id (shortcuts.rs) of the switch.
 pub const SHORTCUT: &str = "auto_advance";
 
-/// 0 = not read yet, 1 = on, 2 = off.
-static ENABLED: AtomicU8 = AtomicU8::new(0);
+/// What a rating key set: it decides which switch applies (issue #9: separately for flags, stars and labels).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// P, X, U
+    Flag,
+    /// 0–5
+    Stars,
+    /// 6–9
+    Label,
+}
 
-/// Is "advance after flagging" switched on? Default off.
-pub fn enabled() -> bool {
-    match ENABLED.load(Ordering::Relaxed) {
-        0 => {
-            // unit tests never read the settings file (shared data folder)
-            let on = !cfg!(test) && library::settings::value(KEY).as_bool().unwrap_or(false);
-            ENABLED.store(if on { 1 } else { 2 }, Ordering::Relaxed);
-            on
+impl Kind {
+    pub const ALL: [Kind; 3] = [Kind::Flag, Kind::Stars, Kind::Label];
+
+    fn bit(self) -> u8 {
+        match self {
+            Kind::Flag => 1,
+            Kind::Stars => 2,
+            Kind::Label => 4,
         }
-        v => v == 1,
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Kind::Flag => "flag",
+            Kind::Stars => "stars",
+            Kind::Label => "label",
+        }
+    }
+
+    /// Menu text of the switch.
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Flag => "Nach Markierung (P, X, U) weiter",
+            Kind::Stars => "Nach Sternen weiter",
+            Kind::Label => "Nach Farbetikett weiter",
+        }
+    }
+
+    pub fn of(c: Change) -> Kind {
+        match c {
+            Change::Flag(_) => Kind::Flag,
+            Change::Stars(_) => Kind::Stars,
+            Change::Label(_) => Kind::Label,
+        }
     }
 }
 
-/// Switch it over and remember the choice.
-pub fn toggle() {
-    let on = !enabled();
-    ENABLED.store(if on { 1 } else { 2 }, Ordering::Relaxed);
-    crate::log(&format!("auto advance: {}", if on { "on" } else { "off" }));
-    if !cfg!(test) {
-        library::settings::set(KEY, serde_json::json!(on));
+/// Bit 7 = read; bits 0–2 = the kinds switched on.
+static STATE: AtomicU8 = AtomicU8::new(0);
+const READ: u8 = 0x80;
+
+/// The switched-on kinds from the stored value (a plain bool of older versions: all or none).
+fn parse(v: &serde_json::Value) -> u8 {
+    match v {
+        serde_json::Value::Bool(true) => 7,
+        serde_json::Value::Object(m) => Kind::ALL.iter().filter(|k| m.get(k.key()).and_then(|b| b.as_bool()).unwrap_or(false)).fold(0, |a, k| a | k.bit()),
+        _ => 0,
     }
+}
+
+fn bits() -> u8 {
+    let v = STATE.load(Ordering::Relaxed);
+    if v & READ != 0 {
+        return v & 7;
+    }
+    // unit tests never read the settings file (shared data folder)
+    let on = if cfg!(test) { 0 } else { parse(&library::settings::value(KEY)) };
+    STATE.store(READ | on, Ordering::Relaxed);
+    on
+}
+
+fn store(on: u8) {
+    STATE.store(READ | on, Ordering::Relaxed);
+    crate::log(&format!("auto advance: flag {} stars {} label {}", on & 1 != 0, on & 2 != 0, on & 4 != 0));
+    if !cfg!(test) {
+        let m: serde_json::Map<String, serde_json::Value> = Kind::ALL.iter().map(|k| (k.key().to_string(), serde_json::json!(on & k.bit() != 0))).collect();
+        library::settings::set(KEY, serde_json::Value::Object(m));
+    }
+}
+
+/// Is "advance after flagging" switched on for any kind? Default off.
+pub fn enabled() -> bool {
+    bits() != 0
+}
+
+/// Is it switched on for this kind of rating?
+pub fn enabled_for(k: Kind) -> bool {
+    bits() & k.bit() != 0
+}
+
+/// The common switch (toolbar, menu, shortcut): anything on → all off, otherwise all on.
+pub fn toggle() {
+    store(if enabled() { 0 } else { 7 });
+}
+
+/// Switch one kind over.
+pub fn toggle_kind(k: Kind) {
+    store(bits() ^ k.bit());
 }
 
 /// Where a rating key sends the view.
@@ -151,6 +227,17 @@ mod tests {
         assert_eq!(after_rating(true, false, 5), None);
         assert_eq!(after_rating(true, true, 5), Some(Move::Step));
         assert_eq!(after_rating(false, true, 1), Some(Move::Step));
+    }
+
+    #[test]
+    fn stored_value_old_bool_and_per_kind() {
+        assert_eq!(parse(&serde_json::json!(true)), 7);
+        assert_eq!(parse(&serde_json::json!(false)), 0);
+        assert_eq!(parse(&serde_json::Value::Null), 0);
+        assert_eq!(parse(&serde_json::json!({"flag": true, "stars": false, "label": true})), 5);
+        assert_eq!(Kind::of(Change::Stars(2)), Kind::Stars);
+        assert_eq!(Kind::of(Change::Flag(0)), Kind::Flag);
+        assert_eq!(Kind::of(Change::Label(1)), Kind::Label);
     }
 
     #[test]

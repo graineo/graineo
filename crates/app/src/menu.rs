@@ -9,23 +9,27 @@
 pub(crate) mod i18n;
 
 use i18n::Text;
-#[cfg(any(target_os = "macos", windows))]
+
+/// Windows, Linux, web: the menu behind a ☰ button in the top bar (no menu bar strip).
+#[path = "menu_flyout.rs"]
+mod flyout;
+#[cfg(target_os = "macos")]
 use i18n::Language;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 use std::cell::{Cell, RefCell};
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 use std::collections::HashMap;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 use std::sync::mpsc::{channel, Receiver, Sender};
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 use std::sync::{Arc, Mutex, OnceLock};
 
 use eframe::egui;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 use muda::accelerator::{Accelerator, Code, Modifiers};
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
 use crate::shortcuts::{self, Trigger};
@@ -150,16 +154,26 @@ impl Cmd {
     }
 }
 
-/// Linux: no native menu bar (muda would pull in the GTK3 bindings). Instead the same menu as on Windows
-/// is drawn by egui in a fixed bar at the top of the window ([`AppMenu::bar`]); the shortcuts run through
-/// `shortcut_without_menu` as on Windows, the bar only shows them (Ctrl as on Windows).
-#[cfg(not(any(target_os = "macos", windows)))]
+/// Windows, Linux and the web build: no system menu bar (on Linux muda would also pull in the GTK3 bindings).
+/// The menu opens as a flyout from the ☰ button in the top bar (`menu_flyout.rs`); the shortcuts run through
+/// [`shortcut_without_menu`], the menu only shows them (Ctrl on a PC).
+#[cfg(not(target_os = "macos"))]
 pub struct AppMenu {
-    clicked: std::cell::RefCell<Vec<Cmd>>,
+    ctx: egui::Context,
 }
 
-/// One entry of the in-window menu (Linux).
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(target_os = "macos"))]
+impl AppMenu {
+    pub fn install(ctx: &egui::Context) -> Option<Self> {
+        i18n::set_logger(crate::log);
+        Some(Self { ctx: ctx.clone() })
+    }
+    pub fn poll(&self) -> Vec<Cmd> {
+        flyout::take_clicked(&self.ctx)
+    }
+}
+
+/// One entry of the in-window menu.
 enum Entry {
     Action(Cmd),
     /// with a check mark (colour proof, gamut warning, navigator)
@@ -170,9 +184,9 @@ enum Entry {
     Maximize,
 }
 
-/// The menu tree of the in-window menu: the same entries and order as the Windows menu bar (`AppMenu::install`).
-#[cfg(not(any(target_os = "macos", windows)))]
-const LINUX_MENU: &[(Text, &[Entry])] = {
+/// The menu tree of the in-window menu (Windows, Linux, web): the entries of the macOS menu bar (`AppMenu::install`),
+/// with About, Updates, Settings and Quit where a PC expects them (Help, Edit, File).
+const IN_WINDOW_MENU: &[(Text, &[Entry])] = {
     use Cmd::*;
     use Entry::{Action as A, Check as C, Separator as S};
     &[
@@ -193,95 +207,45 @@ const LINUX_MENU: &[(Text, &[Entry])] = {
     ]
 };
 
-/// Height of the in-window menu bar (Linux), fixed so nothing below it moves.
-#[cfg(not(any(target_os = "macos", windows)))]
-pub const BAR_H: f32 = 24.0;
-
-#[cfg(not(any(target_os = "macos", windows)))]
-impl AppMenu {
-    pub fn install(_ctx: &egui::Context, _hwnd: Option<isize>) -> Option<Self> {
-        i18n::set_logger(crate::log);
-        Some(Self { clicked: std::cell::RefCell::new(Vec::new()) })
+/// Whether this build shows the in-window flyout menu: always off the Mac; on the Mac only as a test aid
+/// (`GRAINEO_MENU_FLYOUT=1` together with `GRAINEO_DATA_DIR`, for screenshots of the flyout).
+pub fn flyout_enabled() -> bool {
+    if !cfg!(target_os = "macos") {
+        return true;
     }
-    pub fn poll(&self) -> Vec<Cmd> {
-        std::mem::take(&mut *self.clicked.borrow_mut())
-    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_MENU_FLYOUT").as_deref() == Ok("1"))
+}
 
-    /// Label and shortcut text of a menu command (Linux).
-    fn label(cmd: Cmd) -> (String, String) {
-        let shortcut = |id: &str| shortcuts::find(id).map(|k| shortcuts::display_of(&k.trigger)).unwrap_or_default();
-        match cmd {
-            Cmd::UiLarger => (crate::tr("Oberfläche vergrößern").to_string(), shortcut("ui_larger")),
-            Cmd::UiSmaller => (crate::tr("Oberfläche verkleinern").to_string(), shortcut("ui_smaller")),
-            Cmd::UiReset => (crate::tr("Oberfläche auf 100 %").to_string(), shortcut("ui_reset")),
-            _ => match ACTIONS.iter().find(|a| a.0 == cmd) {
-                Some((_, key, id, _)) => (i18n::text(*key).to_string(), id.map(shortcut).unwrap_or_default()),
-                None => (format!("{cmd:?}"), String::new()),
-            },
-        }
-    }
+/// The ☰ button of the top bar with its flyout (only where [`flyout_enabled`]).
+pub fn menu_button(ui: &mut egui::Ui) {
+    flyout::menu_button(ui);
+}
 
-    fn checked(cmd: Cmd) -> bool {
-        match cmd {
-            Cmd::GamutWarning => crate::proof::warning(),
-            Cmd::Navigator => crate::navigator::enabled(),
-            Cmd::AutoAdvance => crate::auto_advance::enabled(),
-            c => c.proof() == Some(crate::proof::current()),
-        }
-    }
-
-    fn entries(&self, ui: &mut egui::Ui, entries: &[Entry]) {
-        for e in entries {
-            match e {
-                Entry::Separator => {
-                    ui.separator();
-                }
-                Entry::Action(cmd) | Entry::Check(cmd) => {
-                    if *cmd == Cmd::Support && !crate::support::enabled() {
-                        continue;
-                    }
-                    let (title, keys) = Self::label(*cmd);
-                    let button = if matches!(e, Entry::Check(_)) { egui::Button::selectable(Self::checked(*cmd), title) } else { egui::Button::new(title) };
-                    if ui.add(button.shortcut_text(keys)).clicked() {
-                        self.clicked.borrow_mut().push(*cmd);
-                        ui.ctx().request_repaint();
-                    }
-                }
-                Entry::Sub(key, sub) => {
-                    ui.menu_button(i18n::text(*key), |ui| self.entries(ui, sub));
-                }
-                Entry::Minimize => {
-                    if ui.button(i18n::text(Text::NativeMinimize)).clicked() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                    }
-                }
-                Entry::Maximize => {
-                    if ui.button(i18n::text(Text::NativeZoom)).clicked() {
-                        let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
-                    }
-                }
-            }
-        }
-    }
-
-    /// The menu bar in the window: a fixed strip at the very top (same height always, no layout jumps).
-    pub fn bar(&self, ui: &mut egui::Ui) {
-        let frame = egui::Frame::new().fill(crate::lr::PANEL_DARK()).inner_margin(egui::Margin::symmetric(6, 0));
-        egui::Panel::top("menu-bar").show_separator_line(false).resizable(false).exact_size(BAR_H).frame(frame).show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                for (key, entries) in LINUX_MENU {
-                    ui.menu_button(i18n::text(*key), |ui| {
-                        ui.set_min_width(260.0);
-                        self.entries(ui, entries);
-                    });
-                }
-            });
-        });
+/// Label and shortcut text of a menu command in the in-window menu.
+fn label(cmd: Cmd) -> (String, String) {
+    let shortcut = |id: &str| shortcuts::find(id).map(|k| shortcuts::display_of(&k.trigger)).unwrap_or_default();
+    match cmd {
+        Cmd::UiLarger => (crate::tr("Oberfläche vergrößern").to_string(), shortcut("ui_larger")),
+        Cmd::UiSmaller => (crate::tr("Oberfläche verkleinern").to_string(), shortcut("ui_smaller")),
+        Cmd::UiReset => (crate::tr("Oberfläche auf 100 %").to_string(), shortcut("ui_reset")),
+        _ => match ACTIONS.iter().find(|a| a.0 == cmd) {
+            Some((_, key, id, _)) => (i18n::text(*key).to_string(), id.map(shortcut).unwrap_or_default()),
+            None => (format!("{cmd:?}"), String::new()),
+        },
     }
 }
 
-#[cfg(any(target_os = "macos", windows))]
+fn checked(cmd: Cmd) -> bool {
+    match cmd {
+        Cmd::GamutWarning => crate::proof::warning(),
+        Cmd::Navigator => crate::navigator::enabled(),
+        Cmd::AutoAdvance => crate::auto_advance::enabled(),
+        c => c.proof() == Some(crate::proof::current()),
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub struct AppMenu {
     _menu: Menu,
     rx: Receiver<Cmd>,
@@ -294,7 +258,7 @@ pub struct AppMenu {
     ctx: egui::Context,
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 /// egui key → muda code (only what appears in the menu).
 fn code(k: egui::Key) -> Option<Code> {
     use egui::Key as K;
@@ -326,7 +290,7 @@ fn code(k: egui::Key) -> Option<Code> {
     })
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 /// Title and accelerator from the table: with ⌘ a real shortcut, otherwise the key in the title.
 fn from_table(title: &str, id: Option<&str>) -> (String, Option<Accelerator>) {
     // muda reads "&" as a mnemonic marker and drops it ("Freistellen & Ausrichten"); "&&" shows one "&"
@@ -335,11 +299,6 @@ fn from_table(title: &str, id: Option<&str>) -> (String, Option<Accelerator>) {
     let Some(k) = id.and_then(shortcuts::find) else {
         return (title.to_string(), None);
     };
-    // Windows: no accelerator (muda would label ⌘ as the Windows key, and the window gets the keys through
-    // `shortcut_without_menu` anyway); the shortcut stands right-aligned after a tab, spelled as on a PC ("Strg+O")
-    if cfg!(windows) {
-        return (format!("{title}\t{}", shortcuts::display_of(&k.trigger)), None);
-    }
     match k.trigger {
         Trigger::KeyPress(m, key) if m.cmd => {
             let mut mods = Modifiers::SUPER;
@@ -358,7 +317,7 @@ fn from_table(title: &str, id: Option<&str>) -> (String, Option<Accelerator>) {
             }
         }
         // macOS: keys without ⌘ stand in the shortcut column like real shortcuts (see `single_key_equivalents`)
-        Trigger::KeyPress(_, key) if cfg!(target_os = "macos") && key_equivalent(key).is_some() => (title.to_string(), None),
+        Trigger::KeyPress(_, key) if key_equivalent(key).is_some() => (title.to_string(), None),
         _ => (
             format!("{title}   {}", shortcuts::display_of(&k.trigger)),
             None,
@@ -366,7 +325,7 @@ fn from_table(title: &str, id: Option<&str>) -> (String, Option<Accelerator>) {
     }
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 /// Character of a key as macOS key equivalent (keys without ⌘ that only show in the menu).
 fn key_equivalent(k: egui::Key) -> Option<String> {
     use egui::Key as K;
@@ -390,7 +349,7 @@ fn key_equivalent(k: egui::Key) -> Option<String> {
     })
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 /// Single-key shortcut of a menu entry (no ⌘): key equivalent and modifier mask (⇧ = 1 << 17, ⌥ = 1 << 19).
 fn single_key(id: Option<&str>) -> Option<(String, u64)> {
     let k = shortcuts::find(id?)?;
@@ -400,10 +359,14 @@ fn single_key(id: Option<&str>) -> Option<(String, u64)> {
     }
 }
 
-/// Menu shortcuts that egui received (Windows: menu bar without its own key handling; Mac: keys AppKit did not
-/// match): query the ⌘ shortcuts of the menu commands directly (⌘ = Ctrl on Windows). Shortcuts with more
+
+/// Menu shortcuts that egui received (Windows/Linux/web: the flyout menu has no key handling of its own; Mac: keys
+/// AppKit did not match): query the ⌘ shortcuts of the menu commands directly (⌘ = Ctrl on Windows). Shortcuts with more
 /// modifiers first so that ⇧⌘Z does not count as ⌘Z. During text input the keys belong to the text field.
 pub fn shortcut_without_menu(ctx: &egui::Context) -> Vec<Cmd> {
+    if flyout_enabled() {
+        flyout::take_keys(ctx);
+    }
     if ctx.egui_wants_keyboard_input() {
         return Vec::new();
     }
@@ -728,14 +691,14 @@ const ACTIONS: &[(Cmd, Text, Option<&str>, Option<&str>)] = &[
     (Cmd::AutoAdvance, Text::MenuAutoAdvance, Some(crate::auto_advance::SHORTCUT), None),
 ];
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 enum Label {
     Action(MenuItem, Text, Option<&'static str>),
     Check(muda::CheckMenuItem, Text, Option<&'static str>),
     Native(PredefinedMenuItem, Text),
     Group(Submenu, Text),
 }
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 impl Label {
     fn apply(&self, language: Language) {
         match self {
@@ -750,18 +713,18 @@ impl Label {
         }
     }
 }
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 struct Route {
     generation: u64,
     ids: HashMap<muda::MenuId, Cmd>,
     tx: Sender<Cmd>,
     ctx: egui::Context,
 }
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 type Router = Arc<Mutex<Option<Route>>>;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 static ROUTER: OnceLock<Router> = OnceLock::new();
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 fn deliver(router: &Router, id: &muda::MenuId) {
     let target = router
         .lock()
@@ -776,7 +739,7 @@ fn deliver(router: &Router, id: &muda::MenuId) {
         ctx.request_repaint();
     }
 }
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 fn connect(ctx: &egui::Context, tx: Sender<Cmd>, ids: HashMap<muda::MenuId, Cmd>) -> u64 {
     let router = ROUTER.get_or_init(|| {
         let router: Router = Arc::new(Mutex::new(None));
@@ -794,7 +757,7 @@ fn connect(ctx: &egui::Context, tx: Sender<Cmd>, ids: HashMap<muda::MenuId, Cmd>
     });
     generation
 }
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 impl Drop for AppMenu {
     fn drop(&mut self) {
         if let Some(router) = ROUTER.get() {
@@ -806,16 +769,11 @@ impl Drop for AppMenu {
     }
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 impl AppMenu {
     /// Builds the menu and attaches it to the macOS app (main thread, after the window is set up).
-    /// `hwnd`: Windows window handle (HWND) – there the menu bar hangs on the window, not on the app.
-    pub fn install(ctx: &egui::Context, hwnd: Option<isize>) -> Option<Self> {
+    pub fn install(ctx: &egui::Context) -> Option<Self> {
         i18n::set_logger(crate::log);
-        if !cfg!(target_os = "macos") && hwnd.is_none() {
-            crate::log("menu bar: no window handle, menu missing");
-            return None;
-        }
         let language = i18n::language();
         let labels = RefCell::new(Vec::new());
         let mut icons = HashMap::new();
@@ -859,59 +817,52 @@ impl AppMenu {
             item
         };
 
-        // macOS: the app menu (About, Updates, Settings, Services, Hide, Quit). Windows has none: About and Updates go to
-        // Help, Settings to Edit, Exit to the end of File – and no Mac-only entries (Services, Hide …).
-        let mac = cfg!(target_os = "macos");
-        let app = if mac {
-            let app = Submenu::with_items(
-                i18n::text_in(language, Text::NativeApp),
-                true,
-                &[
-                    &item(Cmd::About),
-                    &item(Cmd::CheckUpdates),
-                    &PredefinedMenuItem::separator(),
-                    &item(Cmd::Settings),
-                    &PredefinedMenuItem::separator(),
-                    &native(
-                        PredefinedMenuItem::services(Some(i18n::text_in(
-                            language,
-                            Text::NativeServices,
-                        ))),
+        // the app menu (About, Updates, Settings, Services, Hide, Quit)
+        let app = Submenu::with_items(
+            i18n::text_in(language, Text::NativeApp),
+            true,
+            &[
+                &item(Cmd::About),
+                &item(Cmd::CheckUpdates),
+                &PredefinedMenuItem::separator(),
+                &item(Cmd::Settings),
+                &PredefinedMenuItem::separator(),
+                &native(
+                    PredefinedMenuItem::services(Some(i18n::text_in(
+                        language,
                         Text::NativeServices,
-                    ),
-                    &PredefinedMenuItem::separator(),
-                    &native(
-                        PredefinedMenuItem::hide(Some(i18n::text_in(language, Text::NativeHide))),
-                        Text::NativeHide,
-                    ),
-                    &native(
-                        PredefinedMenuItem::hide_others(Some(i18n::text_in(
-                            language,
-                            Text::NativeHideOthers,
-                        ))),
+                    ))),
+                    Text::NativeServices,
+                ),
+                &PredefinedMenuItem::separator(),
+                &native(
+                    PredefinedMenuItem::hide(Some(i18n::text_in(language, Text::NativeHide))),
+                    Text::NativeHide,
+                ),
+                &native(
+                    PredefinedMenuItem::hide_others(Some(i18n::text_in(
+                        language,
                         Text::NativeHideOthers,
-                    ),
-                    &native(
-                        PredefinedMenuItem::show_all(Some(i18n::text_in(
-                            language,
-                            Text::NativeShowAll,
-                        ))),
+                    ))),
+                    Text::NativeHideOthers,
+                ),
+                &native(
+                    PredefinedMenuItem::show_all(Some(i18n::text_in(
+                        language,
                         Text::NativeShowAll,
-                    ),
-                    &PredefinedMenuItem::separator(),
-                    &item(Cmd::Quit),
-                ],
-            )
-            .map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
-            labels
-                .borrow_mut()
-                .push(Label::Group(app.clone(), Text::NativeApp));
-            Some(app)
-        } else {
-            None
-        };
+                    ))),
+                    Text::NativeShowAll,
+                ),
+                &PredefinedMenuItem::separator(),
+                &item(Cmd::Quit),
+            ],
+        )
+        .map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
+        labels
+            .borrow_mut()
+            .push(Label::Group(app.clone(), Text::NativeApp));
         // the way in first: import photos, import from Lightroom, then only view a folder
-        let mut file_items: Vec<Box<dyn muda::IsMenuItem>> = vec![
+        let file_items: Vec<Box<dyn muda::IsMenuItem>> = vec![
             Box::new(item(Cmd::Import)),
             Box::new(item(Cmd::Lightroom)),
             Box::new(item(Cmd::OpenFolder)),
@@ -927,10 +878,6 @@ impl AppMenu {
             Box::new(item(Cmd::TrashSelected)),
             Box::new(item(Cmd::DeleteRejected)),
         ];
-        if !mac {
-            file_items.push(Box::new(PredefinedMenuItem::separator()));
-            file_items.push(Box::new(item(Cmd::Quit)));
-        }
         let file_refs: Vec<&dyn muda::IsMenuItem> = file_items.iter().map(|b| b.as_ref()).collect();
         let file = Submenu::with_items(i18n::text_in(language, Text::NativeFile), true, &file_refs)
         .map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
@@ -960,9 +907,6 @@ impl AppMenu {
             ],
         )
         .map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
-        if !mac {
-            let _ = edit.append_items(&[&PredefinedMenuItem::separator(), &item(Cmd::Settings)]);
-        }
         labels
             .borrow_mut()
             .push(Label::Group(edit.clone(), Text::NativeEdit));
@@ -1083,8 +1027,8 @@ impl AppMenu {
             ],
         )
         .map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
-        // full screen and "bring all to front" exist only on the Mac
-        if mac {
+        // full screen and "bring all to front"
+        {
             let _ = window.append_items(&[
                 &PredefinedMenuItem::separator(),
                 &native(
@@ -1114,36 +1058,17 @@ impl AppMenu {
         if crate::support::enabled() {
             let _ = help.append_items(&[&PredefinedMenuItem::separator(), &item(Cmd::Support)]);
         }
-        if !mac {
-            let _ = help.append_items(&[&PredefinedMenuItem::separator(), &item(Cmd::CheckUpdates), &item(Cmd::About)]);
-        }
         labels
             .borrow_mut()
             .push(Label::Group(help.clone(), Text::NativeHelp));
 
         let menu = Menu::new();
-        for s in app.iter().chain([&file, &edit, &library_menu, &photo, &view, &window, &help]) {
+        for s in [&app, &file, &edit, &library_menu, &photo, &view, &window, &help] {
             menu.append(s).map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
         }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = hwnd;
-            menu.init_for_nsapp();
-            window.set_as_windows_menu_for_nsapp();
-            help.set_as_help_menu_for_nsapp();
-        }
-        // Windows: menu bar on the window, dark like the app. The shortcuts run through egui there
-        // (`shortcut_without_menu`), the bar only displays them.
-        #[cfg(windows)]
-        unsafe {
-            match menu.init_for_hwnd_with_theme(hwnd?, muda::MenuTheme::Dark) {
-                Ok(()) => crate::log("menu bar attached to the window"),
-                Err(e) => {
-                    crate::log(&format!("menu bar failed: {e}"));
-                    return None;
-                }
-            }
-        }
+        menu.init_for_nsapp();
+        window.set_as_windows_menu_for_nsapp();
+        help.set_as_help_menu_for_nsapp();
         // Symbols are resolved by item identity, independent of localized labels.
         for label in labels.borrow().iter() {
             if let Label::Native(item, key) = label {
@@ -1183,9 +1108,6 @@ impl AppMenu {
             ctx: ctx.clone(),
         })
     }
-
-    /// Only Linux draws the menu in the window; here the system shows it.
-    pub fn bar(&self, _ui: &mut egui::Ui) {}
 
     pub fn poll(&self) -> Vec<Cmd> {
         let test_changed = i18n::locale::test_frame(&self.ctx);
@@ -1241,7 +1163,11 @@ impl AppMenu {
             eprintln!("i18n-native: language={language:?} labels={} failures={failures} settings-events={settings}",self.labels.len());
             return commands;
         }
-        let commands: Vec<Cmd> = self.rx.try_iter().collect();
+        let mut commands: Vec<Cmd> = self.rx.try_iter().collect();
+        // test aid: the flyout of the other platforms on the Mac ([`flyout_enabled`])
+        if flyout_enabled() {
+            commands.extend(flyout::take_clicked(&self.ctx));
+        }
         self.sync_checks(commands.iter().any(|c| c.proof().is_some() || matches!(c, Cmd::GamutWarning | Cmd::Navigator | Cmd::AutoAdvance)));
         commands
     }
@@ -1319,8 +1245,6 @@ fn set_symbols(menu: &Menu, icons: &HashMap<muda::MenuId, &'static str>, keys: &
         single_key_equivalents(found);
     }
 }
-#[cfg(windows)]
-fn set_symbols(_: &Menu, _: &HashMap<muda::MenuId, &'static str>, _: &HashMap<muda::MenuId, (String, u64)>) {}
 
 /// Keys without ⌘ (P, X, R, G …) appear right-aligned in the shortcut column like real shortcuts – but only while
 /// the menu bar is open. Closed, the items have no key equivalent, so the keys reach the window (text fields,
@@ -1361,7 +1285,7 @@ fn single_key_equivalents(items: Vec<(usize, String, u64)>) {
     });
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 #[cfg(test)]
 mod localization_tests {
     use super::*;

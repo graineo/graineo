@@ -392,7 +392,7 @@ fn fail(cause: DownloadCause, technical: String) -> DownloadFailure {
 
 /// One curl run for `url` into `part`. Error: cause and technical line (curl exit code and its own message).
 fn curl_once(url: &str, part: &std::path::Path) -> Result<(), DownloadFailure> {
-    let out = std::process::Command::new("curl")
+    let out = sysdirs::system_command("curl")
         .args(["-sSfL", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5", "--connect-timeout", "20", "--max-time", "900", "-o"])
         .arg(part)
         .arg(url)

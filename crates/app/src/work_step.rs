@@ -8,9 +8,23 @@ use std::time::Instant;
 
 use eframe::egui;
 
+/// What a job delivers to the photo on screen (for the wait line, `wait_reason.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// reading and unpacking the file
+    File,
+    /// the exact (Sigma) base
+    Base,
+    /// a preview, the wide-gamut version, a region or the whole image
+    Preview,
+}
+
 struct Entry {
     id: u64,
     kind: &'static str,
+    phase: Phase,
+    /// name of the worker thread (to tell which job holds a gate)
+    thread: Option<String>,
     stage: Option<&'static str>,
     since: Instant,
 }
@@ -38,9 +52,10 @@ fn list() -> std::sync::MutexGuard<'static, Vec<Entry>> {
 pub struct Step(u64);
 
 /// A job starts: `kind` is its translated name, `stage` the first stage if already known.
-pub fn enter(kind: &'static str, stage: Option<&'static str>) -> Step {
+pub fn enter(kind: &'static str, phase: Phase, stage: Option<&'static str>) -> Step {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    list().push(Entry { id, kind, stage, since: Instant::now() });
+    let thread = std::thread::current().name().map(str::to_owned);
+    list().push(Entry { id, kind, phase, thread, stage, since: Instant::now() });
     HERE.with(|h| h.set(id));
     Step(id)
 }
@@ -75,6 +90,20 @@ impl Drop for Step {
     }
 }
 
+/// A running job as seen from outside.
+#[derive(Clone, Debug)]
+pub struct Job {
+    pub kind: &'static str,
+    pub phase: Phase,
+    pub thread: Option<String>,
+    pub since: Instant,
+}
+
+/// The running jobs, oldest first.
+pub fn jobs() -> Vec<Job> {
+    list().iter().map(|e| Job { kind: e.kind, phase: e.phase, thread: e.thread.clone(), since: e.since }).collect()
+}
+
 /// Text for the tooltip: the job started last, "Art · Stufe · seit 4 s", "+n" when more are running.
 pub fn describe() -> Option<String> {
     let v = list();
@@ -102,7 +131,7 @@ pub fn set_waiting(text: Option<String>) {
     *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = text;
 }
 
-fn waiting() -> Option<String> {
+pub(crate) fn waiting() -> Option<String> {
     WAITING.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
@@ -111,6 +140,8 @@ pub fn spinner_tip(ui: &egui::Ui, area: egui::Rect) {
     // where the spinner is drawn (bottom left of the photo, clear of the mini equalizer and floating fields)
     let rect = egui::Rect::from_center_size(crate::spinner_spot(area, &crate::spinner_avoid(ui.ctx())), egui::vec2(30.0, 30.0));
     let resp = ui.interact(rect, egui::Id::new("kreisel-tip"), egui::Sense::hover());
+    // waiting longer than ≈ 2 s: a short line next to the spinner says what for
+    crate::wait_reason::line(ui, rect);
     if let Some(text) = describe() {
         let test_hook = crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var_os("GRAINEO_SPINNER_TIP").is_some();
         if ALWAYS.load(Ordering::Relaxed) || test_hook {
@@ -138,7 +169,7 @@ mod tests {
 
     #[test]
     fn stage_and_cleanup() {
-        let a = enter("Test-Art", None);
+        let a = enter("Test-Art", Phase::Preview, None);
         let find = |kind: &str| list().iter().find(|e| e.kind == kind).map(|e| e.stage);
         assert_eq!(find("Test-Art"), Some(None));
         stage_here("Eins");

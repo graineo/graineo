@@ -25,10 +25,7 @@ pub fn run(file: &str, args: &[String]) -> Result<()> {
     let camera = format!("{} {}", doc.info.maker, doc.info.model);
     let mut profiles: Vec<(String, PathBuf)> = args[1..].iter().filter_map(|p| raw::dcp::Profile::load(Path::new(p)).map(|pr| (pr.name, PathBuf::from(p)))).collect();
     if profiles.is_empty() {
-        profiles = raw::dcp::installed_for(&camera);
-        if profiles.is_empty() {
-            profiles = raw::dcp::installed_for(&doc.info.model);
-        }
+        profiles = raw::dcp::for_camera(&doc.info.maker, &doc.info.model);
     }
     println!("CAMERA\t{camera}\t{} profiles", profiles.len());
     let render = |s: &Settings| doc.render_preview(s);
@@ -44,7 +41,7 @@ pub fn run(file: &str, args: &[String]) -> Result<()> {
     for (name, path) in &profiles {
         let p = raw::dcp::Profile::load(path).context("profile")?;
         let mut s = Settings::default();
-        s.raw.camera_profile = Some(path.to_string_lossy().into_owned());
+        s.raw.camera_profile = Some(raw::dcp::reference(path));
         let a = render(&s);
         // without LookTable (test hook read in rawdev::render::Params::new)
         std::env::set_var("GRAINEO_DCP_NO_LOOK", "1");
@@ -70,5 +67,17 @@ pub fn run(file: &str, args: &[String]) -> Result<()> {
             println!("PAIR\t{}\t{}\tΔE00 mean {m:.2} p95 {p:.2}", with_look[i].0, with_look[j].0);
         }
     }
+    Ok(())
+}
+
+/// `graineo-dev dcp-make OUT.dcp "CAMERA MODEL" [NAME] [HUE_SHIFT]`: writes a synthetic camera profile (identity
+/// matrix, flat hue shift) for tests of the profile folder; never derived from a real profile.
+pub fn make(args: &[String]) -> Result<()> {
+    let out = args.first().context("output file missing")?;
+    let camera = args.get(1).context("camera model missing")?;
+    let name = args.get(2).map(String::as_str).unwrap_or("Synthetic");
+    let shift: f32 = args.get(3).map(|s| s.parse()).transpose()?.unwrap_or(10.0);
+    std::fs::write(out, raw::dcp::synthetic(camera, name, shift))?;
+    println!("{out}\t{camera}\t{name}");
     Ok(())
 }

@@ -65,7 +65,7 @@ impl Marker {
                 continue;
             }
             let ev0 = EV_START + i as f32 * EV_STEP + shift_ev;
-            let (a, e) = (ev0 * 0.30103, (ev0 + EV_STEP) * 0.30103);
+            let (a, e) = (ev0 * std::f32::consts::LOG10_2, (ev0 + EV_STEP) * std::f32::consts::LOG10_2);
             if e < x.0 || a > x.1 {
                 continue;
             }

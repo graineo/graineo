@@ -33,7 +33,8 @@ pub(super) enum Target {
 /// Open question of the management (one at a time).
 pub(super) enum Ask {
     RemoveFolder { root: i64, rel: String, name: String, loss: Option<Result<Loss, String>> },
-    RemovePhotos { images: Vec<i64>, loss: Option<Result<Loss, String>> },
+    /// `pairs`: what happens to RAW+JPEG pairs among them (`PairScope::lines`), `pictures`: photos as counted in the grid
+    RemovePhotos { images: Vec<i64>, pictures: usize, pairs: Vec<String>, loss: Option<Result<Loss, String>> },
     /// remove merged photos (HDR) that carry work of their own; `undo`: asked by ⌘Z of the step that made them
     RemoveMerge { files: Vec<i64>, name: String, lines: Vec<String>, undo: bool },
     NewCollection { kind: i64, name: String, parent: Option<i64>, with_selection: bool, selected: Vec<i64>, rule: String },
@@ -74,6 +75,10 @@ pub(super) enum Undo {
     MergeRemoved { label: String, snap: Snapshot, files: Vec<i64> },
     /// "Metadaten neu einlesen": the library's values before (metadata_reread_ui.rs)
     Reread { label: String, undo: library::metadata_reread::Undo },
+    /// shown versions of RAW+JPEG pairs changed: their states before (library_pair_view.rs)
+    Pair { label: String, before: Vec<(i64, library::pair_version::Shown)> },
+    /// a descriptive text set in METADATEN (library_text_edit.rs): the values before
+    Texts { label: String, field: library::meta_fields::FieldId, before: Vec<(i64, Option<String>)>, viewed: Vec<(std::path::PathBuf, Option<String>)> },
 }
 
 #[derive(Default)]
@@ -123,6 +128,8 @@ impl Undo {
             Undo::Stack { .. } | Undo::Faces { .. } | Undo::Merge { .. } => 1,
             Undo::MergeBatch { items, .. } => items.len(),
             Undo::Reread { undo, .. } => undo.size(),
+            Undo::Pair { before, .. } => before.len(),
+            Undo::Texts { before, viewed, .. } => before.len() + viewed.len(),
         }
     }
 }
@@ -184,12 +191,15 @@ impl LibraryView {
         );
     }
 
-    pub(super) fn ask_remove_photos(&mut self, images: Vec<i64>) {
-        if images.is_empty() {
+    /// "Aus der Bibliothek entfernen …" for these photos ([`LibraryView::pair_scope`]: pairs as the grid shows them).
+    pub(super) fn ask_remove_photos(&mut self, scope: super::PairScope) {
+        if scope.images.is_empty() {
             return;
         }
+        let (pictures, pairs) = (scope.pictures(), scope.lines());
+        let images = scope.images;
         let v = images.clone();
-        self.manage.ask = Some(Ask::RemovePhotos { images, loss: None });
+        self.manage.ask = Some(Ask::RemovePhotos { images, pictures, pairs, loss: None });
         self.in_background(
             move |db| manage::photos_loss(db, &v),
             |b, _, r| {
@@ -198,6 +208,13 @@ impl LibraryView {
                 }
             },
         );
+    }
+
+    /// The answer "Entfernen" of [`Self::ask_remove_photos`]: the entries go in the background, one ⌘Z step
+    /// (`pictures`: the photos as the grid counts them, for the status line).
+    pub(super) fn remove_photos_now(&mut self, images: Vec<i64>, pictures: usize) {
+        let label = crate::trf!("{a} aus der Bibliothek entfernt", a = crate::dialog::count(pictures, crate::tr("Foto"), crate::tr("Fotos")));
+        self.photos_job(label, move |db| manage::remove_photos(db, &images));
     }
 
     /// "New collection …" (⌘N, "+" at SAMMLUNGEN, menu): kind 0 collection, 1 set, 2 smart collection; `parent`: in this set.
@@ -329,6 +346,9 @@ impl LibraryView {
             // a disabled widget reports no hover: the reason on a hover area over the same place
             let probe = ui.interact(moved.response.rect, moved.response.id.with("warum"), egui::Sense::hover());
             lr::hover_tip(ui, &probe, Self::locked_why());
+        }
+        if c.kind != 1 && lr::menu_item(ui, crate::tr("Beste Fotos in dieser Sammlung …"), "", true) {
+            self.best_request(Some(if c.kind == 2 { Source::Smart(id) } else { Source::Collection(id) }));
         }
         lr_set(ui);
         let text = match c.kind {
@@ -572,6 +592,30 @@ impl LibraryView {
         let Some(u) = self.manage.undo.pop() else { return false };
         let at = self.manage.undo_at.pop().unwrap_or_else(crate::undo_order::tick);
         match u {
+            Undo::Pair { label, before } => {
+                self.pair_put(&before);
+                self.manage_message = Some(crate::trf!("Rückgängig: {a}", a = label));
+            }
+            Undo::Texts { label, field, before, viewed } => {
+                let cache = self.file_meta.clone();
+                self.in_background(
+                    move |db| {
+                        library::text_fields::restore(&db.conn, field, &before)?;
+                        library::text_fields::restore_sidecars(&viewed, field)?;
+                        cache.forget_all();
+                        let images: Vec<i64> = before.iter().map(|(b, _)| *b).collect();
+                        let _ = library::search::update_images(db, &images);
+                        Ok(())
+                    },
+                    move |b, _, r| {
+                        b.text_generation += 1;
+                        b.manage_message = Some(match r {
+                            Ok(()) => crate::trf!("Rückgängig: {a}", a = label),
+                            Err(e) => crate::trf!("Nicht gespeichert: {e}", e = e),
+                        });
+                    },
+                );
+            }
             Undo::Stack { label, change } => {
                 let kept = change.clone();
                 // the rating step made together with it (taken back with it, unless ⌘Z came from there)
@@ -876,7 +920,9 @@ impl LibraryView {
         if images.is_empty() {
             return;
         }
-        let n = images.len();
+        // a pair tile stands for both files: the collection may hold the RAW or the JPEG (`pair_scope`)
+        let scope = self.pair_scope(&images, super::PairAction::Remove);
+        let (n, images) = (scope.pictures(), scope.images);
         let label = crate::trf!("{a} aus „{b}“ entfernt", a = crate::dialog::count(n, crate::tr("Foto"), crate::tr("Fotos")), b = name);
         match self.source {
             Source::Quick => {
@@ -1116,9 +1162,9 @@ impl LibraryView {
                     Answer::Open => {}
                 }
             }
-            Ask::RemovePhotos { images, loss } => {
+            Ask::RemovePhotos { images, pictures, pairs, loss } => {
                 let ready = matches!(loss, Some(Ok(_)));
-                let title = crate::trf!("{a} aus der Bibliothek entfernen?", a = dialog::count(images.len(), crate::tr("Foto"), crate::tr("Fotos")));
+                let title = crate::trf!("{a} aus der Bibliothek entfernen?", a = dialog::count(*pictures, crate::tr("Foto"), crate::tr("Fotos")));
                 let a = dialog::show(
                     ctx,
                     "bib-fotos-entfernen",
@@ -1126,6 +1172,7 @@ impl LibraryView {
                     dialog::WIDTH,
                     |ui| {
                         dialog::text(ui, crate::tr("Die Dateien bleiben unverändert und kommen nicht in den Papierkorb. Aus der Bibliothek verschwinden:"));
+                        pairs.iter().for_each(|t| dialog::chip(ui, t));
                         match loss {
                             None => dialog::pending(ui, crate::tr("wird ermittelt …")),
                             Some(Ok(l)) => loss_lines(l).iter().for_each(|t| dialog::chip(ui, t)),
@@ -1137,9 +1184,8 @@ impl LibraryView {
                 );
                 match a {
                     Answer::Primary => {
-                        let v = images.clone();
-                        let label = crate::trf!("{a} aus der Bibliothek entfernt", a = dialog::count(v.len(), crate::tr("Foto"), crate::tr("Fotos")));
-                        self.photos_job(label, move |db| manage::remove_photos(db, &v));
+                        let (v, n) = (images.clone(), *pictures);
+                        self.remove_photos_now(v, n);
                         keep = false;
                     }
                     Answer::Cancel => keep = false,

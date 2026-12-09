@@ -154,6 +154,8 @@ pub struct Image {
     pub noise_div: f32,
     /// white of the raw range in the units of the stage (2^bits − black)
     pub white: f32,
+    /// where the range filter computes ([`region_filter`])
+    pub exec: crate::quattro_hi::gpu::Exec,
 }
 
 /// BT.601 luma and colour differences (rows Y, U, V).
@@ -207,7 +209,7 @@ pub fn denoise(img: &mut [Px], w: usize, h: usize, image: &Image, model: &Model,
     let scale = |src: &[Px], sw: usize, sh: usize, level: usize, m: &Model| -> Vec<Px> {
         let wb: Vec<Px> = src.par_iter().map(|p| std::array::from_fn(|c| p[c] * g[c])).collect();
         let (pre, fraction) = chroma_prefilter(&wb, sw, sh, m, g, par, image.white);
-        let mut res = region_filter(&pre, &fraction, sw, sh, m, g, par, image.white, level);
+        let mut res = region_filter_on(image.exec, &pre, &fraction, sw, sh, m, g, par, image.white, level);
         res.par_iter_mut().for_each(|p| *p = std::array::from_fn(|c| p[c] / g[c]));
         if high {
             let e = edge_map(src, sw, sh, m, par);
@@ -393,6 +395,35 @@ pub fn region_filter(pre: &[Px], fraction: &[f32], w: usize, h: usize, model: &M
         }
     });
     out
+}
+
+/// [`region_filter`] where `exec` says: on the graphics card for the fast way when it is usable (visually the same,
+/// test `quattro_gpu_equivalence`), else (and always for the reference way) on the processor.
+#[allow(clippy::too_many_arguments)]
+pub fn region_filter_on(exec: crate::quattro_hi::gpu::Exec, pre: &[Px], fraction: &[f32], w: usize, h: usize, model: &Model, g: [f32; 3], par: &Parameter, white: f32, level: usize) -> Vec<Px> {
+    if exec.uses_card() {
+        let r = par.radius[level];
+        let k = par.region[level];
+        let d_max = -par.min_weight[level].max(1e-6).ln() / k.max(1e-9);
+        let tv = averaged_variance();
+        let inverse: Vec<Px> = (0..w * h).into_par_iter().map(|i| centre_inverse(pre[i], fraction[i], &tv, model, g, par, white)).collect();
+        if let Some(out) = crate::quattro_hi::gpu::region_filter(exec, pre, &inverse, w, h, r, -k, d_max) {
+            return out;
+        }
+    }
+    region_filter(pre, fraction, w, h, model, g, par, white, level)
+}
+
+/// Inverse noise variances of a centre value `c` of [`region_filter`] (the variance with the averaged chroma's share
+/// `s`).
+#[inline]
+fn centre_inverse(c: Px, s: f32, tv: &[[f32; 3]; 3], model: &Model, g: [f32; 3], par: &Parameter, white: f32) -> [f32; 3] {
+    let mut var = variance_wb(model, g, c, par, white);
+    if s > 0.0 {
+        let v = var;
+        var = std::array::from_fn(|i| (1.0 - s) * v[i] + s * (tv[i][0] * v[0] + tv[i][1] * v[1] + tv[i][2] * v[2]));
+    }
+    var.map(|v| 1.0 / v.max(1e-6))
 }
 
 /// Running sums of [`region_filter`] for [`LANES`] pixels: weighted layers and weights.
@@ -785,7 +816,7 @@ mod tests {
         let before: Vec<Px> = (0..w * h).map(|_| [300.0 + 40.0 * rnd(), 280.0 + 30.0 * rnd(), 260.0 + 10.0 * rnd()]).collect();
         for iso in [100.0, 6400.0] {
             let mut im = before.clone();
-            let image = Image { gains: [1.2, 1.0, 0.9], iso, noise_div: 1.0, white: 14336.0 };
+            let image = Image { gains: [1.2, 1.0, 0.9], iso, noise_div: 1.0, white: 14336.0, exec: crate::quattro_hi::gpu::Exec::Processor };
             denoise(&mut im, w, h, &image, &MODEL, &PARAMETER);
             let mean = |v: &[Px], c: usize| v.iter().map(|p| p[c] as f64).sum::<f64>() / v.len() as f64;
             let sd = |v: &[Px], c: usize| {

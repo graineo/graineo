@@ -62,7 +62,7 @@ pub fn table(a: &masks::Adjustments) -> Option<Arc<masks::GradeTable>> {
 
 /// Tables of all layers of the local adjustments of `s` (empty before process 3: the layers keep their offsets).
 pub fn tables(s: &Settings, doc: &masks::Document) -> Vec<Option<Arc<masks::GradeTable>>> {
-    if s.process < crate::process::CURRENT {
+    if s.process < crate::process::V18 {
         return Vec::new();
     }
     doc.layers.iter().map(|l| if l.active() { table(&l.adjustments) } else { None }).collect()

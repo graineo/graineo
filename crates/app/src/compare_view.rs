@@ -689,6 +689,13 @@ impl App {
                 self.entries.iter().enumerate().find(|(i, e)| *i != index && e.file == file && e.copy == *copy).map_or(PaneImage::Settings(Settings::default()), |(_, e)| PaneImage::Settings(e.settings.clone()))
             }
         };
+        // the left side equals the current state (an unedited photo, nothing changed since opening): said in its name
+        // tag, so two equal halves do not look like a fault (issue #7)
+        let same = match (&image, self.current.as_ref()) {
+            (PaneImage::Settings(s), Some(c)) => crate::history::value(s) == crate::history::value(&self.entries[c.index].settings),
+            _ => false,
+        };
+        let label = if same { crate::trf!("{a} · gleich wie Aktuell", a = label) } else { label };
         (source, Pane { label, image })
     }
 
@@ -901,7 +908,7 @@ impl App {
                     } else {
                         let pane = rects.iter().copied().find(|r| r.contains(p)).unwrap_or(rects[0]);
                         let uv = center_u + (p - pane.center()) / pane_size;
-                        let z = one.max(1.0);
+                        let z = self.click_zoom.target(one, crate::zoom::maximum_factor(false, false));
                         (z, uv - (p - pane.center()) / (s * pane_fit * z))
                     };
                     let target_pan = (Vec2::new(0.5, 0.5) - target_center) * self.fit_size * z;
@@ -987,7 +994,7 @@ impl App {
                     } else {
                         // the fast preview is withheld (`preview_hold.rs`): the spinner until the exact base is there –
                         // never a picture from the rough data
-                        crate::spinner(painter, r.intersect(rect).center(), 6.5, now, 1.0);
+                        crate::spinner(painter, r.intersect(rect).center(), 6.5, now, 1.0, None);
                         loading = true;
                     }
                     if needs_detail {
@@ -1043,7 +1050,7 @@ impl App {
                             if let Some(t) = c.texture.as_ref() {
                                 crate::paint_src_quad(&clip, t.id(), full_src, &frame, r, Color32::from_gray(70));
                             }
-                            crate::spinner(painter, r.intersect(rect).center(), 6.5, now, 1.0);
+                            crate::spinner(painter, r.intersect(rect).center(), 6.5, now, 1.0, None);
                             loading = true;
                         }
                     }
@@ -1064,13 +1071,13 @@ impl App {
                 PaneImage::CameraJpeg => match &c.camera_jpeg {
                     Some(t) => crate::paint_src_quad(&clip, t.id(), full_src, &frame, r, Color32::WHITE),
                     None => {
-                        crate::spinner(painter, r.intersect(rect).center(), 6.5, now, 1.0);
+                        crate::spinner(painter, r.intersect(rect).center(), 6.5, now, 1.0, None);
                         loading = true;
                     }
                 },
                 PaneImage::Apple => match &apple_params {
                     Some(p) => loading |= self.apple.paint_pane(ui.ctx(), painter, r, rect, &frame, [fw, fh], p, needs_detail.then_some(region), settled, now, &apple_camera),
-                    None => crate::spinner(painter, r.intersect(rect).center(), 6.5, now, 1.0),
+                    None => crate::spinner(painter, r.intersect(rect).center(), 6.5, now, 1.0, None),
                 },
             }
             if kind == Kind::Looks && hovered_pane == Some(k) {
@@ -1091,7 +1098,7 @@ impl App {
         let jpeg_needed = matches!(kind, Kind::BeforeAfter | Kind::Before);
         if jpeg_needed && c.camera_jpeg.is_none() && self.before.jpeg_requested != Some(index) {
             self.before.jpeg_requested = Some(index);
-            jobs.push(Job::CameraJpeg { index, path: self.entries[index].path.clone() });
+            jobs.push(Job::CameraJpeg { index, path: self.entries[index].path.clone(), pair_raw: None });
         }
         // at most one crop at a time (the same queue as the single view)
         if let Some((rs, factor, region, current, alt)) = request {

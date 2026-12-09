@@ -111,6 +111,8 @@ pub fn put_lightroom(conn: &Connection, file: i64, copy: Option<&str>, lr: &Ligh
 
 /// Rating (stars, flag, label) of the original or a copy; `None`: no such image.
 pub fn rating(conn: &Connection, file: i64, copy: Option<&str>) -> Option<(u8, i8, u8)> {
+    // the camera JPEG of a pair shows the rating of its RAW (`crate::pair_version`)
+    let file = if copy.is_none() { crate::pair_version::mark_owner_file(conn, file) } else { file };
     conn.prepare_cached("SELECT stars, flag, label FROM image WHERE file = ?1 AND copy IS ?2")
         .ok()?
         .query_row(params![file, copy], |r| Ok((r.get::<_, i64>(0)?.clamp(0, 5) as u8, r.get::<_, i64>(1)?.clamp(-1, 1) as i8, r.get::<_, i64>(2)?.clamp(0, 5) as u8)))
@@ -427,54 +429,81 @@ thread_local! {
     static CONN: RefCell<Option<(PathBuf, Connection)>> = const { RefCell::new(None) };
 }
 
-/// Run `f` with this thread's read connection to the library (`None`: there is no library or it is too old).
+/// Run `f` with this thread's read connection to the library (`None`: there is no library or it is too old, or it
+/// cannot be opened right now).
 pub(crate) fn with_conn<T>(f: impl FnOnce(&Connection) -> Option<T>) -> Option<T> {
+    try_with_conn(|c| Ok(f(c))).ok().flatten()
+}
+
+/// Like [`with_conn`], telling apart "there is no library" (`Ok(None)` without calling `f`) from "the library could
+/// not be opened" (`Err`).
+fn try_with_conn<T>(f: impl FnOnce(&Connection) -> Result<Option<T>, String>) -> Result<Option<T>, String> {
     let p = crate::db_path();
     CONN.with(|c| {
         let mut c = c.borrow_mut();
         if c.as_ref().is_none_or(|(q, _)| *q != p) {
             *c = None;
-            if !p.exists() {
-                return None;
+            match open_read(&p)? {
+                Some(conn) => *c = Some((p.clone(), conn)),
+                None => return Ok(None),
             }
-            // never creates the file; reads only
-            let conn = Connection::open_with_flags(&p, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
-            let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
-            let v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).ok()?;
-            if v < 15 {
-                return None;
-            }
-            let _ = conn.pragma_update(None, "query_only", "ON");
-            *c = Some((p.clone(), conn));
         }
-        f(&c.as_ref()?.1)
+        match c.as_ref() {
+            Some((_, conn)) => f(conn),
+            None => Ok(None),
+        }
     })
 }
 
+/// A read connection to the library at `p`: `Ok(None)` when there is none (no file, too old a schema), `Err` when it
+/// cannot be opened or read.
+fn open_read(p: &Path) -> Result<Option<Connection>, String> {
+    if !p.exists() {
+        return Ok(None);
+    }
+    let err = |e: rusqlite::Error| format!("{}: {e}", p.display());
+    // never creates the file; reads only
+    let conn = Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(err)?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
+    let v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(err)?;
+    if v < 15 {
+        return Ok(None);
+    }
+    let _ = conn.pragma_update(None, "query_only", "ON");
+    Ok(Some(conn))
+}
+
 /// The library's file of a photo path: (file id, its sidecar has been read once). `None`: not in the library
-/// (then the sidecar next to it is used, as before).
+/// (then the sidecar next to it is used, as before) – also when the library cannot be read right now; for reading
+/// only. Saving uses [`lookup`].
 pub fn locate(image: &Path) -> Option<(i64, bool)> {
-    with_conn(|c| locate_in(c, image))
+    lookup(image).ok().flatten()
+}
+
+/// [`locate`] that reports a library it could not ask (open, busy, migration running) as `Err` instead of "not in the
+/// library": a save must then not fall back to the sidecar next to a photo of the library (`writeSidecars` off).
+pub fn lookup(image: &Path) -> Result<Option<(i64, bool)>, String> {
+    try_with_conn(|c| lookup_in(c, image).map_err(|e| e.to_string()))
 }
 
 /// [`locate`] on a given connection.
 pub fn locate_in(c: &Connection, image: &Path) -> Option<(i64, bool)> {
-    let dir = format!("{}/", image.parent()?.to_string_lossy().trim_end_matches('/'));
-    let name = crate::nfc(&image.file_name()?.to_string_lossy());
+    lookup_in(c, image).ok().flatten()
+}
+
+fn lookup_in(c: &Connection, image: &Path) -> rusqlite::Result<Option<(i64, bool)>> {
+    let (Some(parent), Some(file_name)) = (image.parent(), image.file_name()) else { return Ok(None) };
+    let dir = format!("{}/", parent.to_string_lossy().trim_end_matches('/'));
+    let name = crate::nfc(&file_name.to_string_lossy());
     let dir = crate::nfc(&dir);
-    {
-        c.prepare_cached(
-            "SELECT d.id, d.xmp_read IS NOT NULL FROM root_folder s
-             JOIN folder o ON o.root = s.id AND o.path = substr(?1, length(s.path) + 1)
-             JOIN file d ON d.folder = o.id AND d.name = ?2
-             WHERE substr(?1, 1, length(s.path)) = s.path LIMIT 1",
-        )
-        .ok()?
-        .query_row(params![dir, name], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)))
-        .optional()
-        .ok()
-        .flatten()
-    }
+    c.prepare_cached(
+        "SELECT d.id, d.xmp_read IS NOT NULL FROM root_folder s
+         JOIN folder o ON o.root = s.id AND o.path = substr(?1, length(s.path) + 1)
+         JOIN file d ON d.folder = o.id AND d.name = ?2
+         WHERE substr(?1, 1, length(s.path)) = s.path LIMIT 1",
+    )?
+    .query_row(params![dir, name], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)))
+    .optional()
 }
 
 #[derive(Clone, Debug, Default)]
@@ -662,6 +691,7 @@ pub fn develop_at(image: &Path, loc: Option<(i64, bool)>, copy: Option<&str>) ->
 
 /// Rating of a photo or copy of the library, including a change not yet written; `None`: no such copy.
 pub fn meta(file: i64, copy: Option<&str>) -> Option<(u8, i8, u8)> {
+    let file = rating_owner(file, copy);
     if let Some(m) = overlay(|o| o.get(&(file, copy_key(copy).to_string())).and_then(|p| p.meta)) {
         return Some(m);
     }
@@ -1101,8 +1131,17 @@ pub fn forget_all_histories(db: &Db) -> R<usize> {
     Ok(n)
 }
 
+/// The file whose rating `file` shows: the RAW for the camera JPEG of a pair (`crate::pair_version`), else itself.
+fn rating_owner(file: i64, copy: Option<&str>) -> i64 {
+    if copy.is_some() {
+        return file;
+    }
+    with_conn(|c| Some(crate::pair_version::mark_owner_file(c, file))).unwrap_or(file)
+}
+
 /// Save the rating of a photo or copy of the library (in the background; reads see it right away).
 pub fn set_meta(file: i64, copy: Option<&str>, m: (u8, i8, u8)) {
+    let file = rating_owner(file, copy);
     send(file, copy, |p| p.meta = Some(m));
 }
 
@@ -1208,5 +1247,38 @@ mod develop_scan_tests {
         println!("incremental: {:?}, rows read {rows}", t.elapsed());
         drop(c);
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    /// V2 (review 1.9.0): a library that cannot be read is an error, not "not in the library" (which made saving
+    /// fall back to a sidecar next to a photo of the library); a missing library is "not in the library".
+    #[test]
+    fn unreadable_library_is_an_error_not_absent() {
+        let dir = std::env::temp_dir().join(format!("graineo-lookup-{}-{}", std::process::id(), crate::now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = Path::new("/photos/a.jpg");
+        let ask = |p: &Path| open_read(p).and_then(|c| match c {
+            Some(c) => lookup_in(&c, photo).map_err(|e| e.to_string()),
+            None => Ok(None),
+        });
+        assert_eq!(ask(&dir.join("missing.sqlite")), Ok(None));
+        let broken = dir.join("broken.sqlite");
+        std::fs::write(&broken, vec![7u8; 8192]).unwrap();
+        assert!(ask(&broken).is_err(), "an unreadable library must not count as 'not in the library'");
+        // a library held by a writer that locks readers out (rollback journal, exclusive): busy → error
+        let held = dir.join("held.sqlite");
+        let db = crate::db::Db::open(&held).unwrap();
+        db.conn.execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE; INSERT INTO info(name, value) VALUES('x', 'y');").unwrap();
+        let t = std::time::Instant::now();
+        assert!(ask(&held).is_err(), "a busy library must not count as 'not in the library'");
+        assert!(t.elapsed() < std::time::Duration::from_secs(10));
+        db.conn.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(ask(&held), Ok(None), "readable: not in the library");
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

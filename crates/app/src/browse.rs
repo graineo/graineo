@@ -188,27 +188,53 @@ fn folder(name: &str) -> PathBuf {
     }
 }
 
-/// Fingerprints read so far (file name → value); writing updates the entry.
-static CACHE: Mutex<Option<HashMap<String, Option<u64>>>> = Mutex::new(None);
+/// What a fingerprint file holds: the fingerprint and, for the last developed view of an image, which photo the view
+/// shows ([`owner`]). Large previews are keyed by their path and carry no owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    fp: u64,
+    owner: Option<u64>,
+}
 
-fn read(name: String) -> Option<u64> {
+/// Fingerprints read so far (file name → value); writing updates the entry.
+static CACHE: Mutex<Option<HashMap<String, Option<Stamp>>>> = Mutex::new(None);
+
+/// `"<fp>"` or `"<fp> <owner>"`, both 16 hex digits.
+fn parse_stamp(text: &str) -> Option<Stamp> {
+    let mut parts = text.split_whitespace();
+    let fp = u64::from_str_radix(parts.next()?, 16).ok()?;
+    let owner = match parts.next() {
+        Some(o) => Some(u64::from_str_radix(o, 16).ok()?),
+        None => None,
+    };
+    Some(Stamp { fp, owner })
+}
+
+fn format_stamp(s: Stamp) -> String {
+    match s.owner {
+        Some(o) => format!("{:016x} {o:016x}", s.fp),
+        None => format!("{:016x}", s.fp),
+    }
+}
+
+fn read(name: String) -> Option<Stamp> {
     let mut g = CACHE.lock().unwrap();
     let m = g.get_or_insert_with(HashMap::new);
     if let Some(v) = m.get(&name) {
         return *v;
     }
-    let v = std::fs::read_to_string(folder(&name).join(&name)).ok().and_then(|t| u64::from_str_radix(t.trim(), 16).ok());
+    let v = std::fs::read_to_string(folder(&name).join(&name)).ok().and_then(|t| parse_stamp(&t));
     m.insert(name, v);
     v
 }
 
-fn write(name: String, fp: u64) {
+fn write(name: String, stamp: Stamp) {
     let dir = folder(&name);
     let _ = std::fs::create_dir_all(&dir);
     let target = dir.join(&name);
     let part = target.with_extension("part");
-    if std::fs::write(&part, format!("{fp:016x}")).is_ok() && std::fs::rename(&part, &target).is_ok() {
-        CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(name, Some(fp));
+    if std::fs::write(&part, format_stamp(stamp)).is_ok() && std::fs::rename(&part, &target).is_ok() {
+        CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(name, Some(stamp));
     }
 }
 
@@ -220,13 +246,40 @@ fn large_name(path: &Path, level: u32) -> String {
     format!("large-{:016x}-{level}.fp", fnv(path.to_string_lossy().as_bytes()))
 }
 
-/// Fingerprint of the last developed view of an image ([`crate::developed_cache`]).
-pub fn developed(image: i64) -> Option<u64> {
-    read(developed_name(image))
+/// Which photo a stored developed view shows: its file path and, for a virtual copy, the copy's name. The view is
+/// stored under the image ID, and the database gives the ID of a removed photo to the next one added (SQLite reuses
+/// the highest free row ID): without this check a photo opened in Develop flashed up as the removed photo's last view
+/// until its own development arrived.
+pub fn owner(path: &Path, copy: Option<&str>) -> u64 {
+    let mut bytes = path.to_string_lossy().into_owned().into_bytes();
+    bytes.push(0);
+    bytes.extend_from_slice(copy.unwrap_or("").as_bytes());
+    fnv(&bytes)
 }
 
-pub fn set_developed(image: i64, fp: u64) {
-    write(developed_name(image), fp);
+/// Fingerprint of the last developed view of an image ([`crate::developed_cache`]), only if the view shows this photo
+/// (`owner`, see [`owner`]). A view stored before 1.9 has no owner and is not used (stored again on the next render).
+pub fn developed(image: i64, owner: u64) -> Option<u64> {
+    read(developed_name(image)).filter(|s| s.owner == Some(owner)).map(|s| s.fp)
+}
+
+/// Is a developed view of the image stored at all (whichever photo it shows)?
+pub fn has_developed(image: i64) -> bool {
+    read(developed_name(image)).is_some()
+}
+
+pub fn set_developed(image: i64, owner: u64, fp: u64) {
+    write(developed_name(image), Stamp { fp, owner: Some(owner) });
+}
+
+/// The stored developed view of fingerprint `before` is turned (`turn`, returns whether it worked): it then counts
+/// for `after`, for the same photo. Nothing happens when no view with fingerprint `before` is stored.
+pub fn turn_developed(image: i64, before: u64, after: u64, turn: impl FnOnce() -> bool) {
+    if let Some(s) = read(developed_name(image)).filter(|s| s.fp == before) {
+        if turn() {
+            write(developed_name(image), Stamp { fp: after, owner: s.owner });
+        }
+    }
 }
 
 fn forget(name: String) {
@@ -246,16 +299,49 @@ pub fn forget_large(path: &Path, level: u32) {
 
 /// Fingerprint of the large preview (offline copy) of a photo in this level.
 pub fn large(path: &Path, level: u32) -> Option<u64> {
-    read(large_name(path, level))
+    read(large_name(path, level)).map(|s| s.fp)
 }
 
 pub fn set_large(path: &Path, level: u32, fp: u64) {
-    write(large_name(path, level), fp);
+    write(large_name(path, level), Stamp { fp, owner: None });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tester report (1.8.1): after removing folders, a photo opened in Develop showed a removed photo for about a
+    /// second. The database had given the removed photo's image ID to the new one, and its last developed view (stored
+    /// under the ID) stood in. A view stands in only for the photo it shows.
+    #[test]
+    fn a_view_stored_for_another_photo_under_the_same_id_does_not_stand_in() {
+        let (image, legacy) = (7_340_001, 7_340_002);
+        let red = owner(Path::new("/A/red.jpg"), None);
+        let blue = owner(Path::new("/B/blue.jpg"), None);
+        assert_ne!(red, owner(Path::new("/A/red.jpg"), Some("Kopie 1")), "a virtual copy is a photo of its own");
+        set_developed(image, red, 0x11);
+        assert_eq!(developed(image, red), Some(0x11));
+        assert_eq!(developed(image, blue), None, "the ID now belongs to another photo");
+        assert!(has_developed(image));
+        // turning keeps the photo the view belongs to
+        let mut turned = false;
+        turn_developed(image, 0x11, 0x22, || {
+            turned = true;
+            true
+        });
+        assert!(turned);
+        assert_eq!(developed(image, red), Some(0x22));
+        turn_developed(image, 0x11, 0x33, || panic!("no view of this fingerprint"));
+        // a view stored by 1.8.1 (fingerprint only) does not say whose it is: it stands in for no photo
+        write(developed_name(legacy), Stamp { fp: 0x11, owner: None });
+        CACHE.lock().unwrap().as_mut().unwrap().remove(&developed_name(legacy));
+        assert_eq!(developed(legacy, red), None);
+        assert!(has_developed(legacy));
+        assert_eq!(parse_stamp("0000000000000011"), Some(Stamp { fp: 0x11, owner: None }));
+        assert_eq!(parse_stamp(&format_stamp(Stamp { fp: 1, owner: Some(2) })), Some(Stamp { fp: 1, owner: Some(2) }));
+        forget_developed(image);
+        forget_developed(legacy);
+    }
 
     /// The case reported: a colour shot switched to black & white elsewhere, its last developed view still in colour.
     #[test]

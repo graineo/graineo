@@ -437,14 +437,14 @@ fn basis(out: &Path, files: &[&str]) -> Result<()> {
             let open_ms = ms(t);
             let mut combos = Vec::new();
             // warm-up (GPU start), not counted
-            let warm = develop::spp::working_key(path, &key_with((2, 2)), true, &cancel).map_err(anyhow::Error::msg)?;
+            let warm = develop::spp::working_key(path, &key_with((2, 2)).with_engine(develop::SppEngine::Fast), &cancel).map_err(anyhow::Error::msg)?;
             drop(warm);
             for nr in nr_pairs(all) {
                 let key = key_with(nr);
                 let mut times = Vec::new();
                 for _ in 0..RUNS {
                     let t = Instant::now();
-                    let lin = develop::spp::working_key(path, &key, true, &cancel).map_err(anyhow::Error::msg)?;
+                    let lin = develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Fast), &cancel).map_err(anyhow::Error::msg)?;
                     times.push(ms(t));
                     drop(lin);
                 }
@@ -455,7 +455,7 @@ fn basis(out: &Path, files: &[&str]) -> Result<()> {
             let key = key_with((2, 2));
             let (bytes0, _) = develop::diskcache::stats();
             let t = Instant::now();
-            let lin = develop::diskcache::working_key(path, &key, true, &cancel).map_err(anyhow::Error::msg)?;
+            let lin = develop::diskcache::working_key(path, &key.with_engine(develop::SppEngine::Fast), &cancel).map_err(anyhow::Error::msg)?;
             let miss_ms = ms(t);
             // The storage thread works in the background: wait until the size stops changing
             let mut last = 0;
@@ -478,7 +478,7 @@ fn basis(out: &Path, files: &[&str]) -> Result<()> {
             let mut hits = Vec::new();
             for _ in 0..RUNS {
                 let t = Instant::now();
-                let l = develop::diskcache::working_key(path, &key, true, &cancel).map_err(anyhow::Error::msg)?;
+                let l = develop::diskcache::working_key(path, &key.with_engine(develop::SppEngine::Fast), &cancel).map_err(anyhow::Error::msg)?;
                 hits.push(ms(t));
                 drop(l);
             }
@@ -765,18 +765,18 @@ fn fractions(out: &Path, files: &[&str]) -> Result<()> {
                 for nr in keys {
                     let key = key_with(nr);
                     // warm-up, not counted
-                    drop(develop::spp::working_key(path, &key, true, &cancel).map_err(anyhow::Error::msg)?);
+                    drop(develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Fast), &cancel).map_err(anyhow::Error::msg)?);
                     let (mut gpu_t, mut gpu_used) = (Vec::new(), true);
                     for _ in 0..RUNS {
                         let t = Instant::now();
-                        drop(develop::spp::working_key(path, &key, true, &cancel).map_err(anyhow::Error::msg)?);
+                        drop(develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Fast), &cancel).map_err(anyhow::Error::msg)?);
                         gpu_t.push(ms(t));
                         gpu_used &= develop::spp::last_used_gpu();
                     }
                     // time shares: one run with X3F_SPP_TIMING
                     std::env::set_var("X3F_SPP_TIMING", "1");
                     let t = Instant::now();
-                    let (r, text) = with_stderr(&tmp, || develop::spp::working_key(path, &key, true, &cancel).map(drop));
+                    let (r, text) = with_stderr(&tmp, || develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Fast), &cancel).map(drop));
                     let total_timed = ms(t);
                     std::env::remove_var("X3F_SPP_TIMING");
                     r.map_err(anyhow::Error::msg)?;
@@ -784,7 +784,7 @@ fn fractions(out: &Path, files: &[&str]) -> Result<()> {
                     let timing = parse_timing(&text);
                     // CPU path for comparison (one run only, bit-exact path)
                     let t = Instant::now();
-                    drop(develop::spp::working_key(path, &key, false, &cancel).map_err(anyhow::Error::msg)?);
+                    drop(develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Reference), &cancel).map_err(anyhow::Error::msg)?);
                     let cpu_ms = ms(t);
                     let gpu_med = median(gpu_t.clone());
                     eprintln!(

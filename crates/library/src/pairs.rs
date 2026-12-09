@@ -75,6 +75,8 @@ pub struct Transfer {
     pub flag: Option<i8>,
     pub label: Option<u8>,
     pub caption: Option<String>,
+    /// title, creator, copyright the JPEG has and the RAW lacks (`crate::text_fields`)
+    pub texts: Vec<(crate::meta_fields::FieldId, String)>,
     /// keywords (including persons) the RAW does not have
     pub keywords: Vec<i64>,
     /// collections the RAW is not in: (collection, position)
@@ -83,7 +85,7 @@ pub struct Transfer {
 
 impl Transfer {
     pub fn is_empty(&self) -> bool {
-        self.stars.is_none() && self.flag.is_none() && self.label.is_none() && self.caption.is_none() && self.keywords.is_empty() && self.collections.is_empty()
+        self.stars.is_none() && self.flag.is_none() && self.label.is_none() && self.caption.is_none() && self.texts.is_empty() && self.keywords.is_empty() && self.collections.is_empty()
     }
 }
 
@@ -330,6 +332,11 @@ pub fn transfer_of(db: &Db, jpeg_image: i64, raw_image: i64) -> R<Transfer> {
     if j.3.as_deref().is_some_and(|s| !s.trim().is_empty()) && r.3.as_deref().is_none_or(|s| s.trim().is_empty()) {
         t.caption = j.3.clone();
     }
+    for id in [crate::meta_fields::FieldId::Title, crate::meta_fields::FieldId::Creator, crate::meta_fields::FieldId::Copyright] {
+        if let (Some(v), None) = (crate::text_fields::get(&db.conn, jpeg_image, id), crate::text_fields::get(&db.conn, raw_image, id)) {
+            t.texts.push((id, v));
+        }
+    }
     let ids = |sql: &str, b: i64| -> R<HashSet<i64>> {
         let mut st = db.conn.prepare(sql).map_err(f)?;
         let v = st.query_map([b], |x| x.get::<_, i64>(0)).map_err(f)?.flatten().collect();
@@ -424,6 +431,9 @@ fn transfer_in(tx: &rusqlite::Connection, raw_image: i64, t: &Transfer) -> R<()>
     }
     if let Some(c) = &t.caption {
         tx.execute("UPDATE image SET caption = ?2, changed = ?3 WHERE id = ?1 AND (caption IS NULL OR trim(caption) = '')", params![raw_image, c, now]).map_err(f)?;
+    }
+    for (id, v) in &t.texts {
+        crate::text_fields::put_quiet(tx, raw_image, *id, Some(v))?;
     }
     if !t.keywords.is_empty() {
         for k in &t.keywords {

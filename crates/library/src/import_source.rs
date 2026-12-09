@@ -528,9 +528,8 @@ mod tests {
         // RAW+JPEG = one photo
         assert_eq!(ci::photos(&k).len(), 2);
         let open = || Db::open(&db_path).map_err(|e| e.to_string());
-        let opt = Options { mode: Mode::MoveFiles, source: Some(camera_path(&src.id(), "")), target: Some(photos.clone()), by_date: true, collection: CollectionTarget::New("Kamera".into()), stars: 0, journal: true, ..Options::default() };
-        let journal = dir.join("journal");
-        let e = ci::run_import_from(&open, &*src, &k, &opt, &AtomicBool::new(false), &|_| {}, Some(&journal));
+        let opt = Options { mode: Mode::MoveFiles, source: Some(camera_path(&src.id(), "")), target: Some(photos.clone()), by_date: true, collection: CollectionTarget::New("Kamera".into()), stars: 0, ..Options::default() };
+        let e = ci::run_import_from(&open, &*src, &k, &opt, &AtomicBool::new(false), &|_| {});
         assert_eq!((e.copy_file.copied, e.copy_file.moved, e.added), (3, 0, 3), "{e:?}");
         assert!(e.copy_file.error.is_empty() && e.catalog_error.is_none(), "{e:?}");
         assert_eq!(e.collection, Some(("Kamera".to_string(), 3)));
@@ -546,8 +545,6 @@ mod tests {
             assert_eq!(std::fs::read(t).unwrap(), std::fs::read(dir.join("Kamera/DCIM/100TEST").join(name)).unwrap());
             assert_eq!(&crate::relocate::sha256(t).unwrap(), s);
         }
-        // the journal is finished
-        assert!(crate::import_journal::unfinished_in(&journal).is_empty());
         // second look: all already there; a renamed copy on the camera too
         std::fs::write(dir.join("Kamera/DCIM/100TEST/KOPIE.JPG"), content(3, 90_000)).unwrap();
         let k = scan(&db, &*src, &|_| {}, &|_, _| {}).unwrap();
@@ -567,7 +564,7 @@ mod tests {
         let back = Mutex::new(None);
         let pulled = AtomicBool::new(false);
         let s2 = src.clone();
-        let opt = Options { mode: Mode::CopyFiles, target: Some(target.clone()), by_date: false, journal: false, ..Options::default() };
+        let opt = Options { mode: Mode::CopyFiles, target: Some(target.clone()), by_date: false, ..Options::default() };
         let db_path = dir.join("library.sqlite");
         let open = || Db::open(&db_path).map_err(|e| e.to_string());
         let e = ci::run_import_from(
@@ -590,7 +587,6 @@ mod tests {
                     }));
                 }
             },
-            None,
         );
         back.lock().unwrap().take().unwrap().join().unwrap();
         assert!(waited.load(Ordering::Relaxed));

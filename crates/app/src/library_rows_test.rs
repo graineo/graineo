@@ -159,3 +159,33 @@ fn random_sequences_of_replacing_rows_and_using_the_grid() {
         }
     }
 }
+
+/// Issue #5: marks set in a viewed folder vanished after a while and came back only with a restart. Every reload of
+/// the library appends the rows kept for the viewed folder (`viewed`) again; they must carry the new marks.
+#[test]
+fn marks_in_a_viewed_folder_survive_a_reload() {
+    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    let _app_lock = crate::ui_test::app_lock();
+    let root = std::env::temp_dir().join(format!("graineo-rows-marks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let (_ctx, mut b) = library();
+    b.insert_viewed(&root, synthetic(200..204, VIEW_FOLDER));
+    b.apply_filter();
+    // the way of a rating key (rows first, then the writer) and the way of a value shown from elsewhere
+    let i = b.index[&201];
+    Arc::make_mut(&mut b.rows)[i].flag = 1;
+    b.write_rating(&[(201, 0, 1, 0)]);
+    b.show_rating(202, 3, -1, 2);
+    let kept = &b.viewed.as_ref().unwrap().1;
+    let get = |k: i64| kept.iter().find(|z| z.image == k).map(|z| (z.stars, z.flag, z.label)).unwrap();
+    assert_eq!(get(201), (0, 1, 0));
+    assert_eq!(get(202), (3, -1, 2));
+    // a reload puts the kept rows back in place of the shown ones: the marks stay
+    let kept = b.viewed.as_ref().unwrap().1.clone();
+    b.insert_viewed(&root, kept);
+    let z = &b.rows[b.index[&201]];
+    assert_eq!(z.flag, 1);
+    assert_eq!(b.rows[b.index[&202]].flag, -1);
+    let _ = std::fs::remove_dir_all(&root);
+}

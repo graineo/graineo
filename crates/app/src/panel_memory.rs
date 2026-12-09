@@ -54,9 +54,30 @@ impl crate::App {
         }
     }
 
+    /// Empty start (user 07.12.2026): while there is no photo at all, the right panel (info) stays closed; once photos
+    /// are there it opens by itself – unless the user had closed it (remembered) or opened/closed it meanwhile.
+    /// `empty`: None while the library is still loading. The app's closing is not a choice of the user, so the file
+    /// keeps the panel open while it is held closed ([`Self::remember_panels`]).
+    pub(crate) fn empty_start_panels(&mut self, empty: Option<bool>) {
+        let Some(empty) = empty else { return };
+        if !self.right_empty_checked {
+            self.right_empty_checked = true;
+            if empty && self.show_right {
+                self.show_right = false;
+                self.right_held_empty = true;
+            }
+            return;
+        }
+        if self.right_held_empty && (self.show_right || !empty) {
+            // opened by the user, or photos arrived
+            self.show_right = true;
+            self.right_held_empty = false;
+        }
+    }
+
     /// Once per frame: write the panels when they changed (not during the full preview, not while the mouse is down).
     pub(crate) fn remember_panels(&mut self, ctx: &eframe::egui::Context) {
-        let p = (self.show_left, self.show_right);
+        let p = (self.show_left, self.show_right || self.right_held_empty);
         if self.panels_saved.is_none() || self.panels_saved == Some(p) || self.preview_full.is_some() || ctx.input(|i| i.pointer.any_down()) {
             return;
         }

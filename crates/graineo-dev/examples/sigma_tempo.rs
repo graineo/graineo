@@ -4,6 +4,9 @@
 //! Usage: `sigma_tempo <mode> <X3F…>`, environment `THREADS` (pool size, default 5 = the app's base pool), `RUNS`.
 //! Modes:
 //! - `open <file>`: open the session, first base (GPU unless `CPU=1`); run once per process (cold caches)
+//! - `first <file>`: open, then the first preview (`preview_linear` + `Preview::developed_at`, as the app's prepare
+//!   job; `PREVIEW_NR=0`: without the own noise reduction) on a second pool alongside the first base; times to the
+//!   first picture and to the base
 //! - `slider <file>`: base, then every slider variant `RUNS` times in turn (each call is a change), GPU and CPU
 //! - `switch <a> <b>`: a, b, back to a, forward to b (`RUNS` times), sessions and bases like the app keeps them
 //! - `mem <files…>`: open all files, base for each (kept), one slider change on the last; peak RSS
@@ -79,7 +82,7 @@ impl Rec {
 
 fn base(path: &Path, key: &SppKey, gpu: bool) -> develop::Linear {
     pools::set_gpu_allowed(gpu);
-    let r = develop::spp::working_key(path, key, gpu, &AtomicBool::new(false)).unwrap();
+    let r = develop::spp::working_key(path, &key.with_engine(develop::spp::engine(gpu)), &AtomicBool::new(false)).unwrap();
     pools::set_gpu_allowed(true);
     r
 }
@@ -121,6 +124,38 @@ fn main() {
             let lin = rec.time(if gpu { "open: first base GPU" } else { "open: first base CPU" }, || pool.install(|| base(path, &key, gpu)));
             println!("open until base {:.1} ms, hash {:016x}", ms(t), hash(&lin));
             drop(session);
+        }
+        "first" => {
+            let path = files[0];
+            let key = s.spp_key(path);
+            let mut prev = s.clone();
+            prev.denoise = std::env::var("PREVIEW_NR").as_deref() != Ok("0");
+            let other = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            let t = Instant::now();
+            let session = pool.install(|| Session::open(path).unwrap());
+            let opened = ms(t);
+            let c = cpu();
+            let (first, lin) = std::thread::scope(|scope| {
+                let preview = scope.spawn(|| {
+                    other.install(|| {
+                        let (small, factor) = session.preview_linear(develop::detail_stats::MEASURE_EDGE);
+                        let p = develop::session::Preview::developed_at(small, factor, &session.cal, &prev, path);
+                        std::hint::black_box(&p);
+                        ms(t)
+                    })
+                });
+                let lin = pool.install(|| base(path, &key, true));
+                let done = ms(t);
+                (preview.join().unwrap(), (lin, done))
+            });
+            let (lin, done) = lin;
+            println!(
+                "first: opened {opened:.1} ms, first picture {first:.1} ms (own NR {}), base {:.1} ms, cpu {:.0} ms, hash {:016x}",
+                prev.denoise,
+                done,
+                cpu() - c,
+                hash(&lin)
+            );
         }
         "slider" => {
             let path = files[0];

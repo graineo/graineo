@@ -243,7 +243,7 @@ fn clamp_limit(e: &Input, m: &Mat, s: [f64; 3]) -> ([f64; 3], f64, bool) {
         0.0
     } else {
         let av_tv = ((e.aperture * e.aperture) / e.time).log10() * 3.322 + e.correction;
-        ((e.iso_factor * 100.0) / 3.125).log10() / -0.3010299956639812 + av_tv
+        ((e.iso_factor * 100.0) / 3.125).log10() / -std::f64::consts::LOG10_2 + av_tv
     };
     let v = mul_mv(m, &s);
     let (x, y, z) = if !limited {

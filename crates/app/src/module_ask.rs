@@ -37,6 +37,8 @@ struct Ask {
     phase: Phase,
     /// downloads started by this question (an older failed download of the same module does not count)
     started: Vec<&'static str>,
+    /// non-commercial modules: the user ticked "ausschließlich nicht-kommerziell" (stored on "Laden")
+    ticked: bool,
 }
 
 static ASK: Mutex<Option<Ask>> = Mutex::new(None);
@@ -48,7 +50,7 @@ pub fn missing(needs: &[&'static Definition]) -> Vec<&'static Definition> {
 
 /// Ask to load `modules` for the tool `tool` (German name). Replaces an earlier question that was not answered.
 pub fn ask(owner: &'static str, tool: &'static str, modules: Vec<&'static Definition>) {
-    *ASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ask { owner, tool, modules, phase: Phase::Asking, started: Vec::new() });
+    *ASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ask { owner, tool, modules, phase: Phase::Asking, started: Vec::new(), ticked: false });
 }
 
 /// Short name of a module ("Tiefe (Depth Anything V2 Small)" → "Tiefe"), translated.
@@ -64,6 +66,8 @@ fn purpose(d: &Definition) -> String {
         "depth-base" => crate::tr("Schätzt die Tiefe feiner, etwa viermal langsamer.").to_string(),
         "mobilesam" => crate::tr("Findet das Objekt unter einem Klick im Bild.").to_string(),
         "lama" => crate::tr("Füllt markierte Bereiche mit passendem Inhalt.").to_string(),
+        "clip-l14" => crate::tr("Bewertet Fotos nach allgemeinem Geschmack (improved-aesthetic), ohne eigene Sterne.").to_string(),
+        "topiq-iaa" => crate::tr("Bewertet Fotos nach den Pixeln der Vorschau (TOPIQ-IAA, gelernt an AVA-Bewertungen).").to_string(),
         _ => crate::tr(d.purpose).to_string(),
     }
 }
@@ -142,6 +146,9 @@ pub fn show(ctx: &egui::Context, owner: &str) -> Event {
     let loading = a.phase == Phase::Loading;
     // the download running now (first module not loaded yet)
     let current = missing(&a.modules).first().copied();
+    // non-commercial modules need the user's confirmation before anything loads (as in Settings → Modules)
+    let unconfirmed: Vec<&'static Definition> = a.modules.iter().copied().filter(|d| library::module::non_commercial(d).is_some() && library::module::confirmation(d).is_none()).collect();
+    let mut ticked = a.ticked;
     let answer = dialog::show(
         ctx,
         "modul-laden",
@@ -175,7 +182,20 @@ pub fn show(ctx: &egui::Context, owner: &str) -> Event {
                     dialog::warning(ui, crate::tr("Laden fehlgeschlagen. „Erneut versuchen“ setzt den Download fort."));
                     dialog::hint(ui, &crate::menu::i18n::tr_msg(cause));
                 }
-                Phase::Asking => {}
+                Phase::Asking => {
+                    for d in &unconfirmed {
+                        let Some(t) = library::module::non_commercial(d) else { continue };
+                        ui.add_space(4.0);
+                        dialog::warning(ui, crate::tr("Nur für nicht-kommerzielle Nutzung"));
+                        dialog::text(ui, &crate::trf!("Lizenz: {l}. {s}", l = t.name, s = crate::tr(t.summary)));
+                        ui.hyperlink_to(crate::tr("Lizenztext lesen"), t.url);
+                        dialog::hint(ui, &crate::trf!("Das Modell wird nicht von graineo bereitgestellt, sondern auf deinen Wunsch von der Originalquelle geladen ({s}). Alle Funktionen gibt es auch mit dem freien Modell.", s = library::module::source_label(d)));
+                    }
+                    if !unconfirmed.is_empty() {
+                        ui.add_space(4.0);
+                        crate::lr::checkbox(ui, &mut ticked, crate::tr("Ich nutze graineo mit diesem Modell ausschließlich nicht-kommerziell"));
+                    }
+                }
             }
         },
         dialog::Buttons {
@@ -189,13 +209,26 @@ pub fn show(ctx: &egui::Context, owner: &str) -> Event {
                     crate::tr("Laden")
                 },
                 dialog::Style::Normal,
-                !loading,
+                !loading && (unconfirmed.is_empty() || a.ticked),
             )),
         },
     );
+    a.ticked = ticked;
     let answer = test_press(answer, a.owner);
+    if answer == dialog::Answer::Primary && test_pressed() {
+        // the test aid takes the whole way of the user: box ticked, then "Laden"
+        a.ticked = true;
+    }
     match answer {
+        dialog::Answer::Primary if !loading && !unconfirmed.is_empty() && !a.ticked => Event::None,
         dialog::Answer::Primary if !loading => {
+            for d in &unconfirmed {
+                if let Err(e) = library::module::confirm_non_commercial(d, env!("CARGO_PKG_VERSION")) {
+                    crate::log(&format!("non-commercial confirmation not stored: {e}"));
+                    a.phase = Phase::Failed(e);
+                    return Event::None;
+                }
+            }
             a.phase = Phase::Loading;
             a.started.clear();
             ctx.request_repaint();
@@ -213,12 +246,19 @@ pub fn show(ctx: &egui::Context, owner: &str) -> Event {
     }
 }
 
+static FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PRESSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Did the test aid just press a button (read once)?
+fn test_pressed() -> bool {
+    PRESSED.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Test aid `GRAINEO_MODULE_ASK=load@<s>` (own data folder only): s seconds after the question appeared, take the
 /// "Laden" path (the same code as the button). `cancel@<s>` takes "Abbrechen".
 fn test_press(a: crate::dialog::Answer, owner: &'static str) -> crate::dialog::Answer {
     use crate::dialog::Answer;
     static SHOWN: Mutex<Option<(&'static str, std::time::Instant)>> = Mutex::new(None);
-    static FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if a != Answer::Open || crate::env::var_os("GRAINEO_DATA_DIR").is_none() || FIRED.load(std::sync::atomic::Ordering::SeqCst) {
         return a;
     }
@@ -231,6 +271,7 @@ fn test_press(a: crate::dialog::Answer, owner: &'static str) -> crate::dialog::A
     }
     // once: afterwards the dialog shows the download or its failure for the screenshot
     FIRED.store(true, std::sync::atomic::Ordering::SeqCst);
+    PRESSED.store(true, std::sync::atomic::Ordering::SeqCst);
     match what {
         "load" => Answer::Primary,
         "cancel" => Answer::Cancel,
@@ -244,7 +285,7 @@ mod tests {
     use library::module::{DEPTH, MOBILESAM};
 
     fn asking() -> Ask {
-        Ask { owner: "test", tool: "Himmel", modules: vec![&MOBILESAM, &DEPTH], phase: Phase::Asking, started: Vec::new() }
+        Ask { owner: "test", tool: "Himmel", modules: vec![&MOBILESAM, &DEPTH], phase: Phase::Asking, started: Vec::new(), ticked: false }
     }
 
     /// Nothing loads before "Laden"; then the modules load one after the other and the tool is told when all are

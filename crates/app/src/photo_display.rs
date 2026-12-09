@@ -569,6 +569,14 @@ pub fn frame(frame: &eframe::Frame, hdr: bool) {
     crate::display_color::set_edr(frame, float_surface() && hdr_shown);
 }
 
+/// Monitor profile transform for egui's shader (Windows, Linux; `display_profile.rs`).
+#[cfg(not(target_os = "macos"))]
+pub fn set_display_profile(u: [f32; graineo_color::display::UNIFORM_LEN]) {
+    if let Some(rs) = RENDER_STATE.get() {
+        rs.renderer.write().set_display_profile(u);
+    }
+}
+
 /// The colour proof for egui's shader: matrices linear sRGB ↔ proof space, flags, warning colour (encoded).
 pub fn proof_uniform() -> [f32; 32] {
     let mut u = crate::proof::uniform(graineo_color::Space::Srgb, false);

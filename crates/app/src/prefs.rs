@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 mod localized;
 #[path = "prefs_cache.rs"]
 mod cache_limit_ui;
+#[path = "prefs_storage.rs"]
+mod storage_ui;
 #[path = "prefs_search.rs"]
 mod search;
 use crate::menu::i18n::{self, Text};
@@ -120,9 +122,6 @@ struct State {
     own_profiles: usize,
     /// User lens profiles: file and display name
     own_list: Vec<(std::path::PathBuf, String)>,
-    sizes: Vec<(&'static str, u64)>,
-    free: u64,
-    spp: (u64, usize, bool),
     duration_ms: u128,
 }
 
@@ -179,17 +178,6 @@ fn state_new() {
                 v
             })
             .unwrap_or_default();
-        let d = library::data_dir();
-        z.sizes = vec![
-            ("Vorschauen", folder_size(&library::cache_folder())),
-            ("Bibliothek", std::fs::metadata(d.join("library.sqlite")).map_or(0, |m| m.len())),
-            ("Sicherungen", folder_size(&d.join("backups"))),
-            ("Module", folder_size(&d.join("modules"))),
-            ("Journal", folder_size(&d.join("journal"))),
-        ];
-        z.free = library::free(&d).unwrap_or(0);
-        let (b, n) = develop::diskcache::stats();
-        z.spp = (b, n, develop::diskcache::paused());
         z.duration_ms = t.elapsed().as_millis();
         if crate::env::var_os("GRAINEO_LOG").is_some() {
             eprintln!("settings: state determined in {} ms", z.duration_ms);
@@ -915,6 +903,23 @@ pub fn apply_gpu_setting() {
     pools::set_gpu_allowed(gpu_setting());
 }
 
+/// Hidden setting "Sigma exact" (`sigmaEngine`: `"fast"` default, `"exact"`): the way Sigma bases are computed. No
+/// control in the preferences (user's decision 07.12.2026): the fast way looks the same; the exact way stays for
+/// checks and comparisons, switched on by `"sigmaEngine": "exact"` in settings.json or `GRAINEO_SIGMA_EXACT=1`.
+const SIGMA_ENGINE: &str = "sigmaEngine";
+
+pub(crate) fn sigma_exact_setting() -> bool {
+    if let Ok(v) = std::env::var("GRAINEO_SIGMA_EXACT") {
+        return v == "1";
+    }
+    library::settings::value(SIGMA_ENGINE).as_str() == Some("exact")
+}
+
+/// At start: hand the setting "Sigma: genau" to the development (`develop::spp::set_exact`).
+pub fn apply_sigma_engine() {
+    develop::spp::set_exact(sigma_exact_setting());
+}
+
 /// Setting "HDR-Leuchtkraft automatisch an" (`hdrBrightnessDefault`, default off).
 const HDR_DEFAULT: &str = "hdrBrightnessDefault";
 
@@ -1033,6 +1038,36 @@ pub fn work_status() -> Option<String> {
 
 // ─────────────────────────────────────────────────────────── Pages
 
+/// Monitor profile: what is in use, choose an ICC file, back to the system's profile.
+#[cfg(not(target_os = "macos"))]
+fn display_profile_row(ui: &mut egui::Ui) {
+    use crate::display_profile::{self as dp, Source};
+    if let Some(p) = crate::file_dialog::fetch_one("prefs-display-profile") {
+        dp::set_chosen_file(Some(&p));
+        dp::refresh();
+    }
+    row(ui, &crate::tr("Bildschirmprofil"), Some(&crate::tr("Farben werden in das Profil des Bildschirms umgerechnet. Ohne Profil gilt sRGB.")), |ui| {
+        let shown = match dp::source() {
+            Source::None => crate::tr("sRGB (kein Profil gefunden)").to_string(),
+            Source::System(n) => crate::trf!("System: {name}", name = n),
+            Source::File(f) => std::path::Path::new(&f).file_name().map_or(f.clone(), |n| n.to_string_lossy().into_owned()),
+        };
+        ui.label(egui::RichText::new(shown).color(lr::TEXT_DIM()));
+        let b = lr::secondary_button(ui, None, "ICC-Datei wählen …");
+        if b.clicked() {
+            crate::file_dialog::file(ui.ctx(), "prefs-display-profile", |d| d.set_title(crate::tr("Bildschirmprofil wählen")).add_filter(crate::tr("ICC-Profil"), &["icc", "icm"]));
+        }
+        if dp::chosen_file().is_some() {
+            let r = lr::secondary_button(ui, None, "Zurücksetzen");
+            lr::hover_tip(ui, &r, "Profil des Systems verwenden");
+            if r.clicked() {
+                dp::set_chosen_file(None);
+                dp::refresh();
+            }
+        }
+    });
+}
+
 fn interface_section(ui: &mut egui::Ui, ctx: &egui::Context) {
     group(ui, i18n::text(Text::Appearance), |ui| {
         row(ui, i18n::text(Text::InterfaceScale), None, |ui| {
@@ -1048,6 +1083,12 @@ fn interface_section(ui: &mut egui::Ui, ctx: &egui::Context) {
         });
         separator(ui);
         row(ui, &crate::tr("Erscheinungsbild"), None, |ui| crate::theme::combo(ui, ctx));
+        // Windows/Linux: monitor profile for the display (display_profile.rs); macOS converts itself
+        #[cfg(not(target_os = "macos"))]
+        {
+            separator(ui);
+            display_profile_row(ui);
+        }
         separator(ui);
         row(ui, &crate::tr("Schrift"), None, |ui| {
             let mut sans = lr::sans_font();
@@ -1388,6 +1429,7 @@ fn library(ui: &mut egui::Ui) {
             crate::dialog::hint(ui, &m);
         }
     });
+    crate::prefs_aesthetic::group_ui(ui);
     group(ui, crate::tr("Wartung"), |ui| {
         row(ui, crate::tr("Bibliothek prüfen"), None, |ui| {
             crate::help::info(ui, "prefs-pruefen", crate::tr("Bibliothek prüfen"), &crate::help::LIBRARY_CHECK);
@@ -1405,8 +1447,7 @@ fn library(ui: &mut egui::Ui) {
         });
         show_blocked(ui, &[], true);
     });
-    previews_group(ui, &z);
-    cache_limit_ui::group_ui(ui);
+    previews_group(ui);
 }
 
 /// Preview store of the library (registered by the library view; for usage, free space and unreachable photos).
@@ -1470,7 +1511,7 @@ fn hint_yellow(ui: &mut egui::Ui, text: &str) {
 }
 
 /// Settings → Library → Previews: both levels, usage, regenerate.
-fn previews_group(ui: &mut egui::Ui, z: &Option<State>) {
+fn previews_group(ui: &mut egui::Ui) {
     use library::preview;
     let cache = PREVIEW_CACHE.lock().unwrap().clone();
     group(ui, crate::tr("Vorschauen"), |ui| {
@@ -1497,31 +1538,11 @@ fn previews_group(ui: &mut egui::Ui, z: &Option<State>) {
                 library::settings::set("previewsBackground", json!(an));
             }
         });
-        separator(ui);
-        let usage = cache.as_ref().map(|c| (c.usage(), c.paused()));
-        row(ui, crate::tr("Belegt"), None, |ui| {
-            if lr::secondary_button(ui, None, crate::system::show_label()).clicked() {
-                crate::system::show(library::cache_folder());
-            }
-            match (usage, z) {
-                (Some((u, paused)), _) => {
-                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
-                    value(ui, &gb(u.small + u.large + u.large_other), if paused { Signal::Yellow } else { Signal::Green });
-                }
-                (None, Some(z)) => value(ui, &gb(z.sizes[0].1), Signal::Green),
-                (None, None) => determining(ui),
-            }
-        });
-        if let (Some((u, paused)), Some(c)) = (usage, &cache) {
-            separator(ui);
-            row(ui, crate::tr("Kleine Vorschauen"), None, |ui| value(ui, &gb(u.small), Signal::Gray));
-            separator(ui);
-            // (large previews of photos on this Mac are left-overs of earlier versions and are being tidied away)
-            let offline = u.large + u.large_other;
-            row(ui, crate::tr("Offline-Kopien"), None, |ui| value(ui, &gb(offline), Signal::Gray));
+        // usage, emptying and the limit: Settings → Storage (prefs_storage.rs)
+        if let Some(c) = &cache {
             let photos = OFFLINE_PHOTO_COUNT.load(Ordering::Relaxed);
-            let projected = preview::projected_offline(&u, photos, preview::large());
             if photos > 0 {
+                let projected = preview::projected_offline(&c.usage(), photos, preview::large());
                 dialog_hint_small(ui, &crate::trf!("Alle Fotos auf anderen Laufwerken in dieser Größe: etwa {gb}", gb = gb(projected)));
             }
             if let Some((done, all)) = developed_counter(c).filter(|d| d.1 > 0) {
@@ -1529,10 +1550,6 @@ fn previews_group(ui: &mut egui::Ui, z: &Option<State>) {
                 row(ui, crate::tr("Offline-Kopien entwickelt"), None, |ui| {
                     value(ui, &crate::trf!("{a} von {b}", a = thousands(done as i64), b = thousands(all as i64)), if done < all { Signal::Yellow } else { Signal::Green })
                 });
-            }
-            let free = c.free_space().unwrap_or(0);
-            if paused || preview::offline_shortfall(projected, u.large_other, free, c.min_free).is_some() {
-                hint_yellow(ui, &crate::trf!("Auf diesem Mac sind nur noch {free} frei. Offline-Kopien entstehen nur, solange mindestens {min} frei bleiben; es wird nichts gelöscht.", free = gb(free), min = gb(c.min_free)));
             }
         }
         separator(ui);
@@ -1564,7 +1581,6 @@ fn previews_group(ui: &mut egui::Ui, z: &Option<State>) {
 }
 
 fn develop_section(ui: &mut egui::Ui) {
-    let z = state(ui);
     // start values of new, unedited photos (camera_defaults.rs); a camera default overrides them for its values
     group(ui, crate::tr("Startwerte neuer Fotos"), |ui| {
         row(ui, crate::tr("Objektivkorrektur standardmäßig an"), Some(crate::tr("Für RAWs von Bayer- und X-Trans-Kameras, wenn ein Objektivprofil gefunden wird. Gilt beim ersten Öffnen eines unbearbeiteten Fotos; Sigma-Fotos bleiben wie bisher.")), |ui| {
@@ -1727,19 +1743,7 @@ fn develop_section(ui: &mut egui::Ui) {
             }
         });
     });
-    group(ui, crate::tr("Foveon: Zwischenspeicher der Foveon-Basis"), |ui| {
-        row(ui, crate::tr("Belegt"), Some(crate::tr("Höchstens 20 GB; pausiert unter 15 GB freiem Platz")), |ui| match &z {
-            Some(z) => {
-                let (b, n, paused) = z.spp;
-                if ui.add_enabled_ui(b > 0, |ui| crate::lr::secondary_button(ui, None, "Leeren")).inner.clicked() {
-                    develop::diskcache::clear();
-                    *STATE.lock().unwrap() = None;
-                }
-                value(ui, &crate::trf!("{a} · {n} Fotos", a = gb(b), n = n), if paused { Signal::Yellow } else { Signal::Green });
-            }
-            None => determining(ui),
-        });
-        separator(ui);
+    group(ui, crate::tr("Foveon: Schichten"), |ui| {
         row(ui, crate::tr("Schichtmischer anzeigen"), Some(crate::tr("Verteilt die drei Foveon-Schichten frei auf Rot, Grün und Blau; nur sinnvoll mit einer zu Infrarot umgebauten Kamera")), |ui| {
             let mut an = layer_mixer_on();
             if toggle(ui, &mut an) {
@@ -1801,6 +1805,7 @@ fn develop_section(ui: &mut egui::Ui) {
             }
         });
     });
+    crate::camera_profiles_ui::settings_group(ui);
 }
 
 fn export(ui: &mut egui::Ui) {
@@ -2334,18 +2339,8 @@ fn model_row_body(ui: &mut egui::Ui, ctx: &egui::Context, d: &'static library::m
 }
 
 fn storage_section(ui: &mut egui::Ui) {
-    let z = state(ui);
-    if crate::apple_photos_ui::an() {
-        group(ui, crate::tr("Apple Fotos (Zwischenspeicher)"), |ui| {
-            row(ui, crate::tr("Belegt"), Some(crate::tr("Originale aus iCloud zum Bearbeiten, höchstens 2 GB; ältere fallen von selbst heraus. In Apple Fotos ändert „Leeren“ nichts.")), |ui| {
-                let (b, n) = crate::apple_photos_ui::cache_status();
-                if ui.add_enabled_ui(n > 0, |ui| crate::lr::secondary_button(ui, None, "Leeren")).inner.clicked() {
-                    crate::apple_photos_ui::clear_cache();
-                }
-                value(ui, &crate::trf!("{a} · {b} Originale", a = gb(b), b = n), Signal::Gray);
-            });
-        });
-    }
+    storage_ui::overview(ui);
+    storage_ui::limit_group(ui);
     group(ui, crate::tr("Entwickelte Vorschauen"), |ui| {
         let st = crate::stack::snapshot();
         row(ui, crate::tr("Alle Vorschauen neu rechnen"), Some(crate::tr("Rechnet die Vorschauen von JPEG-, HEIC-, TIFF- und PNG-Originalen, die in Lightroom bearbeitet wurden, mit graineos eigener Entwicklung statt der unbearbeiteten Datei, damit beim Bearbeiten kein Sprung entsteht. Läuft im Hintergrund und setzt nach einem Anhalten fort. Selbst bearbeitete Fotos bleiben unberührt.")), |ui| {
@@ -2440,23 +2435,6 @@ fn storage_section(ui: &mut egui::Ui) {
             }
         });
     }
-    group(ui, crate::tr("Datenordner"), |ui| {
-        let Some(z) = &z else {
-            determining(ui);
-            return;
-        };
-        for (i, (k, n)) in z.sizes.iter().enumerate().skip(1) {
-            if i > 1 {
-                separator(ui);
-            }
-            row(ui, k, None, |ui| value(ui, &gb(*n), Signal::Gray));
-        }
-        separator(ui);
-        row(ui, crate::tr("Foveon-Basis (Merrill/Quattro)"), None, |ui| value(ui, &gb(z.spp.0), Signal::Gray));
-        separator(ui);
-        let a = if z.free < 10_000_000_000 { Signal::Red } else if z.free < 20_000_000_000 { Signal::Yellow } else { Signal::Green };
-        row(ui, crate::tr("Frei auf dem Datenträger"), None, |ui| value(ui, &gb(z.free), a));
-    });
 }
 
 /// Small grey hint text below a row.

@@ -36,7 +36,7 @@ impl Default for DenoiseSliders {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct Params {
     noise_scaling: f32,
     alpha: f32,
@@ -109,6 +109,10 @@ impl NoiseModel {
     }
 }
 
+fn radius_table(iso: f64) -> [u8; 5] {
+    if iso <= 400.0 { [9, 5, 4, 3, 2] } else { [9, 7, 6, 5, 3] }
+}
+
 /// Radius of the bilateral window per 32×32 block: dark areas are relatively noisier
 /// and get large windows.
 fn radius_map(t: &[f32], w: usize, h: usize, iso: f64, scale: usize) -> (Vec<u8>, usize) {
@@ -131,7 +135,7 @@ fn radius_map(t: &[f32], w: usize, h: usize, iso: f64, scale: usize) -> (Vec<u8>
             s / n.max(1) as f32
         })
         .collect();
-    let table: [u8; 5] = if iso <= 400.0 { [9, 5, 4, 3, 2] } else { [9, 7, 6, 5, 3] };
+    let table = radius_table(iso);
     let radii = (0..bw * bh)
         .map(|i| {
             let (bx, by) = (i % bw, i / bw);
@@ -336,80 +340,160 @@ pub fn denoise(lin: &mut Linear, cal: &Calibration, sliders: DenoiseSliders) {
 
 /// Like [`denoise`] for an image downscaled by `factor` (preview): averaging over
 /// factor² pixels lowers the noise variance accordingly; the noise model is adapted.
+/// On the card when it can: see [`crate::denoise_gpu::denoise_scaled`]; this is the processor reference.
 pub fn denoise_scaled(lin: &mut Linear, cal: &Calibration, sliders: DenoiseSliders, factor: usize) {
-    let Some(mut cnm) = cal.noise_model else { return };
-    let var_scale = 1.0 / (factor * factor).max(1) as f64;
-    for row in &mut cnm {
-        for v in row.iter_mut() {
-            *v *= var_scale;
+    let Some(p) = Prepared::new(cal, sliders, factor) else { return };
+    p.run(&mut lin.data, lin.width, lin.height);
+}
+
+/// Everything [`denoise_scaled`] derives from the camera, the sliders and the scale before it touches the image; shared
+/// by the processor reference ([`Prepared::run`]) and the card (`denoise_gpu`).
+#[derive(Clone, Copy)]
+pub struct Prepared {
+    params: Params,
+    nm: NoiseModel,
+    /// per-channel factor sat · gain from linear values to sensor DN
+    pub sat_gain: [f32; 3],
+    sat: f32,
+    g: [f32; 3],
+    iso: f64,
+    /// downscale factor (≥ 1)
+    pub scale: usize,
+    pub lin_shift: f32,
+    /// luminance weights in DN
+    pub wl: [f32; 3],
+    /// noise model of the luminance diffusion
+    pub inm: [f32; 3],
+    pub eps: f32,
+}
+
+impl Prepared {
+    /// `None` without a camera noise model (nothing to do).
+    pub fn new(cal: &Calibration, sliders: DenoiseSliders, factor: usize) -> Option<Self> {
+        let mut cnm = cal.noise_model?;
+        let var_scale = 1.0 / (factor * factor).max(1) as f64;
+        for row in &mut cnm {
+            for v in row.iter_mut() {
+                *v *= var_scale;
+            }
         }
+        let p = params(cal, sliders);
+        // Computed in sensor DN with WB gains · count_scale (DP 2, SD1 1/0.55), as in SPP.
+        let g: [f32; 3] = cal.wb_gain.map(|v| (cal.count_scale * v) as f32);
+        let sat = cal.saturation as f32;
+        Some(Self::with(p, cnm, g, sat, cal.iso, factor, cal.edge_lin_shift as f32, cal.residual_epsilon as f32))
     }
-    let p = params(cal, sliders);
-    let (w, h) = (lin.width, lin.height);
-    // Computed in sensor DN with WB gains · count_scale (DP 2, SD1 1/0.55), as in SPP.
-    let g: [f32; 3] = cal.wb_gain.map(|v| (cal.count_scale * v) as f32);
-    let sat = cal.saturation as f32;
-    let nm = NoiseModel(std::array::from_fn(|k| {
-        std::array::from_fn(|c| match k {
-            0 => cnm[0][c] as f32 * g[c] * g[c],
-            1 => cnm[1][c] as f32 * g[c],
-            _ => cnm[2][c] as f32,
-        })
-    }));
-    let t: Vec<f32> = lin.data.par_chunks(3).flat_map_iter(|q| [q[0] * sat * g[0], q[1] * sat * g[1], q[2] * sat * g[2]]).collect();
 
-    // Base image: bilateral + recursive averaging (horizontal, then vertical via transposition).
-    let mut a_img = bilateral(&t, w, h, nm, &p, cal.iso, factor.max(1));
-    let a = edge_factors(&t, w, h, nm, &p, cal.edge_lin_shift as f32, factor.max(1));
-    local_mean_rows(&mut a_img, &a, w);
-    let mut a_t = transpose3(&a_img, w, h);
-    let a_tr = transpose1(&a, w, h);
-    local_mean_rows(&mut a_t, &a_tr, h);
-    let base = transpose3(&a_t, h, w);
-    drop((a_img, a_t, a_tr, a));
+    #[allow(clippy::too_many_arguments)]
+    fn with(p: Params, cnm: [[f64; 3]; 3], g: [f32; 3], sat: f32, iso: f64, factor: usize, lin_shift: f32, eps: f32) -> Self {
+        let nm = NoiseModel(std::array::from_fn(|k| {
+            std::array::from_fn(|c| match k {
+                0 => cnm[0][c] as f32 * g[c] * g[c],
+                1 => cnm[1][c] as f32 * g[c],
+                _ => cnm[2][c] as f32,
+            })
+        }));
+        let wl: [f32; 3] = g.map(|gc| 1.0 / (3.0 * gc));
+        let inm: [f32; 3] = std::array::from_fn(|k| (0..3).map(|c| cnm[k][c] as f32).sum::<f32>() / 9.0 * p.aniso_scale);
+        Self { params: p, nm, sat_gain: [sat * g[0], sat * g[1], sat * g[2]], sat, g, iso, scale: factor.max(1), lin_shift, wl, inm, eps }
+    }
 
-    // Luminance detail as a quotient.
-    let wl: [f32; 3] = g.map(|gc| 1.0 / (3.0 * gc));
-    let luma = |px: &[f32]| wl[0] * px[0] + wl[1] * px[1] + wl[2] * px[2];
-    let l: Vec<f32> = t.par_chunks(3).map(luma).collect();
-    let inm: [f32; 3] = std::array::from_fn(|k| (0..3).map(|c| cnm[k][c] as f32).sum::<f32>() / 9.0 * p.aniso_scale);
-    let l_ad = diffuse(&l, w, h, |d, u| {
-        let s = inm[0] + inm[1] * u + inm[2] * u * u;
-        1.0 / (1.0 + d * d / (s * s).max(1e-6))
-    });
-    let l_ad = diffuse(&l_ad, w, h, |d, _| 1.0 / (1.0 + d * d / 4.0));
+    /// A camera-free setup for tests (typical Merrill noise model at `iso`).
+    #[cfg(test)]
+    pub fn synthetic(iso: f64, factor: usize) -> Self {
+        let k = iso / 100.0;
+        let cnm = [[4.0 * k, 3.0 * k, 5.0 * k], [0.4 * k, 0.3 * k, 0.5 * k], [1e-4, 1e-4, 1e-4]];
+        let tt = ((iso.ln() - 100f64.ln()) / (6400f64.ln() - 100f64.ln())) as f32;
+        let p = Params { noise_scaling: 0.005, alpha: 1.0, locality: 0.6, edge_strength: 0.8 + 0.1 * tt, decay: 0.96, residual_mixing: 0.8, residual_color_mixing: 0.2, residual_strength: 1.3, aniso_scale: 1.0 };
+        let var_scale = 1.0 / (factor * factor).max(1) as f64;
+        Self::with(p, cnm.map(|r| r.map(|v| v * var_scale)), [2000.0, 1800.0, 2400.0], 1.0, iso, factor, 10.0, 5.0)
+    }
 
-    let eps = cal.residual_epsilon as f32;
-    let (mix, cmix, strength) = (p.residual_mixing, p.residual_color_mixing, p.residual_strength);
-    const CHUNK: usize = 1024;
-    lin.data.par_chunks_mut(3 * CHUNK).enumerate().for_each(|(ci, chunk)| {
-        let mut rc = [0f32; 3 * CHUNK];
-        for (k, _) in chunk.chunks_exact(3).enumerate() {
-            let i = ci * CHUNK + k;
-            let b = &base[i * 3..i * 3 + 3];
-            let tp = &t[i * 3..i * 3 + 3];
-            let lb = (wl[0] * b[0] + wl[1] * b[1] + wl[2] * b[2]).max(0.0) + eps;
-            let r = (l_ad[i] + eps) / lb;
-            let r_raw = ((wl[0] * tp[0]).max(0.0) + (wl[1] * tp[1]).max(0.0) + (wl[2] * tp[2]).max(0.0) + eps) / lb;
-            let m = mix * r + (1.0 - mix) * r_raw;
-            for c in 0..3 {
-                let x = if cmix > 0.0 {
-                    let rcc = (3.0 * (wl[c] * tp[c]).max(0.0) + eps) / (3.0 * wl[c] * b[c] + eps);
-                    cmix * rcc + (1.0 - cmix) * m
-                } else {
-                    m
-                };
-                rc[3 * k + c] = f_s(x, strength);
+    pub fn noise_scaling(&self) -> f32 {
+        self.params.noise_scaling
+    }
+    /// Noise model per row (constant, linear, square) and channel, in DN.
+    pub fn noise_model(&self) -> [[f32; 3]; 3] {
+        self.nm.0
+    }
+    /// Block size of the window radius map.
+    pub fn block(&self) -> usize {
+        (32 / self.scale).max(4)
+    }
+    /// Window radii by block brightness ([`radius_map`]).
+    pub fn radius_table(&self) -> [u8; 5] {
+        radius_table(self.iso)
+    }
+    pub fn alpha(&self) -> f32 {
+        self.params.alpha
+    }
+    pub fn edge(&self) -> (f32, f32, f32) {
+        (self.params.edge_strength, self.params.locality, self.params.decay)
+    }
+    /// Residual mixing, colour mixing and strength.
+    pub fn residual(&self) -> (f32, f32, f32) {
+        (self.params.residual_mixing, self.params.residual_color_mixing, self.params.residual_strength)
+    }
+
+    /// The processor reference on interleaved linear RGB `data` (`w × h`), in place.
+    pub fn run(&self, data: &mut [f32], w: usize, h: usize) {
+        let p = &self.params;
+        let (g, sat, nm, factor) = (self.g, self.sat, self.nm, self.scale);
+        let t: Vec<f32> = data.par_chunks(3).flat_map_iter(|q| [q[0] * sat * g[0], q[1] * sat * g[1], q[2] * sat * g[2]]).collect();
+
+        // Base image: bilateral + recursive averaging (horizontal, then vertical via transposition).
+        let mut a_img = bilateral(&t, w, h, nm, p, self.iso, factor);
+        let a = edge_factors(&t, w, h, nm, p, self.lin_shift, factor);
+        local_mean_rows(&mut a_img, &a, w);
+        let mut a_t = transpose3(&a_img, w, h);
+        let a_tr = transpose1(&a, w, h);
+        local_mean_rows(&mut a_t, &a_tr, h);
+        let base = transpose3(&a_t, h, w);
+        drop((a_img, a_t, a_tr, a));
+
+        // Luminance detail as a quotient.
+        let wl = self.wl;
+        let luma = |px: &[f32]| wl[0] * px[0] + wl[1] * px[1] + wl[2] * px[2];
+        let l: Vec<f32> = t.par_chunks(3).map(luma).collect();
+        let inm = self.inm;
+        let l_ad = diffuse(&l, w, h, |d, u| {
+            let s = inm[0] + inm[1] * u + inm[2] * u * u;
+            1.0 / (1.0 + d * d / (s * s).max(1e-6))
+        });
+        let l_ad = diffuse(&l_ad, w, h, |d, _| 1.0 / (1.0 + d * d / 4.0));
+
+        let eps = self.eps;
+        let (mix, cmix, strength) = (p.residual_mixing, p.residual_color_mixing, p.residual_strength);
+        const CHUNK: usize = 1024;
+        data.par_chunks_mut(3 * CHUNK).enumerate().for_each(|(ci, chunk)| {
+            let mut rc = [0f32; 3 * CHUNK];
+            for (k, _) in chunk.chunks_exact(3).enumerate() {
+                let i = ci * CHUNK + k;
+                let b = &base[i * 3..i * 3 + 3];
+                let tp = &t[i * 3..i * 3 + 3];
+                let lb = (wl[0] * b[0] + wl[1] * b[1] + wl[2] * b[2]).max(0.0) + eps;
+                let r = (l_ad[i] + eps) / lb;
+                let r_raw = ((wl[0] * tp[0]).max(0.0) + (wl[1] * tp[1]).max(0.0) + (wl[2] * tp[2]).max(0.0) + eps) / lb;
+                let m = mix * r + (1.0 - mix) * r_raw;
+                for c in 0..3 {
+                    let x = if cmix > 0.0 {
+                        let rcc = (3.0 * (wl[c] * tp[c]).max(0.0) + eps) / (3.0 * wl[c] * b[c] + eps);
+                        cmix * rcc + (1.0 - cmix) * m
+                    } else {
+                        m
+                    };
+                    rc[3 * k + c] = f_s(x, strength);
+                }
             }
-        }
-        for (k, out) in chunk.chunks_exact_mut(3).enumerate() {
-            let i = ci * CHUNK + k;
-            let b = &base[i * 3..i * 3 + 3];
-            for c in 0..3 {
-                out[c] = b[c].max(0.0) * rc[3 * k + c] / (sat * g[c]);
+            for (k, out) in chunk.chunks_exact_mut(3).enumerate() {
+                let i = ci * CHUNK + k;
+                let b = &base[i * 3..i * 3 + 3];
+                for c in 0..3 {
+                    out[c] = b[c].max(0.0) * rc[3 * k + c] / (sat * g[c]);
+                }
             }
-        }
-    });
+        });
+    }
 }
 
 #[cfg(test)]

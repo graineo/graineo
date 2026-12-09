@@ -28,12 +28,22 @@ pub use facets_build::inputs_fingerprint;
 #[path = "library_facets_bench.rs"]
 mod facets_bench;
 
-pub const CATEGORIES: [&str; N] = ["Kamera", "Objektiv", "Jahr", "Stichwort", "KI-Qualität", "Format", "Etikett", "Sterne", "Person", "Monat", "Tag im Monat", "Wochentag", "Tageszeit", "Ort"];
+/// Bands of the column "Ästhetik" (rank 0–100 of the chosen scorer, `library::aesthetic`): name, lowest, highest.
+/// The name is also the value of the search rule (`aesthetic:90-100`, with a plain hyphen).
+pub const AESTHETIC_BANDS: [(&str, u8, u8); 4] = [("90–100", 90, 100), ("75–89", 75, 89), ("50–74", 50, 74), ("0–49", 0, 49)];
+
+/// Band of a rank in [`AESTHETIC_BANDS`].
+pub fn aesthetic_band(rank: u8) -> usize {
+    AESTHETIC_BANDS.iter().position(|b| rank >= b.1).unwrap_or(AESTHETIC_BANDS.len() - 1)
+}
+
+pub const CATEGORIES: [&str; N] = ["Kamera", "Objektiv", "Jahr", "Stichwort", "Ästhetik", "Format", "Etikett", "Sterne", "Person", "Monat", "Tag im Monat", "Wochentag", "Tageszeit", "Ort"];
 /// Number of columns
 const N: usize = 14;
 const WEEKDAY_COL: usize = 11;
 const TIME_COL: usize = 12;
 const KEYWORD_COL: usize = 3;
+const AESTHETIC_COL: usize = 4;
 const PERSON_COL: usize = 8;
 const PLACE_COL: usize = 13;
 pub const RANGES: [&str; 4] = ["Blende", "Brennweite", "ISO", "Zeit"];
@@ -248,6 +258,11 @@ pub struct Facets {
     kw_ambiguous: HashSet<u32>,
     /// chosen in the context menu of a keyword row, taken by the library ([`Facets::take_keyword_request`])
     keyword_request: Option<(i64, KeywordAction)>,
+    /// column "Ästhetik": the choice it filters by and the choices offered (set by the library before drawing; the
+    /// field takes the place of the column's search field), and a choice made there, taken by the library
+    pub aesthetic_choice: Option<library::aesthetic::choice::Choice>,
+    pub aesthetic_offered: Vec<library::aesthetic::choice::Choice>,
+    aesthetic_request: Option<library::aesthetic::choice::Choice>,
     /// [`inputs_fingerprint`] of what these filters were built from (0: not known)
     pub fingerprint: u64,
 }
@@ -279,6 +294,16 @@ impl Facets {
     /// A keyword action chosen in the keyword column since the last call.
     pub fn take_keyword_request(&mut self) -> Option<(i64, KeywordAction)> {
         self.keyword_request.take()
+    }
+
+    /// The choice made in the column "Ästhetik" since the last call.
+    pub fn take_aesthetic_request(&mut self) -> Option<library::aesthetic::choice::Choice> {
+        self.aesthetic_request.take()
+    }
+
+    /// Does the column "Ästhetik" filter?
+    pub fn aesthetic_active(&self) -> bool {
+        !self.selection[AESTHETIC_COL].is_empty()
     }
 
     /// Select a column value by its name (test helper).
@@ -502,7 +527,7 @@ impl Facets {
         let rank = |w: u32| -> usize {
             let n = self.name(k, w).to_lowercase();
             match k {
-                4 => ["gut", "mittel", "ausschuss"].iter().position(|x| *x == n).unwrap_or(3),
+                4 => AESTHETIC_BANDS.iter().position(|b| b.0 == n).unwrap_or(AESTHETIC_BANDS.len()),
                 6 => [["rot", "red"], ["gelb", "yellow"], ["grün", "green"], ["blau", "blue"], ["lila", "purple"], ["keine", "none"]].iter().position(|x| x.contains(&n.as_str())).unwrap_or(6),
                 7 => 5 - n.chars().filter(|c| *c == '★').count().min(5),
                 // morning, day, evening, night
@@ -590,7 +615,7 @@ impl Facets {
     pub fn as_search(&self) -> Result<String, String> {
         let mut parts = Vec::new();
         // English base forms of the search fields
-        let keys = ["camera", "lens", "year", "keyword", "ai", "format", "label", "rating", "person", "month", "day", "weekday", "time", "place"];
+        let keys = ["camera", "lens", "year", "keyword", "aesthetic", "format", "label", "rating", "person", "month", "day", "weekday", "time", "place"];
         const EXACT_COLS: [usize; 6] = [0, 1, KEYWORD_COL, 5, PERSON_COL, PLACE_COL];
         for k in 0..N {
             if self.selection[k].contains(&NO_VALUE) {
@@ -602,7 +627,8 @@ impl Facets {
                 let n = match k {
                     // a keyword name in several branches: the path names exactly the one chosen
                     KEYWORD_COL if self.kw_ambiguous.contains(w) => self.kw_chain(*w).into_iter().map(|x| self.name(KEYWORD_COL, x)).collect::<Vec<_>>().join(" > "),
-                    4 | 6 => n.to_lowercase(),
+                    4 => n.replace('–', "-"),
+                    6 => n.to_lowercase(),
                     7 if n == "ohne" => "0".into(),
                     7 => n.chars().count().to_string(),
                     9 | 10 => n.trim_start_matches('0').to_string(),
@@ -769,8 +795,13 @@ impl Facets {
         if k == KEYWORD_COL {
             return self.keyword_list(ui, w);
         }
-        let id = ui.scope_id().with(("bib-facette-suche", k));
-        column_search(ui, &mut self.search[k], id, w);
+        if k == AESTHETIC_COL && self.aesthetic_choice.is_some() {
+            // four bands need no search: in its place the scorer the column filters by (always named)
+            self.aesthetic_choice_field(ui, w);
+        } else {
+            let id = ui.scope_id().with(("bib-facette-suche", k));
+            column_search(ui, &mut self.search[k], id, w);
+        }
         ui.add_space(COLUMN_GAP);
         let pattern = self.search[k].trim().to_lowercase();
         let numbers: Vec<(u32, usize)> = if pattern.is_empty() {
@@ -787,6 +818,25 @@ impl Facets {
         let order: Vec<u32> = numbers.iter().map(|x| x.0).collect();
         list_click(&mut self.selection[k], &order, &mut self.anchor[k], value, mods);
         true
+    }
+
+    /// Column "Ästhetik": "nach [Persönlich ▾]" in the height of a search field.
+    fn aesthetic_choice_field(&mut self, ui: &mut egui::Ui, w: f32) {
+        let Some(cur) = self.aesthetic_choice else { return };
+        ui.allocate_ui_with_layout(egui::vec2(w, SEARCH_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add_space(ROW_PAD);
+            ui.add(egui::Label::new(egui::RichText::new(crate::tr("nach")).size(10.5).color(lr::TEXT_DIM())).selectable(false));
+            let cw = ui.available_width();
+            let c = crate::lr::combo("bib-facette-aesthetic").selected_text(crate::tr(cur.title())).width(cw).wrap_mode(egui::TextWrapMode::Truncate).show_ui(ui, |ui| {
+                for c in self.aesthetic_offered.clone() {
+                    if ui.selectable_label(c == cur, crate::tr(c.title())).clicked() && c != cur {
+                        self.aesthetic_request = Some(c);
+                    }
+                }
+            });
+            lr::hover_tip(ui, &c.response, &crate::trf!("Rang 0–100 nach {k}", k = crate::tr(cur.title())));
+        });
     }
 
     /// Number list (aperture, focal length, ISO, shutter speed): a header with "all" or the selection, then one row
@@ -1045,7 +1095,7 @@ pub(crate) mod tests {
         Row {
             image: 1, file: 1, folder: 1, name: "a.jpg".into(), format: "JPG".into(), copy: None, stars: 0, flag: 0, label: 0, status: 0, camera: None, capture: None,
             run: None, size: None, mtime: None, width: None, height: None, orientation: None, lens: None, aperture: Some(aperture), focal: Some(focal),
-            iso: Some(iso as i64), time: Some(time), ai_quality: None, changed: None, imported: None, from_lightroom: false, sidecar_jpeg: None, jpeg_for: None, place: None,
+            iso: Some(iso as i64), time: Some(time), ai_quality: None, aesthetic: None, aesthetic_ranks: Default::default(), changed: None, imported: None, from_lightroom: false, sidecar_jpeg: None, jpeg_for: None, place: None,
         }
     }
 

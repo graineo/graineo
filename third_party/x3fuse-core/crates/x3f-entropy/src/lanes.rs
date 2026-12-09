@@ -35,7 +35,12 @@ pub const MIN_THREADS: usize = 4;
 
 /// Lookup over the next 8 bits: `len | nb << 8 | total << 16`; `len == 0` marks a pattern that is no code (it then
 /// consumes 1 bit, as the sequential reader does).
-pub struct Lut([u32; 256]);
+pub struct Lut([u32; 256], Box<[u32]>);
+
+/// Bits of the wide lookup that resolves a whole code (prefix code and difference bits) in one step.
+const WIDE: u32 = 13;
+/// Marks a wide entry that holds the whole code: `total | RESOLVED | diff << 16`.
+const RESOLVED: u32 = 1 << 8;
 
 impl Lut {
     /// From the table entry of every 8-bit prefix `b`: `slot(b)` = (code length, number of difference bits), length 0
@@ -47,7 +52,22 @@ impl Lut {
             let total = len.max(1) as u32 + nb as u32;
             *e = len as u32 | (nb as u32) << 8 | total << 16;
         }
-        Self(t)
+        // wide lookup: wherever code and difference bits fit in the next WIDE bits, the entry holds the number of
+        // bits used and the difference itself (one load per code instead of load + bit extraction); other entries
+        // are 0 and send the decoder to the narrow lookup
+        let wide = (0..1u64 << WIDE)
+            .map(|i| {
+                let w = i << (64 - WIDE);
+                let e = t[(w >> 56) as usize];
+                let (len, nb) = (e & 0xff, (e >> 8) & 0xff);
+                if len == 0 || len + nb > WIDE {
+                    return 0;
+                }
+                let (total, d, _) = narrow(&t, w);
+                total as u32 | RESOLVED | (d as i16 as u16 as u32) << 16
+            })
+            .collect();
+        Self(t, wide)
     }
 }
 
@@ -81,7 +101,18 @@ fn step(lut: &Lut, w: u64) -> u64 {
 /// Code at `w`: (bits used, difference, entry valid).
 #[inline(always)]
 fn code(lut: &Lut, w: u64) -> (u64, i32, bool) {
-    let e = lut.0[(w >> 56) as usize];
+    // SAFETY: the index has WIDE bits and the wide lookup 1 << WIDE entries
+    let e = unsafe { *lut.1.get_unchecked((w >> (64 - WIDE)) as usize) };
+    if e & RESOLVED != 0 {
+        return ((e & 0xff) as u64, (e >> 16) as u16 as i16 as i32, true);
+    }
+    narrow(&lut.0, w)
+}
+
+/// Code at `w` from the 8-bit lookup: (bits used, difference, entry valid).
+#[inline(always)]
+fn narrow(t: &[u32; 256], w: u64) -> (u64, i32, bool) {
+    let e = t[(w >> 56) as usize];
     let len = e & 0xff;
     let nb = (e >> 8) & 0xff;
     let total = (e >> 16) as u64;

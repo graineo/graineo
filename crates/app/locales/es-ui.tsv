@@ -1026,7 +1026,6 @@ zurück ins Raster (wenn kein Werkzeug offen ist)	volver a la cuadrícula (si no
 Info-Einblendung im Bild ein/aus	Mostrar/ocultar información sobre la imagen
 vorheriges / nächstes Foto (⌥: Zoom behalten)	imagen anterior / siguiente (⌥: mantener zoom)
 Einpassen ↔ 100 % (auch Leertaste)	Ajustar ↔ 100 % (también barra espaciadora)
-Einpassen ↔ 100 %	Ajustar ↔ 100 %
 Vorher ↔ Nachher	Antes ↔ Después
 Referenz: Kamera-JPEG	Referencia: JPEG de la cámara
 Farbe ↔ Schwarzweiß	Color ↔ Blanco y negro
@@ -4576,7 +4575,7 @@ Morgen (5–11 Uhr)	Mañana (5–11 h)
 Tagsüber (11–17 Uhr)	Día (11–17 h)
 Abend (17–22 Uhr)	Tarde (17–22 h)
  · sucht …	 · buscando…
-Freie Wörter suchen in Dateiname, Ordner, Stichwörtern, Personen, KI-Beschreibung, Bildtext und Sammlungen, auch Wortteile und Wortformen.\n\n### Vorschläge\nBeim Tippen zeigt die Liste passende Personen, Orte, Stichwörter, Sammlungen, Ordner, Kameras und Objektive mit ihrer Art. „:“ oder der Anfang eines Feldnamens zeigt die Felder; Tab oder ↩ übernimmt, z. B. camera:"" mit dem Cursor zwischen den Anführungszeichen, danach folgen die Werte. ↓/↑ wählen, Esc schließt die Liste.\n\n### Suchsyntax\na | b – eines · -wort – ohne · "…" – genau so\naperture:<=2.8 focal:20-35 iso:>=1600 shutter:<=1/60\nyear:2020 month:7 day:15 weekday:sa time:abend date:>2020-05\nrating:>=3 label:red flag:picked ai:good has:person no:keyword\n\nOrte sind Stichwörter unter einem Oberbegriff „Orte“ (oder „Places“).	Las palabras libres buscan en el nombre de archivo, la carpeta, las palabras clave, las personas, la descripción IA, el pie de foto y las colecciones, también partes y formas de palabras.\n\n### Sugerencias\nAl escribir, la lista muestra personas, lugares, palabras clave, colecciones, carpetas, cámaras y objetivos coincidentes con su tipo. «:» o el comienzo de un nombre de campo muestra los campos; Tab o ↩ toma uno, p. ej. camera:"" con el cursor entre las comillas, después siguen los valores. ↓/↑ eligen, Esc cierra la lista.\n\n### Sintaxis de búsqueda\na | b – uno u otro · -palabra – sin · "…" – exactamente así\naperture:<=2.8 focal:20-35 iso:>=1600 shutter:<=1/60\nyear:2020 month:7 day:15 weekday:sab time:noche date:>2020-05\nrating:>=3 label:red flag:picked ai:good has:person no:keyword\n\nLos lugares son palabras clave bajo un término superior «Orte» (o «Places»).
+Freie Wörter suchen in Dateiname, Ordner, Stichwörtern, Personen, KI-Beschreibung, Bildtext und Sammlungen, auch Wortteile und Wortformen.\n\n### Vorschläge\nBeim Tippen zeigt die Liste passende Personen, Orte, Stichwörter, Sammlungen, Ordner, Kameras und Objektive mit ihrer Art. „:“ oder der Anfang eines Feldnamens zeigt die Felder; Tab oder ↩ übernimmt, z. B. camera:"" mit dem Cursor zwischen den Anführungszeichen, danach folgen die Werte. ↓/↑ wählen, Esc schließt die Liste.\n\n### Suchsyntax\na | b – eines · -wort – ohne · "…" – genau so\naperture:<=2.8 focal:20-35 iso:>=1600 shutter:<=1/60\nyear:2020 month:7 day:15 weekday:sa time:abend date:>2020-05\nrating:>=3 label:red flag:picked ai:good has:person no:keyword\naesthetic:>=75 aesthetic.general:>=75 aesthetic.any:>=80 aesthetic.all:>=60\n\nOrte sind Stichwörter unter einem Oberbegriff „Orte“ (oder „Places“).	Las palabras libres buscan en el nombre de archivo, la carpeta, las palabras clave, las personas, la descripción IA, el pie de foto y las colecciones, también partes y formas de palabras.\n\n### Sugerencias\nAl escribir, la lista muestra personas, lugares, palabras clave, colecciones, carpetas, cámaras y objetivos coincidentes con su tipo. «:» o el comienzo de un nombre de campo muestra los campos; Tab o ↩ toma uno, p. ej. camera:"" con el cursor entre las comillas, después siguen los valores. ↓/↑ eligen, Esc cierra la lista.\n\n### Sintaxis de búsqueda\na | b – uno u otro · -palabra – sin · "…" – exactamente así\naperture:<=2.8 focal:20-35 iso:>=1600 shutter:<=1/60\nyear:2020 month:7 day:15 weekday:sab time:noche date:>2020-05\nrating:>=3 label:red flag:picked ai:good has:person no:keyword\naesthetic:>=75 aesthetic.general:>=75 aesthetic.any:>=80 aesthetic.all:>=60\n\nLos lugares son palabras clave bajo un término superior «Orte» (o «Places»).
 Tag (11–17 Uhr)	Día (11–17 h)
 Hoch	Vertical
 Quer	Horizontal
@@ -5084,8 +5083,8 @@ Läuft im Hintergrund mit Fortschritt und lässt sich abbrechen; ⌘Z nimmt alle
 Alles	Todo
 Aufnahmedaten	Datos de toma
 Keine Metadaten: nur Bild und Farbprofil	Sin metadatos: solo imagen y perfil de color
-Aufnahmedaten: Kamera, Objektiv, Blende, Zeit, ISO, Datum, Urheber	Datos de toma: cámara, objetivo, diafragma, velocidad, ISO, fecha, autor
-Alles: zusätzlich Stichwörter, Beschreibung, Sterne, Etikett	Todo: además palabras clave, descripción, estrellas, etiqueta
+Aufnahmedaten: Kamera, Objektiv, Blende, Zeit, ISO, Datum, Urheber, Copyright	Datos de toma: cámara, objetivo, diafragma, velocidad, ISO, fecha, autor, copyright
+Alles: zusätzlich Titel, Beschreibung, Stichwörter, Sterne, Etikett	Todo: además título, descripción, palabras clave, estrellas, etiqueta
 Standort (GPS) mitschreiben	Incluir ubicación (GPS)
 Nur wenn das Original einen Standort hat	Solo si el original tiene ubicación
 Filter werden geladen …	Cargando filtros…
@@ -7106,7 +7105,7 @@ Grafikkarte nicht mehr verfügbar – graineo rechnet bis zum Neustart auf dem P
 Farbe oder Schwarzweiß.	Color o blanco y negro.
 **Schwarzweiß** entwickelt das Foto in Graustufen. Bei Sigma-Fotos mischt graineo dafür die Sensorschichten direkt (Abschnitt „S/W-Mischung“). Zurück auf **Farbe** stellt das farbige Bild wieder her.	**Blanco y negro** revela la foto en escala de grises. En las fotos Sigma, graineo mezcla directamente las capas del sensor (sección «Mezcla B/N»). Volver a **Color** restablece la imagen en color.
 Welches Licht im Foto als neutral gilt.	Qué luz se considera neutra en la foto.
-**Wie Aufnahme** übernimmt die Einstellung der Kamera, **Automatisch** schätzt sie aus dem Bild, die Vorgaben (Tageslicht, Schatten, Bewölkt …) passen zu typischem Licht. Mit der Pipette eine Stelle anklicken, die weiß oder grau sein soll. Temperatur und Tönung darunter stimmen fein nach. Mit **W** ändern Mausrad oder senkrechtes Ziehen am Bild die Temperatur, nach einem zweiten W die Tönung (⇧ fein); das dritte W oder Esc beendet. Ein Klick setzt weiter neutral, der Modus bleibt danach an.	**Como en la toma** usa el ajuste de la cámara, **Automático** lo estima a partir de la imagen y los ajustes preestablecidos (Luz de día, Sombra, Nublado …) se adaptan a luces típicas. Con el cuentagotas, haz clic en un punto que deba ser blanco o gris. Temperatura y Matiz, debajo, lo afinan. Con **W**, la rueda o un arrastre vertical en la foto cambia la temperatura, tras una segunda W el matiz (⇧ fino); la tercera W o Esc termina. Un clic sigue fijando el neutro y el modo sigue activo después.
+**Wie Aufnahme** übernimmt die Einstellung der Kamera, **Automatisch** schätzt sie aus dem Bild, die Vorgaben (Tageslicht, Schatten, Bewölkt …) passen zu typischem Licht. Mit der Pipette eine Stelle anklicken, die weiß oder grau sein soll. Temperatur und Tönung darunter stimmen fein nach. Mit **W** ändern Mausrad oder senkrechtes Ziehen am Bild die Temperatur, nach einem zweiten W die Tönung (⇧ fein); das dritte W oder Esc beendet. Ein Klick setzt weiter neutral, der Modus bleibt danach an. **⇧-Klick** nimmt eine weitere Probe dazu, **−** und **+** ändern die Größe der Messfläche.	**Como en la toma** usa el ajuste de la cámara, **Automático** lo estima a partir de la imagen y los ajustes preestablecidos (Luz de día, Sombra, Nublado …) se adaptan a luces típicas. Con el cuentagotas, haz clic en un punto que deba ser blanco o gris. Temperatura y Matiz, debajo, lo afinan. Con **W**, la rueda o un arrastre vertical en la foto cambia la temperatura, tras una segunda W el matiz (⇧ fino); la tercera W o Esc termina. Un clic sigue fijando el neutro y el modo sigue activo después. **⇧-clic** añade otra muestra, **−** y **+** cambian el tamaño del área medida.
 Profile werden gelesen …	Leyendo perfiles …
 Keine Adobe-Profile installiert	No hay perfiles de Adobe instalados
 Profil (eigenes, lensfun oder Adobe) für dieses Foto, die Auswahl oder alle Fotos dieses Objektivs wählen	Elegir un perfil (propio, lensfun o Adobe) para esta foto, la selección o todas las fotos de este objetivo
@@ -7778,8 +7777,8 @@ Unterordner mit Fotos: {n}	Subcarpetas con fotos: {n}
 {t} · 1 Foto geändert	{t} · 1 foto cambiada
 Farben am Bild einstellen	Ajustar colores en la foto
 Neutral – keine Farbe	Neutro – sin color
-Weißabgleich · Temperatur: Klick neutral · Rad/Ziehen ändert, ⇧ fein · W: Tönung · ⇧-Klick weitere Probe · −/+ Größe · Esc beendet	Balance de blancos · temperatura: clic neutro · rueda/arrastrar cambia, ⇧ fino · W: matiz · ⇧-clic otra muestra · −/+ tamaño · Esc termina
-Weißabgleich · Tönung: Klick neutral · Rad/Ziehen ändert, ⇧ fein · W: aus · ⇧-Klick weitere Probe · −/+ Größe · Esc beendet	Balance de blancos · matiz: clic neutro · rueda/arrastrar cambia, ⇧ fino · W: desactivado · ⇧-clic otra muestra · −/+ tamaño · Esc termina
+Temperatur · Klick: neutral · Rad: ändern · W: Tönung	Temperatura · clic: neutro · rueda: cambiar · W: matiz
+Tönung · Klick: neutral · Rad: ändern · Esc beendet	Matiz · clic: neutro · rueda: cambiar · Esc termina
 Farben am Bild einstellen (Farbmischer: Mausrad oder Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Farbton → Sättigung → Luminanz → aus)	Ajustar colores en la foto (mezclador de color: la rueda o un arrastre cambia la gama de color bajo el puntero, ⇧ fino; C de nuevo: tono → saturación → luminancia → desactivado)
 Weißabgleich am Bild (Klick: neutral setzen; Mausrad oder Ziehen ändert, ⇧ fein; nochmal W: Temperatur → Tönung → aus)	Balance de blancos en la foto (clic: fijar neutro; la rueda o un arrastre cambia, ⇧ fino; W de nuevo: temperatura → matiz → desactivado)
 {n} ungesichtet	{n} por revisar
@@ -7990,9 +7989,389 @@ Grenze {a} nicht erreicht: {b} bei {c} px, Qualität {d}	Límite {a} no alcanzad
 {a} · Qualität {b}	{a} · calidad {b}
  · auf {a} px verkleinert	 · reducida a {a} px
 Vorschauen pausiert: weniger als {a} GB frei	Previsualizaciones en pausa: menos de {a} GB libres
+Import angehalten: Ziel voll	Importación detenida: destino lleno
+Import angehalten: Bibliothek gesperrt	Importación detenida: biblioteca bloqueada
+Import angehalten	Importación detenida
+Import abbrechen?	¿Cancelar la importación?
+Kopiertes bleibt in der Bibliothek, der Rest wird nicht importiert.	Lo copiado se queda en la biblioteca, el resto no se importa.
+Import verwerfen?	¿Descartar la importación?
+Schon Kopiertes bleibt in der Bibliothek, der Rest wird nicht importiert.	Lo ya copiado se queda en la biblioteca, el resto no se importa.
+Weiter importieren	Seguir importando
+Import fertig	Importación terminada
+IMPORT	IMPORTACIÓN
+Geht dort weiter, wo der Import stehen blieb	Continúa donde se detuvo la importación
+Verwerfen …	Descartar …
+Schon Kopiertes bleibt in der Bibliothek	Lo ya copiado se queda en la biblioteca
+Hält nach dem aktuellen Foto an	Se detiene tras la foto actual
+Abbrechen …	Cancelar …
+Kopiertes bleibt in der Bibliothek	Lo copiado se queda en la biblioteca
+WARTET	EN ESPERA
+Aus der Warteschlange nehmen	Quitar de la cola
+Ergebnis zeigen	Mostrar resultado
+Import wartet auf die Karte	Importación esperando la tarjeta
+Import wartet: andere Karte eingelegt	Importación en espera: otra tarjeta insertada
+Import wartet auf das Ziel	Importación esperando el destino
+Import wartet auf „Verschieben nach …“	Importación esperando a «Mover a …»
+Import unterbrochen · {a} von {b}	Importación interrumpida · {a} de {b}
+Import angehalten · {a} von {b}	Importación detenida · {a} de {b}
+Import wartet	Importación en espera
+noch etwa {a}	quedan unos {a}
+Import fertig · {a} · {b} Fehler	Importación terminada · {a} · {b} errores
+Import abgebrochen · {a}	Importación cancelada · {a}
+Import fertig · {a}	Importación terminada · {a}
+{a} von {b} Fotos	{a} de {b} fotos
+Fotos erscheinen laufend in der Bibliothek.	Las fotos aparecen en la biblioteca a medida que llegan.
+{a} einreihen	Poner {a} en cola
+Wird abgeschlossen …	Finalizando …
+Startet nach dem laufenden Import.	Empieza tras la importación en curso.
+{a} von {b} Fotos sind kopiert und eingetragen.	{a} de {b} fotos están copiadas y registradas.
+Beim nächsten Start geht der Import weiter.	La importación continúa en el próximo inicio.
+Mitteilungen	Notificaciones
+Mitteilung, wenn ein Import fertig ist	Avisar cuando termine una importación
+Nur wenn graineo nicht im Vordergrund ist.	Solo cuando graineo no está en primer plano.
+Import nicht bereit	Importación no lista
+Hinzufügen · {a}	Añadiendo · {a}
+Keine Fotos importiert	Ninguna foto importada
+Angaben übernommen · {a}	Datos aplicados · {a}
+0 neu · {a} schon da	0 nuevas · {a} ya estaban
 Filter: {a}	Filtro: {a}
 · Filter: {a}	· Filtro: {a}
 1 Foto ausgeblendet · {a}	1 foto oculta · {a}
 {n} Fotos ausgeblendet · {a}	{n} fotos ocultas · {a}
 Filter aufheben	Quitar filtros
 Alle Filter aufheben	Quitar todos los filtros
+Bei Paaren	En pares
+Gezeigte Fassung	Versión mostrada
+Beide	Ambas
+Je Paar die Fassung, die das Raster zeigt	En cada par, la versión que muestra la cuadrícula
+Je Paar das RAW	En cada par, el RAW
+Je Paar das Kamera-JPEG	En cada par, el JPEG de la cámara
+RAW und Kamera-JPEG	RAW y JPEG de la cámara
+RAW+JPEG, das RAW gilt – Klick zeigt beide	RAW+JPEG, vale el RAW – un clic muestra ambos
+RAW+JPEG, das JPEG gilt – Klick zeigt beide	RAW+JPEG, vale el JPEG – un clic muestra ambos
+Diese Fassung gilt – Klick klappt das Paar zu	Esta versión vale – un clic cierra el par
+Das JPEG zeigen	Mostrar el JPEG
+Das RAW zeigen	Mostrar el RAW
+JPEG gezeigt	JPEG mostrado
+RAW gezeigt	RAW mostrado
+JPEG gezeigt ({n} Paare)	JPEG mostrado ({n} pares)
+RAW gezeigt ({n} Paare)	RAW mostrado ({n} pares)
+Gezeigte Fassung nicht gespeichert: {e}	Versión mostrada no guardada: {e}
+Kein RAW+JPEG-Paar ausgewählt	Ningún par RAW+JPEG seleccionado
+Diese Fassung zeigen	Mostrar esta versión
+Beide Fassungen zeigen	Mostrar ambas versiones
+{n} Paare ausgewählt, verschieden	{n} pares seleccionados, distintos
+{n} Paare ausgewählt	{n} pares seleccionados
+Referenz: RAW – ⇧R zum Umschalten	Referencia: RAW – ⇧R para cambiar
+RAW+JPEG: andere Fassung zeigen (Auswahl: alle Paare)	RAW+JPEG: mostrar la otra versión (selección: todos los pares)
+Paar	Par
+Andere Fassung zeigen	Mostrar la otra versión
+2 Dateien: RAW und Kamera-JPEG	2 archivos: RAW y JPEG de cámara
+{n} RAW+JPEG-Paare: je RAW und Kamera-JPEG ({m} Dateien)	{n} pares RAW+JPEG: RAW y JPEG de cámara de cada uno ({m} archivos)
+Nur das Kamera-JPEG – das RAW bleibt	Solo el JPEG de cámara: el RAW se queda
+{n} Kamera-JPEGs allein – ihre RAWs bleiben	{n} JPEG de cámara solos: sus RAW se quedan
+Nur das RAW – das Kamera-JPEG bleibt	Solo el RAW: el JPEG de cámara se queda
+{n} RAWs allein – ihre Kamera-JPEGs bleiben	{n} RAW solos: sus JPEG de cámara se quedan
+{a} ({d}) · {b} → Papierkorb	{a} ({d}) · {b} → Papelera
+{n} RAW+JPEG-Paare	{n} pares RAW+JPEG
+nur das Kamera-JPEG, das RAW bleibt	solo el JPEG de cámara, el RAW se queda
+{n} Kamera-JPEGs ohne ihre RAWs	{n} JPEG de cámara sin sus RAW
+nur das RAW, das Kamera-JPEG bleibt	solo el RAW, el JPEG de cámara se queda
+{n} RAWs ohne ihre Kamera-JPEGs	{n} RAW sin sus JPEG de cámara
+Sortieren und filtern	Ordenar y filtrar
+Filter: Etikett	Filtro: etiqueta
+Filter: Sterne ab (Klick: weiter, Rechtsklick: Auswahl)	Filtro: estrellas mínimas (clic: siguiente, clic derecho: elegir)
+Filtern	Filtrar
+Sterne ab	Estrellas desde
+Mehr in der Bibliothek	Más en la biblioteca
+Alle Filter in der Bibliothek zeigen	Mostrar todos los filtros en la biblioteca
+Jetzt fertig rechnen (mehr Kerne, Lüfter möglich)	Terminar ahora (más núcleos, puede sonar el ventilador)
+Jetzt fertig rechnen	Terminar ahora
+ · läuft seit {t}	 · en curso desde hace {t}
+Suchindex ergänzen …	Actualizando el índice de búsqueda …
+Ruhig: Massenarbeit pausiert (Akku)	Silencioso: trabajo masivo en pausa (batería)
+Suchindex	Índice de búsqueda
+Aufnahmedaten, Texte und Orte lesen: {a} von {b}	Leyendo datos de captura, textos y lugares: {a} de {b}
+Suchvektoren	Vectores de búsqueda
+Läuft schon mit voller Geschwindigkeit	Ya funciona a toda velocidad
+ · wartet auf {w}	 · esperando a {w}
+Gesichter: wartet auf {w}	Caras: esperando a {w}
+Netzteil	alimentación de red
+Auswahl · {n} Fotos	Selección · {n} fotos
+Ästhetik {a} von 100 (roh {b}) · {c}	Estética {a} de 100 (bruto {b}) · {c}
+Noch zu wenige bewertete Fotos ({a} von {b})	Aún faltan fotos valoradas ({a} de {b})
+Noch nicht gelernt	Aún no aprendido
+Der persönliche Bewerter lernt aus deinen Fotos mit 3 Sternen oder mehr und markierten Fotos (mindestens 50 in 5 Ordnern). Einstellungen → Bibliothek → Ästhetik	El evaluador personal aprende de tus fotos con 3 estrellas o más y de las marcadas (al menos 50 en 5 carpetas). Ajustes → Biblioteca → Estética
+Alle Fotos des Bereichs, nach Wert sortiert	Todas las fotos del ámbito, ordenadas por valor
+Die 20 Fotos mit dem höchsten Wert	Las 20 fotos con el valor más alto
+Die 50 Fotos mit dem höchsten Wert	Las 50 fotos con el valor más alto
+Top 20	Top 20
+Top 50	Top 50
+je Serie	por serie
+Nur das Foto mit dem höchsten Wert je Serie	Solo la foto con el valor más alto por serie
+bewertet {a} / {b}	evaluadas {a} / {b}
+bewertet …	evaluando …
+Bewerten abbrechen (berechnete Werte bleiben)	Detener la evaluación (los valores calculados se conservan)
+Beste Fotos	Mejores fotos
+{a} schon bewertet, {b} werden neu eingelesen, ca. {c}	{a} ya evaluadas, se leerán {b}, aprox. {c}
+Bewerter: {a}	Evaluador: {a}
+Bewerten	Evaluar
+Fotos des Bereichs nach Ästhetik sortiert (Auswahl, sonst die Ansicht); Fotos, Ordner oder Sammlungen hier ablegen	Fotos del ámbito ordenadas por estética (selección, si no la vista); suelta aquí fotos, carpetas o colecciones
+Hier ablegen: beste Fotos finden	Suelta aquí: buscar las mejores fotos
+Beste Fotos finden (Auswahl, sonst die Ansicht)	Buscar las mejores fotos (selección, si no la vista)
+Beste Fotos in dieser Sammlung …	Mejores fotos de esta colección …
+Beste Fotos in diesem Ordner …	Mejores fotos de esta carpeta …
+Beste Fotos der Auswahl …	Mejores fotos de la selección …
+Beste Fotos · {a}	Mejores fotos · {a}
+Ästhetik	Estética
+Bewerter	Evaluador
+Bibliothek im Hintergrund bewerten	Evaluar la biblioteca en segundo plano
+Persönlicher Bewerter	Evaluador personal
+Braucht mindestens {a} gute Fotos (3 Sterne oder mehr, oder markiert) in {b} Ordnern	Necesita al menos {a} fotos buenas (3 estrellas o más, o marcadas) en {b} carpetas
+lernt …	aprendiendo …
+gelernt aus {a} Fotos · {b} · {c}	aprendido de {a} fotos · {b} · {c}
+Treffsicherheit (AUC, nach Ordnern geprüft): {a}. Sortierhilfe: bringt Kandidaten nach oben, innerhalb einer Serie oft unsicher.	Precisión (AUC, comprobada por carpeta): {a}. Ayuda para ordenar: sube candidatas, a menudo insegura dentro de una serie.
+noch nicht gelernt · {a} von {b} guten Fotos	aún no aprendido · {a} de {b} fotos buenas
+Rang 0–100, z. B. >=80	rango 0–100, p. ej. >=80
+Persönlich	Personal
+Persönlich (lernt aus deinen Sternen)	Personal (aprende de tus estrellas)
+lernt noch	aún aprendiendo
+Vorschau fehlgeschlagen	Error en la vista previa
+Die Datei ist beschädigt oder abgeschnitten und lässt sich nicht lesen	El archivo está dañado o incompleto y no se puede leer
+Mit voller Geschwindigkeit fertig rechnen (Lüfter möglich)	Terminar a máxima velocidad (pueden activarse los ventiladores)
+Modul nicht geladen	Módulo no cargado
+Bewertet Fotos nach allgemeinem Geschmack (improved-aesthetic), ohne eigene Sterne.	Valora las fotos según el gusto general (improved-aesthetic), sin tus propias estrellas.
+{a} von {b} Fotos eingelesen · Rest in „Beste Fotos“	{a} de {b} fotos leídas · el resto en «Mejores fotos»
+improved-aesthetic braucht für jedes Foto einen eigenen Bildvektor (CLIP ViT-L/14, etwa 0,4 s je Foto). Er wird leise im Hintergrund berechnet, solange dieser Bewerter gewählt ist.	improved-aesthetic necesita un vector de imagen propio para cada foto (CLIP ViT-L/14, unos 0,4 s por foto). Se calcula discretamente en segundo plano mientras este evaluador esté elegido.
+improved-aesthetic (allgemeiner Geschmack)	improved-aesthetic (gusto general)
+improved	improved
+Ästhetik (CLIP ViT-L/14 + improved-aesthetic)	Estética (CLIP ViT-L/14 + improved-aesthetic)
+Ästhetik: bewertet Fotos nach allgemeinem Geschmack (improved-aesthetic)	Estética: valora las fotos según el gusto general (improved-aesthetic)
+TOPIQ	TOPIQ
+TOPIQ-IAA (nicht kommerziell)	TOPIQ-IAA (no comercial)
+Ästhetik TOPIQ-IAA (nicht kommerziell)	Estética TOPIQ-IAA (no comercial)
+Ästhetik: bewertet Fotos nach den Pixeln der Vorschau (TOPIQ-IAA, nur nicht-kommerziell)	Estética: valora las fotos según los píxeles de la vista previa (TOPIQ-IAA, solo uso no comercial)
+Das Modell darf mit Namensnennung genutzt werden, aber nicht für kommerzielle Zwecke; Bewertungen von Auftrags- oder Berufsfotos sind kommerziell.	El modelo puede usarse con atribución, pero no con fines comerciales; valorar fotos de encargo o profesionales es uso comercial.
+{a} schon bewertet, {b} werden neu bewertet, ca. {c}	{a} ya valoradas, {b} se valorarán, aprox. {c}
+Bewertet Fotos nach den Pixeln der Vorschau (TOPIQ-IAA, gelernt an AVA-Bewertungen).	Valora las fotos según los píxeles de la vista previa (TOPIQ-IAA, aprendido de valoraciones AVA).
+{a} von {b} Fotos bewertet	{a} de {b} fotos valoradas
+{a} von {b} Fotos bewertet · Rest in „Beste Fotos“	{a} de {b} fotos valoradas · el resto en «Mejores fotos»
+TOPIQ-IAA rechnet für jedes Foto ein eigenes Netz auf den Pixeln der Vorschau (etwa 0,7 s je Foto). Das geschieht leise im Hintergrund, solange dieser Bewerter gewählt ist. Nur für nicht-kommerzielle Nutzung.	TOPIQ-IAA calcula su propia red sobre los píxeles de la vista previa de cada foto (unos 0,7 s por foto). Ocurre en silencio en segundo plano mientras este evaluador esté elegido. Solo uso no comercial.
+Kameraprofile	Perfiles de cámara
+Kameraprofile (DCP)	Perfiles de cámara (DCP)
+Eigene Kameraprofile	Perfiles de cámara propios
+Erscheinen in der Profilwahl der Fotos dieser Kamera, zusammen mit installierten Adobe- und RawTherapee-Profilen (nur gelesen)	Aparecen en la elección de perfil de las fotos de esa cámara, junto con los perfiles de Adobe y RawTherapee instalados (solo lectura)
+Ordner der eigenen Kameraprofile zeigen	Mostrar la carpeta de perfiles de cámara propios
+Kameraprofil hinzufügen …	Añadir perfil de cámara …
+Kameraprofil hinzufügen	Añadir perfil de cámara
+DCP-Dateien wählen; sie werden geprüft und in den eigenen Ordner kopiert	Elegir archivos DCP; se comprueban y se copian en la carpeta propia
+Kameraprofil (DCP)	Perfil de cámara (DCP)
+Nur die eigene Kopie; im Papierkorb wiederherstellbar	Solo la copia propia; recuperable desde la papelera
+„{a}“ für {b} hinzugefügt	«{a}» añadido para {b}
+{n} Kameraprofile hinzugefügt	{n} perfiles de cámara añadidos
+„{a}“ ist schon vorhanden	«{a}» ya existe
+{n} schon vorhanden	{n} ya existen
+„{a}“ ist kein lesbares Kameraprofil	«{a}» no es un perfil de cámara legible
+{n} Dateien sind keine lesbaren Kameraprofile	{n} archivos no son perfiles de cámara legibles
+Kameraprofil · {a}	Perfil de cámara · {a}
+Kameraprofil nicht gefunden – Matrizen der Datei	Perfil de cámara no encontrado – matrices del archivo
+Profilordner	Carpeta de perfiles
+Sigma-Fotos auf dem Prozessor bitgleich rechnen statt schnell auf der Grafikkarte	Procesar las fotos Sigma en el procesador, idénticas bit a bit, en lugar de rápidamente en la tarjeta gráfica
+Grafikkarte wird vorbereitet …	Preparando la tarjeta gráfica …
+Speicher knapp – warte …	Memoria baja – esperando …
+Warte auf andere Berechnung …	Esperando otro cálculo …
+Datei wird gelesen …	Leyendo el archivo …
+Warte auf genaue Basis …	Esperando la base exacta …
+Warte auf Vorschau …	Esperando la vista previa …
+Warte auf genaue Ansicht …	Esperando la vista exacta …
+Erste Nutzung der Grafikkarte: Gerät und Shader werden eingerichtet ({p}, seit {n} s). Das geschieht einmal je Programmstart.	Primer uso de la tarjeta gráfica: configurando dispositivo y shaders ({p}, desde hace {n} s). Ocurre una vez por inicio.
+Das System meldet Speicherdruck: Vorausarbeit ruht, die Berechnung des Fotos läuft langsamer.	El sistema indica presión de memoria: el trabajo anticipado está en pausa, la foto se calcula más despacio.
+Die Berechnung für dieses Foto wartet am Tor „{g}“, das gerade belegt ist: {h} (seit {n} s).	El cálculo de esta foto espera en la puerta «{g}», que está ocupada: {h} (desde hace {n} s).
+andere Berechnung	otro cálculo
+Läuft: {k} (seit {n} s).	En curso: {k} (desde hace {n} s).
+Uneinig	Desacuerdo
+Wo die Bewerter am weitesten auseinanderliegen (Fotos mit mindestens zwei Werten)	Donde los evaluadores más difieren (fotos con al menos dos valores)
+Spannweite {n}	diferencia {n}
+{c}: Rang {a} von 100 (roh {b})	{c}: rango {a} de 100 (bruto {b})
+{c}: kein Wert	{c}: sin valor
+Schärfen 50	Enfoque 50
+Rücktaste	Retroceso
+Enter	Intro
+Zoom umschalten: Einpassen ↔ zuletzt benutzte Stufe (auch Leertaste)	Alternar zoom: ajustar ↔ último nivel usado (también Espacio)
+Zoom umschalten	Alternar zoom
+Einpassen ↔ zuletzt benutzte Zoomstufe an dieser Stelle (ohne aktives Werkzeug)	Ajustar ↔ último nivel de zoom usado en este punto (sin herramienta activa)
+Fokusfeld der Kamera ein/aus (Z/Klick: zoomt an diese Stelle)	Zona de enfoque de la cámara sí/no (Z/clic: amplía en ese punto)
+Klick oder {k}: an diese Stelle zoomen	Clic o {k}: ampliar en este punto
+Zoom umschalten: Einpassen ↔ zuletzt benutzte Stufe (an Fokuspunkt, Gesicht oder schärfster Stelle)	Alternar zoom: ajustar ↔ último nivel usado (en el punto de enfoque, una cara o la zona más nítida)
+nach Aufnahmedatum	por fecha de captura
+Jahr, zweistellig	Año, dos cifras
+Monat, englisches Kürzel	Mes, abreviatura inglesa
+{w} – z. B. {e}	{w} – p. ej. {e}
+Vorlage {p}	Plantilla {p}
+Kein Platzhalter: {w}	No es un marcador: {w}
+Zurück auf {p}	Volver a {p}
+Ordnermuster: „/“ trennt Unterordner	Patrón de carpeta: «/» separa subcarpetas
+Bildschirmprofil	Perfil de pantalla
+Farben werden in das Profil des Bildschirms umgerechnet. Ohne Profil gilt sRGB.	Los colores se convierten al perfil de la pantalla. Sin perfil se usa sRGB.
+sRGB (kein Profil gefunden)	sRGB (no se encontró perfil)
+System: {name}	Sistema: {name}
+ICC-Datei wählen …	Elegir archivo ICC …
+Bildschirmprofil wählen	Elegir perfil de pantalla
+Profil des Systems verwenden	Usar el perfil del sistema
+Wird gerade berechnet	Calculándose
+Das Foto ist nicht mehr geöffnet	La foto ya no está abierta
+Zum Bewerten im Menü ⋯ des offenen Ordners „Bewertungen als XMP“ einschalten	Para valorar, activa «Valoraciones como XMP» en el menú ⋯ de la carpeta abierta
+Menü	Menú
+Von Karte, Kamera oder aus einem Ordner. Die Fotos bleiben, werden kopiert oder verschoben.	Desde una tarjeta, cámara o carpeta. Las fotos se quedan, se copian o se mueven.
+Fotos, Sterne, Sammlungen und Bearbeitungen übernehmen. Der Katalog wird nur gelesen.	Importa fotos, estrellas, colecciones y ediciones. El catálogo solo se lee.
+Fotos durchblättern, ohne Import. Verändert nichts.	Ver fotos sin importar. No cambia nada.
+Älteste zuerst	Más antiguas primero
+Dateiname A → Z	Nombre de archivo A → Z
+Dateiname Z → A	Nombre de archivo Z → A
+A → Z	A → Z
+Z → A	Z → A
+Meiste Sterne zuerst	Más estrellas primero
+Wenigste Sterne zuerst	Menos estrellas primero
+Eigene Reihenfolge	Orden personalizado
+Eigene Reihenfolge, umgekehrt	Orden personalizado, invertido
+{now} · Klick kehrt um	{now} · clic para invertir
+{now} · Klick: {other}	{now} · clic: {other}
+Markierte zeigen	Mostrar marcadas
+Unmarkierte zeigen	Mostrar sin marcar
+Abgelehnte zeigen	Mostrar rechazadas
+Nach Markierung (P, X, U) weiter	Avanzar tras marcar (P, X, U)
+Nach Sternen weiter	Avanzar tras estrellas
+Nach Farbetikett weiter	Avanzar tras etiqueta de color
+Nach Markieren weiter · Rechtsklick: je Art	Avanzar tras marcar · clic derecho: por tipo
+{t} · ⇧-Klick: alle vier	{t} · ⇧-clic: los cuatro
+{a} · gleich wie Aktuell	{a} · igual que Actual
+Zweites Sicherungsziel nicht erreichbar ({d}) – wird nachgeholt	Segundo destino de copia no accesible ({d}) – se hará más tarde
+Bibliothek nicht erreichbar, nicht gespeichert: {e}	Biblioteca no accesible, no guardado: {e}
+ · Ohne Grafikkarte gerechnet – {reason}	 · Calculado sin tarjeta gráfica – {reason}
+ · {n} von {total} ohne Grafikkarte gerechnet – {reason}	 · {n} de {total} calculadas sin tarjeta gráfica – {reason}
+Referenzmodus	modo de referencia
+Darstellung ohne Grafikkarte	visualización sin tarjeta gráfica
+kein sicherer Grafiktreiber	ningún controlador gráfico seguro
+Grafikkarte ausgefallen, bis zum Neustart	la tarjeta gráfica falló, hasta reiniciar
+„Grafikkarte verwenden“ ist aus	«Usar la tarjeta gráfica» está desactivado
+keine nutzbare Grafikkarte	ninguna tarjeta gráfica utilizable
+Grafikkarte über 20 s belegt	tarjeta gráfica ocupada más de 20 s
+zu wenig Grafikspeicher für dieses Foto	memoria gráfica insuficiente para esta foto
+Fehler der Grafikkarte	error de la tarjeta gráfica
+kein Kartenweg für dieses Format	sin cálculo en tarjeta gráfica para este formato
+Ästhetik {a} von 100 · {c}	Estética {a} de 100 · {c}
+Der persönliche Bewerter lernt aus deinen Fotos mit 3 Sternen oder mehr und markierten Fotos. Einstellungen → Bibliothek → Ästhetik	El evaluador personal aprende de tus fotos con 3 estrellas o más y de las marcadas. Ajustes → Biblioteca → Estética
+{k} verwenden	Usar {k}
+Persönlich lernt …	Personal aprende …
+Modul für {k} nicht geladen	Módulo para {k} no cargado
+{k} berechnen	Calcular {k}
+Uneinig braucht Werte von mindestens zwei Bewertern	Desacuerdo necesita valores de al menos dos evaluadores
+Diese Fotos haben noch keine Werte	Estas fotos aún no tienen valores
+Keine Serien unter diesen Fotos	No hay series entre estas fotos
+Rang 0–100 nach {k}	Rango 0–100 según {k}
+Höchste Ästhetik zuerst	Mayor estética primero
+Niedrigste Ästhetik zuerst	Menor estética primero
+Persönlich, sobald gelernt, sonst Allgemein · jetzt: {k}	Personal una vez aprendido, si no General · ahora: {k}
+Persönlich, sobald gelernt, sonst Allgemein	Personal una vez aprendido, si no General
+TOPIQ verwenden	Usar TOPIQ
+Ästhetik Persönlich	Estética Personal
+Rang 0–100 nach Persönlich, z. B. >=75	rango 0–100 según Personal, p. ej. >=75
+Ästhetik Allgemein	Estética General
+Rang 0–100 nach Allgemein, z. B. >=75	rango 0–100 según General, p. ej. >=75
+Ästhetik TOPIQ	Estética TOPIQ
+Rang 0–100 nach TOPIQ, z. B. >=75	rango 0–100 según TOPIQ, p. ej. >=75
+Ästhetik, mindestens einer	Estética, al menos uno
+höchster Rang der Bewerter, z. B. >=80	rango más alto de los evaluadores, p. ej. >=80
+Ästhetik, alle	Estética, todos
+niedrigster Rang, alle Bewerter mit Werten, z. B. >=60	rango más bajo, todos los evaluadores con valores, p. ej. >=60
+nach	según
+mindestens einer	al menos uno
+Allgemein (improved-aesthetic, gelernt an Bewertungen vieler Menschen)	General (improved-aesthetic, aprendido de las valoraciones de muchas personas)
+Persönlich braucht {a} Fotos mit ≥ 3★ in {b} Ordnern (jetzt {c} in {d})	Personal necesita {a} fotos con ≥ 3★ en {b} carpetas (ahora {c} en {d})
+alle in der Bibliothek	todas en la biblioteca
+{n} neu	{n} nuevas
++ Aufnehmen	+ Añadir
++ {n} aufnehmen	+ Añadir {n}
+Nur Fotos zeigen, die nicht in der Bibliothek sind	Mostrar solo fotos que no están en la biblioteca
+Überschrift	Titular
+Beschreibung	Descripción
+Urheber	Autor
+Nutzungsbedingungen	Condiciones de uso
+Credit	Crédito
+Anweisungen	Instrucciones
+Stadt	Ciudad
+Bundesland	Estado/Provincia
+Land	País
+Messmethode	Medición
+Brennweite KB	Focal equiv. 35 mm
+Seriennr. Objektiv	N.º de serie objetivo
+Datei & Aufnahme	Archivo y toma
+Urheber & Rechte	Autor y derechos
+Kamera & Objektiv	Cámara y objetivo
+Kompakt	Compacto
+Zeitautomatik	Prioridad de apertura
+Blendenautomatik	Prioridad de velocidad
+Kreativprogramm	Programa creativo
+Actionprogramm	Programa acción
+Durchschnitt	Promedio
+Mittenbetont	Ponderada al centro
+Spot	Puntual
+Mehrfeld-Spot	Multipunto
+Mehrfeld	Matricial
+Selektiv	Parcial
+ausgelöst	disparado
+nicht ausgelöst	no disparado
+Nur mit Wert	Solo con valor
+Satz zurücksetzen	Restablecer conjunto
+Felder anpassen …	Personalizar campos …
+Leere Felder zeigen	Mostrar campos vacíos
+Metadatenfelder	Campos de metadatos
+Feld suchen …	Buscar campo …
+Kein Feld gefunden	Ningún campo encontrado
+Angezeigt	Mostrados
+Zurück zum Satz „{p}“	Volver al conjunto «{p}»
+Fenster schließen	Cerrar ventana
+z. B. Vorname Name	p. ej. Nombre Apellido
+Aus der Datei gelesen; eine Änderung gilt in graineo und im Export	Leído del archivo; un cambio se aplica en graineo y en la exportación
+{f} gesetzt	{f} establecido
+{f} für {n} Fotos gesetzt	{f} establecido para {n} fotos
+Zum Bearbeiten zur Bibliothek hinzufügen oder im Menü ⋯ des offenen Ordners „Bewertungen als XMP“ einschalten	Para editar, añadir a la biblioteca o activar «Valoraciones como XMP» en el menú ⋯ de la carpeta abierta
+Nutzung	Condiciones de uso
+Begrenzt den Platz, den neu berechenbare Daten auf diesem Mac belegen dürfen.	Limita el espacio que pueden ocupar en este Mac los datos que se pueden volver a calcular.
+• **Auto** (Standard) – 10 % des Laufwerks, mindestens 5 GB, höchstens 50 GB.\n• **10 bis 100 GB** – eine feste Grenze.\n• **Unbegrenzt** – es wird nie etwas automatisch entfernt.\n\nZur Grenze zählt, was neu berechnet werden kann: Vorschauen von Fotos auf diesem Mac (auch die großen der Diashow), Foveon- und HDR-Zwischenspeicher. Ist es mehr, entfernt graineo im Hintergrund, sobald der Mac nichts anderes tut, das Älteste zuerst, bis etwa 90 % der Grenze erreicht sind; die zuletzt benutzten Vorschauen bleiben.\n\nNie automatisch entfernt werden Offline-Kopien und Vorschauen von Fotos auf anderen Laufwerken, entwickelte Vorschauen, Fingerabdrücke und Gesichter. Originale, Bearbeitungen, die Bibliothek und ihre Sicherungen liegen nicht im Cache und sind nie betroffen.\n\n### Hinweis\nEntfernte Vorschauen entstehen bei Bedarf neu. Das kostet beim Blättern Rechenzeit, besonders bei Sigma Quattro und Fotos auf dem NAS.	• **Auto** (predeterminado) – 10 % del disco, al menos 5 GB, como máximo 50 GB.\n• **10 a 100 GB** – un límite fijo.\n• **Ilimitado** – nunca se elimina nada automáticamente.\n\nCuenta para el límite lo que se puede volver a calcular: vistas previas de fotos de este Mac (también las grandes de la presentación), cachés Foveon y HDR. Si hay más, graineo elimina en segundo plano, cuando el Mac está libre, lo más antiguo primero, hasta llegar a un 90 % del límite; las vistas previas usadas recientemente se quedan.\n\nNunca se eliminan automáticamente: copias sin conexión y vistas previas de fotos en otros discos, vistas previas reveladas, huellas y caras. Originales, ediciones, la biblioteca y sus copias de seguridad no están en la caché y nunca se ven afectados.\n\n### Nota\nLas vistas previas eliminadas se vuelven a crear cuando hace falta. Eso cuesta tiempo de cálculo al navegar, sobre todo con Sigma Quattro y fotos en el NAS.
+Was graineo auf diesem Rechner speichert, je Art.	Lo que graineo guarda en este ordenador, por tipo.
+• **Kleine und große Vorschauen, Foveon- und HDR-Zwischenspeicher** – lassen sich jederzeit leeren; sie entstehen bei Bedarf neu (das kostet Rechenzeit).\n• **Offline-Kopien** – zeigen Fotos auf getrennten Laufwerken; Leeren nur nach Rückfrage.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **Entwickelte Vorschauen, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter 20 GB freiem Platz entstehen keine neuen Vorschauen mehr (es wird nichts gelöscht).	• **Vistas previas pequeñas y grandes, cachés Foveon y HDR** – se pueden vaciar en cualquier momento; se vuelven a crear cuando hace falta (cuesta tiempo de cálculo).\n• **Copias sin conexión** – muestran fotos de discos desconectados; solo se vacían tras confirmar.\n• **Originales de Fotos de Apple** – copias de trabajo de iCloud, como máximo 2 GB.\n• **Vistas previas reveladas, módulos, registros, copias de seguridad, biblioteca** – no se vacían aquí.\n\nLa barra muestra la parte del total; el icono de carpeta muestra la ubicación. Con menos de 20 GB libres no se crean vistas previas nuevas (no se borra nada).
+Foveon: Schichten	Foveon: capas
+Entstehen im Hintergrund neu; die Vorschauen von Fotos auf anderen Laufwerken bleiben.	Se vuelven a crear en segundo plano; las vistas previas de fotos en otros discos se quedan.
+Diashow und große Ansicht rechnen sie bei Bedarf neu.	La presentación y la vista grande las vuelven a calcular cuando hace falta.
+Fotos auf nicht verbundenen Laufwerken sind danach nicht mehr groß zu sehen.	Las fotos de discos desconectados ya no se podrán ver en grande.
+Sigma-Fotos öffnen danach einmal langsamer.	Las fotos Sigma se abrirán después una vez más despacio.
+In Apple Fotos ändert sich nichts; Originale werden beim Bearbeiten neu geladen.	En Fotos de Apple no cambia nada; los originales se vuelven a cargar al editar.
+Zeigen deine Entwicklung im Raster; neu rechnen unter „Entwickelte Vorschauen“	Muestran tu revelado en la cuadrícula; recalcular en «Vistas previas reveladas»
+Für Duplikat- und Gesichtssuche	Para la búsqueda de duplicados y caras
+Verwalten unter Einstellungen → Module	Gestionar en Ajustes → Módulos
+Für Fehlerberichte	Para informes de errores
+Sicherungen werden hier nie gelöscht	Las copias de seguridad nunca se borran aquí
+Bewertungen, Stichwörter und Bearbeitungen; wird hier nie geleert	Valoraciones, palabras clave y ediciones; nunca se vacía aquí
+{n} geleert: {a} frei geworden	{n} vaciado: {a} liberados
+Gesperrt, solange aufgeräumt wird	Bloqueado mientras se limpia
+Gibt {a} frei. {c}	Libera {a}. {c}
+Gibt {a} frei. Fotos auf nicht verbundenen Laufwerken sind danach nicht mehr groß zu sehen, bis das Laufwerk wieder verbunden ist; dann entstehen die Offline-Kopien im Hintergrund neu. Originale und Bearbeitungen bleiben.	Libera {a}. Las fotos de discos desconectados no se podrán ver en grande hasta que el disco se vuelva a conectar; entonces las copias sin conexión se vuelven a crear en segundo plano. Originales y ediciones se quedan.
+Offline-Kopien löschen	Borrar copias sin conexión
+Speicherplatz	Espacio en disco
+{a} · frei {f} von {v}	{a} · {f} libres de {v}
+{a} · frei {f}	{a} · {f} libres
+{n} werden geleert … ({s} s)	Vaciando {n} … ({s} s)
+Bereinigt den Cache: {a} von {b}	Limpiando la caché: {a} de {b}
+Räumt auf, weil die Obergrenze überschritten ist: {a} von {b}	Limpiando porque se ha superado el límite: {a} de {b}
+Vorschauen pausiert: nur noch {f} frei, neue entstehen erst wieder ab {m}. Es wird nichts gelöscht.	Vistas previas en pausa: solo {f} libres, se vuelven a crear a partir de {m}. No se borra nada.
+Foveon-Zwischenspeicher pausiert: nur noch {f} frei.	Caché Foveon en pausa: solo {f} libres.
+Auto ({g} GB)	Auto ({g} GB)
+Zählt zur Obergrenze	Cuenta para el límite
+Was neu berechnet werden kann: Vorschauen von Fotos auf diesem Mac, Foveon- und HDR-Zwischenspeicher	Lo que se puede volver a calcular: vistas previas de fotos de este Mac, cachés Foveon y HDR
+Große Vorschauen	Vistas previas grandes
+Apple-Fotos-Originale	Originales de Fotos de Apple
+Fingerabdrücke, Gesichter	Huellas, caras
+Protokolle	Registros
+Sicherungen der Bibliothek	Copias de seguridad de la biblioteca
+Die genaue Foveon-Basis ließ sich nicht darstellen. graineo zeigt die eigene Entwicklung; beim nächsten Öffnen wird es erneut versucht.	No se pudo mostrar la base Foveon exacta. graineo muestra su propio revelado; lo intentará de nuevo la próxima vez que se abra la foto.

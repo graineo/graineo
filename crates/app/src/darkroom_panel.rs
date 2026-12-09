@@ -149,35 +149,35 @@ impl App {
             let r = egui::Panel::left("dk-links").show_separator_line(false).resizable(false).exact_size((left_w + lr::GAP) * t_left).frame(egui::Frame::new().outer_margin(outer)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 lr::slid(ui, egui::vec2(left_w, 0.0), true, |ui| {
-                    // 1.7: while a folder is viewed (⌘O) its block stands as a surface of its own above the panel
-                    if self.lib.viewed_folder().is_some() {
-                        let mut collapse = false;
-                        lr::surface(egui::Margin { bottom: lr::GAP_I, ..Default::default() }, egui::Margin { left: 0, right: 0, top: 8, bottom: 12 }).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            collapse = self.lib.open_folder_block(ui);
+                    // 1.9 proposal: the title band "FILM" on the window's ground (left_band.rs), the cards below it
+                    let (collapse, below) = self.left_band(ui, "Film", t_left >= 0.999, crate::left_band::TOP, crate::left_band::HEIGHT + crate::sections::card::gap());
+                    if collapse {
+                        self.darkroom.left_collapsed = true;
+                    }
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(below).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+                        // 1.7: while a folder is viewed (⌘O) its block stands as a surface of its own above the panel
+                        if self.lib.viewed_folder().is_some() {
+                            lr::surface(egui::Margin { bottom: lr::GAP_I, ..Default::default() }, egui::Margin { left: 0, right: 0, top: 8, bottom: 12 }).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                self.lib.open_folder_block(ui);
+                            });
+                        }
+                        let full = ui.available_rect_before_wrap();
+                        ui.allocate_rect(full, egui::Sense::hover());
+                        let parts = zones::layout(ui.ctx(), Side::Left, full);
+                        // the film list keeps its surface; a second zone below it holds cards (sections/card.rs)
+                        ui.painter().rect_filled(parts[0], lr::RADIUS_SURFACE, lr::PANEL());
+                        for (i, z) in parts.iter().enumerate().skip(1) {
+                            zones::zone_surface(ui, Side::Left, i, *z);
+                        }
+                        let inner = parts[0].shrink2(egui::vec2(8.0, 6.0));
+                        zones::register(Side::Left, 0, parts[0], inner, ui.layer_id());
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+                            if let Some(index) = self.current.as_ref().map(|c| c.index) {
+                                self.darkroom_test_hooks(ui, index);
+                                self.darkroom_film_list(ui, index);
+                            }
                         });
-                        if collapse {
-                            self.darkroom.left_collapsed = true;
-                        }
-                    }
-                    let full = ui.available_rect_before_wrap();
-                    ui.allocate_rect(full, egui::Sense::hover());
-                    let parts = zones::layout(ui.ctx(), Side::Left, full);
-                    // the film list keeps its surface; a second zone below it holds cards (sections/card.rs)
-                    ui.painter().rect_filled(parts[0], lr::RADIUS_SURFACE, lr::PANEL());
-                    for (i, z) in parts.iter().enumerate().skip(1) {
-                        zones::zone_surface(ui, Side::Left, i, *z);
-                    }
-                    let inner = parts[0].shrink2(egui::vec2(8.0, 6.0));
-                    zones::register(Side::Left, 0, parts[0], inner, ui.layer_id());
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-                        if self.darkroom_film_head(ui) {
-                            self.darkroom.left_collapsed = true;
-                        }
-                        if let Some(index) = self.current.as_ref().map(|c| c.index) {
-                            self.darkroom_test_hooks(ui, index);
-                            self.darkroom_film_list(ui, index);
-                        }
                     });
                 });
             }).response.rect;
@@ -232,20 +232,6 @@ impl App {
                 }
             }
         });
-    }
-
-    /// Head of the left panel: "FILM" and the button that collapses the panel. Returns: collapse?
-    fn darkroom_film_head(&mut self, ui: &mut egui::Ui) -> bool {
-        let w = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 28.0), egui::Sense::hover());
-        let g = lr::caps(ui.painter(), crate::tr("Film"), lr::semibold(lr::UI_SIZE), lr::TEXT_STRONG());
-        ui.painter().galley(egui::pos2(rect.left(), rect.center().y - g.size().y / 2.0), g, lr::TEXT_STRONG());
-        let size = 22.0;
-        let b = Rect::from_center_size(egui::pos2(rect.right() - size / 2.0, rect.center().y), Vec2::splat(size));
-        let r = ui.scope_builder(egui::UiBuilder::new().max_rect(b), |ui| lr::ghost_icon_button(ui, lr::Icon::CaretLeft, size, lr::CHEVRON_GLYPH, false, true)).inner;
-        lr::hover_tip(ui, &r, "Leiste einklappen");
-        ui.add_space(4.0);
-        r.clicked()
     }
 
     /// The tray of the active tool: its header, then its sections (in the user's order, `section_dock`).

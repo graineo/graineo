@@ -145,30 +145,28 @@ pub fn test_step(ctx: &eframe::egui::Context) {
     static DONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let now = ctx.input(|i| i.time);
     let done = DONE.load(std::sync::atomic::Ordering::Relaxed);
-    for (n, step) in plan.split(';').enumerate().skip(done) {
-        let Some((what, at)) = step.split_once('@') else { return };
-        if now < at.trim().parse::<f64>().unwrap_or(f64::MAX) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
-            return;
-        }
-        let cmd = match what.trim() {
-            "fs" => C::Fullscreen(true),
-            "window" => C::Fullscreen(false),
-            "max" => C::Maximized(true),
-            "unmax" => C::Maximized(false),
-            "skew" => {
-                SKEW.store(true, std::sync::atomic::Ordering::Relaxed);
-                crate::log("window test: skew");
-                DONE.store(n + 1, std::sync::atomic::Ordering::Relaxed);
-                ctx.request_repaint();
-                return;
-            }
-            _ => return,
-        };
-        crate::log(&format!("window test: {what}"));
-        ctx.send_viewport_cmd(cmd);
-        DONE.store(n + 1, std::sync::atomic::Ordering::Relaxed);
-        ctx.request_repaint();
+    let Some((n, step)) = plan.split(';').enumerate().nth(done) else { return };
+    let Some((what, at)) = step.split_once('@') else { return };
+    if now < at.trim().parse::<f64>().unwrap_or(f64::MAX) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
         return;
     }
+    let cmd = match what.trim() {
+        "fs" => C::Fullscreen(true),
+        "window" => C::Fullscreen(false),
+        "max" => C::Maximized(true),
+        "unmax" => C::Maximized(false),
+        "skew" => {
+            SKEW.store(true, std::sync::atomic::Ordering::Relaxed);
+            crate::log("window test: skew");
+            DONE.store(n + 1, std::sync::atomic::Ordering::Relaxed);
+            ctx.request_repaint();
+            return;
+        }
+        _ => return,
+    };
+    crate::log(&format!("window test: {what}"));
+    ctx.send_viewport_cmd(cmd);
+    DONE.store(n + 1, std::sync::atomic::Ordering::Relaxed);
+    ctx.request_repaint();
 }

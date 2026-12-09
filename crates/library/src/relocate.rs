@@ -255,9 +255,24 @@ pub fn sha256(p: &Path) -> Result<String, String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Puts files into the trash (never deletes): local volumes the system Trash, network drives the trash folder of the
+/// root folder ([`crate::network_trash`]); second argument: the root folder of the files. Provided by the app.
+pub type Dispose<'a> = &'a dyn Fn(&[PathBuf], &Path) -> Result<(), String>;
+
+/// Trash for the source of one step (a move between volumes after the verified copy, see [`step_with`]).
+type Trash<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
+
+/// [`Trash`] over [`Dispose`]: the root folder of the file comes from the library (network trash), else its folder.
+fn trash_with<'a>(db: &'a Db, dispose: Dispose<'a>) -> impl Fn(&Path) -> Result<(), String> + 'a {
+    move |p: &Path| {
+        let root = db.root_to_path(p).map(|r| PathBuf::from(r.path)).or_else(|| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+        dispose(&[p.to_path_buf()], &root).map_err(|e| format!("Quelle nicht in den Papierkorb gelegt {}: {e}", p.display()))
+    }
+}
+
 /// Execute one step (repeatable). Never overwrites anything.
-fn step(s: &Step) -> Result<(), String> {
-    step_with(s, &mut |_| {})
+fn step(s: &Step, trash: Trash) -> Result<(), String> {
+    step_with(s, &mut |_| {}, trash)
 }
 
 /// Verified copy into a new side file next to the target: the source is read once (copy + SHA-256), the copy is
@@ -281,8 +296,9 @@ pub(crate) fn verified_copy(from: &Path, by_key: &Path, bytes: &mut dyn FnMut(u6
     }
 }
 
-/// Like [`step`]; `bytes` receives the amount copied of this step so far.
-pub(crate) fn step_with(s: &Step, bytes: &mut dyn FnMut(u64)) -> Result<(), String> {
+/// Like [`step`]; `bytes` receives the amount copied of this step so far. Between volumes the source goes to the
+/// trash (`trash`) only after the copy at the target is verified (SHA-256 read back from the disk).
+pub(crate) fn step_with(s: &Step, bytes: &mut dyn FnMut(u64), trash: Trash) -> Result<(), String> {
     use std::io::ErrorKind::AlreadyExists;
     path_ok(&s.from)?;
     path_ok(&s.by_key)?;
@@ -313,8 +329,8 @@ pub(crate) fn step_with(s: &Step, bytes: &mut dyn FnMut(u64)) -> Result<(), Stri
         // the target is ours when it matches the source byte for byte – then only the source has to go
         let ours = std::fs::symlink_metadata(&s.by_key).is_ok_and(|m| m.is_file()) && std::fs::symlink_metadata(&s.from).is_ok_and(|m| m.is_file()) && sha256(&s.from).ok().is_some_and(|a| sha256(&s.by_key).ok().as_deref() == Some(a.as_str()));
         if ours {
-            std::fs::remove_file(&s.from).map_err(|e| format!("Quelle nicht gelöscht {}: {e}", s.from.display()))?;
-            return Ok(());
+            // the check above is the verification again (after a crash between copy and trash)
+            return trash(&s.from);
         }
         return Err(taken());
     }
@@ -327,7 +343,7 @@ pub(crate) fn step_with(s: &Step, bytes: &mut dyn FnMut(u64)) -> Result<(), Stri
     } else {
         let tmp = verified_copy(&s.from, &s.by_key, bytes)?;
         crate::files::place_sibling_file(&tmp, &s.by_key).map_err(|e| if e.kind() == AlreadyExists { taken() } else { e.to_string() })?;
-        std::fs::remove_file(&s.from).map_err(|e| format!("Quelle nicht gelöscht {}: {e}", s.from.display()))?;
+        trash(&s.from)?;
     }
     Ok(())
 }
@@ -599,18 +615,20 @@ pub(crate) fn apply_tx(tx: &rusqlite::Transaction, a: &[Change], reverse: bool) 
 
 /// Execute (or continue) an operation. If a step fails, the steps already executed are
 /// reverted (all or nothing); the library is changed only after the last step.
-pub fn execute_step(db: &Db, v: &mut Operation) -> Result<(), String> {
-    execute_with(db, v, None, &mut |_, _| {})
+pub fn execute_step(db: &Db, v: &mut Operation, dispose: Dispose) -> Result<(), String> {
+    execute_with(db, v, None, &mut |_, _| {}, dispose)
 }
 
 /// Like [`execute_step`], with cancelling (between files and before the switch of the library: everything is
 /// reverted, message "abgebrochen") and progress (`progress(steps done, bytes done)`). A folder move between
 /// locations stops after the switch with the status "aufraeumen"; [`crate::move_folder`] puts the source into the trash.
-pub fn execute_with(db: &Db, v: &mut Operation, cancel: Option<&std::sync::atomic::AtomicBool>, progress: &mut dyn FnMut(usize, u64)) -> Result<(), String> {
+pub fn execute_with(db: &Db, v: &mut Operation, cancel: Option<&std::sync::atomic::AtomicBool>, progress: &mut dyn FnMut(usize, u64), dispose: Dispose) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     crate::backup_view::refuse()?;
+    let trash = trash_with(db, dispose);
+    let trash: Trash = &trash;
     if v.status == "rolling_back" || v.status == "undoing" {
-        return further_back(db, v);
+        return further_back(db, v, trash);
     }
     if v.status == "cleanup" || v.status == "done" {
         return Ok(());
@@ -631,7 +649,7 @@ pub fn execute_with(db: &Db, v: &mut Operation, cancel: Option<&std::sync::atomi
             break;
         }
         let base = done_bytes;
-        let r = step_with(&v.steps[i], &mut |b| progress(done, base + b));
+        let r = step_with(&v.steps[i], &mut |b| progress(done, base + b), trash);
         if let Err(e) = r {
             failure = Some(e);
             break;
@@ -644,7 +662,7 @@ pub fn execute_with(db: &Db, v: &mut Operation, cancel: Option<&std::sync::atomi
     }
     // copies whose source changed meanwhile (e.g. a rating written into the XMP during the copy): copy once more
     if failure.is_none() {
-        failure = refresh_changed(v).err();
+        failure = refresh_changed(v, trash).err();
     }
     if failure.is_none() && cancelled() {
         failure = Some(CANCELLED.into());
@@ -653,7 +671,7 @@ pub fn execute_with(db: &Db, v: &mut Operation, cancel: Option<&std::sync::atomi
         v.status = "rolling_back".into();
         v.message = e.clone();
         v.save()?;
-        return match further_back(db, v) {
+        return match further_back(db, v, trash) {
             Ok(()) if e == CANCELLED => Err(e),
             Ok(()) => Err(format!("{e} (bereits ausgeführte Schritte wurden zurückgenommen)")),
             Err(e2) => Err(format!("{e}; Zurücknehmen unterbrochen: {e2}")),
@@ -665,7 +683,7 @@ pub fn execute_with(db: &Db, v: &mut Operation, cancel: Option<&std::sync::atomi
         v.status = "rolling_back".into();
         v.message = e.clone();
         v.save()?;
-        return match further_back(db, v) {
+        return match further_back(db, v, trash) {
             Ok(()) => Err(format!("Bibliothek: {e} (die Dateien wurden zurückgelegt)")),
             Err(e2) => Err(format!("Bibliothek: {e}; Zurücklegen unterbrochen: {e2}")),
         };
@@ -676,7 +694,7 @@ pub fn execute_with(db: &Db, v: &mut Operation, cancel: Option<&std::sync::atomi
 }
 
 /// Copy steps whose source changed after its copy (size or modification time to the second): replace the own copy.
-fn refresh_changed(v: &mut Operation) -> Result<(), String> {
+fn refresh_changed(v: &mut Operation, trash: Trash) -> Result<(), String> {
     let secs = |m: &std::fs::Metadata| m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
     for i in 0..v.steps.len() {
         let s = &v.steps[i];
@@ -691,7 +709,7 @@ fn refresh_changed(v: &mut Operation) -> Result<(), String> {
         v.steps[i].finished = false;
         v.steps[i].size = Some(a.len());
         v.save()?;
-        step(&v.steps[i])?;
+        step(&v.steps[i], trash)?;
         v.steps[i].finished = true;
         v.save()?;
     }
@@ -703,7 +721,7 @@ pub const CANCELLED: &str = "abgebrochen";
 
 /// Revert completed steps in reverse order; each step is recorded in the journal,
 /// so that an interrupted revert can be continued as well.
-fn roll_back(v: &mut Operation) -> Result<(), String> {
+fn roll_back(v: &mut Operation, trash: Trash) -> Result<(), String> {
     for i in (0..v.steps.len()).rev() {
         if !v.steps[i].finished {
             // copy step interrupted between installing the copy and noting it in the journal: an identical copy at the
@@ -718,7 +736,7 @@ fn roll_back(v: &mut Operation) -> Result<(), String> {
         if s.keep {
             undo_copy(s)?;
         } else {
-            step(&Step { from: s.by_key.clone(), by_key: s.from.clone(), finished: false, size: s.size, keep: false })?;
+            step(&Step { from: s.by_key.clone(), by_key: s.from.clone(), finished: false, size: s.size, keep: false }, trash)?;
         }
         v.steps[i].finished = false;
         v.save()?;
@@ -726,9 +744,12 @@ fn roll_back(v: &mut Operation) -> Result<(), String> {
     Ok(())
 }
 
-fn further_back(db: &Db, v: &mut Operation) -> Result<(), String> {
+fn further_back(db: &Db, v: &mut Operation, trash: Trash) -> Result<(), String> {
     let undo = v.status == "undoing";
-    if let Err(e) = roll_back(v) {
+    if let Err(e) = roll_back(v, trash) {
+        if undo {
+            return undo_stopped(v, e, trash);
+        }
         v.message = e.clone();
         v.save()?;
         return Err(e);
@@ -742,9 +763,42 @@ fn further_back(db: &Db, v: &mut Operation) -> Result<(), String> {
     v.save()
 }
 
-/// Undo: execute all steps in reverse, reset the database. Not for copies between locations (the source is in the
-/// trash then; "Move to …" back is the way).
-pub fn undo(db: &Db, v: &mut Operation) -> Result<(), String> {
+/// ⌘Z could not go all the way back (e.g. a new file of the same name at the old place, which is never replaced):
+/// the files that already went back go forward again, so files and library agree with the finished operation; it
+/// ends as "done" (it can be undone later) with the reason, never stays "undoing" (which every start would repeat).
+/// If going forward fails as well, the operation ends as "failed" with both reasons (the next sync finds the files).
+fn undo_stopped(v: &mut Operation, why: String, trash: Trash) -> Result<(), String> {
+    let mut again = Ok(());
+    for i in 0..v.steps.len() {
+        if v.steps[i].finished {
+            continue;
+        }
+        if let Err(e) = step(&v.steps[i], trash) {
+            again = Err(e);
+            break;
+        }
+        v.steps[i].finished = true;
+        v.save()?;
+    }
+    let msg = match again {
+        Ok(()) => {
+            v.status = "done".into();
+            format!("„{}“ nicht rückgängig gemacht: {why}", v.title)
+        }
+        Err(e2) => {
+            v.status = "failed".into();
+            format!("„{}“ nicht rückgängig gemacht: {why}; Wiederherstellen unterbrochen: {e2}", v.title)
+        }
+    };
+    v.message = msg.clone();
+    v.save()?;
+    Err(msg)
+}
+
+/// Undo: execute all steps in reverse, reset the database. A file moved between volumes comes back as a verified copy,
+/// the copy at the target then goes to the trash. Not for folder moves between locations (the source is in the trash
+/// then; "Move to …" back is the way).
+pub fn undo(db: &Db, v: &mut Operation, dispose: Dispose) -> Result<(), String> {
     crate::backup_view::refuse()?;
     if v.status != "done" {
         return Err("nur abgeschlossene Vorgänge lassen sich rückgängig machen".into());
@@ -754,7 +808,8 @@ pub fn undo(db: &Db, v: &mut Operation) -> Result<(), String> {
     }
     v.status = "undoing".into();
     v.save()?;
-    further_back(db, v)
+    let trash = trash_with(db, dispose);
+    further_back(db, v, &trash)
 }
 
 /// All journals (newest first).
@@ -767,11 +822,11 @@ pub fn journals() -> Vec<Operation> {
 }
 
 /// Continue interrupted operations (at startup). Returns: messages.
-pub fn resume(db: &Db) -> Vec<String> {
+pub fn resume(db: &Db, dispose: Dispose) -> Vec<String> {
     let mut m = Vec::new();
     // folder moves between locations need the trash of the app: [`crate::move_folder::resume`]
     for mut v in journals().into_iter().filter(|v| v.kind.is_empty() && matches!(v.status.as_str(), "running" | "planned" | "rolling_back" | "undoing")) {
-        match execute_step(db, &mut v) {
+        match execute_step(db, &mut v, dispose) {
             Ok(()) => m.push(format!("fortgesetzt: {}", v.title)),
             Err(e) => m.push(format!("{}: {e}", v.title)),
         }
@@ -802,6 +857,32 @@ mod tests {
         Env { dir, db, _g: g }
     }
 
+    impl Env {
+        /// trash that moves into an own folder (like the system Trash: nothing is deleted)
+        fn dispose(&self) -> impl Fn(&[PathBuf], &Path) -> Result<(), String> + '_ {
+            move |list: &[PathBuf], _root: &Path| {
+                let bin = self.dir.join("bin");
+                std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+                for p in list {
+                    let n = std::fs::read_dir(&bin).map(|r| r.count()).unwrap_or(0);
+                    std::fs::rename(p, bin.join(format!("{n}-{}", p.file_name().unwrap().to_string_lossy()))).map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            }
+        }
+
+        fn trash(&self) -> impl Fn(&Path) -> Result<(), String> + '_ {
+            move |p: &Path| (self.dispose())(&[p.to_path_buf()], Path::new("/"))
+        }
+
+        /// names in the test trash (without the counter prefix), sorted
+        fn binned(&self) -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(self.dir.join("bin")).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().split_once('-').unwrap().1.to_string()).collect()).unwrap_or_default();
+            v.sort();
+            v
+        }
+    }
+
     impl Drop for Env {
         fn drop(&mut self) {
             std::env::remove_var("GRAINEO_LIBRARY_JOURNAL");
@@ -823,7 +904,7 @@ mod tests {
         // The target of the second step only appears after planning (race)
         let mut v = operation(vec![Step::new(f.join("a.jpg"), f.join("neu/a.jpg")), Step::new(f.join("b.jpg"), f.join("neu/b.jpg"))]);
         std::fs::write(f.join("neu/b.jpg"), b"FREMD").unwrap();
-        let e = execute_step(&u.db, &mut v).unwrap_err();
+        let e = execute_step(&u.db, &mut v, &u.dispose()).unwrap_err();
         assert!(e.contains("Ziel existiert schon"), "{e}");
         assert_eq!(std::fs::read(f.join("a.jpg")).unwrap(), b"A", "first step reverted");
         assert_eq!(std::fs::read(f.join("b.jpg")).unwrap(), b"B");
@@ -857,7 +938,7 @@ mod tests {
         u.db.conn.execute("DELETE FROM file WHERE id = ?1", [ghost]).unwrap();
         let mut v = plan_files(&u.db, &[id], &f.join("neu"), None).unwrap();
         u.db.conn.execute("INSERT INTO file(folder, name, format, status) VALUES(?1, 'a.jpg', 'JPG', 1)", [other]).unwrap();
-        let e = execute_step(&u.db, &mut v).unwrap_err();
+        let e = execute_step(&u.db, &mut v, &u.dispose()).unwrap_err();
         assert!(e.contains("zurückgelegt"), "{e}");
         assert_eq!(std::fs::read(f.join("a.jpg")).unwrap(), b"A");
         assert!(!f.join("neu/a.jpg").exists());
@@ -879,7 +960,7 @@ mod tests {
         let excluded = || u.db.conn.query_row("SELECT count(*) FROM excluded_path WHERE root = ?1 AND rel = 'neu/'", [root], |r| r.get::<_, i64>(0)).unwrap();
         let mut v = plan_files(&u.db, &[id], &f.join("neu"), None).unwrap();
         assert_eq!(excluded(), 1, "planning keeps the exclusion");
-        execute_step(&u.db, &mut v).unwrap();
+        execute_step(&u.db, &mut v, &u.dispose()).unwrap();
         assert_eq!(excluded(), 0, "carried out: the target folder is visible");
         assert_eq!(u.db.file_path(id), Some(f.join("neu/a.jpg")));
     }
@@ -907,11 +988,11 @@ mod tests {
         std::fs::write(f.join("b.jpg"), b"B").unwrap();
         let mut v = operation(vec![Step::new(f.join("a.jpg"), f.join("x/a.jpg")), Step::new(f.join("b.jpg"), f.join("x/b.jpg"))]);
         // first step ran, then power failure: the journal shows "running", step 1 done
-        step(&v.steps[0]).unwrap();
+        step(&v.steps[0], &u.trash()).unwrap();
         v.steps[0].finished = true;
         v.status = "running".into();
         v.save().unwrap();
-        let m = resume(&u.db);
+        let m = resume(&u.db, &u.dispose());
         assert_eq!(m.len(), 1, "{m:?}");
         assert!(f.join("x/a.jpg").exists() && f.join("x/b.jpg").exists());
         assert_eq!(journals()[0].status, "done");
@@ -924,17 +1005,39 @@ mod tests {
         std::fs::write(f.join("a.jpg"), b"A").unwrap();
         std::fs::write(f.join("b.jpg"), b"B").unwrap();
         let mut v = operation(vec![Step::new(f.join("a.jpg"), f.join("x/a.jpg")), Step::new(f.join("b.jpg"), f.join("x/b.jpg"))]);
-        execute_step(&u.db, &mut v).unwrap();
+        execute_step(&u.db, &mut v, &u.dispose()).unwrap();
         // ⌘Z, but after the first backward step everything aborts
         v.status = "undoing".into();
-        step(&Step { from: f.join("x/b.jpg"), by_key: f.join("b.jpg"), finished: false, size: None, keep: false }).unwrap();
+        step(&Step { from: f.join("x/b.jpg"), by_key: f.join("b.jpg"), finished: false, size: None, keep: false }, &u.trash()).unwrap();
         v.steps[1].finished = false;
         v.save().unwrap();
-        let m = resume(&u.db);
+        let m = resume(&u.db, &u.dispose());
         assert_eq!(m.len(), 1, "{m:?}");
         assert!(f.join("a.jpg").exists() && f.join("b.jpg").exists());
         assert!(!f.join("x/a.jpg").exists() && !f.join("x/b.jpg").exists());
         assert_eq!(journals()[0].status, "undone");
+    }
+
+    /// V3 (review 1.9.0): ⌘Z stopped by a new file of the same name at the old place: nothing is overwritten, the
+    /// operation ends as "done" again (files forward again, library unchanged) with a clear message instead of staying
+    /// "undoing" and failing at every start.
+    #[test]
+    fn undo_stopped_by_a_new_file_ends_cleanly() {
+        let u = env();
+        let f = u.dir.join("fotos");
+        std::fs::write(f.join("a.jpg"), b"A").unwrap();
+        std::fs::write(f.join("b.jpg"), b"B").unwrap();
+        let mut v = operation(vec![Step::new(f.join("a.jpg"), f.join("x/a.jpg")), Step::new(f.join("b.jpg"), f.join("x/b.jpg"))]);
+        execute_step(&u.db, &mut v, &u.dispose()).unwrap();
+        // meanwhile a new photo of the same name at the old place
+        std::fs::write(f.join("a.jpg"), b"neu, andere Datei").unwrap();
+        let e = undo(&u.db, &mut v, &u.dispose()).unwrap_err();
+        assert!(e.contains("nicht rückgängig"), "{e}");
+        assert_eq!(std::fs::read(f.join("a.jpg")).unwrap(), b"neu, andere Datei", "the new file stays");
+        assert!(f.join("x/a.jpg").exists() && f.join("x/b.jpg").exists() && !f.join("b.jpg").exists(), "files as after the operation");
+        let j = journals();
+        assert_eq!(j[0].status, "done");
+        assert!(resume(&u.db, &u.dispose()).is_empty(), "nothing left to resume at the next start");
     }
 
     #[test]
@@ -945,9 +1048,9 @@ mod tests {
         let s = Step::new(f.join("a.jpg"), f.join("b.jpg"));
         std::fs::remove_file(f.join("a.jpg")).unwrap();
         std::fs::write(f.join("b.jpg"), b"x").unwrap();
-        assert!(step(&s).unwrap_err().contains("andere Datei"));
+        assert!(step(&s, &u.trash()).unwrap_err().contains("andere Datei"));
         std::fs::write(f.join("b.jpg"), b"lang genug").unwrap();
-        step(&s).unwrap();
+        step(&s, &u.trash()).unwrap();
         drop(u);
     }
 
@@ -963,20 +1066,73 @@ mod tests {
         // predictable former names point to a foreign file
         std::os::unix::fs::symlink(&foreign, f.join("x/.a.jpg.copying")).unwrap();
         std::os::unix::fs::symlink(&foreign, f.join("x/.a.jpg.teil")).unwrap();
-        step(&Step::new(f.join("a.jpg"), f.join("x/a.jpg"))).unwrap();
+        step(&Step::new(f.join("a.jpg"), f.join("x/a.jpg")), &u.trash()).unwrap();
         assert_eq!(std::fs::read(&foreign).unwrap(), b"fremd");
         assert_eq!(std::fs::read(f.join("x/a.jpg")).unwrap(), b"A");
+        assert_eq!(u.binned(), ["a.jpg"], "the source went to the trash");
         // occupied target
         std::fs::write(f.join("b.jpg"), b"B").unwrap();
         std::fs::write(f.join("x/b.jpg"), b"andere").unwrap();
-        assert!(step(&Step::new(f.join("b.jpg"), f.join("x/b.jpg"))).is_err());
+        assert!(step(&Step::new(f.join("b.jpg"), f.join("x/b.jpg")), &u.trash()).is_err());
         assert_eq!(std::fs::read(f.join("x/b.jpg")).unwrap(), b"andere");
+        std::env::remove_var("GRAINEO_MOVE_COPY");
+    }
+
+    /// V7 (review 1.9.0): a file moved between volumes leaves its source in the trash after the verified copy (never
+    /// deleted); ⌘Z brings it back as a verified copy and the copy at the target goes to the trash.
+    #[test]
+    fn move_between_volumes_puts_the_source_into_the_trash() {
+        let u = env();
+        let f = u.dir.join("fotos");
+        std::env::set_var("GRAINEO_MOVE_COPY", "1");
+        std::fs::write(f.join("a.jpg"), b"A").unwrap();
+        let mut v = operation(vec![Step::new(f.join("a.jpg"), f.join("x/a.jpg"))]);
+        execute_step(&u.db, &mut v, &u.dispose()).unwrap();
+        assert_eq!(std::fs::read(f.join("x/a.jpg")).unwrap(), b"A");
+        assert!(!f.join("a.jpg").exists());
+        assert_eq!(u.binned(), ["a.jpg"], "source in the trash, not deleted");
+        assert_eq!(std::fs::read(u.dir.join("bin/0-a.jpg")).unwrap(), b"A");
+        undo(&u.db, &mut v, &u.dispose()).unwrap();
+        assert_eq!(std::fs::read(f.join("a.jpg")).unwrap(), b"A", "⌘Z brings it back");
+        assert!(!f.join("x/a.jpg").exists());
+        assert_eq!(u.binned(), ["a.jpg", "a.jpg"], "the copy at the target went to the trash as well");
+        std::env::remove_var("GRAINEO_MOVE_COPY");
+    }
+
+    /// V7: crash between the verified copy and the trash: resuming checks the copy again (SHA-256 of both) and only
+    /// then puts the source into the trash; a copy that no longer matches keeps the source.
+    #[test]
+    fn crash_between_copy_and_trash_is_verified_again_on_resume() {
+        let u = env();
+        let f = u.dir.join("fotos");
+        std::env::set_var("GRAINEO_MOVE_COPY", "1");
+        std::fs::write(f.join("a.jpg"), b"AAAA").unwrap();
+        std::fs::write(f.join("b.jpg"), b"BBBB").unwrap();
+        for (name, damage) in [("a.jpg", false), ("b.jpg", true)] {
+            let mut v = operation(vec![Step::new(f.join(name), f.join("x").join(name))]);
+            let crash = |_: &[PathBuf], _: &Path| -> Result<(), String> { panic!("power failure") };
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute_step(&u.db, &mut v, &crash)));
+            assert!(r.is_err());
+            assert!(f.join(name).exists() && f.join("x").join(name).exists(), "copy made, source still there");
+            if damage {
+                std::fs::write(f.join("x").join(name), b"XXXX").unwrap();
+            }
+            let m = resume(&u.db, &u.dispose());
+            assert_eq!(m.len(), 1, "{m:?}");
+            if damage {
+                assert_eq!(std::fs::read(f.join(name)).unwrap(), b"BBBB", "copy differs: the source stays");
+            } else {
+                assert!(!f.join(name).exists());
+                assert_eq!(std::fs::read(f.join("x").join(name)).unwrap(), b"AAAA");
+            }
+        }
+        assert_eq!(u.binned(), ["a.jpg"]);
         std::env::remove_var("GRAINEO_MOVE_COPY");
     }
 
     #[test]
     fn journal_with_foreign_entries_is_rejected() {
-        let _u = env();
+        let u = env();
         let good = json!({"id": "123", "steps": [], "db": []});
         assert!(Operation::from_json(&good).is_some());
         for id in ["../x", "1/2", "", "abc"] {
@@ -986,7 +1142,7 @@ mod tests {
         assert!(path_ok(Path::new("/a/../etc/x")).is_err());
         assert!(path_ok(Path::new("/a/b.jpg")).is_ok());
         let s = Step { from: "/tmp/a".into(), by_key: "/tmp/../etc/b".into(), finished: false, size: None, keep: false };
-        assert!(step(&s).is_err());
+        assert!(step(&s, &u.trash()).is_err());
     }
 
     #[test]

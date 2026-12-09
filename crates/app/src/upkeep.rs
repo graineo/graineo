@@ -1,0 +1,229 @@
+//! Post-processing after a sync (shooting data, texts, places, search index): its pace, its remaining time and the
+//! button "Jetzt fertig rechnen" in the activity list.
+//!
+//! Pace (decision E3, 1.9.0): quiet by default (QoS background, few reader threads). On mains power and while the
+//! app is idle, or after the button, at "utility" with more readers (5× faster in the measurement with 25 000
+//! photos); automatically never on battery or in low-power mode, by the button always. Before each block the pass yields briefly to a foreground that
+//! really computes ([`library::foreground::Yield`]).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use library::header_pass::Pace;
+use library::platform::Priority;
+
+/// "Jetzt fertig rechnen" was pressed for the running post-processing.
+static FAST: AtomicBool = AtomicBool::new(false);
+
+/// The button: the running post-processing goes on at full pace (also on battery: the user asked for it; the
+/// automatic switch stays off on battery).
+pub fn request_fast() {
+    FAST.store(true, Ordering::Relaxed);
+}
+
+/// The post-processing ended: the next one starts quiet again.
+pub fn end() {
+    FAST.store(false, Ordering::Relaxed);
+}
+
+pub fn fast_requested() -> bool {
+    FAST.load(Ordering::Relaxed)
+}
+
+/// Full pace is possible at all (mains power, no low-power mode).
+pub fn on_mains() -> bool {
+    crate::perf_mode::power() == crate::perf_mode::Power::Mains
+}
+
+/// The pace for the next block (see the module comment).
+pub fn pace() -> Pace {
+    pace_for(on_mains(), fast_requested(), crate::jobs::idle())
+}
+
+fn pace_for(mains: bool, requested: bool, idle: bool) -> Pace {
+    if requested || (mains && idle) {
+        Pace { priority: Priority::Utility, threads: 8 }
+    } else if mains {
+        Pace { priority: Priority::Background, threads: 4 }
+    } else {
+        // quiet mode (E7): half the readers
+        Pace { priority: Priority::Background, threads: 2 }
+    }
+}
+
+/// Time still to go (the one formula, [`library::upkeep::remaining`]).
+pub fn remaining(fraction: f32, active: Duration) -> Option<Duration> {
+    library::upkeep::remaining(fraction, active)
+}
+
+// ───────────────────────────────────────────── The app's side of the upkeep thread
+
+/// capture dates committed since the last look (the grid reloads at most every 30 s)
+static INTERIM: AtomicBool = AtomicBool::new(false);
+/// a post-processing with committed capture dates ended (one more reload)
+static DONE_CHANGED: AtomicBool = AtomicBool::new(false);
+static ANY_DATES: AtomicBool = AtomicBool::new(false);
+
+pub fn take_interim() -> bool {
+    INTERIM.swap(false, Ordering::Relaxed)
+}
+
+pub fn take_done_with_changes() -> bool {
+    DONE_CHANGED.swap(false, Ordering::Relaxed)
+}
+
+/// What the app decides for `library::upkeep`: pace (E3, the button), whether a library job writes, and what the
+/// views follow.
+struct AppPacer {
+    ctx: eframe::egui::Context,
+}
+
+impl library::upkeep::Pacer for AppPacer {
+    fn pace(&self) -> Pace {
+        pace()
+    }
+
+    fn held(&self) -> bool {
+        crate::library_ui::jobs_running()
+    }
+
+    fn on_mains(&self) -> bool {
+        on_mains()
+    }
+
+    fn changed(&self, e: library::upkeep::Event) {
+        use library::upkeep::Event;
+        match e {
+            Event::CaptureDates => {
+                INTERIM.store(true, Ordering::Relaxed);
+                ANY_DATES.store(true, Ordering::Relaxed);
+            }
+            Event::IndexBuilt => crate::library_ui::INDEX_MISSING.store(false, Ordering::Relaxed),
+            Event::Done => {
+                end();
+                if ANY_DATES.swap(false, Ordering::Relaxed) {
+                    DONE_CHANGED.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        self.ctx.request_repaint();
+    }
+}
+
+/// Start the upkeep thread (once; the library view calls it when it opens).
+pub fn start(ctx: &eframe::egui::Context) {
+    library::upkeep::start(Box::new(AppPacer { ctx: ctx.clone() }));
+}
+
+/// What a chore waits for, for "Sperre erklären": "Vorschauen", "Aufnahmedaten", "Import" …
+pub fn wait_text(w: library::upkeep::Wait) -> &'static str {
+    use library::upkeep::{Chore, Wait};
+    let name = |c: Chore| match c {
+        Chore::Raster => crate::tr("Vorschauen"),
+        Chore::Header => crate::tr("Aufnahmedaten"),
+        Chore::Index => crate::tr("Suchindex"),
+        Chore::Faces => crate::tr("Gesichter"),
+        Chore::Offline => crate::tr("Offline-Kopien"),
+        Chore::Vectors => crate::tr("Suchvektoren"),
+        Chore::Series => crate::tr("Serien"),
+    };
+    match w {
+        Wait::Earlier(c) | Wait::Turn(c) => name(c),
+        Wait::ImportTarget => crate::tr("Import"),
+        Wait::Quiet => crate::tr("Netzteil"),
+    }
+}
+
+/// The line of the activity list while the upkeep thread works: "Aufnahmedaten, Texte und Orte lesen: 3 200 von
+/// 25 000 · 13 % · noch etwa 2 min" or "Suchindex …".
+pub fn status_line() -> Option<String> {
+    use library::upkeep::Chore;
+    let st = library::upkeep::status()?;
+    let p = &st.progress;
+    let head = match st.chore? {
+        Chore::Header => crate::trf!(
+            "Aufnahmedaten, Texte und Orte lesen: {a} von {b}",
+            a = crate::library_ui::thousands(p.done),
+            b = crate::library_ui::thousands(p.total)
+        ),
+        Chore::Index => crate::tr("Suchindex ergänzen …").to_string(),
+        _ => return None,
+    };
+    match st.waiting {
+        Some(w) => Some(head + &crate::trf!(" · wartet auf {w}", w = wait_text(w))),
+        None => Some(head + &progress_tail(p.fraction(), p.active)),
+    }
+}
+
+/// The tail of a status line: "· 40 % · noch etwa 3 min" when reliable, else "· läuft seit 12 s".
+pub fn progress_tail(fraction: Option<f32>, active: Duration) -> String {
+    let f = fraction.filter(|f| *f > 0.0 && *f < 1.0);
+    match f.and_then(|f| remaining(f, active).map(|r| (f, r))) {
+        Some((f, r)) => crate::trf!(" · {p} % · noch etwa {t}", p = (f * 100.0).floor() as u32, t = crate::dialog::duration(r)),
+        None if active >= Duration::from_secs(5) => crate::trf!(" · läuft seit {t}", t = crate::dialog::duration(active)),
+        None => String::new(),
+    }
+}
+
+/// Tooltip of the button "Jetzt fertig rechnen", and whether it can be pressed (`Sperre erklären`).
+pub fn button_state() -> (bool, &'static str) {
+    if fast_requested() || (on_mains() && crate::jobs::idle()) {
+        (false, crate::tr("Läuft schon mit voller Geschwindigkeit"))
+    } else {
+        (true, crate::tr("Jetzt fertig rechnen (mehr Kerne, Lüfter möglich)"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_only_on_mains() {
+        assert_eq!(pace_for(true, false, false).priority, Priority::Background, "user works: quiet");
+        assert_eq!(pace_for(true, false, true).priority, Priority::Utility, "idle on mains: fast");
+        assert_eq!(pace_for(true, true, false).priority, Priority::Utility, "button: fast");
+        assert_eq!(pace_for(false, false, true).priority, Priority::Background, "battery: never fast by itself");
+        assert_eq!(pace_for(false, false, true).threads, 2, "quiet mode: half the readers");
+        assert_eq!(pace_for(false, true, false).priority, Priority::Utility, "battery: the button still works");
+    }
+
+    #[test]
+    fn remaining_only_when_reliable() {
+        let s = Duration::from_secs;
+        assert_eq!(remaining(0.05, s(100)), None, "under 10 %");
+        assert_eq!(remaining(0.5, s(20)), None, "under 30 s active");
+        assert_eq!(remaining(0.5, s(60)), Some(s(60)));
+        assert_eq!(remaining(1.0, s(60)), None);
+    }
+}
+
+// ───────────────────────────────────────────── Quiet mode and App Nap (E7, E10)
+
+thread_local! {
+    /// held on the UI thread while mass preview work runs on mains power
+    static AWAKE: std::cell::RefCell<Option<library::platform::awake::KeepAwake>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Called every frame by the library view: quiet mode follows the power state automatically (E7: battery, low-power
+/// mode; no setting), and mass work on mains power keeps a hidden graineo from App Nap (E10; the system may sleep).
+/// `faces_open`: photos still without face search; `mass_previews`: the preview backlog is mass work.
+pub fn follow_power(faces_open: usize, mass_previews: bool) {
+    let mains = on_mains();
+    library::upkeep::set_quiet(!mains);
+    library::upkeep::report_open(library::upkeep::Chore::Faces, faces_open);
+    let want = mains && mass_previews;
+    AWAKE.with(|a| {
+        let mut a = a.borrow_mut();
+        if want && a.is_none() {
+            *a = Some(library::platform::awake::KeepAwake::app_only("graineo: previews"));
+        } else if !want && a.is_some() {
+            *a = None;
+        }
+    });
+}
+
+/// "Ruhig: Massenarbeit pausiert (Akku)" while quiet mode holds back mass work.
+pub fn quiet_line() -> Option<String> {
+    library::upkeep::quiet_pauses().then(|| crate::tr("Ruhig: Massenarbeit pausiert (Akku)").to_string())
+}

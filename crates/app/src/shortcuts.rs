@@ -198,6 +198,8 @@ pub const ALL: &[Shortcut] = &[
     t("stack_toggle_all", U, S, Key::S, "alle Serien und Stapel auf-/zuklappen"),
     t("stack_group", R, C, Key::G, "Auswahl zu einem Stapel bündeln (Titelfoto = aktives Foto)"),
     t("stack_dissolve", R, CS, Key::G, "Serie/Stapel auflösen (die Fotos werden nie wieder zusammengelegt)"),
+    // RAW+JPEG pairs (library_pair_view.rs); ⌥R of the sensor view acts only in the single image
+    t("pair_switch", R, A, Key::R, "RAW+JPEG: andere Fassung zeigen (Auswahl: alle Paare)"),
     t("stack_review", R, N, Key::N, "Vergleichen: die ausgewählten Fotos bzw. die ganze Serie des aktiven Fotos"),
     t("stack_pick", R, A, Key::P, "ganze Serie als Auswahl markieren"),
     t("stack_reject", R, A, Key::X, "ganze Serie ablehnen"),
@@ -211,7 +213,7 @@ pub const ALL: &[Shortcut] = &[
     t("cmp_mode_compare", CM, N, Key::V, "Modus Vergleich (Felder nebeneinander)"),
     t("cmp_mode_tournament", CM, S, Key::T, "Modus Turnier (Duelle bis Platz 1–3)"),
     t("cmp_arrange", CM, N, Key::G, "Anordnung weiterschalten: Auto · 1 Reihe · 1 Spalte · 2 × 2 · Gewähltes groß · Alle"),
-    t("cmp_zoom", CM, N, Key::Z, "Einpassen ↔ 100 % (an Fokuspunkt, Gesicht oder schärfster Stelle)"),
+    t("cmp_zoom", CM, N, Key::Z, "Zoom umschalten: Einpassen ↔ zuletzt benutzte Stufe (an Fokuspunkt, Gesicht oder schärfster Stelle)"),
     t("cmp_zoom_200", CM, S, Key::Z, "200 %"),
     g("cmp_space", CM, "Leertaste halten", "100 % an der Maus, solange gehalten"),
     t("cmp_coupled", CM, N, Key::L, "Zoom und Verschieben gekoppelt an/aus"),
@@ -250,8 +252,8 @@ pub const ALL: &[Shortcut] = &[
     ts("stack_step_single", E, A, &[Key::ArrowLeft, Key::ArrowRight], "vorheriges / nächstes Foto mit gleichem Zoom, auch in zugeklappte Serien hinein (sie schließen sich wieder, wenn man sie verlässt)"),
     t("stack_toggle_single", E, N, Key::S, "Serie/Stapel des aktiven Fotos auf-/zuklappen (Filmstreifen)"),
     t("stack_open_enter", E, N, Key::Enter, "zugeklappte Serie im Filmstreifen aufklappen (wie Doppelklick)"),
-    t("zoom", E, N, Key::Z, "Einpassen ↔ 100 % (auch Leertaste)"),
-    t("zoom_space", E, N, Key::Space, "Einpassen ↔ 100 %"),
+    t("zoom", E, N, Key::Z, "Zoom umschalten: Einpassen ↔ zuletzt benutzte Stufe (auch Leertaste)"),
+    t("zoom_space", E, N, Key::Space, "Zoom umschalten"),
     t("before", E, S, Key::V, "Vorher ↔ Nachher: Standardentwicklung ↔ Aktuell (linke Seite wählbar)"),
     // held, not toggled (compare_view.rs `Peek`); the physical key left of 1 (left hand): "^" on German, "`" on US
     // keyboards, matched by its physical position whatever the layout (on a German Mac also the "<" key: macOS reports
@@ -278,7 +280,7 @@ pub const ALL: &[Shortcut] = &[
     g("remove_confirm", E, "↩ / Esc", "„Stelle entfernen“: markierte Stelle entfernen / Markierung verwerfen"),
     t("camera_jpeg", E, S, Key::R, "Referenz: Kamera-JPEG"),
     t("black_white", E, N, Key::V, "Farbe ↔ Schwarzweiß"),
-    t("focus_frame", E, S, Key::F, "Fokusfeld der Kamera ein/aus (Z/Klick: 100 % an dieser Stelle)"),
+    t("focus_frame", E, S, Key::F, "Fokusfeld der Kamera ein/aus (Z/Klick: zoomt an diese Stelle)"),
     t("clipping", E, N, Key::J, "Clipping anzeigen (Sensor-Ansicht: RAW-Clipping)"),
     t("hdr_glow", E, S, Key::J, "HDR: leuchtende Bereiche zeigen (mit HDR-Bildschirm: normal ↔ leuchtend)"),
     t("eyedropper", E, N, Key::W, "Weißabgleich am Bild (Klick: neutral setzen; Mausrad oder Ziehen ändert, ⇧ fein; nochmal W: Temperatur → Tönung → aus)"),
@@ -318,7 +320,7 @@ pub const ALL: &[Shortcut] = &[
     t("strip_info", U, CA, Key::I, "Infos im Filmstreifen ein/aus (Markierung, Sterne, Schnellsammlung auf den Miniaturen)"),
     t("f7", E, N, Key::F7, "linke Leiste ein/aus"),
     t("f8", E, N, Key::F8, "rechte Leiste ein/aus"),
-    g("single_click", E, "Einfachklick ins Bild", "Einpassen ↔ 100 % an dieser Stelle (ohne aktives Werkzeug)"),
+    g("single_click", E, "Einfachklick ins Bild", "Einpassen ↔ zuletzt benutzte Zoomstufe an dieser Stelle (ohne aktives Werkzeug)"),
     g("double_click", E, "Doppelklick ins Bild", "zurück zur Bibliothek (ohne aktives Werkzeug)"),
     g("trackpad", E, "Zwei Finger wischen / Mausrad", "vergrößertes Bild verschieben"),
     g("zoom_gesture", E, "Zusammenziehen / ⌘ oder ⌥ + Scrollen", "zoomen"),
@@ -405,12 +407,23 @@ fn is_modifier_symbol(c: char) -> bool {
 
 /// A display text for this platform: on macOS unchanged, on Windows and Linux the modifier symbols spelled out in
 /// the current language ("Strg+Z", "Ctrl+Z"). `tr` applies it, so every translated text follows it.
+/// The key symbols ⌫ and ⏎ are spelled out too: the interface fonts have no glyph for them (only the macOS system
+/// font does), elsewhere they showed as a box.
 pub fn platform_text(text: &str) -> std::borrow::Cow<'_, str> {
-    if cfg!(target_os = "macos") || !text.chars().any(is_modifier_symbol) {
+    if cfg!(target_os = "macos") || !text.chars().any(|c| is_modifier_symbol(c) || is_key_symbol(c)) {
         return std::borrow::Cow::Borrowed(text);
     }
     let names = [crate::tr("Strg+"), crate::tr("Alt+"), crate::tr("Umschalt+")].map(|n| n.trim_end_matches('+'));
-    std::borrow::Cow::Owned(spell_modifiers(text, names))
+    std::borrow::Cow::Owned(spell_keys(&spell_modifiers(text, names), [crate::tr("Rücktaste"), crate::tr("Enter")]))
+}
+
+fn is_key_symbol(c: char) -> bool {
+    matches!(c, '⌫' | '⏎')
+}
+
+/// ⌫ and ⏎ by name (`names`: Backspace, Enter in the current language).
+fn spell_keys(text: &str, names: [&str; 2]) -> String {
+    text.replace('⌫', names[0]).replace('⏎', names[1])
 }
 
 pub fn key_text(k: Key) -> String {
@@ -419,7 +432,8 @@ pub fn key_text(k: Key) -> String {
         Key::Space => crate::tr("Leertaste").into(),
         Key::Escape => "Esc".into(),
         Key::Tab => "Tab".into(),
-        Key::Backspace => "⌫".into(),
+        Key::Backspace if cfg!(target_os = "macos") => "⌫".into(),
+        Key::Backspace => crate::tr("Rücktaste").into(),
         Key::Backslash => "\\".into(),
         // the key left of 1: shown as engraved on a German keyboard ("^"); the locales give "`" for US keyboards
         Key::Backtick => crate::tr("^").into(),
@@ -582,6 +596,8 @@ mod tests {
         assert_eq!(spell_modifiers("(⌥-Klick: alle)", n), "(Alt-Klick: alle)");
         assert_eq!(spell_modifiers("ohne Taste", n), "ohne Taste");
         assert_eq!(spell_modifiers("⌘Z", ["Ctrl", "Alt", "Shift"]), "Ctrl+Z");
+        assert_eq!(spell_keys(&spell_modifiers("⌥⌘⌫", n), ["Rücktaste", "Enter"]), "Strg+Alt+Rücktaste");
+        assert_eq!(spell_keys("⌫ / Entf, ⏎ übernimmt", ["Backspace", "Enter"]), "Backspace / Entf, Enter übernimmt");
     }
 
     #[test]

@@ -86,7 +86,7 @@ type Step = fn(&mut develop::Settings, f64);
 #[ignore]
 fn preview_gpu_matches_cpu_and_is_fast() {
     let Ok(files) = std::env::var("GRAINEO_BENCH_RAWS") else { return };
-    let gpu = rawdev::gpu::gpu();
+    let gpu = rawdev::gpu::gpu_for_test();
     println!("GPU: {}", gpu.map_or("none".to_string(), |g| g.name.clone()));
     let steps: usize = std::env::var("GRAINEO_BENCH_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(7);
     let sliders: Vec<(&str, Step)> = vec![

@@ -1,5 +1,5 @@
 //! Text stored in the files (IPTC, EXIF comment, XMP: title, description, keywords, location,
-//! creator …) – for search only. Read once per file in the background (`file.text_stand = 1`);
+//! creator, copyright …) – for search only. Read once per file in the background (`file.text_stand = 1`);
 //! nothing in the files is changed.
 
 use std::collections::HashSet;
@@ -12,11 +12,31 @@ use crate::db::Db;
 
 /// All text fields of a file, deduplicated and separated by spaces.
 pub fn read(path: &Path, format: &str) -> String {
-    let mut parts: Vec<String> = Vec::new();
     #[cfg(target_os = "macos")]
-    if format != "X3F" && format != "X3I" && format != "VIDEO" {
-        parts.extend(crate::imageio::text_fields(path));
-    }
+    let header = if uses_imageio(format) { crate::imageio::text_fields(path) } else { Vec::new() };
+    #[cfg(not(target_os = "macos"))]
+    let header = if uses_imageio(format) { header_texts(path) } else { Vec::new() };
+    read_with(path, format, header)
+}
+
+/// Without ImageIO: the texts of the file header the own reader finds (IPTC, EXIF description, artist, copyright).
+#[cfg(not(target_os = "macos"))]
+fn header_texts(path: &Path) -> Vec<String> {
+    let Some(h) = crate::exif_header::read(path) else { return Vec::new() };
+    let mut out: Vec<String> = h.iptc.as_deref().map(crate::meta_read::iptc_fields).unwrap_or_default().into_iter().map(|(_, t)| t).collect();
+    out.extend([h.texts.description, h.texts.artist, h.texts.copyright].into_iter().flatten());
+    out
+}
+
+/// Formats whose text fields ImageIO reads.
+pub(crate) fn uses_imageio(format: &str) -> bool {
+    format != "X3F" && format != "X3I" && format != "VIDEO"
+}
+
+/// [`read`] with the text fields of the file header already read (`crate::header_pass`); adds embedded XMP and the
+/// sidecar.
+pub fn read_with(path: &Path, format: &str, header: Vec<String>) -> String {
+    let mut parts: Vec<String> = header;
     // embedded XMP (JPEG) and sidecar (also next to RAWs)
     if format == "JPG" {
         if let Some(x) = crate::xmp::jpeg_xmp(path) {
@@ -43,14 +63,26 @@ fn filler_text(t: &str) -> bool {
         || ["sony dsc", "dsc", "canon", "nikon", "fujifilm", "pentax", "samsung", "apple", "ricoh", "panasonic", "leica", "casio", "olympus", "kodak"].contains(&k.as_str())
 }
 
-/// Fill in text fields of files that lack them (at most `max`). Returns: processed.
-pub fn backfill(db: &Db, max: usize, cancel: &AtomicBool) -> Result<usize, String> {
-    let f = |e: rusqlite::Error| e.to_string();
-    // files not readable at an earlier run (network drive asleep): tried again once per program start
+/// Files not readable at an earlier run (network drive asleep): tried again once per program start.
+pub(crate) fn retry_unreadable_once(db: &Db) {
     static RETRY: std::sync::Once = std::sync::Once::new();
     RETRY.call_once(|| {
         let _ = db.conn.execute("UPDATE file SET text_read = 0 WHERE text_read = -1", []);
     });
+}
+
+/// Store the texts read from one file.
+pub(crate) fn store(c: &rusqlite::Connection, id: i64, t: String, readable: bool) -> rusqlite::Result<()> {
+    // not readable right now: -1 (again at the next start) instead of "read, no text"
+    let state = if t.is_empty() && !readable { -1 } else { 1 };
+    c.execute("UPDATE file SET text_read=?3, textmeta=?2 WHERE id=?1", params![id, Some(t).filter(|t| !t.is_empty()), state])?;
+    Ok(())
+}
+
+/// Fill in text fields of files that lack them (at most `max`). Returns: processed.
+pub fn backfill(db: &Db, max: usize, cancel: &AtomicBool) -> Result<usize, String> {
+    let f = |e: rusqlite::Error| e.to_string();
+    retry_unreadable_once(db);
     let open_set: Vec<(i64, String, String)> = {
         let mut st = db
             .conn
@@ -67,9 +99,7 @@ pub fn backfill(db: &Db, max: usize, cancel: &AtomicBool) -> Result<usize, Strin
         let read_result: Vec<(i64, String, bool)> = chunk.iter().map(|(id, p, fm)| (*id, read(Path::new(p), fm), std::fs::File::open(p).is_ok())).collect();
         let tx = db.conn.unchecked_transaction().map_err(f)?;
         for (id, t, readable) in read_result {
-            // not readable right now: -1 (again at the next start) instead of "read, no text"
-            let state = if t.is_empty() && !readable { -1 } else { 1 };
-            tx.execute("UPDATE file SET text_read=?3, textmeta=?2 WHERE id=?1", params![id, Some(t).filter(|t| !t.is_empty()), state]).map_err(f)?;
+            store(&tx, id, t, readable).map_err(f)?;
             n += 1;
         }
         tx.commit().map_err(f)?;

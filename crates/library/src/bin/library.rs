@@ -7,25 +7,34 @@
 //! library vorschau ANZAHL [THREADS]  create thumbnails for the first ANZAHL images (measurement)
 //! library status                  numbers of the library and the cache
 //! ```
-//! Database: `GRAINEO_LIBRARY_DB` or `~/Library/Application Support/graineo/library.sqlite`.
+//! Database: `GRAINEO_LIBRARY_DB`, the data folder `GRAINEO_DATA_DIR`, or – only with `--real-library` and while
+//! graineo is not running – the real library (`library::tool_guard`; it is never migrated here).
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use library::{reconcile, db::Db, lightroom, preview};
 
+/// The command-line tool has no trash: a move between volumes is refused instead of deleting the source.
+fn no_trash(_: &[std::path::PathBuf], _: &std::path::Path) -> Result<(), String> {
+    Err("no trash in the command-line tool: move between volumes in the app".into())
+}
+
 fn main() {
     // shorten output: paths relative to the user's Pictures folder
     let images = sysdirs::home().map(|h| format!("{}/Pictures/", h.display())).unwrap_or_default();
-    let args: Vec<String> = std::env::args().collect();
+    let real = library::tool_guard::real_flag_given();
+    let args: Vec<String> = std::env::args().filter(|a| a != library::tool_guard::REAL_LIBRARY_FLAG).collect();
     let cmd = args.get(1).map(String::as_str).unwrap_or("status");
-    if std::env::var_os("GRAINEO_LIBRARY_DB").is_none() {
+    let t_open = Instant::now();
+    // the real library only with --real-library and the instance lock; only the app migrates it
+    let path = library::tool_guard::tool_library_path(real).unwrap_or_else(|e| error(&e));
+    if !library::tool_guard::is_real_library(&path) && std::env::var_os("GRAINEO_LIBRARY_DB").is_none() {
         for m in library::migrate() {
             eprintln!("renamed: {m}");
         }
     }
-    let t_open = Instant::now();
-    let db = match Db::standard() {
+    let db = match Db::open(&path) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("cannot open library: {e}");
@@ -50,7 +59,7 @@ fn main() {
             let z = std::path::PathBuf::from(args.get(3).unwrap_or_else(|| error("target missing")));
             let t = Instant::now();
             let upfront = std::cell::Cell::new(0u128);
-            let k = library::card_import::scan_with(&db, &q, &|v| upfront.set(t.elapsed().as_millis().max(1) + 0 * v.len() as u128), &|_, _| {});
+            let k = library::card_import::scan_with(&db, &q, &|_| upfront.set(t.elapsed().as_millis().max(1)), &|_, _| {});
             let ts = t.elapsed().as_millis();
             let t2 = Instant::now();
             let b = library::card_import::import(&k, &z, None, &std::sync::atomic::AtomicBool::new(false), &|_| {});
@@ -226,17 +235,17 @@ fn main() {
                 "wertung" => db.set_rating(&[b], arg.parse().ok(), None, args.get(4).and_then(|e| e.parse().ok())).map_err(|e| e.to_string()).and_then(|_| library::sync::write_sidecar(&db, d)),
                 "kopie" => library::sync::create_copy(&db, b, None).map(|_| ()),
                 "stichwort" => library::sync::change_keywords(&db, &[b], &[arg.clone()], &[]).map(|_| ()),
-                "verschieben" => library::relocate::plan_files(&db, &[d], std::path::Path::new(&arg), None).and_then(|mut v| library::relocate::execute_step(&db, &mut v)),
+                "verschieben" => library::relocate::plan_files(&db, &[d], std::path::Path::new(&arg), None).and_then(|mut v| library::relocate::execute_step(&db, &mut v, &no_trash)),
                 _ => {
                     let dir = db.file_path(d).unwrap().parent().unwrap().to_path_buf();
-                    library::relocate::plan_files(&db, &[d], &dir, Some(&arg)).and_then(|mut v| library::relocate::execute_step(&db, &mut v))
+                    library::relocate::plan_files(&db, &[d], &dir, Some(&arg)).and_then(|mut v| library::relocate::execute_step(&db, &mut v, &no_trash))
                 }
             };
             println!("{cmd}: {r:?} in {:?}", t.elapsed());
         }
         "rueckgaengig" => {
             let mut v = library::relocate::journals().into_iter().find(|v| v.status == "fertig").unwrap_or_else(|| error("nothing"));
-            println!("{}: {:?}", v.title.clone(), library::relocate::undo(&db, &mut v));
+            println!("{}: {:?}", v.title.clone(), library::relocate::undo(&db, &mut v, &no_trash));
         }
         "sichern" => {
             let t = Instant::now();

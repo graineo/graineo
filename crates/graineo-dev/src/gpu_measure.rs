@@ -46,7 +46,7 @@ fn run_way(path: &Path, key: &develop::SppKey, gpu: bool, runs: usize, quattro: 
             develop::quattro::forget(path);
         }
         let t = Instant::now();
-        let c = develop::spp::working_key(path, key, gpu, &cancel).map_err(anyhow::Error::msg)?;
+        let c = develop::spp::working_key(path, &key.with_engine(develop::spp::engine(gpu)), &cancel).map_err(anyhow::Error::msg)?;
         let s = t.elapsed().as_secs_f64();
         used = develop::spp::last_used_gpu();
         if !(warm && i == 0) {

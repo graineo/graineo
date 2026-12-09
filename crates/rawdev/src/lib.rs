@@ -21,6 +21,7 @@ pub mod merged;
 pub mod foveon_frames;
 pub mod lr_masks;
 pub mod render;
+pub mod strip_export;
 pub mod wb;
 pub mod wb_pick;
 pub mod timings;
@@ -30,3 +31,8 @@ pub use doc::{apple, is_editable, is_image, is_raw, RawDoc, Stage};
 pub mod film_profiles;
 
 pub mod color;
+
+/// Hands this crate's GPU path to the warm-up list ([`pools::gpu_warm`]).
+pub fn register_gpu_warm_up() {
+    pools::gpu_warm::register(&[&gpu::WARM]);
+}

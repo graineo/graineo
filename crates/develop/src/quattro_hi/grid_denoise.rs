@@ -56,6 +56,8 @@ pub struct GridDenoise {
     pub variance: f64,
     /// long exposure, see [`night`]
     pub night: Option<Night>,
+    /// where the range filter computes
+    pub exec: super::gpu::Exec,
 }
 
 /// Long exposure: the half scale keeps at least `share` of the mix, and the filter strengths change.
@@ -243,38 +245,105 @@ pub(super) fn range_filter(img: &[Px], factors: &[Px], w: usize, h: usize, r: us
     out
 }
 
-/// One output row of [`range_filter`]. On x86_64 also compiled for AVX2+FMA and chosen at run time (same arithmetic,
-/// no contraction: the bits do not change).
+/// One cell of [`range_filter`]: the neighbours line by line, left to right (edge cells repeated). This order is the
+/// reference: [`range_filter_block`] keeps it per cell, so both give the same bits.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn range_filter_cell(img: &[Px], factors: &[Px], w: usize, r: usize, curve: &[f32], y: usize, x: usize, lines: &[usize]) -> Px {
+    let r = r as isize;
+    let (centre, f) = (img[y * w + x], factors[y * w + x]);
+    let (mut total, mut acc) = (0f32, [0f32; 3]);
+    let inside = x as isize >= r && x as isize + r < w as isize;
+    for &line in lines {
+        let mut take = |n: &Px| {
+            let (d0, d1, d2) = (n[0] - centre[0], n[1] - centre[1], n[2] - centre[2]);
+            let step = ((d2 * d2 * f[2] + d1 * d1 * f[1]) + d0 * d0 * f[0]) + 0.5;
+            if step < WEIGHT_STEPS as f32 {
+                let wt = curve[step as usize];
+                total += wt;
+                acc[0] += wt * n[0];
+                acc[1] += wt * n[1];
+                acc[2] += wt * n[2];
+            }
+        };
+        if inside {
+            img[line + x - r as usize..=line + x + r as usize].iter().for_each(&mut take);
+        } else {
+            for dx in -r..=r {
+                take(&img[line + (x as isize + dx).clamp(0, w as isize - 1) as usize]);
+            }
+        }
+    }
+    if total > 0.0 { acc.map(|v| v / total) } else { centre }
+}
+
+/// Cells handled together by [`range_filter_block`] (one NEON vector).
+#[cfg(target_arch = "aarch64")]
+const LANES: usize = 4;
+
+/// [`LANES`] neighbouring cells of [`range_filter`] away from the left and right edge, with NEON, lane by lane in the
+/// order of [`range_filter_cell`]: the same neighbours, the same operations (separate multiply and add, no fused
+/// multiply-add) and the same sums per cell, so the bits do not change. A neighbour beyond the weight curve adds +0
+/// or −0, which leaves the sums unchanged (they start at +0 and never become −0).
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn range_filter_block(img: &[Px], factors: &[Px], w: usize, r: usize, curve: &[f32], y: usize, x0: usize, lines: &[usize], out: &mut [Px]) {
+    use std::arch::aarch64::*;
+    assert!(x0 >= r && x0 + r + LANES <= w && out.len() == LANES && curve.len() == WEIGHT_STEPS);
+    // SAFETY: NEON is part of every aarch64 processor; every load reads 4 whole cells inside the row checked above
+    // (`lines` hold row starts of `img`), every curve index is below WEIGHT_STEPS (masked to 0 otherwise).
+    unsafe {
+        let centre = vld3q_f32(img.as_ptr().add(y * w + x0) as *const f32);
+        let f = vld3q_f32(factors.as_ptr().add(y * w + x0) as *const f32);
+        let (half, limit, zero) = (vdupq_n_f32(0.5), vdupq_n_f32(WEIGHT_STEPS as f32), vdupq_n_f32(0.0));
+        let (mut total, mut a0, mut a1, mut a2) = (zero, zero, zero, zero);
+        let cp = curve.as_ptr();
+        for &line in lines {
+            assert!(line + x0 + r + LANES <= img.len());
+            let mut p = img.as_ptr().add(line + x0 - r) as *const f32;
+            for _ in 0..=2 * r {
+                let n = vld3q_f32(p);
+                let (d0, d1, d2) = (vsubq_f32(n.0, centre.0), vsubq_f32(n.1, centre.1), vsubq_f32(n.2, centre.2));
+                let step = vaddq_f32(vaddq_f32(vaddq_f32(vmulq_f32(vmulq_f32(d2, d2), f.2), vmulq_f32(vmulq_f32(d1, d1), f.1)), vmulq_f32(vmulq_f32(d0, d0), f.0)), half);
+                let ok = vcltq_f32(step, limit);
+                let idx = vandq_u32(vcvtq_u32_f32(step), ok);
+                let mut wt = vdupq_n_f32(*cp.add(vgetq_lane_u32::<0>(idx) as usize));
+                wt = vsetq_lane_f32::<1>(*cp.add(vgetq_lane_u32::<1>(idx) as usize), wt);
+                wt = vsetq_lane_f32::<2>(*cp.add(vgetq_lane_u32::<2>(idx) as usize), wt);
+                wt = vsetq_lane_f32::<3>(*cp.add(vgetq_lane_u32::<3>(idx) as usize), wt);
+                let wt = vbslq_f32(ok, wt, zero);
+                total = vaddq_f32(total, wt);
+                a0 = vaddq_f32(a0, vmulq_f32(wt, n.0));
+                a1 = vaddq_f32(a1, vmulq_f32(wt, n.1));
+                a2 = vaddq_f32(a2, vmulq_f32(wt, n.2));
+                p = p.add(3);
+            }
+        }
+        let some = vcgtq_f32(total, zero);
+        let res = float32x4x3_t(vbslq_f32(some, vdivq_f32(a0, total), centre.0), vbslq_f32(some, vdivq_f32(a1, total), centre.1), vbslq_f32(some, vdivq_f32(a2, total), centre.2));
+        vst3q_f32(out.as_mut_ptr() as *mut f32, res);
+    }
+}
+
+/// One output row of [`range_filter`]: on aarch64 the cells near the left and right edge one by one, the rest in
+/// NEON blocks of `LANES`; elsewhere cell by cell. On x86_64 also compiled for AVX2+FMA and chosen at run time (same arithmetic, no contraction: the bits
+/// do not change).
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn range_filter_row_impl(img: &[Px], factors: &[Px], w: usize, h: usize, r: usize, curve: &[f32], y: usize, row: &mut [Px]) {
-    let r = r as isize;
-    let lines: Vec<usize> = (-r..=r).map(|dy| (y as isize + dy).clamp(0, h as isize - 1) as usize * w).collect();
-    for (x, o) in row.iter_mut().enumerate() {
-        let (centre, f) = (img[y * w + x], factors[y * w + x]);
-        let (mut total, mut acc) = (0f32, [0f32; 3]);
-        let inside = x as isize >= r && x as isize + r < w as isize;
-        for &line in &lines {
-            let mut take = |n: &Px| {
-                let (d0, d1, d2) = (n[0] - centre[0], n[1] - centre[1], n[2] - centre[2]);
-                let step = ((d2 * d2 * f[2] + d1 * d1 * f[1]) + d0 * d0 * f[0]) + 0.5;
-                if step < WEIGHT_STEPS as f32 {
-                    let wt = curve[step as usize];
-                    total += wt;
-                    acc[0] += wt * n[0];
-                    acc[1] += wt * n[1];
-                    acc[2] += wt * n[2];
-                }
-            };
-            if inside {
-                img[line + x - r as usize..=line + x + r as usize].iter().for_each(&mut take);
-            } else {
-                for dx in -r..=r {
-                    take(&img[line + (x as isize + dx).clamp(0, w as isize - 1) as usize]);
-                }
-            }
+    let ri = r as isize;
+    let lines: Vec<usize> = (-ri..=ri).map(|dy| (y as isize + dy).clamp(0, h as isize - 1) as usize * w).collect();
+    let mut x = 0;
+    while x < w {
+        #[cfg(target_arch = "aarch64")]
+        if x >= r && x + LANES + r <= w {
+            range_filter_block(img, factors, w, r, curve, y, x, &lines, &mut row[x..x + LANES]);
+            x += LANES;
+            continue;
         }
-        *o = if total > 0.0 { acc.map(|v| v / total) } else { centre };
+        row[x] = range_filter_cell(img, factors, w, r, curve, y, x, &lines);
+        x += 1;
     }
 }
 
@@ -404,10 +473,64 @@ fn smooth_within_edges(img: &mut [Px], map: &[f32], w: usize, h: usize) {
 }
 
 /// All passes of one scale on `img` (`w × h`).
-fn scale_pass(img: &[Px], w: usize, h: usize, p: &GridDenoise, scale: usize, clock: &mut super::Clock) -> Vec<Px> {
+/// The noise model of `scale` (0 = full, 1 = half) for the settings `p`.
+fn scale_noise(p: &GridDenoise, scale: usize) -> Noise {
     let share = if scale == 0 { 1.0 } else { 0.25 } * p.variance;
     let rise = if scale == 1 && p.night.is_some() { 5.0 } else { 31.0 };
-    let noise = Noise { model: MODEL.map(|m| m.map(|v| v * share)), dark: dark_curve(rise) };
+    Noise { model: MODEL.map(|m| m.map(|v| v * share)), dark: dark_curve(rise) }
+}
+
+/// Everything the graphics card needs for the passes of one scale ([`super::grid_gpu`]), from the same functions
+/// as the processor path; the f64 parts of the noise model as f32.
+pub(super) struct ScaleNumbers {
+    /// white balance on the grid values
+    pub gains: [f32; 3],
+    /// noise model on the white-balanced grid (pre-filter, range factors), per layer constant, linear, quadratic
+    pub balanced: [[f32; 3]; 3],
+    /// noise model on the grid itself (edge limits)
+    pub plain: [[f32; 3]; 3],
+    /// factor on the variance towards black (`DARK_STEPS + 1` entries)
+    pub dark: Vec<f32>,
+    /// pre-filter: luma below which dark cells count as black, full share up to, no share from, dark cells up to
+    pub black: f32,
+    pub full_until: f32,
+    pub none_from: f32,
+    pub dark_until: f32,
+    /// steps of the weight curve per unit of variance
+    pub steps: f32,
+    /// mixing matrix of the variances in cells smoothed as dark (row-major)
+    pub dark_mix: [f32; 9],
+    pub radius: usize,
+    pub curve: Vec<f32>,
+}
+
+pub(super) fn scale_numbers(p: &GridDenoise, scale: usize) -> ScaleNumbers {
+    let noise = scale_noise(p, scale);
+    let balanced = noise.balanced(&p.gains);
+    let top_gain = p.gains[0].max(p.gains[1]).max(p.gains[2]) as f32;
+    let (radius, floor) = WINDOW[scale];
+    let f32s = |m: &[[f64; 3]; 3]| m.map(|r| r.map(|v| v as f32));
+    ScaleNumbers {
+        gains: p.gains.map(|g| g as f32),
+        balanced: f32s(&balanced.model),
+        plain: f32s(&noise.model),
+        black: (balanced.model[0][0].sqrt() * 6.0) as f32,
+        full_until: 200.0 * top_gain,
+        none_from: 225.0 * top_gain,
+        dark_until: 212.5 * top_gain,
+        steps: (WEIGHT_STEPS - 1) as f32 / (8.0 / p.strength(scale)),
+        dark_mix: std::array::from_fn(|i| DARK_MIX[i / 3][i % 3] as f32),
+        radius,
+        curve: weight_curve(floor),
+        dark: noise.dark,
+    }
+}
+
+/// Radius of the edge map window and reach of the recursive mean, for the card.
+pub(super) const CARD_EDGE: (usize, f32) = (EDGE_RADIUS, REACH);
+
+fn scale_pass(img: &[Px], w: usize, h: usize, p: &GridDenoise, scale: usize, clock: &mut super::Clock) -> Vec<Px> {
+    let noise = scale_noise(p, scale);
     let gains = p.gains.map(|g| g as f32);
     let balanced: Vec<Px> = img.par_iter().map(|v| [v[0] * gains[0], v[1] * gains[1], v[2] * gains[2]]).collect();
     let balanced_noise = noise.balanced(&p.gains);
@@ -417,11 +540,11 @@ fn scale_pass(img: &[Px], w: usize, h: usize, p: &GridDenoise, scale: usize, clo
     let (radius, floor) = WINDOW[scale];
     let curve = weight_curve(floor);
     clock.lap(if scale == 0 { "grid: pre-filter, full scale" } else { "grid: pre-filter, half scale" });
-    let mut out = super::gpu::range_filter(&pre, &factors, w, h, radius, &curve).unwrap_or_else(|| range_filter(&pre, &factors, w, h, radius, &curve));
+    let mut out = super::gpu::range_filter(p.exec, &pre, &factors, w, h, radius, &curve).unwrap_or_else(|| range_filter(&pre, &factors, w, h, radius, &curve));
     out.par_iter_mut().for_each(|v| *v = [v[0] / gains[0], v[1] / gains[1], v[2] / gains[2]]);
     clock.lap(if scale == 0 { "grid: range filter 11 x 11" } else { "grid: range filter 31 x 31" });
     let limits = edge_limits(img, &noise);
-    let map = edge_map(img, &limits, w, h);
+    let map = super::gpu::edge_map(p.exec, img, &limits, w, h, EDGE_RADIUS).unwrap_or_else(|| edge_map(img, &limits, w, h));
     clock.lap(if scale == 0 { "grid: edge map, full scale" } else { "grid: edge map, half scale" });
     smooth_within_edges(&mut out, &map, w, h);
     clock.lap(if scale == 0 { "grid: edge-aware mean, full scale" } else { "grid: edge-aware mean, half scale" });
@@ -429,7 +552,7 @@ fn scale_pass(img: &[Px], w: usize, h: usize, p: &GridDenoise, scale: usize, clo
 }
 
 /// Size of the half scale along an axis of `n` cells: the smallest even number of at least half.
-fn half_size(n: usize) -> usize {
+pub(super) fn half_size(n: usize) -> usize {
     (n.div_ceil(2) + 1) & !1
 }
 
@@ -467,13 +590,9 @@ fn double_taps(i: usize, n: usize) -> [(usize, f32); 2] {
     [(cell.clamp(0, n as isize - 1) as usize, 0.75), (other.clamp(0, n as isize - 1) as usize, 0.25)]
 }
 
-/// Brightness offset and steps of the curve that mixes the scales.
-const MIX_OFFSET: f64 = 448.21875;
-const MIX_STEPS: usize = 14343;
-
-/// Mixes the half scale `coarse` (enlarged) into the full scale `fine` (in place): mostly in the dark, less where
-/// the two scales disagree (an edge the half scale blurred); `least` is the smallest share of the half scale.
-fn mix_scales(fine: &mut [Px], coarse: &[Px], least: f32) {
+/// The two curves of [`mix_scales`]: share of the half scale by brightness ([`MIX_STEPS`] entries) and the factor
+/// by the disagreement of the scales (1024 entries).
+pub(super) fn mix_tables() -> (Vec<f32>, Vec<f32>) {
     let by_brightness: Vec<f32> = (0..MIX_STEPS)
         .map(|i| {
             let y = ((4.0f32 - i as f32 * 0.000_209_161_27) - 1.0) / 3.0;
@@ -481,6 +600,17 @@ fn mix_scales(fine: &mut [Px], coarse: &[Px], least: f32) {
         })
         .collect();
     let agreement: Vec<f32> = (0..1024).map(|i| f64::from(i as f32 / -1023.0 * 3.0).tanh().clamp(-1.0, 1.0) as f32 + 1.0).collect();
+    (by_brightness, agreement)
+}
+
+/// Brightness offset and steps of the curve that mixes the scales.
+pub(super) const MIX_OFFSET: f64 = 448.21875;
+const MIX_STEPS: usize = 14343;
+
+/// Mixes the half scale `coarse` (enlarged) into the full scale `fine` (in place): mostly in the dark, less where
+/// the two scales disagree (an edge the half scale blurred); `least` is the smallest share of the half scale.
+fn mix_scales(fine: &mut [Px], coarse: &[Px], least: f32) {
+    let (by_brightness, agreement) = mix_tables();
     fine.par_iter_mut().zip(coarse.par_iter()).for_each(|(f, c)| {
         let peak = f[0].max(f[1].max(f[2]));
         let mut share = by_brightness[nearest((f64::from(peak) - MIX_OFFSET).clamp(1.0, MIX_STEPS as f64)) - 1];
@@ -501,6 +631,11 @@ fn mix_scales(fine: &mut [Px], coarse: &[Px], least: f32) {
 pub fn denoise(grid: &[Px], w: usize, h: usize, p: &GridDenoise) -> Vec<Px> {
     assert_eq!(grid.len(), w * h, "grid size");
     let mut clock = super::Clock::start();
+    // fast way: the whole stage as one job on the card (one upload, one readback)
+    if let Some(out) = super::grid_gpu::denoise(grid, w, h, p) {
+        clock.lap("grid: both scales on the card");
+        return out;
+    }
     let mut fine = scale_pass(grid, w, h, p, 0, &mut clock);
     let (hw, hh) = (half_size(w), half_size(h));
     let small = resample(grid, w, h, hw, hh, halve_taps);
@@ -515,8 +650,26 @@ pub fn denoise(grid: &[Px], w: usize, h: usize, p: &GridDenoise) -> Vec<Px> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn edge_map_on_the_card_matches() {
+        if !crate::quattro_hi::gpu::available_for_test() {
+            return;
+        }
+        let (w, h) = (203, 97);
+        let mut seed = 7u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let img: Vec<Px> = (0..w * h).map(|i| { let b = if i % w < w / 2 { 200.0 } else { 900.0 }; [b + 40.0 * next(), b + 30.0 * next(), b + 20.0 * next()] }).collect();
+        let noise = Noise { model: MODEL, dark: dark_curve(31.0) };
+        let limits = edge_limits(&img, &noise);
+        let card = crate::quattro_hi::gpu::edge_map(crate::quattro_hi::gpu::Exec::GraphicsCard, &img, &limits, w, h, EDGE_RADIUS).expect("card");
+        assert_eq!(card, edge_map(&img, &limits, w, h));
+    }
+
     fn settings() -> GridDenoise {
-        GridDenoise { gains: [1.2, 1.0, 1.1], step: 2, variance: 1.0, night: None }
+        GridDenoise { gains: [1.2, 1.0, 1.1], step: 2, variance: 1.0, night: None, exec: crate::quattro_hi::gpu::Exec::Processor }
     }
 
     use crate::quattro_hi::tests::noise;
@@ -543,6 +696,55 @@ mod tests {
         assert!((left[1] - 400.0).abs() < 20.0 && (right[1] - 4000.0).abs() < 40.0, "{left:?} {right:?}");
         let (before, after) = (out[32 * w + w / 2 - 1], out[32 * w + w / 2]);
         assert!(after[1] - before[1] > 1000.0, "{before:?} {after:?}");
+    }
+
+    /// The blocks of the range filter give the same bits as the cell-by-cell reference (sizes with odd edges,
+    /// both radii, steps beyond the curve).
+    #[test]
+    fn range_filter_blocks_match_cells() {
+        for &(w, h, r) in &[(53usize, 9usize, 5usize), (70, 7, 15), (31, 5, 15), (9, 4, 2)] {
+            let img: Vec<Px> = (0..w * h).map(|i| [500.0 + 90.0 * noise(3 * i), 400.0 + 70.0 * noise(3 * i + 1), 300.0 + 40.0 * noise(3 * i + 2)]).collect();
+            let factors: Vec<Px> = (0..w * h).map(|i| [0.05 + 0.04 * noise(7 * i), 0.08 + 0.05 * noise(7 * i + 1), 0.1 + 0.05 * noise(7 * i + 2)]).collect();
+            let curve = weight_curve(0.3);
+            let got = range_filter(&img, &factors, w, h, r, &curve);
+            for y in 0..h {
+                let ri = r as isize;
+                let lines: Vec<usize> = (-ri..=ri).map(|dy| (y as isize + dy).clamp(0, h as isize - 1) as usize * w).collect();
+                for x in 0..w {
+                    let want = range_filter_cell(&img, &factors, w, r, &curve, y, x, &lines);
+                    assert_eq!(got[y * w + x].map(f32::to_bits), want.map(f32::to_bits), "{w}x{h} r {r} at {x},{y}");
+                }
+            }
+        }
+    }
+
+    /// Timing of the blocks against the cell-by-cell form on grid sizes of the dp Quattro (one thread per row as in
+    /// the app): `cargo test --release -p develop range_filter_speed -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn range_filter_speed() {
+        for &(w, h, r) in &[(2712usize, 1808usize, 5usize), (1356, 904, 15)] {
+            let img: Vec<Px> = (0..w * h).map(|i| [500.0 + 90.0 * noise(3 * i), 400.0 + 70.0 * noise(3 * i + 1), 300.0 + 40.0 * noise(3 * i + 2)]).collect();
+            let factors: Vec<Px> = (0..w * h).map(|i| [0.05 + 0.04 * noise(7 * i), 0.08 + 0.05 * noise(7 * i + 1), 0.1 + 0.05 * noise(7 * i + 2)]).collect();
+            let curve = weight_curve(0.3);
+            for _ in 0..3 {
+                let t = std::time::Instant::now();
+                let mut cells = vec![[0f32; 3]; w * h];
+                cells.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+                    let ri = r as isize;
+                    let lines: Vec<usize> = (-ri..=ri).map(|dy| (y as isize + dy).clamp(0, h as isize - 1) as usize * w).collect();
+                    for (x, o) in row.iter_mut().enumerate() {
+                        *o = range_filter_cell(&img, &factors, w, r, &curve, y, x, &lines);
+                    }
+                });
+                let a = t.elapsed();
+                let t = std::time::Instant::now();
+                let blocks = range_filter(&img, &factors, w, h, r, &curve);
+                let b = t.elapsed();
+                assert!(cells.iter().zip(&blocks).all(|(p, q)| p.map(f32::to_bits) == q.map(f32::to_bits)));
+                eprintln!("{w}x{h} r {r}: cells {a:?}, blocks {b:?}");
+            }
+        }
     }
 
     #[test]

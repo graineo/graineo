@@ -39,16 +39,20 @@ pub use x3f_sys::MergeFrame;
 /// graineo addition: test switch for the alternative Merrill parts.
 pub use x3f_sys::merrill_new;
 // graineo addition: highlight reconstruction registered by the application
-pub use x3f_sys::{set_highlight_hook, HighlightHook, HighlightInput};
+pub use x3f_sys::{HighlightCapture, HighlightHook, HighlightInput, HighlightWeight};
 // graineo addition: graphics card chosen by the application
 pub use x3f_sys::{set_adapter_pick, AdapterPick};
 // graineo addition: GPU error count of the application (silently discarded GPU work)
 pub use x3f_sys::{set_gpu_error_count, GpuErrorCount};
+// graineo addition: the application's turn for the card and its memory book (`x3f_base::gpu_host`)
+pub use x3f_sys::{set_gpu_host, GpuHost};
+// graineo addition: the application's graphics device, shared with the SPP tile noise reduction
+#[cfg(all(any(feature = "gpu", feature = "spp-gpu"), not(target_arch = "wasm32")))]
+pub use x3f_sys::{set_shared_device, DeviceSource, SharedDevice};
 /// graineo addition: diagnostics of the SPP GPU noise reduction.
-pub use x3f_sys::{
-    gpu_device_lost, spp_gpu_adapter, spp_gpu_release, spp_last_used_gpu, SppCaCorrection, SppNoiseSliders, SppRequest, SppSource,
-    SppTileCache, SppWorking,
-};
+pub use x3f_sys::{gpu_device_lost, spp_gpu_adapter, spp_gpu_release};
+/// graineo addition: the Merrill SPP render (crate `x3f-spp`).
+pub use x3f_spp::{ResidentBase, SppCaCorrection, SppEngine, SppNoiseSliders, SppRequest, SppSource, SppTileCache, SppWorking};
 // graineo addition: BM3D only on the colour
 pub use x3f_sys::{chroma_bm3d_rgb, ChromaBm3dInfo, Control};
 pub use x3f_sys::{ColorMode, DenoiseAlgorithm, DenoiseBackend, DenoiseOptions, NlmOptions};
@@ -78,7 +82,7 @@ pub use globals::{
 pub use icc::{color_icc_profile, srgb_icc_profile};
 pub use image::{Image, ImageLevels, Preview};
 pub use scene::{
-    prepare_scene_linear, read_as_shot_crop, SceneLinearImage, SceneLinearOptions,
+    prepare_scene_linear, prepare_scene_linear_with_raw, read_as_shot_crop, SceneLinearImage, SceneLinearOptions,
     WhiteBalanceCalibration,
 };
 pub use x3i::{frame_ev, is_x3i, FrameEntry, X3iContainer};
@@ -786,15 +790,16 @@ impl Reader {
     }
 
     /// graineo addition: the preparation of a Merrill photo for [`Self::spp_base`], to be kept between computations
-    /// (see [`SppSource`]); `gpu`: as the graphics card path prepares. Requires loaded CAMF, RAW, property and
-    /// thumbnail sections.
+    /// (see [`SppSource`]) for the way of computing `engine`. Requires loaded CAMF, RAW, property and thumbnail
+    /// sections. `highlight`: the application's highlight reconstruction (its result: [`SppSource::highlight`]).
     pub fn spp_source(
         &self,
-        gpu: bool,
+        engine: SppEngine,
+        highlight: Option<HighlightHook>,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<SppSource, Error> {
         // SAFETY: the reader owns the parsed data set exclusively for this call.
-        Ok(unsafe { sys::spp_source(self.x3f.as_ptr(), gpu, sys::Control::new(cancel)) }?)
+        Ok(unsafe { x3f_spp::spp_source(self.x3f.as_ptr(), engine, highlight, sys::Control::new(cancel)) }?)
     }
 
     /// graineo addition (not part of x3fuse-core): the Merrill SPP working image after preparation, noise
@@ -808,7 +813,7 @@ impl Reader {
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<SppWorking, Error> {
         // SAFETY: the reader owns the parsed data set exclusively for this call.
-        Ok(unsafe { sys::spp_base(self.x3f.as_ptr(), request, sys::Control::new(cancel)) }?)
+        Ok(unsafe { x3f_spp::spp_base(self.x3f.as_ptr(), request, sys::Control::new(cancel)) }?)
     }
 
     /// Dump as DNG (LinearRaw with DNG-specific tags).

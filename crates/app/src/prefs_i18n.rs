@@ -89,6 +89,14 @@ pub(super) fn general(ui: &mut egui::Ui) {
     });
     default_apps(ui);
     explorer_menu(ui);
+    group(ui, crate::tr("Mitteilungen"), |ui| {
+        row(ui, crate::tr("Mitteilung, wenn ein Import fertig ist"), Some(crate::tr("Nur wenn graineo nicht im Vordergrund ist.")), |ui| {
+            let mut on = crate::system_notice::enabled();
+            if toggle(ui, &mut on) {
+                library::settings::set("importNotify", serde_json::json!(on));
+            }
+        });
+    });
     group(ui, crate::tr("Updates"), |ui| {
         row(ui, crate::tr("Automatisch nach Updates suchen"), Some(crate::tr("Einmal am Tag eine Anfrage an GitHub; es werden keine Daten gesendet.")), |ui| {
             crate::help::info(ui, "prefs-updates", "Updates", &crate::help::UPDATES);

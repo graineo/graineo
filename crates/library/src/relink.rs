@@ -318,8 +318,10 @@ pub fn execute(db: &Db, plan: &Plan, cache: Option<&Cache>) -> Result<Outcome, S
     }
     // the entries the sync made at the target go first (rows, images by cascade, folder states so the next sync looks
     // at the folders again); the known entries with their edits take their place
+    let mut gone: Vec<i64> = Vec::new();
     if !replace.is_empty() {
         let ids = serde_json::to_string(&replace).map_err(|e| e.to_string())?;
+        gone = tx.prepare("SELECT id FROM file WHERE folder IN (SELECT value FROM json_each(?1))").and_then(|mut st| st.query_map([&ids], |r| r.get(0))?.collect()).map_err(f)?;
         tx.execute("DELETE FROM folder_scan WHERE EXISTS (SELECT 1 FROM folder o WHERE o.id IN (SELECT value FROM json_each(?1)) AND o.root = folder_scan.root AND o.path = folder_scan.rel)", [&ids]).map_err(f)?;
         tx.execute("DELETE FROM file WHERE folder IN (SELECT value FROM json_each(?1))", [&ids]).map_err(f)?;
         tx.execute("DELETE FROM folder WHERE id IN (SELECT value FROM json_each(?1))", [&ids]).map_err(f)?;
@@ -348,6 +350,8 @@ pub fn execute(db: &Db, plan: &Plan, cache: Option<&Cache>) -> Result<Outcome, S
     }
     let new_root: i64 = tx.query_row("SELECT o.root FROM folder o WHERE o.id = ?1", [plan.folder], |r| r.get(0)).map_err(f)?;
     tx.commit().map_err(f)?;
+    // the rows the sync made at the target are gone for good: their developed previews too
+    crate::preview::forget_files(&gone);
     out.root = new_root;
     // previews: old key (old path, old size/time) → new key (new path, size/time from the disk)
     let standard;

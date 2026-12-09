@@ -105,7 +105,7 @@ pub struct MoveFolder {
     test_contents: bool,
 }
 
-/// Moving a folder needs the trash of the app: local volumes the macOS Trash, network drives the trash folder of the
+/// Moving a folder or files between volumes needs the trash of the app: local volumes the macOS Trash, network drives the trash folder of the
 /// root folder (no macOS Trash there).
 pub fn dispose(list: &[PathBuf], root: &Path) -> Result<(), String> {
     let network = list.first().is_some_and(|p| library::network_trash::is_network(p));
@@ -149,7 +149,7 @@ pub fn resume_at_start() {
             let messages = match std::panic::catch_unwind(|| match Db::standard() {
                 Ok(db) => {
                     let mut m = move_folder::resume(&db, &dispose);
-                    m.extend(library::relocate::resume(&db));
+                    m.extend(library::relocate::resume(&db, &dispose));
                     m
                 }
                 Err(e) => vec![e.to_string()],

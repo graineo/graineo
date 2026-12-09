@@ -44,6 +44,35 @@ pub struct Header {
     pub lens_make: Option<String>,
     /// EXIF ExposureProgram (1 manual, 2 program, 3 aperture priority, 4 shutter priority …)
     pub exposure_program: Option<u16>,
+    /// Descriptive texts and further shooting data for the Info panel (`meta_read`)
+    pub texts: Texts,
+    /// XMP packet embedded in the file (JPEG APP1, TIFF tag 700)
+    pub xmp: Option<Vec<u8>>,
+    /// IPTC-IIM block (JPEG APP13 resource 0x0404, TIFF tag 0x83BB)
+    pub iptc: Option<Vec<u8>>,
+}
+
+/// Text tags of IFD0 and the EXIF IFD that only the Info panel shows (first value found wins).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Texts {
+    /// IFD0 ImageDescription (0x010E)
+    pub description: Option<String>,
+    /// IFD0 Artist (0x013B)
+    pub artist: Option<String>,
+    /// IFD0 Copyright (0x8298)
+    pub copyright: Option<String>,
+    /// IFD0 Software (0x0131)
+    pub software: Option<String>,
+    /// EXIF BodySerialNumber (0xA431)
+    pub body_serial: Option<String>,
+    /// EXIF LensSerialNumber (0xA435)
+    pub lens_serial: Option<String>,
+    /// EXIF MeteringMode (0x9207)
+    pub metering: Option<u16>,
+    /// EXIF Flash (0x9209)
+    pub flash: Option<u16>,
+    /// EXIF WhiteBalance (0xA403)
+    pub white_balance: Option<u16>,
 }
 
 /// Read the metadata of `path`; `None` when the file cannot be opened or its container is not known.
@@ -382,6 +411,11 @@ fn tiff_into(t: &Tiff, ifd: u32, own_size: bool, h: &mut Header) -> bool {
             // Panasonic RW2 / Leica RWL: ISO in IFD0 (tag 0x0017), no EXIF ISO there
             0x0017 if e.ty == 3 => z.panasonic_iso = t.uint(e),
             0x02BC => z.xmp = t.data(e, 1 << 20),
+            0x83BB => h.iptc = h.iptc.take().or_else(|| t.data(e, 1 << 20)),
+            0x010E => h.texts.description = h.texts.description.take().or_else(|| t.text(e)),
+            0x013B => h.texts.artist = h.texts.artist.take().or_else(|| t.text(e)),
+            0x8298 => h.texts.copyright = h.texts.copyright.take().or_else(|| t.text(e)),
+            0x0131 => h.texts.software = h.texts.software.take().or_else(|| t.text(e)),
             _ => {}
         }
     }
@@ -402,6 +436,9 @@ fn tiff_into(t: &Tiff, ifd: u32, own_size: bool, h: &mut Header) -> bool {
     }
     if h.props.capture.is_none() {
         h.props.capture = z.xmp.as_deref().and_then(xmp_date);
+    }
+    if h.xmp.is_none() {
+        h.xmp = z.xmp;
     }
     if let (Some(off), Bytes::File(src, base)) = (z.rw2_jpeg, &t.b) {
         // RW2: IFD0 has camera and ISO only; the embedded JPEG carries the full EXIF
@@ -444,6 +481,11 @@ fn exif_ifd(t: &Tiff, ifd: u32, h: &mut Header) {
             0xA433 => h.lens_make = h.lens_make.take().or_else(|| t.text(&e)),
             0x8822 => h.exposure_program = h.exposure_program.or(t.uint(&e).and_then(|v| u16::try_from(v).ok()).filter(|v| *v > 0)),
             0xA434 => p.lens = p.lens.take().or_else(|| t.text(&e)),
+            0xA431 => h.texts.body_serial = h.texts.body_serial.take().or_else(|| t.text(&e)),
+            0xA435 => h.texts.lens_serial = h.texts.lens_serial.take().or_else(|| t.text(&e)),
+            0x9207 => h.texts.metering = h.texts.metering.or(t.uint(&e).and_then(|v| u16::try_from(v).ok())),
+            0x9209 => h.texts.flash = h.texts.flash.or(t.uint(&e).and_then(|v| u16::try_from(v).ok())),
+            0xA403 => h.texts.white_balance = h.texts.white_balance.or(t.uint(&e).and_then(|v| u16::try_from(v).ok())),
             0x927C => maker_note = Some(e),
             _ => {}
         }
@@ -531,6 +573,58 @@ fn exif_block(b: &[u8], h: &mut Header) -> bool {
     tiff_into(&t, ifd, false, h)
 }
 
+/// Read the metadata of a JPEG held in memory (e.g. the start of the JPEG embedded in an X3F): EXIF, XMP and
+/// IPTC from the segments before the scan. Size and capture date only as far as the EXIF names them.
+pub fn read_jpeg_bytes(b: &[u8]) -> Option<Header> {
+    if !b.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let mut h = Header::default();
+    let mut found = false;
+    let mut pos = 2usize;
+    for _ in 0..256 {
+        let (Some(&ff), Some(&marker)) = (b.get(pos), b.get(pos + 1)) else { break };
+        if ff != 0xFF || marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        if marker == 0xFF {
+            pos += 1;
+            continue;
+        }
+        let Some(len) = be16(b, pos + 2).map(usize::from).filter(|l| *l >= 2) else { break };
+        let Some(seg) = b.get(pos + 4..pos + 2 + len) else { break };
+        if marker == 0xE1 {
+            if seg.starts_with(b"Exif\0") && !found {
+                found = exif_block(&seg[6.min(seg.len())..], &mut h);
+            } else if let Some(x) = seg.strip_prefix(XMP_ID) {
+                h.xmp = h.xmp.take().or_else(|| Some(x.to_vec()));
+            }
+        } else if marker == 0xED && h.iptc.is_none() {
+            h.iptc = iptc_of_app13(seg);
+        }
+        pos += 2 + len;
+    }
+    (found || h.xmp.is_some() || h.iptc.is_some()).then_some(h)
+}
+
+/// The IPTC-IIM block of a JPEG APP13 segment ("Photoshop 3.0", image resource 0x0404).
+fn iptc_of_app13(seg: &[u8]) -> Option<Vec<u8>> {
+    let mut b = seg.strip_prefix(b"Photoshop 3.0\0")?;
+    while b.len() >= 12 && b.starts_with(b"8BIM") {
+        let id = be16(b, 4)?;
+        // Pascal name, padded to an even length (length byte included)
+        let name = *b.get(6)? as usize;
+        let at = 6 + ((name + 2) & !1);
+        let size = be32(b, at)? as usize;
+        let data = b.get(at + 4..at + 4 + size)?;
+        if id == 0x0404 {
+            return Some(data.to_vec());
+        }
+        b = b.get(at + 4 + ((size + 1) & !1)..)?;
+    }
+    None
+}
+
 // ───────────────────────────────────────────── containers
 
 /// Identifier of the XMP APP1 segment of a JPEG.
@@ -575,6 +669,11 @@ fn jpeg(src: &Src, at: u64, h: &mut Header) -> bool {
                 }
             }
         }
+        if marker == 0xED && h.iptc.is_none() {
+            if let Some(seg) = src.exact(pos + 4, len as usize - 2) {
+                h.iptc = iptc_of_app13(&seg);
+            }
+        }
         // SOF0 … SOF15 without DHT (C4), JPG (C8), DAC (CC)
         if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) && size.is_none() {
             if let Some(f) = src.exact(pos + 4, 5) {
@@ -585,6 +684,9 @@ fn jpeg(src: &Src, at: u64, h: &mut Header) -> bool {
     }
     if h.props.capture.is_none() {
         h.props.capture = xmp.as_deref().and_then(xmp_date);
+    }
+    if h.xmp.is_none() {
+        h.xmp = xmp;
     }
     if let Some((w, hh)) = size.filter(|(w, h)| *w > 0 && *h > 0) {
         // only for a JPEG file; an embedded one (RAF, RW2) does not have the size of the RAW

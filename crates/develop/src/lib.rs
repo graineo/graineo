@@ -18,6 +18,10 @@
 //! Sigma's sharpness slider acts on the SPP base ([`sharpness`]).
 
 pub mod analysis;
+pub mod analysis_gpu;
+pub mod companions;
+mod gpu_kernels;
+pub mod denoise_gpu;
 pub mod auto;
 pub mod auto_look;
 pub mod calib;
@@ -57,6 +61,7 @@ mod highlight_solver;
 pub mod merrill_highlights;
 pub mod merrill_source;
 pub mod geometry;
+pub mod geometry_gpu;
 pub mod inspect;
 pub mod jxl;
 pub mod webp;
@@ -72,10 +77,12 @@ pub mod mask_grading;
 pub mod spots;
 pub mod matrix;
 pub mod mono;
+pub mod quattro_cache;
 pub mod quattro_color;
 pub mod quattro_nr;
 pub mod quattro_noise;
 pub mod quattro_grid;
+pub mod quattro_grid_gpu;
 pub mod quattro_hi;
 pub mod quattro_lce;
 pub mod quattro_speckle;
@@ -88,15 +95,20 @@ pub mod rawlayers;
 pub mod region;
 pub mod resize;
 mod resize_gpu;
+pub mod look_chain;
+mod look_detail_gpu;
 pub mod look_gpu;
+pub mod look_pixel;
 pub mod session;
 pub mod settings;
 pub mod sfd;
 pub mod sharpness;
 pub mod sigma_out;
+pub mod sigma_out_gpu;
 pub mod size_fit;
 pub mod simd;
 pub mod spp;
+pub mod visual_equivalence;
 pub mod sppa;
 pub mod tiffw;
 pub mod tone_eq;
@@ -114,6 +126,7 @@ pub use x3f_core::merrill_new;
 pub use curve::ToneCurve;
 use matrix::Mat3;
 pub use session::Session;
+pub use spp::SppEngine;
 pub use settings::{Binning, GradeFine, HdrOutput, HighlightRecovery, HighlightSliders, NoiseBrake, OwnKey, Settings, SppKey, View, NR_OFF, TEXTURE_NEUTRAL};
 
 /// Linear camera image: three planes, black = 0, sensor saturation = 1.
@@ -137,6 +150,16 @@ pub struct Linear {
 }
 
 impl Linear {
+    /// `Err` for a picture without pixels or with a data length that does not fit its size. A working image (Sigma's
+    /// base, a preview) is only ever used, installed or stored when it passes: rendering from an empty one fails deep
+    /// inside the output stage (rows of width 0), and a stored one would come back on every opening.
+    pub fn check_filled(&self) -> Result<(), String> {
+        if self.width == 0 || self.height == 0 || self.data.len() != self.width * self.height * 3 {
+            return Err(format!("empty working image ({} × {}, {} values)", self.width, self.height, self.data.len()));
+        }
+        Ok(())
+    }
+
     pub fn pixel(&self, x: usize, y: usize) -> [f32; 3] {
         let i = (y * self.width + x) * 3;
         [self.data[i], self.data[i + 1], self.data[i + 2]]
@@ -369,7 +392,7 @@ pub fn render(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&[
 
 /// Like [`render`], but with true 16-bit gradations for export: the tone curve is interpolated
 /// between its table entries and the sRGB gamma evaluated exactly (instead of Sigma's integer
-/// tables). Own pipeline only; Sigma's exact path keeps its tables.
+/// tables). Sigma's base takes the same output through [`render_counts_fine_with_haze`].
 pub fn render_fine(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&[f32]>) -> Rgb16 {
     if s.view != View::Developed {
         return render_sensor_view(lin, s);
@@ -446,7 +469,7 @@ fn render_impl(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&
         (_, false) => None,
         (Some(f), true) => Some(&**f),
         (None, true) => {
-            haze_own = dehaze::HazeField::analyze(&lin.data, lin.width, lin.height, 1.0);
+            haze_own = companions::haze(companions::Picture::of(lin));
             Some(&haze_own)
         }
     };
@@ -569,6 +592,14 @@ pub fn render_counts_with_haze(counts: &Linear, cal: &Calibration, s: &Settings,
     render_counts_impl(counts, cal, s, mode_matrix, fill_map, haze, toneq, Out::Tone).tone()
 }
 
+/// [`render_counts_with_haze`] with true 16-bit gradations (tone curve interpolated between its table entries, exact
+/// gamma, as [`render_fine`]) instead of Sigma's integer tables, whose index is a whole sensor count: a Merrill base
+/// would otherwise have at most 4096 levels per channel. For 16-bit exports; the display and the reference checks
+/// keep the tables.
+pub fn render_counts_fine_with_haze(counts: &Linear, cal: &Calibration, s: &Settings, mode_matrix: &Mat3, fill_map: Option<&[f32]>, haze: Option<&dehaze::HazeField>, toneq: Option<&tone_eq::Mask>) -> Rgb16 {
+    render_counts_impl(counts, cal, s, mode_matrix, fill_map, haze, toneq, Out::Fine).tone()
+}
+
 /// [`render_counts_scene`] with the dehaze analysis handed in (see [`render_counts_with_haze`]).
 pub fn render_counts_scene_with_haze(counts: &Linear, cal: &Calibration, s: &Settings, mode_matrix: &Mat3, fill_map: Option<&[f32]>, haze: Option<&dehaze::HazeField>, toneq: Option<&tone_eq::Mask>) -> Linear {
     render_counts_impl(counts, cal, s, mode_matrix, fill_map, haze, toneq, Out::Scene(film::scene_gain(cal, s))).scene()
@@ -578,6 +609,11 @@ pub fn render_counts_scene_with_haze(counts: &Linear, cal: &Calibration, s: &Set
 /// table is used exactly as in the 16-bit output for values inside its range.
 pub fn render_counts_wide_with_haze(counts: &Linear, cal: &Calibration, s: &Settings, mode_matrix: &Mat3, fill_map: Option<&[f32]>, haze: Option<&dehaze::HazeField>, toneq: Option<&tone_eq::Mask>) -> Linear {
     render_counts_impl(counts, cal, s, mode_matrix, fill_map, haze, toneq, Out::Wide { fine: false }).scene()
+}
+
+/// [`render_counts_wide_with_haze`] with the tone curve interpolated between its table entries (wide-gamut export).
+pub fn render_counts_wide_fine_with_haze(counts: &Linear, cal: &Calibration, s: &Settings, mode_matrix: &Mat3, fill_map: Option<&[f32]>, haze: Option<&dehaze::HazeField>, toneq: Option<&tone_eq::Mask>) -> Linear {
+    render_counts_impl(counts, cal, s, mode_matrix, fill_map, haze, toneq, Out::Wide { fine: true }).scene()
 }
 
 fn render_counts_impl(
@@ -593,62 +629,19 @@ fn render_counts_impl(
     let mode = cal.mode(s.color_mode.as_deref());
     // sd Quattro colour mode fine correction: already part of the counts (linear colour stage, see `quattro::to_counts`)
     let classic_sigma = mode_out.is_tone() && !s.monochrome && !s.is_linear();
-    let classic_new_from = mode.classic.as_deref().zip(mode.classic_output.as_deref()).filter(|_| classic_sigma).map(|(c, basis)| {
-        let k: [f64; 3] = std::array::from_fn(|i| c.wb_gain[i] / (c.k_raw[i] * cal.wb_gain[i]));
-        let g: [f64; 3] = std::array::from_fn(|i| cal.count_scale * cal.wb_gain[i] * cal.saturation);
-        let m: [f32; 9] = std::array::from_fn(|i| (f64::from(c.a[i]) / (k[i % 3] * g[i % 3]) * 4096.0) as f32);
-        // colour adjustment: the gains behind temperature/tint (their scale does not matter, the step
-        // normalises them to the image mean); saturation in the settings is half of Sigma's slider
-        let slider = classic_new::output::Slider {
-            exposure: s.exposure,
-            contrast: s.contrast,
-            shadows: s.shadow,
-            highlights: s.highlight,
-            saturation: f64::from(s.saturation) * 2.0,
-            sharpness: f64::from(s.sigma_sharpness),
-            fill_light: f64::from(s.fill_light),
-            color_balance: calib::temp_tint_gains(s.wb_temp, s.wb_tint),
-        };
-        // sharpness: the chain ran with amount 1.0; its high-pass rides along with the counts and is
-        // added again with the slider's amount (full resolution and crops; downscaled previews get a
-        // high-pass of their own below)
-        let hp = counts.detail.as_deref().filter(|d| d.is_classic_high_pass() && d.l.len() == counts.width * counts.height).map(|d| d.l.as_slice());
-        let magnitude = classic_new::detail::magnitude(sharpness::quantize(s.sigma_sharpness));
-        (basis.output(&slider, false), m, hp.filter(|_| magnitude != 1 << 14), magnitude)
-    });
+    let classic_new_from = classic_output(counts, cal, s, &mode).filter(|_| classic_sigma);
     let tone = output_tone(cal, s, mode);
     let (max_count, mono_max) = (cal.max_count(), if cal.is_prepared() { 65535.0 } else { 32767.0 });
     let gamma = gamma_lut();
-    // Quattro: bright colours beyond the output range are brought into it by desaturating towards white instead of
-    // clipping channels (`highlight_gamut`); the white is the count where the tone curve reaches its top
-    // With the highlight rebuild on (`highlight_rebuild`), the channels clip as in the maker's output: the rebuilt
-    // surfaces are brighter than white in a colour, and the roll-off towards white took exactly that colour (measured
-    // on a blown cyan label against the maker's TIFF: ΔE00 where it stays coloured 12.4 → 3.2); `GRAINEO_QUATTRO_GAMUT=1`
-    // keeps the roll-off
-    let gamut_white = (cal.is_quattro() && !s.monochrome && !matches!(mode_out, Out::Scene(_)) && std::env::var("GRAINEO_QUATTRO_GAMUT").map_or_else(|_| !highlight_rebuild::enabled_quattro(), |v| v != "0"))
-        .then(|| tone_white(&tone, max_count))
-        .filter(|w| *w > 0.0);
+    // Quattro: desaturate towards white instead of clipping channels (see [`gamut_white`])
+    let gamut_white = gamut_white(cal, s, mode_out, &tone, max_count);
     // Monochrome: Sigma multiplies the luminance by the ISO factor (CaptureISO/SensorISO); in the colour path it is part of the matrix
     let iso = cal.iso_gain as f32;
     let inv = mode_matrix.inverse().unwrap_or(Mat3::IDENTITY);
     let to_cam = inv.to_f32();
-    // Different colour mode or white balance than when computing the counts: convert
-    // linearly (back to camera space, channel gain, new matrix).
-    let ratio = cal.wb_ratio(s);
-    let target = cal.output_matrix(s).mul(&inv);
-    let remap = (target.0.iter().zip(Mat3::IDENTITY.0.iter()).any(|(a, b)| (a - b).abs() > 1e-9)).then(|| target.to_f32());
-    // Layer mixer: counts back to camera space as for monochrome (inverse of the
-    // colour mode matrix, white balance ratio), then our own layer→RGB matrix instead of
-    // Sigma's matrix, all in one matrix in place of `remap` (see [`layers`]).
-    let analog_l = analog::layer_matrix(cal, s).filter(|_| matches!(mode_out, Out::Scene(_)));
-    // brightness reference of the exposure floor (see [`analog::exposure_floor`]), on the same input as `remap`
-    let floor_ref = analog_l.map(|_| analog::floor_reference(cal, s).mul(&Mat3::diag(ratio)).mul(&inv).to_f32());
-    let remap = match (analog_l, layers::active(s)) {
-        (Some(l), _) => Some(analog::cam_to_input(cal, s, &l).mul(&Mat3::diag(ratio)).mul(&inv).to_f32()),
-        (None, Some(l)) => Some(layers::cam_to_rgb(cal, s, l).mul(&Mat3::diag(ratio)).mul(&inv).to_f32()),
-        (None, None) => remap,
-    };
-    let ratio = ratio.map(|r| r as f32);
+    // colour mode/white balance remap, layer mixer or exposure floor (see [`output_remap`])
+    let (remap, floor_ref) = output_remap(cal, s, &inv, matches!(mode_out, Out::Scene(_)));
+    let ratio = cal.wb_ratio(s).map(|r| r as f32);
     let presence = s.saturation != 0.0 || s.vibrance != 0.0;
     // SPP fringe correction: in SPP after sharpening, before colour adjustments, Fill Light and tone
     // curve; it only changes saturation (not hue or V), so the Fill Light gain before it does not matter
@@ -679,29 +672,14 @@ fn render_counts_impl(
     let src_data: &[f32] = lifted.as_deref().unwrap_or(&counts.data);
     // Classic sharpness in a downscaled preview (the counts carry only a marker with the scale, no
     // full-resolution high-pass): a high-pass of the preview's own linear codes
-    let classic_preview_hp: Option<Vec<i16>> = classic_new_from.as_ref().filter(|(_, _, hp, magnitude)| hp.is_none() && *magnitude != 1 << 14).and_then(|(_, m_from, _, _)| {
-        let d = counts.detail.as_deref().filter(|d| d.is_classic_high_pass() && d.l.is_empty())?;
-        let m = &to_cam;
-        let codes: Vec<[f32; 3]> = src_data
-            .par_chunks(3)
-            .map(|p| {
-                let v = [
-                    (m[0] * p[0] + m[1] * p[1] + m[2] * p[2]) * ratio[0],
-                    (m[3] * p[0] + m[4] * p[1] + m[5] * p[2]) * ratio[1],
-                    (m[6] * p[0] + m[7] * p[1] + m[8] * p[2]) * ratio[2],
-                ];
-                std::array::from_fn(|r| m_from[r * 3] * v[0] + m_from[r * 3 + 1] * v[1] + m_from[r * 3 + 2] * v[2])
-            })
-            .collect();
-        Some(classic_new::detail::preview_high_pass(&codes, counts.width, counts.height, d.scale))
-    });
+    let classic_preview_hp: Option<Vec<i16>> = classic_new_from.as_ref().and_then(|(_, m_from, hp, magnitude)| classic_preview_high_pass(counts, src_data, &to_cam, ratio, m_from, *hp, *magnitude));
     // Dehaze: analysis handed in or attached to the counts (full base and its crops), else computed for this whole image
     let haze_own;
     let haze_field = match (haze.or(counts.haze.as_deref()), s.dehaze != 0.0) {
         (_, false) => None,
         (Some(f), true) => Some(f),
         (None, true) => {
-            haze_own = dehaze::HazeField::analyze(&counts.data, counts.width, counts.height, 1.0);
+            haze_own = companions::haze(companions::Picture::of(counts));
             Some(&haze_own)
         }
     };
@@ -842,6 +820,224 @@ fn render_counts_impl(
         }
     });
     RenderOut::new(counts.width, counts.height, data, scene_data, mode_out.float_buffer())
+}
+
+/// Sigma's Classic output step for these settings ([`classic_new::output`]): the step, the matrix from the counts to the
+/// chain's linear codes, the chain's high-pass where it fits the counts and the sharpness is not neutral, and the
+/// sharpness amount. `None` without the chain's output step (other cameras, or the chain was not available).
+fn classic_output<'a>(counts: &'a Linear, cal: &Calibration, s: &Settings, mode: &calib::ColorMode) -> Option<(std::sync::Arc<classic_new::output::Output>, [f32; 9], Option<&'a [i16]>, i32)> {
+    let (c, basis) = mode.classic.as_deref().zip(mode.classic_output.as_deref())?;
+    let k: [f64; 3] = std::array::from_fn(|i| c.wb_gain[i] / (c.k_raw[i] * cal.wb_gain[i]));
+    let g: [f64; 3] = std::array::from_fn(|i| cal.count_scale * cal.wb_gain[i] * cal.saturation);
+    let m: [f32; 9] = std::array::from_fn(|i| (f64::from(c.a[i]) / (k[i % 3] * g[i % 3]) * 4096.0) as f32);
+    // colour adjustment: the gains behind temperature/tint (their scale does not matter, the step
+    // normalises them to the image mean); saturation in the settings is half of Sigma's slider
+    let slider = classic_new::output::Slider {
+        exposure: s.exposure,
+        contrast: s.contrast,
+        shadows: s.shadow,
+        highlights: s.highlight,
+        saturation: f64::from(s.saturation) * 2.0,
+        sharpness: f64::from(s.sigma_sharpness),
+        fill_light: f64::from(s.fill_light),
+        color_balance: calib::temp_tint_gains(s.wb_temp, s.wb_tint),
+    };
+    // sharpness: the chain ran with amount 1.0; its high-pass rides along with the counts and is
+    // added again with the slider's amount (full resolution and crops; downscaled previews get a
+    // high-pass of their own, [`classic_preview_high_pass`])
+    let hp = counts.detail.as_deref().filter(|d| d.is_classic_high_pass() && d.l.len() == counts.width * counts.height).map(|d| d.l.as_slice());
+    let magnitude = classic_new::detail::magnitude(sharpness::quantize(s.sigma_sharpness));
+    Some((basis.output(&slider, false), m, hp.filter(|_| magnitude != 1 << 14), magnitude))
+}
+
+/// Classic sharpness in a downscaled preview (the counts carry only a marker with the scale, no full-resolution
+/// high-pass): a high-pass of the preview's own linear codes. `None` where the chain's high-pass fits or the sharpness
+/// is neutral.
+fn classic_preview_high_pass(counts: &Linear, src: &[f32], to_cam: &[f32; 9], ratio: [f32; 3], m_from: &[f32; 9], chain_hp: Option<&[i16]>, magnitude: i32) -> Option<Vec<i16>> {
+    if chain_hp.is_some() || magnitude == 1 << 14 {
+        return None;
+    }
+    let d = counts.detail.as_deref().filter(|d| d.is_classic_high_pass() && d.l.is_empty())?;
+    let m = to_cam;
+    let codes: Vec<[f32; 3]> = src
+        .par_chunks(3)
+        .map(|p| {
+            let v = [
+                (m[0] * p[0] + m[1] * p[1] + m[2] * p[2]) * ratio[0],
+                (m[3] * p[0] + m[4] * p[1] + m[5] * p[2]) * ratio[1],
+                (m[6] * p[0] + m[7] * p[1] + m[8] * p[2]) * ratio[2],
+            ];
+            std::array::from_fn(|r| m_from[r * 3] * v[0] + m_from[r * 3 + 1] * v[1] + m_from[r * 3 + 2] * v[2])
+        })
+        .collect();
+    Some(classic_new::detail::preview_high_pass(&codes, counts.width, counts.height, d.scale))
+}
+
+/// Sigma's output stage of [`render_counts`] / [`render_counts_fine_with_haze`] on the graphics card
+/// ([`sigma_out`]`_gpu`), for `region` of `counts` (`None` = whole image) with the Fill Light map `fill_map` of the whole
+/// image; the 16-bit result stays on the card. `None` when a step outside the kernel is on (the whole stage then
+/// computes on the processor), the image is small, or the card cannot. `keep`: leave the counts on the card for the
+/// next rendering (the base and the fitted preview).
+#[allow(clippy::too_many_arguments)]
+pub fn gpu_output(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration, s: &Settings, mode_matrix: &Mat3, fill_map: Option<&[f32]>, fine: bool, keep: bool) -> Option<sigma_out_gpu::Output> {
+    gpu_output_as(counts, region, cal, s, mode_matrix, fill_map, None, None, if fine { Out::Fine } else { Out::Tone }, keep)
+}
+
+/// [`gpu_output`] for the wide-gamut display and export: the output of [`render_counts_wide_with_haze`] (`fine`:
+/// [`render_counts_wide_fine_with_haze`]) as extended sRGB-encoded floats on the card
+/// ([`sigma_out_gpu::Output::read_f32`], or on into [`look::wide::apply_resident`]). `None` as there, and for
+/// monochrome and Classic cameras (no wide output). `haze` / `toneq`: the analyses of the whole image when they do not
+/// travel with `counts` (Sigma's base keeps them beside its counts), as in [`render_counts_wide_with_haze`].
+#[allow(clippy::too_many_arguments)]
+pub fn gpu_output_wide(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration, s: &Settings, mode_matrix: &Mat3, fill_map: Option<&[f32]>, haze: Option<&dehaze::HazeField>, toneq: Option<&tone_eq::Mask>, fine: bool, keep: bool) -> Option<sigma_out_gpu::Output> {
+    if s.monochrome || cal.is_classic() {
+        return None;
+    }
+    gpu_output_as(counts, region, cal, s, mode_matrix, fill_map, haze, toneq, Out::Wide { fine }, keep)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration, s: &Settings, mode_matrix: &Mat3, fill_map: Option<&[f32]>, haze: Option<&dehaze::HazeField>, toneq: Option<&tone_eq::Mask>, mode_out: Out, keep: bool) -> Option<sigma_out_gpu::Output> {
+    if !sigma_out_gpu::enabled() || counts.mono || s.view != View::Developed {
+        return None;
+    }
+    let wide = matches!(mode_out, Out::Wide { .. });
+    let fine = matches!(mode_out, Out::Fine | Out::Wide { fine: true });
+    let mode = cal.mode(s.color_mode.as_deref());
+    // the Classic output step only for the 16-bit output (as `render_counts_impl`)
+    let classic = !wide && mode.classic.is_some() && mode.classic_output.is_some() && !s.monochrome && !s.is_linear();
+    let sharp = counts.detail.as_deref().filter(|d| d.l.len() == counts.width * counts.height).and_then(|d| d.amounts(s.sigma_sharpness)).is_some();
+    let fill = fill_map.filter(|_| s.fill_light != 0.0);
+    let brake = s.noise_brake.exponents().is_some() && s.fill_light > 0.0 && fill.is_some();
+    let lifted = lift::from_env().is_some() && std::env::var_os("GRAINEO_NO_DISK_CACHE").is_some();
+    // the tone equalizer without its mask view and without a zone histogram to collect (the panel's histogram is
+    // counted by the processor path); the own highlight-control form (test switch) stays on the processor
+    let teq_card = !tone_eq::wanted(s) || (!s.tone_eq_mask && tone_eq::collector().is_none());
+    let hc_own = s.highlight_neutralize > 0.0 && x3f_core::merrill_new::active("hc");
+    if sharp || brake || lifted || !teq_card || hc_own || s.spp_defringe.prepare().is_some() {
+        return None;
+    }
+    if s.fill_light != 0.0 && fill.is_none() {
+        return None;
+    }
+    let tone = output_tone(cal, s, mode);
+    let max_count = cal.max_count();
+    let inv = mode_matrix.inverse().unwrap_or(Mat3::IDENTITY);
+    let (remap, _) = output_remap(cal, s, &inv, false);
+    let gamut = gamut_white(cal, s, mode_out, &tone, max_count);
+    let presence = s.saturation != 0.0 || s.vibrance != 0.0;
+    // dehaze: analysis attached to the counts (base and preview) or computed for them, as in `render_counts_impl`
+    let dehaze = (s.dehaze != 0.0)
+        .then(|| {
+            let own;
+            let field = match haze.or(counts.haze.as_deref()) {
+                Some(f) => f,
+                None => {
+                    own = companions::haze(companions::Picture::of(counts));
+                    &own
+                }
+            };
+            field.at(s.dehaze, s.sky_protect, haze_norm(&cal.output_matrix(s).mul(&inv), [1.0; 3], max_count))
+        })
+        .flatten();
+    // tone equalizer: the gain of `tone_eq::Apply` packed as for the Bayer/X-Trans output stage; positions are those
+    // of the whole counts, so the mask is the one of the whole image
+    let teq = tone_eq::needed(s)
+        .then(|| {
+            let mask = tone_eq::mask_for(toneq.or(counts.toneq.as_ref()), &counts.data, counts.width, counts.height, max_count, &s.tone_eq);
+            let a = tone_eq::Apply::new(&s.tone_eq, &mask, (s.exposure + quattro_exposure_offset(cal, s)) as f32, false);
+            a.active().then(|| a.pack())
+        })
+        .flatten();
+    if teq.as_ref().is_some_and(|v| v[tone_eq::PACK_EXTRA] != 0.0 || v[tone_eq::PACK_DETAIL_ON] != 0.0) {
+        return None;
+    }
+    let neutralize = s.highlight_neutralize.clamp(0.0, 1.0);
+    let sat = cal.saturation as f32;
+    let level_div: [f32; 3] = std::array::from_fn(|c| 1.0 / ((cal.count_scale * cal.wb_gain[c]) as f32 * sat).max(1e-6));
+    // the wide output takes the float matrix as the fine one, never the Q12 one (`RowOut::Wide`)
+    let q12 = output_q12(cal).filter(|_| !fine && !wide);
+    let adobe = cal.output_to_srgb.map(|m| m.to_f32()).filter(|_| fine || wide);
+    let flag = |on: bool, f: u32| if on { f } else { 0 };
+    let flags = flag(remap.is_some(), sigma_out_gpu::F_REMAP)
+        | flag(presence, sigma_out_gpu::F_PRESENCE)
+        | flag(gamut.is_some(), sigma_out_gpu::F_GAMUT)
+        | flag(q12.is_some(), sigma_out_gpu::F_Q12)
+        | flag(fill.is_some(), sigma_out_gpu::F_FILL)
+        | flag(s.monochrome, sigma_out_gpu::F_MONO)
+        | flag(fine, sigma_out_gpu::F_FINE)
+        | flag(adobe.is_some(), sigma_out_gpu::F_ADOBE)
+        | flag(dehaze.is_some(), sigma_out_gpu::F_DEHAZE)
+        | flag(teq.is_some(), sigma_out_gpu::F_TEQ)
+        | flag(neutralize > 0.0 && !s.monochrome, sigma_out_gpu::F_NEUTRALIZE)
+        | flag(wide, sigma_out_gpu::F_WIDE);
+    // Classic: the chain's output step instead of the tone table (tables and fine alike, as on the processor)
+    let classic_plan = classic.then(|| classic_output(counts, cal, s, &mode)).flatten().map(|(output, from_counts, hp, magnitude)| {
+        let own = classic_preview_high_pass(counts, &counts.data, &inv.to_f32(), cal.wb_ratio(s).map(|r| r as f32), &from_counts, hp, magnitude);
+        let high_pass = match (hp, own) {
+            (Some(h), _) => Some(sigma_out_gpu::HighPass::Chain(h)),
+            (None, Some(o)) => Some(sigma_out_gpu::HighPass::Own(o)),
+            (None, None) => None,
+        };
+        sigma_out_gpu::ClassicPlan { output, from_counts, high_pass, magnitude }
+    });
+    if classic && classic_plan.is_none() {
+        return None;
+    }
+    let flags = flags | flag(classic_plan.is_some(), sigma_out_gpu::F_CLASSIC);
+    let plan = sigma_out_gpu::Plan {
+        flags,
+        max_count,
+        mono_max: if cal.is_prepared() { 65535.0 } else { 32767.0 },
+        gamut_white: gamut.unwrap_or(0.0),
+        saturation: s.saturation,
+        vibrance: s.vibrance,
+        iso: cal.iso_gain as f32,
+        fill: filllight::FillLightCurve::new(s.fill_light).params(),
+        remap: remap.unwrap_or([0.0; 9]),
+        to_cam: inv.to_f32(),
+        ratio: cal.wb_ratio(s).map(|r| r as f32),
+        mix: s.normalized_mix(),
+        q12: q12.unwrap_or([0; 9]),
+        adobe: adobe.unwrap_or([0.0; 9]),
+        dehaze,
+        neutralize,
+        level_div,
+        tone_eq: teq,
+        tone,
+        classic: classic_plan,
+    };
+    sigma_out_gpu::run(counts, region, fill, &plan, keep)
+}
+
+/// Quattro: the count at which bright colours beyond the output range are brought into it by desaturating towards
+/// white instead of clipping channels ([`highlight_gamut`]); `None` where channels clip. With the highlight rebuild on
+/// (`highlight_rebuild`), the channels clip as in the maker's output: the rebuilt surfaces are brighter than white in a
+/// colour, and the roll-off towards white took exactly that colour (measured on a blown cyan label against the maker's
+/// TIFF: ΔE00 where it stays coloured 12.4 → 3.2); `GRAINEO_QUATTRO_GAMUT=1` keeps the roll-off.
+fn gamut_white(cal: &Calibration, s: &Settings, mode_out: Out, tone: &[u16], max_count: f32) -> Option<f32> {
+    (cal.is_quattro() && !s.monochrome && !matches!(mode_out, Out::Scene(_)) && std::env::var("GRAINEO_QUATTRO_GAMUT").map_or_else(|_| !highlight_rebuild::enabled_quattro(), |v| v != "0"))
+        .then(|| tone_white(tone, max_count))
+        .filter(|w| *w > 0.0)
+}
+
+/// Matrix from the counts (computed with the colour mode matrix whose inverse is `inv`) to the output: `None` when the
+/// counts already are the output. Different colour mode or white balance than when computing the counts: back to
+/// camera space, channel gain, new matrix. Layer mixer: our own layer→RGB matrix instead of Sigma's (see [`layers`]);
+/// for the scene output (`scene`) of the analog mode its input matrix, plus the brightness reference of the exposure
+/// floor (see [`analog::exposure_floor`]) as second value.
+fn output_remap(cal: &Calibration, s: &Settings, inv: &Mat3, scene: bool) -> (Option<[f32; 9]>, Option<[f32; 9]>) {
+    let ratio = cal.wb_ratio(s);
+    let target = cal.output_matrix(s).mul(inv);
+    let remap = (target.0.iter().zip(Mat3::IDENTITY.0.iter()).any(|(a, b)| (a - b).abs() > 1e-9)).then(|| target.to_f32());
+    let analog_l = analog::layer_matrix(cal, s).filter(|_| scene);
+    let floor_ref = analog_l.map(|_| analog::floor_reference(cal, s).mul(&Mat3::diag(ratio)).mul(inv).to_f32());
+    let remap = match (analog_l, layers::active(s)) {
+        (Some(l), _) => Some(analog::cam_to_input(cal, s, &l).mul(&Mat3::diag(ratio)).mul(inv).to_f32()),
+        (None, Some(l)) => Some(layers::cam_to_rgb(cal, s, l).mul(&Mat3::diag(ratio)).mul(inv).to_f32()),
+        (None, None) => remap,
+    };
+    (remap, floor_ref)
 }
 
 /// Alternative Highlight Control (test switch `GRAINEO_MERRILL_NEW=hc`), with the ramp of dcraw's
@@ -1522,5 +1718,44 @@ pub fn install_gpu_hooks() {
         spektrafilm_gpu::wgpu_backend::set_adapter_pick(pools::pick_chosen_adapter);
         x3f_core::set_adapter_pick(pools::pick_chosen_adapter);
         x3f_core::set_gpu_error_count(pools::gpu_errors);
+        // the Sigma noise reductions and the Merrill preparation take the card's turn (`pools::card`) before they lock
+        // their own context, and book the buffers they keep on the card in the device's memory book (resident: the
+        // prepared image of a photo; otherwise their cached work and readback buffers, counted with the pool class)
+        x3f_core::set_gpu_host(x3f_core::GpuHost {
+            turn: |what| pools::card::turn(what).map(|t| Box::new(t) as Box<dyn std::any::Any>),
+            book: |bytes, resident| {
+                let dev = pools::shared_gpu().ok()?;
+                dev.ledger.make_room(bytes);
+                let class = if resident { pools::gpu_ledger::Class::Resident } else { pools::gpu_ledger::Class::Pool };
+                Some(Box::new(dev.ledger.book_anyway(class, bytes)))
+            },
+        });
+        // the Merrill tile noise reduction computes on the process's device, so its result stays there for the
+        // Sigma output stage (`sigma_out_gpu::adopt`)
+        #[cfg(feature = "spp-gpu")]
+        x3f_core::set_shared_device(|| {
+            let dev = pools::shared_gpu().ok()?;
+            Some(x3f_core::SharedDevice { device: dev.device.clone(), queue: dev.queue.clone(), name: format!("{} ({:?})", dev.info.name, dev.info.backend), mappable: dev.direct_mapping() })
+        });
     });
+}
+
+/// Hands every GPU path of this crate to the warm-up list ([`pools::gpu_warm`]); Sigma paths first, so that a session
+/// opening no particular format still starts with the noise reduction's device.
+pub fn register_gpu_warm_up() {
+    pools::gpu_warm::register(&[
+        &spp::GPU_WARM,
+        &sigma_out_gpu::WARM,
+        &geometry_gpu::WARM,
+        &quattro_hi::gpu::WARM,
+        &quattro_hi::grid_gpu::WARM,
+        &quattro_grid_gpu::WARM,
+        &classic_new::region_gpu::WARM,
+        &classic_new::chain_gpu::WARM,
+        &look_gpu::WARM,
+        &look_pixel::WARM,
+        &analysis_gpu::WARM,
+        &denoise_gpu::WARM,
+        &resize_gpu::WARM,
+    ]);
 }

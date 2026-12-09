@@ -67,10 +67,8 @@ enum Source {
 
 /// Remember the developed view of the open photo (called whenever a new one is shown; one copy of the pixels).
 /// Returns the shared pixels (the displays at the top of the trays are computed from them, see `histogram_pin`).
-pub fn remember_view(image: i64, copy: Option<String>, width: usize, height: usize, rgb: &[u8]) -> Arc<Vec<u8>> {
-    let px = Arc::new(rgb.to_vec());
-    *VIEW.lock().unwrap() = Some((image, copy, width, height, px.clone()));
-    px
+pub fn remember_view(image: i64, copy: Option<String>, width: usize, height: usize, rgb: Arc<Vec<u8>>) {
+    *VIEW.lock().unwrap() = Some((image, copy, width, height, rgb));
 }
 
 /// The remembered view of photo `image` (virtual copy `copy`): width, height, pixels.

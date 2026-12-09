@@ -401,7 +401,7 @@ mod tests {
     fn exported_look_reproduces_the_table() {
         let smooth = |c: [f32; 3]| {
             // smooth, non-trivial color change (warm shift, S curve, channel mixing)
-            let s = |x: f32| x + 0.08 * (6.2832 * x).sin() * 0.5;
+            let s = |x: f32| x + 0.08 * (std::f32::consts::TAU * x).sin() * 0.5;
             [s(c[0]) * 0.95 + 0.05 * c[1] + 0.03, s(c[1]) * 0.9 + 0.08 * c[2], s(c[2]) * 0.85 + 0.1 * c[0] * c[1]]
         };
         for (nodes, tol) in [(17usize, 1e-5f32), (33, 1e-5), (65, 0.004)] {

@@ -66,8 +66,8 @@ pub fn render(session:&mut Session,s:&Settings,engine:Engine,space:Space)->std::
    super::finish_output(crate::film::apply_border(crate::geometry::apply(img,s,session.cal.orientation),&s.film),s,space)?
   }
   None=>{
-   let img=if spp{session.render_full(s)}else{session.render_full_own(s)};
-   let mut img=super::finish_output(crate::film::apply_border(crate::geometry::apply(img,s,session.cal.orientation),&s.film),s,Space::Srgb)?;
+   let img=if spp{session.render_full_cropped(s)}else{crate::geometry::apply(session.render_full_own(s),s,session.cal.orientation)};
+   let mut img=super::finish_output(crate::film::apply_border(img,&s.film),s,Space::Srgb)?;
    img.data=graineo_color::transcode_srgb16(&img.data,space).map_err(std::io::Error::other)?;
    img
   }

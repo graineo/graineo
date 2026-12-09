@@ -42,6 +42,8 @@ pub struct Loaded {
     keywords: Vec<Keyword>,
     last_run: Option<i64>,
     quick: (Option<i64>, HashSet<i64>),
+    /// RAWs of the RAW+JPEG pairs that show their JPEG (`library::pair_version`)
+    pair_jpeg: HashSet<i64>,
     /// keyword assignments per image, if the column filters are in use
     facet_keywords: Option<HashMap<i64, Vec<i64>>>,
     stats: Stats,
@@ -145,6 +147,7 @@ impl Ticket {
         let quick_id = db.quick_id();
         let quick = (quick_id, quick_id.map(|id| db.images_of_collection(id).unwrap_or_default().into_iter().collect()).unwrap_or_default());
         let facet_keywords = self.facets.then(|| super::library_facets_job::read_assignments(db));
+        let pair_jpeg = library::pair_version::jpeg_shown(&db.conn).unwrap_or_default();
         let keys: Vec<(i64, u64)> = rows.iter().map(|z| (z.file, super::row_key(&folder_paths, z))).collect();
         // once after the update to 1.8.1: previews under keys with the orientation move to the plain key before the
         // grid asks for them (otherwise every photo in portrait format would be made again)
@@ -174,6 +177,7 @@ impl Ticket {
             keywords,
             last_run,
             quick,
+            pair_jpeg,
             facet_keywords,
             stats,
             dates,
@@ -344,6 +348,25 @@ impl LibraryView {
         }
     }
 
+    /// Previews in memory are held under the file ID, and the database gives the ID of a removed photo to the next one
+    /// added (SQLite reuses the highest free row ID). A file ID whose preview key (path, size, time) changed with this
+    /// load stands for another photo – or a changed file – now: its textures, requests and failure mark go, and results
+    /// still on their way for the old key are dropped ([`LibraryView::is_reassigned`]).
+    fn drop_reassigned_previews(&mut self, old_keys: &[(i64, u64)]) {
+        let held: HashSet<i64> = self.textures.keys().map(|k| k.0).chain(self.requested.iter().map(|k| k.0)).chain(self.preview_failed.iter().copied()).collect();
+        self.reassigned = reassigned_files(old_keys, &self.row_keys, &held);
+        if self.reassigned.is_empty() {
+            return;
+        }
+        let gone = &self.reassigned;
+        self.textures.retain(|(f, _), _| !gone.contains_key(f));
+        self.requested.retain(|(f, _)| !gone.contains_key(f));
+        self.preview_failed.retain(|f| !gone.contains_key(f));
+        if self.large_requested.is_some_and(|f| gone.contains_key(&f)) {
+            self.large_requested = None;
+        }
+    }
+
     /// Take over a finished load (from the background or from a job). Older than the one shown: dropped.
     pub fn adopt_load(&mut self, l: Loaded) {
         if l.seq <= self.loader.applied {
@@ -370,7 +393,8 @@ impl LibraryView {
         let old = std::mem::replace(&mut self.rows, Arc::new(l.rows));
         let old_index = std::mem::take(&mut self.index);
         let _ = std::thread::Builder::new().name("bibliothek-alt".into()).spawn(move || drop((old, old_index)));
-        self.row_keys = l.keys;
+        let old_keys = std::mem::replace(&mut self.row_keys, l.keys);
+        self.drop_reassigned_previews(&old_keys);
         self.folder_paths = Arc::new(l.folder_paths);
         let mut stats = l.stats;
         if let Some((dir, z)) = &self.viewed {
@@ -400,6 +424,7 @@ impl LibraryView {
         if l.quick_sent == Some(self.loader.quick_sent) && self.quick_pending.load(Ordering::SeqCst) == 0 {
             (self.quick_id, self.quick) = l.quick;
         }
+        self.pair_loaded(l.pair_jpeg);
         self.build_tree_with(Some(l.dates));
         (self.cameras, self.formats, self.years) = stats.finish();
         // rebuild the column filters; the selection is kept (via the names)
@@ -484,5 +509,35 @@ impl LibraryView {
     /// Reloads still to come (the list is not final yet)?
     pub fn reloading(&self) -> bool {
         self.loader.busy()
+    }
+}
+
+/// Files among `held` whose preview key differs between two loads (`(file, key)` per row; a file missing from the new
+/// load counts as changed), with their old key. Only `held` is looked at: a load holds every photo of the library.
+fn reassigned_files(old: &[(i64, u64)], new: &[(i64, u64)], held: &HashSet<i64>) -> HashMap<i64, u64> {
+    if held.is_empty() {
+        return HashMap::new();
+    }
+    let before: HashMap<i64, u64> = old.iter().filter(|(f, _)| held.contains(f)).copied().collect();
+    let after: HashMap<i64, u64> = new.iter().filter(|(f, _)| before.contains_key(f)).copied().collect();
+    before.into_iter().filter(|(f, k)| after.get(f) != Some(k)).collect()
+}
+
+#[cfg(test)]
+mod reassigned_tests {
+    use super::*;
+
+    /// A folder removed and another added: the database gave the removed photos' file IDs to the new ones, the
+    /// previews held under those IDs show the removed photos.
+    #[test]
+    fn previews_of_a_reused_file_id_are_dropped() {
+        let held: HashSet<i64> = [1, 2, 3].into_iter().collect();
+        let old = [(1, 0xa1), (2, 0xa2), (3, 0xa3), (4, 0xa4)];
+        // 1 unchanged, 2 now another photo (same ID, other path), 3 removed, 4 not held
+        let new = [(1, 0xa1), (2, 0xb2), (4, 0xb4)];
+        let r = reassigned_files(&old, &new, &held);
+        assert_eq!(r, [(2, 0xa2), (3, 0xa3)].into_iter().collect());
+        assert!(reassigned_files(&old, &old, &held).is_empty());
+        assert!(reassigned_files(&old, &new, &HashSet::new()).is_empty());
     }
 }

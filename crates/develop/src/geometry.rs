@@ -523,19 +523,34 @@ pub fn fit_crop(s: &mut Settings, full_w: usize, full_h: usize, camera: u8, whol
 
 /// Fill of the area outside the photo when a guided crop shows the whole rectified image ("Whole"): a dark neutral
 /// grey (display-encoded 16 bit, and scene-linear for the floating-point path).
-const OUTSIDE_U16: u16 = 0x2020;
-const OUTSIDE_F32: f32 = 0.015;
+pub(crate) const OUTSIDE_U16: u16 = 0x2020;
+pub(crate) const OUTSIDE_F32: f32 = 0.015;
 
 /// Sensor position more than one pixel outside the image?
 fn outside(p: [f32; 2], w: usize, h: usize) -> bool {
     p[0] < -1.0 || p[1] < -1.0 || p[0] > w as f32 + 1.0 || p[1] > h as f32 + 1.0
 }
 
+/// Where output pixel (`x`, `y`) of frame `f` (output `ow` × `oh`, source `w` × `h`) reads: the source pixel left of /
+/// above the sampling position and the Lanczos phases (0 … [`PHASES`] − 1); `None` outside the image (guided
+/// perspective, wide angle). One definition for the processor paths and the map of the GPU stage, so both take the
+/// same taps.
+#[inline]
+pub(crate) fn tap(f: &Frame, x: usize, y: usize, ow: usize, oh: usize, w: usize, h: usize) -> Option<(isize, isize, usize, usize)> {
+    let p = f.to_src([(x as f32 + 0.5) / ow as f32, (y as f32 + 0.5) / oh as f32]);
+    if (f.hom.is_some() || f.wide.is_some()) && outside(p, w, h) {
+        return None;
+    }
+    let (px, py) = ((p[0] - 0.5).clamp(0.0, (w - 1) as f32), (p[1] - 0.5).clamp(0.0, (h - 1) as f32));
+    let (x0, y0) = (px.floor() as isize, py.floor() as isize);
+    Some((x0, y0, (((px - x0 as f32) * PHASES as f32) as usize).min(PHASES - 1), (((py - y0 as f32) * PHASES as f32) as usize).min(PHASES - 1)))
+}
+
 /// Phases per pixel for the Lanczos table (sampling position accurate to 1/64 pixel).
-const PHASES: usize = 64;
+pub(crate) const PHASES: usize = 64;
 
 /// Lanczos-3 weights for all phases, each phase normalised to sum 1.
-fn lanczos_table() -> Vec<[f32; 6]> {
+pub(crate) fn lanczos_table() -> Vec<[f32; 6]> {
     let l = |x: f32| -> f32 {
         if x.abs() < 1e-6 {
             1.0
@@ -568,44 +583,108 @@ pub fn apply(img: Rgb16, s: &Settings, camera: u8) -> Rgb16 {
     if f.is_identity() {
         return img;
     }
-    let (ow, oh) = (f.w.round().max(1.0) as usize, f.h.round().max(1.0) as usize);
-    let (w, h) = (img.width, img.height);
-    let src = &img.data;
-    let table = lanczos_table();
+    // the card when it may and can (rounded like the processor), else the processor
+    crate::geometry_gpu::crop_u16(&f, &img).unwrap_or_else(|| crop_cpu(&f, &img))
+}
+
+/// The processor version of [`apply`] for frame `f` (reference of `geometry_gpu::crop_u16`).
+pub(crate) fn crop_cpu(f: &Frame, img: &Rgb16) -> Rgb16 {
+    let (ow, oh) = output_size(f);
+    let src = Window { data: &img.data, rect: [0, 0, img.width, img.height], full: [img.width, img.height] };
     let mut data = vec![0u16; ow * oh * 3];
-    data.par_chunks_mut(ow * 3).enumerate().for_each(|(y, line)| {
-        for x in 0..ow {
-            let p = f.to_src([(x as f32 + 0.5) / ow as f32, (y as f32 + 0.5) / oh as f32]);
-            if (f.hom.is_some() || f.wide.is_some()) && outside(p, w, h) {
-                line[x * 3..x * 3 + 3].fill(OUTSIDE_U16);
+    resample_rect(f, &src, [0, 0, ow, oh], &mut data);
+    Rgb16 { width: ow, height: oh, data }
+}
+
+/// Size in pixels of the image [`apply`] makes with frame `f`.
+pub fn output_size(f: &Frame) -> (usize, usize) {
+    (f.w.round().max(1.0) as usize, f.h.round().max(1.0) as usize)
+}
+
+/// A rectangle `rect` (x, y, w, h) of a rendered image of `full` pixels, interleaved RGB: the source [`resample_rect`]
+/// reads from (the whole image, or one tile of it, see [`source_rect`]).
+pub struct Window<'a> {
+    pub data: &'a [u16],
+    pub rect: [usize; 4],
+    pub full: [usize; 2],
+}
+
+/// Rectangle of the source image (of `full` pixels) that the output rectangle `out` (x, y, w, h) of frame `f` reads
+/// (Lanczos taps included): rendering only it and passing it to [`resample_rect`] gives exactly these pixels of
+/// [`apply`]. `None`: the rectangle lies entirely outside the image (perspective).
+pub fn source_rect(f: &Frame, full: [usize; 2], out: [usize; 4]) -> Option<[usize; 4]> {
+    let (ow, oh) = output_size(f);
+    let (w, h) = (full[0], full[1]);
+    let [ox, oy, rw, rh] = out;
+    let none = [isize::MAX, isize::MAX, isize::MIN, isize::MIN];
+    let b = (oy..oy + rh)
+        .into_par_iter()
+        .map(|y| {
+            let mut b = none;
+            for x in ox..ox + rw {
+                let p = f.to_src([(x as f32 + 0.5) / ow as f32, (y as f32 + 0.5) / oh as f32]);
+                if (f.hom.is_some() || f.wide.is_some()) && outside(p, w, h) {
+                    continue;
+                }
+                let (px, py) = ((p[0] - 0.5).clamp(0.0, (w - 1) as f32), (p[1] - 0.5).clamp(0.0, (h - 1) as f32));
+                let (x0, y0) = (px.floor() as isize, py.floor() as isize);
+                b = [b[0].min(x0 - 2), b[1].min(y0 - 2), b[2].max(x0 + 3), b[3].max(y0 + 3)];
+            }
+            b
+        })
+        .reduce(|| none, |a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+    if b[0] > b[2] {
+        return None;
+    }
+    let lo = |v: isize, n: usize| v.clamp(0, n as isize - 1) as usize;
+    let (x0, y0, x1, y1) = (lo(b[0], w), lo(b[1], h), lo(b[2], w), lo(b[3], h));
+    Some([x0, y0, x1 - x0 + 1, y1 - y0 + 1])
+}
+
+/// The output rectangle `rect` (x, y, w, h) of [`apply`] into `out` (w × h pixels), reading `src`, which must hold the
+/// [`source_rect`] of this rectangle.
+pub fn resample_rect(f: &Frame, src: &Window, rect: [usize; 4], out: &mut [u16]) {
+    let (ow, oh) = output_size(f);
+    let [rx, ry, sw, _] = src.rect;
+    let (w, h) = (src.full[0], src.full[1]);
+    let [ox, oy, cw, _] = rect;
+    let table = lanczos_table();
+    out.par_chunks_mut(cw * 3).enumerate().for_each(|(i, line)| {
+        let y = oy + i;
+        for (j, x) in (ox..ox + cw).enumerate() {
+            let Some((x0, y0, kx, ky)) = tap(f, x, y, ow, oh, w, h) else {
+                line[j * 3..j * 3 + 3].fill(OUTSIDE_U16);
+                continue;
+            };
+            if kx == 0 && ky == 0 {
+                // on a source pixel (quarter turns, whole-pixel crops): the filter returns that pixel exactly
+                // (test `phase_zero_returns_the_pixel`), so it is copied
+                let (xx, yy) = (x0 as usize - rx, y0 as usize - ry);
+                line[j * 3..j * 3 + 3].copy_from_slice(&src.data[(yy * sw + xx) * 3..][..3]);
                 continue;
             }
-            let (px, py) = ((p[0] - 0.5).clamp(0.0, (w - 1) as f32), (p[1] - 0.5).clamp(0.0, (h - 1) as f32));
-            let (x0, y0) = (px.floor() as isize, py.floor() as isize);
-            let wx = &table[(((px - x0 as f32) * PHASES as f32) as usize).min(PHASES - 1)];
-            let wy = &table[(((py - y0 as f32) * PHASES as f32) as usize).min(PHASES - 1)];
+            let (wx, wy) = (&table[kx], &table[ky]);
             let mut acc = [0.0f32; 3];
-            for (j, wyj) in wy.iter().enumerate() {
-                let yy = (y0 + j as isize - 2).clamp(0, h as isize - 1) as usize;
-                let row = &src[yy * w * 3..(yy + 1) * w * 3];
+            for (k, wyk) in wy.iter().enumerate() {
+                let yy = (y0 + k as isize - 2).clamp(0, h as isize - 1) as usize - ry;
+                let row = &src.data[yy * sw * 3..(yy + 1) * sw * 3];
                 let mut r = [0.0f32; 3];
-                for (i, wxi) in wx.iter().enumerate() {
-                    let xx = (x0 + i as isize - 2).clamp(0, w as isize - 1) as usize;
+                for (t, wxt) in wx.iter().enumerate() {
+                    let xx = (x0 + t as isize - 2).clamp(0, w as isize - 1) as usize - rx;
                     let q = &row[xx * 3..xx * 3 + 3];
-                    r[0] += wxi * q[0] as f32;
-                    r[1] += wxi * q[1] as f32;
-                    r[2] += wxi * q[2] as f32;
+                    r[0] += wxt * q[0] as f32;
+                    r[1] += wxt * q[1] as f32;
+                    r[2] += wxt * q[2] as f32;
                 }
                 for c in 0..3 {
-                    acc[c] += wyj * r[c];
+                    acc[c] += wyk * r[c];
                 }
             }
             for c in 0..3 {
-                line[x * 3 + c] = (acc[c] + 0.5).clamp(0.0, 65535.0) as u16;
+                line[j * 3 + c] = (acc[c] + 0.5).clamp(0.0, 65535.0) as u16;
             }
         }
     });
-    Rgb16 { width: ow, height: oh, data }
 }
 
 /// [`apply`] for unclipped floating-point RGB (scene-linear or extended values); nothing is clamped.
@@ -614,22 +693,24 @@ pub fn apply_f32(img: crate::Linear, s: &Settings, camera: u8) -> crate::Linear 
     if f.is_identity() {
         return img;
     }
-    let (ow, oh) = (f.w.round().max(1.0) as usize, f.h.round().max(1.0) as usize);
-    let (w, h) = (img.width, img.height);
-    let src = &img.data;
+    let host = pools::HostImage { width: img.width as u32, height: img.height as u32, channels: 3, data: img.data };
+    let (out, _) = pools::gpu_stage::run(&crate::geometry_gpu::Crop { frame: f }, &host);
+    crate::Linear { mono: false, haze: None, toneq: None, width: out.width as usize, height: out.height as usize, data: out.data, detail: None }
+}
+
+/// The processor version of [`apply_f32`] (reference of the GPU stage `geometry_gpu::Crop`): `src` is `w` × `h`
+/// interleaved RGB; returns the output size and pixels.
+pub(crate) fn resample_f32(f: &Frame, src: &[f32], w: usize, h: usize) -> (usize, usize, Vec<f32>) {
+    let (ow, oh) = output_size(f);
     let table = lanczos_table();
     let mut data = vec![0f32; ow * oh * 3];
     data.par_chunks_mut(ow * 3).enumerate().for_each(|(y, line)| {
         for x in 0..ow {
-            let p = f.to_src([(x as f32 + 0.5) / ow as f32, (y as f32 + 0.5) / oh as f32]);
-            if (f.hom.is_some() || f.wide.is_some()) && outside(p, w, h) {
+            let Some((x0, y0, kx, ky)) = tap(f, x, y, ow, oh, w, h) else {
                 line[x * 3..x * 3 + 3].fill(OUTSIDE_F32);
                 continue;
-            }
-            let (px, py) = ((p[0] - 0.5).clamp(0.0, (w - 1) as f32), (p[1] - 0.5).clamp(0.0, (h - 1) as f32));
-            let (x0, y0) = (px.floor() as isize, py.floor() as isize);
-            let wx = &table[(((px - x0 as f32) * PHASES as f32) as usize).min(PHASES - 1)];
-            let wy = &table[(((py - y0 as f32) * PHASES as f32) as usize).min(PHASES - 1)];
+            };
+            let (wx, wy) = (&table[kx], &table[ky]);
             let mut acc = [0.0f32; 3];
             for (j, wyj) in wy.iter().enumerate() {
                 let yy = (y0 + j as isize - 2).clamp(0, h as isize - 1) as usize;
@@ -651,13 +732,70 @@ pub fn apply_f32(img: crate::Linear, s: &Settings, camera: u8) -> crate::Linear 
             }
         }
     });
-    crate::Linear { mono: false, haze: None, toneq: None, width: ow, height: oh, data, detail: None }
+    (ow, oh, data)
 }
 
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The filter at phase 0 in both directions gives back the centre pixel of any 6 × 6 neighbourhood of 16-bit
+    /// values: the off-centre weights are too small to move the rounded result (copy in `resample_rect`).
+    #[test]
+    fn phase_zero_returns_the_pixel() {
+        let w = lanczos_table()[0];
+        assert!(w.iter().enumerate().filter(|(i, _)| *i != 2).map(|(_, v)| v.abs()).sum::<f32>() < 1e-6);
+        let mut seed = 7u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            match seed >> 62 {
+                0 => 0u16,
+                1 => 65535,
+                _ => (seed >> 40) as u16,
+            }
+        };
+        for _ in 0..200_000 {
+            let n: [[u16; 6]; 6] = std::array::from_fn(|_| std::array::from_fn(|_| next()));
+            let mut acc = 0f32;
+            for (k, wyk) in w.iter().enumerate() {
+                let r: f32 = w.iter().enumerate().map(|(t, wxt)| wxt * n[k][t] as f32).fold(0.0, |a, b| a + b);
+                acc += wyk * r;
+            }
+            assert_eq!((acc + 0.5).clamp(0.0, 65535.0) as u16, n[2][2], "{n:?}");
+        }
+    }
+
+    /// Tiles of the output, each resampled from only its [`source_rect`], give exactly the image of [`apply`]:
+    /// straightened crop, quarter turn, perspective (tiles partly or wholly outside the image).
+    #[test]
+    fn tiles_from_their_source_rect_equal_the_whole_image() {
+        let (w, h) = (300usize, 200usize);
+        let data: Vec<u16> = (0..w * h * 3).map(|i| ((i * 7919) % 65536) as u16).collect();
+        let img = Rgb16 { width: w, height: h, data };
+        let cases: [(f32, f32, u8); 3] = [(1.7, 0.0, 0), (0.0, 0.0, 1), (-2.0, 0.4, 0)];
+        for (angle, pv, camera) in cases {
+            let s = Settings { crop: [0.5, 0.5, 0.8, 0.85], crop_angle: angle, perspective_v: pv, ..Settings::default() };
+            let whole = crop_cpu(&Frame::from_settings(&s, w, h, camera), &img);
+            let f = Frame::from_settings(&s, w, h, camera);
+            let (ow, oh) = output_size(&f);
+            let mut out = vec![0u16; ow * oh * 3];
+            for y0 in (0..oh).step_by(37) {
+                for x0 in (0..ow).step_by(53) {
+                    let t = [x0, y0, 53.min(ow - x0), 37.min(oh - y0)];
+                    let rect = source_rect(&f, [w, h], t).unwrap_or([0, 0, 1, 1]);
+                    let [rx, ry, rw, rh] = rect;
+                    let part: Vec<u16> = (ry..ry + rh).flat_map(|y| img.data[(y * w + rx) * 3..(y * w + rx + rw) * 3].iter().copied()).collect();
+                    let mut tile = vec![0u16; t[2] * t[3] * 3];
+                    resample_rect(&f, &Window { data: &part, rect, full: [w, h] }, t, &mut tile);
+                    for (i, row) in tile.chunks_exact(t[2] * 3).enumerate() {
+                        out[((y0 + i) * ow + x0) * 3..((y0 + i) * ow + x0 + t[2]) * 3].copy_from_slice(row);
+                    }
+                }
+            }
+            assert_eq!(out, whole.data, "angle {angle}, perspective {pv}, quarter {camera}");
+        }
+    }
 
     fn frame(pv: f32, ph: f32) -> Frame {
         Frame { pv, ph, ..Frame::full(4704, 3136, 0) }

@@ -20,11 +20,11 @@ use rayon::prelude::*;
 use crate::detail_sharpen::{Blur, NoiseLevel, NOISE_AUTO, NOISE_MAX};
 
 /// Number of iterations (tuned: more steps add little and cost time).
-const STEPS: usize = 8;
+pub(crate) const STEPS: usize = 8;
 /// Step size at amount 1.
-const BETA: f32 = 1.0;
+pub(crate) const BETA: f32 = 1.0;
 /// Factor on the noise threshold of the Sharpen section (tuned: noise in flat areas rises by < 10 %).
-const NOISE_STRICT: f32 = 1.5;
+pub(crate) const NOISE_STRICT: f32 = 1.5;
 
 /// Parameters from the settings; `scale` = full image pixels per output pixel.
 #[derive(Debug, Clone, Copy)]

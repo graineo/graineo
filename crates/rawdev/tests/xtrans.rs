@@ -111,7 +111,7 @@ fn markesteijn_gpu_vs_cpu() {
         zc.push(t.elapsed().as_millis());
     }
     println!("CPU Markesteijn 3-Pass: {zc:?} ms");
-    let Some(g) = rawdev::gpu::gpu() else {
+    let Some(g) = rawdev::gpu::gpu_for_test() else {
         println!("no GPU");
         return;
     };

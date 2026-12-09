@@ -283,7 +283,8 @@ pub fn save_settings(p: &Path, copy_name: Option<&str>, s: &Settings, meta: &Met
     let mut marked = s.clone();
     rawdev::linear_highlights::mark(p, &mut marked);
     let s = &marked;
-    if let Some(loc) = library::store::locate(p) {
+    // a library that cannot be asked right now is no reason to write a sidecar next to a photo of it
+    if let Some(loc) = library::store::lookup(p).map_err(|e| crate::trf!("Bibliothek nicht erreichbar, nicht gespeichert: {e}", e = e))? {
         return save_to_library(p, loc, copy_name, s, meta);
     }
     save_to_sidecar(p, copy_name, s, meta)
@@ -479,6 +480,17 @@ pub fn look_name(n: &str) -> String {
 /// Key, title and subline of the profile card for a RAW. An unedited photo (empty look) is neutral; the
 /// camera's look (picture style of the shot) is only mentioned in the subline and applied when chosen.
 pub fn profile_card(doc: &RawDoc, s: &Settings) -> (String, String, String) {
+    if let Some(path) = s.raw.camera_profile.as_deref().filter(|_| !s.film.is_active()) {
+        let p = rawdev::render::camera_profile(path);
+        let name = p.as_ref().map(|p| p.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
+            std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or(path).to_string()
+        });
+        let sub = match &p {
+            Some(p) => crate::trf!("Kameraprofil · {a}", a = p.camera),
+            None => crate::tr("Kameraprofil nicht gefunden – Matrizen der Datei").into(),
+        };
+        return (format!("dcp:{path}"), name, sub);
+    }
     match s.raw.look.as_str() {
         "" | "neutral" if !s.film.is_active() && doc.learned_look().is_some() => {
             let key = doc.learn_key.clone().unwrap_or_default();
@@ -536,6 +548,20 @@ pub fn profile_entries(doc: &RawDoc) -> Vec<(String, String, String)> {
     v
 }
 
+/// Camera profiles (DCP) installed for the photo's camera: (tile key `dcp:<reference>`, name, reference = file name, `raw::dcp::reference`).
+pub fn camera_profile_entries(doc: &RawDoc) -> Vec<(String, String, String)> {
+    if doc.finished || doc.apple.is_some() {
+        return Vec::new();
+    }
+    raw::dcp::for_camera_cached(&doc.info.maker, &doc.info.model)
+        .into_iter()
+        .map(|(name, p)| {
+            let r = raw::dcp::reference(&p);
+            (format!("dcp:{r}"), name, r)
+        })
+        .collect()
+}
+
 /// Thumbnails for the profile browser: camera looks (`look:…`) and all films.
 pub fn profile_thumbnails(doc: &RawDoc, settings: &Settings, modes: &[String]) -> Vec<(String, usize, usize, Vec<u8>)> {
     let mut out = Vec::new();
@@ -544,13 +570,20 @@ pub fn profile_thumbnails(doc: &RawDoc, settings: &Settings, modes: &[String]) -
     base.profile_amount = 1.0;
     let st = doc.small(&base, 240);
     for m in modes {
-        let Some(look) = m.strip_prefix("look:") else { continue };
         let mut t = base.clone();
-        t.raw.look = look.to_string();
+        if let Some(path) = m.strip_prefix("dcp:") {
+            t.raw.look = String::new();
+            t.raw.camera_profile = Some(path.to_string());
+        } else if let Some(look) = m.strip_prefix("look:") {
+            t.raw.look = look.to_string();
+            t.raw.camera_profile = None;
+        } else {
+            continue;
+        }
         let img = doc.render_stage(&st, &t);
         out.push((m.clone(), img.width, img.height, img.to_rgb8()));
     }
-    let ids: Vec<&str> = modes.iter().filter(|m| !m.starts_with("look:")).map(String::as_str).collect();
+    let ids: Vec<&str> = modes.iter().filter(|m| !m.starts_with("look:") && !m.starts_with("dcp:")).map(String::as_str).collect();
     if !ids.is_empty() {
         let (scene, geo) = doc.film_scene(&st, settings);
         out.extend(develop::film::thumbnails(&scene, &settings.film, geo, Some(&ids)).into_iter().filter_map(|t| t.image.ok().map(|img| (t.stock.id.clone(), img.width, img.height, img.to_rgb8()))));

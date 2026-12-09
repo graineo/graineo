@@ -285,6 +285,8 @@ impl App {
         // originals on an unreachable location cannot be exported (the previews are only for viewing)
         let unreachable = items.iter().filter(|&&i| self.entries[i].state == 2).count();
         let items: Vec<usize> = items.into_iter().filter(|&i| self.entries[i].state != 2).collect();
+        // RAW+JPEG pairs among them: which of their files (export_pairs.rs)
+        self.export_pair_row(ui, &items);
         let x3f_only = !items.is_empty() && items.iter().all(|&i| image_kind::of(&self.entries[i].path) == image_kind::ImageKind::Foveon);
         let has_x3f = items.iter().any(|&i| image_kind::of(&self.entries[i].path) == image_kind::ImageKind::Foveon);
         // HDR on for one of the photos (automatic: merged HDR photos, finished images that may bring a gain map and,
@@ -390,7 +392,7 @@ impl App {
             // the format stays for the next time; it does not apply to the originals
             Kind::Original => self.export_format,
         };
-        self.export_format_details(ui, kind, x3f_only, raw_ok, has_hdr, &items);
+        self.export_format_details(ui, kind, x3f_only, raw_ok, has_hdr);
         if self.export_options != before_options {
             if let Ok(v) = serde_json::to_value(&self.export_options) {
                 library::settings::set("exportOptions", v);
@@ -482,8 +484,8 @@ impl App {
                 &[(M::None, crate::tr("Keine")), (M::Shooting, crate::tr("Aufnahmedaten")), (M::All, crate::tr("Alles"))],
                 &[
                     crate::tr("Keine Metadaten: nur Bild und Farbprofil"),
-                    crate::tr("Aufnahmedaten: Kamera, Objektiv, Blende, Zeit, ISO, Datum, Urheber"),
-                    crate::tr("Alles: zusätzlich Stichwörter, Beschreibung, Sterne, Etikett"),
+                    crate::tr("Aufnahmedaten: Kamera, Objektiv, Blende, Zeit, ISO, Datum, Urheber, Copyright"),
+                    crate::tr("Alles: zusätzlich Titel, Beschreibung, Stichwörter, Sterne, Etikett"),
                 ],
             );
         });
@@ -498,7 +500,7 @@ impl App {
 
     /// The rows below "Format": quality, bit depth, compression, … of the chosen format; only the rows the format has,
     /// without empty rows (the HDR row exists only for formats that can carry a gain map, i.e. JPEG).
-    fn export_format_details(&mut self, ui: &mut egui::Ui, kind: Kind, x3f_only: bool, raw_ok: bool, has_hdr: bool, items: &[usize]) {
+    fn export_format_details(&mut self, ui: &mut egui::Ui, kind: Kind, x3f_only: bool, raw_ok: bool, has_hdr: bool) {
         match kind {
             Kind::Jpeg => {
                 if let Format::Jpeg { quality } = self.export_format {
@@ -591,14 +593,10 @@ impl App {
                     let r = ui.add(egui::Label::new(egui::RichText::new(crate::tr("Unverändert, geprüft kopiert (SHA-256)")).small().color(lr::TEXT_DIM())).truncate());
                     lr::hover_tip(ui, &r, crate::tr("Die Datei unverändert, geprüft kopiert (SHA-256); nichts wird überschrieben."));
                 });
-                let pairs = items.iter().filter(|&&i| self.lib.sidecar_jpeg_of(self.entries[i].image).is_some()).count();
+                // the camera JPEG of a pair: row "Bei Paaren" (export_pairs.rs)
                 row(ui, "", |ui| {
                     let r = lr::switch_text(ui, &mut self.export_original_sidecars, crate::tr("XMP-Begleitdatei"));
                     lr::hover_tip(ui, &r, crate::tr("Begleitdatei (XMP) mit Bewertung und Entwicklung"));
-                    if pairs > 0 {
-                        let r = lr::switch_text(ui, &mut self.export_original_pair, crate::tr("Kamera-JPEG"));
-                        lr::hover_tip(ui, &r, crate::tr("Kamera-JPEG der RAW+JPEG-Paare"));
-                    }
                 });
             }
             Kind::Png | Kind::Dng => {}

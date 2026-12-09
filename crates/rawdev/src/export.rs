@@ -13,8 +13,7 @@ use crate::RawDoc;
 /// Develop and write the image. Returns: error text.
 pub fn export(doc: &RawDoc, s: &Settings, format: Format, path: &Path) -> Result<(), String> {
     crate::film_profiles::check(s)?;
-    let img = doc.render_full(s)?;
-    let img = develop::geometry::apply(img, s, doc.orientation);
+    let img = doc.render_full_cropped(s)?;
     // border "as print": only when set (otherwise unchanged)
     let img = develop::export::finish_output(develop::film::apply_border(img, &s.film), s, graineo_color::Space::Srgb).map_err(|e| e.to_string())?;
     match format {
@@ -173,6 +172,8 @@ pub fn export_color(doc:&RawDoc,s:&Settings,format:Format,path:&Path,space:grain
 pub fn export_color_opts(doc:&RawDoc,s:&Settings,format:Format,path:&Path,space:graineo_color::Space,opts:&develop::export::Options)->Result<(),String>{
  if format.is_scene_linear()||format==Format::Dng{return export_scene_opts(doc,s,format,path,opts)}
  if !format.is_finished_image(){return Err("Dieses Exportformat gibt es nur für Sigma-X3F (hier JPEG, TIFF oder PNG)".into())}
+ // very large finished images: in strips straight into the encoder (same pixels, a fraction of the memory)
+ if let Some(plan)=crate::strip_export::plan(doc,s,format,space,opts,crate::strip_export::FROM_PIXELS){return plan.write(doc,s,format,path)}
  let plain=format==Format::Png16||(format==Format::Tiff16&&opts.tiff_compression!=develop::tiffw::Compression::None);
  if space==graineo_color::Space::Srgb&&!plain{return export(doc,s,format,path)}
  let img=render_color(doc,s,space)?;
@@ -302,8 +303,7 @@ pub fn render_color(doc:&RawDoc,s:&Settings,space:graineo_color::Space)->Result<
  // then convert to the target space; otherwise a tinted border would get wrong colors.
  let film=doc.effective_settings(s).film.is_active();
  let img=if film{
-  let img=doc.render_full(s)?;
-  let img=develop::geometry::apply(img,s,doc.orientation);
+  let img=doc.render_full_cropped(s)?;
   let mut img=develop::export::finish_output(develop::film::apply_border(img,&s.film),s,graineo_color::Space::Srgb).map_err(|e|e.to_string())?;
   img.data=graineo_color::transcode_srgb16(&img.data,space)?;
   img

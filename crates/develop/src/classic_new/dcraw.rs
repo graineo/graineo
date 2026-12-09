@@ -325,7 +325,7 @@ pub fn rot(img: &mut [i32], w: usize, h: usize) {
 // ---- highlights ----
 
 /// Parameters of the own highlight fade ([`highlights_gray`]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LightGray {
     /// start of the fade, as a fraction of the clipping level of the layer
     pub start: f64,
@@ -374,6 +374,45 @@ pub fn clip_limits(img: &[i32]) -> [Option<f64>; 3] {
         let center = band.len() / 2;
         let (_, m, _) = band.select_nth_unstable(center);
         Some(f64::from(*m))
+    })
+}
+
+/// [`clip_limits`] from a histogram of each layer over its 16-bit values (`hist[c][v + 32768]`, `n` pixels): the same
+/// levels without sorting (the graphics card counts the histogram).
+pub fn clip_limits_from_histogram(hist: [&[u32]; 3], n: usize) -> [Option<f64>; 3] {
+    std::array::from_fn(|c| {
+        let hist = hist[c];
+        if n == 0 || hist.len() != 65536 {
+            return None;
+        }
+        let value = |bin: usize| bin as i32 - 32768;
+        // the value at a sorted position (ascending) among the values that pass `keep`
+        let nth = |pos: usize, keep: &dyn Fn(i32) -> bool| -> Option<i32> {
+            let mut seen = 0usize;
+            for (bin, &k) in hist.iter().enumerate() {
+                if k == 0 || !keep(value(bin)) {
+                    continue;
+                }
+                seen += k as usize;
+                if seen > pos {
+                    return Some(value(bin));
+                }
+            }
+            None
+        };
+        let max = nth(n - 1 - n / 100_000, &|_| true)?;
+        if max <= 0 {
+            return None;
+        }
+        let count = |f: f64| -> usize { hist.iter().enumerate().filter(|(b, _)| f64::from(value(*b)) > f * f64::from(max)).map(|(_, k)| *k as usize).sum() };
+        let near = count(0.95);
+        let band20 = count(0.8);
+        if (near as f64) < 0.0002 * n as f64 || (near as f64) < 0.15 * band20 as f64 {
+            return None;
+        }
+        let band = count(0.9);
+        let m = nth(band / 2, &|v| f64::from(v) > 0.9 * f64::from(max))?;
+        Some(f64::from(m))
     })
 }
 

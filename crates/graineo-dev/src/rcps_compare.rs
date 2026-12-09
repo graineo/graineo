@@ -135,13 +135,13 @@ pub fn run(file: &str, args: &[String]) -> Result<()> {
         s.nr_luma = value;
         let key = s.spp_key(path);
         let t = Instant::now();
-        let cpu = develop::spp::working_key(path, &key, false, &cancel).map_err(anyhow::Error::msg)?;
+        let cpu = develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Reference), &cancel).map_err(anyhow::Error::msg)?;
         let cpu_ms = t.elapsed().as_secs_f64() * 1000.0;
         let mut gpu_times = Vec::new();
         let mut gpu = None;
         for _ in 0..2 {
             let t = Instant::now();
-            gpu = Some(develop::spp::working_key(path, &key, true, &cancel).map_err(anyhow::Error::msg)?);
+            gpu = Some(develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Fast), &cancel).map_err(anyhow::Error::msg)?);
             gpu_times.push(t.elapsed().as_secs_f64() * 1000.0);
         }
         let used = develop::spp::last_used_gpu();

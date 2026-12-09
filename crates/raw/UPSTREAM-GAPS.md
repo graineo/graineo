@@ -26,10 +26,13 @@ Our own corrections that are plain fixes (for example an unknown calibration ill
 | `nikon_he` | HE/HE* NEF not decoded; refusal wrapped in "possibly corrupt image" | `crates/raw/src/workarounds/nikon_he.rs` | 0.8.0 | none | rawler decodes HE NEF | manual: `GRAINEO_TEST_NEF_HE_DIR=… cargo test -p raw --test nikon_samples`; `rawler_version_is_the_one_checked` fails on each update |
 | `decoder_guard` | Header image size trusted (gigabyte allocations), decoder methods may panic | `crates/raw/src/workarounds/decoder_guard.rs` | 0.8.0 | none | rawler checks sizes and never panics in decoder methods | manual: truncated and size-inflated test copies through rawler alone |
 | `fuji` | RAF maker note read but not exposed (dynamic range DR100/200/400) | `crates/raw/src/workarounds/fuji.rs` | 0.8.0 | none | rawler exposes the RAF dynamic range | manual: RAF with DR200/DR400 (file on disk): `fuji::dynamic_range` gives 200/400, rawler's metadata does not |
+| `rawler camera list` | Camera unknown ("Unknown camera"): Canon EOS R1. The camera list is compiled into rawler, nothing can be added at run time | `third_party/rawler/data/cameras/canon/r1.toml` (rawler 0.8.0 unchanged otherwise, `[patch.crates-io]`, see `third_party/rawler/MODIFICATIONS.md`) | 0.8.0 | none | remove the file once rawler ≥ the next release knows the R1 (drop `third_party/rawler` and the patch entry when no added file is left) | `upstream_gap_camera_list` (fails when the crates.io source of the locked version has the file), `added_cameras_are_built_in` (fails when the patch no longer applies) |
 
 Status with rawler 0.8.0 (01.12.2026): all gaps open; automatic expiry tests for the first three. `lossy_dng`: Compression 7 refused, Compression 34892
 already matches (mean ΔE76 0.23 on the raw values), so the workaround stays for Compression 7. `dng_fast`: from the
 first megabyte rawler only finds the 64 × 48 IFD0 thumbnail. `orf_fast`: rawler finds no preview.
+
+**More cameras:** a camera rawler does not know gets one more description file under `third_party/rawler/data/cameras/<make>/` (format as rawler's own files, matrix with source) and one more entry in `ADDED` in `crates/raw/tests/upstream_cameras.rs`; no code changes.
 
 ## Running the expiry tests
 

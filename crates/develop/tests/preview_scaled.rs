@@ -58,7 +58,7 @@ fn scaled_spp_keeps_key_and_detail() {
     let Some(path) = file() else { return };
     let session = Session::open(&path).expect("open file");
     let key = Settings::default().spp_key(&path);
-    let counts = develop::spp::working_key(&path, &key, false, &AtomicBool::new(false)).expect("spp base");
+    let counts = develop::spp::working_key(&path, &key.with_engine(develop::SppEngine::Reference), &AtomicBool::new(false)).expect("spp base");
     let matrix = session.cal.mode(key.mode.as_deref()).cam_to_srgb;
     let base = develop::session::SppBase::new(key.clone(), counts, &path);
     let p = Preview::from_spp(&base, matrix, 2400);

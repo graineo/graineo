@@ -8,7 +8,6 @@
 //! against ImageIO about 51 dB on an 8-bit 12 MP test). Colour: the embedded ICC profile or nclx Display P3 is
 //! applied with the app's colour management, giving extended linear sRGB as on the Mac.
 
-use heifer::heifer_isobmff::{boxes::Property, HeifFile};
 use std::path::Path;
 
 /// Largest primary image decoded (pixels): the decoded RGBA16 samples and the app's linear copies need about 40 bytes
@@ -43,19 +42,9 @@ pub fn size(path: &Path) -> Option<(u32, u32)> {
 }
 
 fn size_of(data: &[u8]) -> Option<(u32, u32)> {
-    let file = HeifFile::parse(data).ok()?;
-    let (mut w, mut h) = file.image_size(file.primary_id).ok()??;
-    for p in file.item_properties(file.primary_id).ok()? {
-        match *p {
-            Property::CleanAperture { width, height, .. } if width.1 != 0 && height.1 != 0 => {
-                w = (f64::from(width.0) / f64::from(width.1)).round() as u32;
-                h = (f64::from(height.0) / f64::from(height.1)).round() as u32;
-            }
-            Property::Rotation(q) if q % 2 == 1 => (w, h) = (h, w),
-            _ => {}
-        }
-    }
-    (w > 0 && h > 0).then_some((w, h))
+    // heifer reports the displayed size (after `clap`, `irot` and `imir`) without decoding pixels
+    let info = heifer::read_info(data).ok()?;
+    (info.width > 0 && info.height > 0).then_some((info.width, info.height))
 }
 
 /// The file's colour description: embedded ICC profile, else Display P3 for nclx primaries 12, else none (sRGB).
@@ -65,7 +54,7 @@ fn profile(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// heifer's RGBA samples as encoded RGB 0…1 (alpha dropped).
-fn encoded(im: &heifer::image::Image) -> Vec<f32> {
+fn encoded(im: &heifer::Image) -> Vec<f32> {
     let max = ((1u32 << im.bit_depth) - 1) as f32;
     im.data.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).map(|v| f32::from(v) / max).collect()
 }
@@ -103,15 +92,10 @@ pub fn linear(path: &Path) -> Result<(usize, usize, Vec<[f32; 3]>), String> {
 pub fn thumbnail(path: &Path) -> Option<(usize, usize, Vec<[f32; 3]>)> {
     let data = std::fs::read(path).ok()?;
     guarded(|| {
-        // the smallest `thmb` item (as `heifer::decode_thumbnail` picks it), decoded with our own pixel limit instead of
-        // heifer's default; its declared size is checked first
-        let file = HeifFile::parse(&data).map_err(|e| e.to_string())?;
-        let smallest = file.referencing_items(file.primary_id, b"thmb").into_iter().filter_map(|id| file.image_size(id).ok().flatten().map(|(w, h)| (u64::from(w) * u64::from(h), id))).min_by_key(|(n, _)| *n);
-        let Some((_, id)) = smallest.filter(|(n, _)| *n <= MAX_THUMBNAIL_PIXELS) else {
-            return Err(String::new());
-        };
+        // the smallest `thmb` item, decoded with our own pixel limit: a larger one is an error here, and the caller
+        // decodes the whole image instead
         let options = heifer::Options::new().with_max_pixels(MAX_THUMBNAIL_PIXELS);
-        let im = heifer::decode_auxiliary_with_options(&data, id, &options).map_err(|e| e.to_string())?;
+        let im = heifer::decode_thumbnail_with_options(&data, &options).map_err(|e| e.to_string())?.ok_or_else(String::new)?;
         if u64::from(im.width) * u64::from(im.height) > MAX_THUMBNAIL_PIXELS {
             return Err(String::new());
         }

@@ -19,7 +19,7 @@ use std::path::Path;
 use x3f::{Camf, PropList, X3fFile};
 
 use super::calibration::{self, ChromaKind, Data, Input, Calibration};
-use super::{color, dcraw, detail, edge, region};
+use super::{chain_gpu, color, dcraw, detail, edge, region};
 use super::meta::{Codes, Meta};
 
 /// Writes an intermediate result (`GRAINEO_CLASSIC_DUMP`, little-endian `f32`, one file per step;
@@ -91,16 +91,24 @@ fn flow(file: &X3fFile, m: &Meta, wb: &str, mode: &str, rotation: u32) -> Result
     super::repair(&mut img, w, h, m);
     clock.step("defects");
     dump(dir, "repair.layers", &img);
-    super::highlights_new(&mut img, w, h, m, wb)?;
-    clock.step("highlights");
-    dump(dir, "highlight.layers", &img);
-    // (the step decides the way itself: long exposure or exposure over the camera's limit)
-    super::despeckle(&mut img, w, h, m, k0.iso.bulb);
-    clock.step("despeckle");
+    // highlights and speckle removal (the step decides its way itself: long exposure or exposure over the camera's
+    // limit); on the graphics card when allowed, see `chain_gpu`
+    let steps = chain_gpu::Steps { highlights: super::highlights_new(&img, m, wb)?, despeckle: super::despeckle(m, k0.iso.bulb) };
+    if dir.is_some() {
+        // intermediate results: each step on its own (processor)
+        chain_gpu::cpu(&mut img, w, h, chain_gpu::Steps { despeckle: None, ..steps });
+        dump(dir, "highlight.layers", &img);
+        chain_gpu::cpu(&mut img, w, h, chain_gpu::Steps { highlights: None, ..steps });
+        clock.step("highlights and despeckle");
+    } else {
+        let card = chain_gpu::run(&mut img, w, h, steps);
+        clock.step(if card { "highlights and despeckle (card)" } else { "highlights and despeckle" });
+    }
     dump(dir, "despeckle.layers", &img);
     // calibration of the later steps (with the image's automatic white balance, if any)
     let k1 = super::cal(m, wb)?;
-    let codes = if k1.iso.high {
+    let high = k1.iso.high;
+    let codes = if high {
         let k = match super::gray_mean(&k1)? {
             Some(g) => calibration::calc(&Input { gray_mean: Some(g), auto_neutral: super::AUTO_NEUTRAL.get(), ..e(None) })?,
             None => k1,
@@ -115,9 +123,9 @@ fn flow(file: &X3fFile, m: &Meta, wb: &str, mode: &str, rotation: u32) -> Result
         dump(dir, "reconstruction.codes", &c);
         c
     } else {
-        low(img, w, h, &d, &k1, mode, dir)?
+        low(img, w, h, &d, &k1, mode, dir, &mut clock)?
     };
-    clock.step("reconstruction");
+    clock.step(if high { "reconstruction (range-based)" } else { "reconstruction (below ISO 400)" });
     let r = end(codes, w, h, m, &d, rotation, dir);
     clock.step("detail");
     r
@@ -125,7 +133,7 @@ fn flow(file: &X3fFile, m: &Meta, wb: &str, mode: &str, rotation: u32) -> Result
 
 /// Below ISO 400: chroma smoothing, colour, log-ratio reconstruction, large recursive chroma
 /// smoothing.
-fn low(mut img: Vec<i32>, w: usize, h: usize, d: &Data, k: &Calibration, mode: &str, dir: Option<&Path>) -> Result<Vec<i32>, String> {
+fn low(mut img: Vec<i32>, w: usize, h: usize, d: &Data, k: &Calibration, mode: &str, dir: Option<&Path>, clock: &mut Clock) -> Result<Vec<i32>, String> {
     for (file_kind, name) in [(ChromaKind::Small, "chroma.small-layers"), (ChromaKind::Large, "chroma.layers")] {
         if let Some(p) = k.chroma(d.camf, file_kind) {
             // the curve and the two smoothings after dcraw
@@ -135,6 +143,7 @@ fn low(mut img: Vec<i32>, w: usize, h: usize, d: &Data, k: &Calibration, mode: &
                 ChromaKind::Large => dcraw::large(&mut img, w, h, &curve, p.spatial, p.shift),
             }
             dump(dir, name, &img);
+            clock.step(name);
         }
     }
     // cameras without per-layer coring amplitudes (SD9/SD10) take the replacement amplitude of the
@@ -142,12 +151,14 @@ fn low(mut img: Vec<i32>, w: usize, h: usize, d: &Data, k: &Calibration, mode: &
     let p = color::parameter(d, k, mode)?;
     let f = dcraw::color(&img, w, h, &p);
     drop(img);
+    clock.step("colour");
     dump(dir, "color.codes", &f.codes);
     dump(dir, "color.corrected-layers", &f.layers);
     let mut codes = f.codes;
     if p.edge {
         let kp = edge::parameter(d, k, f.green_sum);
         edge::run(&mut codes, &f.layers, w, h, &kp);
+        clock.step("edge reconstruction");
         dump(dir, "reconstruction.codes", &codes);
     }
     drop(f.layers);
@@ -163,6 +174,7 @@ fn low(mut img: Vec<i32>, w: usize, h: usize, d: &Data, k: &Calibration, mode: &
         let reg = ((spatial.wrapping_mul((k.iso.factor * 10.0) as i32)) as u32 >> 1) as i32;
         if amp.iter().all(|a| *a > 0.0) {
             dcraw::recursive(&mut codes, w, h, &dcraw::curves(amp), reg, shift);
+            clock.step("recursive chroma smoothing");
             dump(dir, "chroma.rgb-codes", &codes);
         }
     }

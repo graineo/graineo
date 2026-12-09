@@ -33,6 +33,29 @@ pub enum Backend {
 
 thread_local! {
     static BACKEND: Cell<Backend> = const { Cell::new(Backend::Native) };
+    static QUIET: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Threads of the quiet pool ([`with_quiet`]).
+pub const QUIET_THREADS: usize = 2;
+
+/// Run `f` quietly on this thread: the portable backend splits its products over a pool of only
+/// [`QUIET_THREADS`] low-priority threads instead of [`threads`] (long background work such as the CLIP L/14
+/// vectors of the aesthetic scorer). On macOS Accelerate keeps computing (its matrix unit is shared and runs at the
+/// priority of the calling background thread); the duty cycle of the job keeps it quiet there.
+pub fn with_quiet<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            QUIET.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(QUIET.with(|c| c.replace(true)));
+    f()
+}
+
+fn quiet() -> bool {
+    QUIET.with(|c| c.get())
 }
 
 /// Run `f` with `b` as backend on this thread (tests, measurements); restores the previous one.
@@ -66,14 +89,30 @@ pub fn threads() -> usize {
 
 fn pool() -> &'static rayon::ThreadPool {
     static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
-    POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(threads())
-            .thread_name(|i| format!("graineo-linalg-{i}"))
-            .start_handler(|_| crate::platform::background_priority())
-            .build()
-            .expect("linalg thread pool")
-    })
+    POOL.get_or_init(|| build_pool(threads(), "graineo-linalg"))
+}
+
+fn quiet_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| build_pool(QUIET_THREADS, "graineo-linalg-quiet"))
+}
+
+fn build_pool(n: usize, name: &'static str) -> rayon::ThreadPool {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(n)
+        .thread_name(move |i| format!("{name}-{i}"))
+        .start_handler(|_| crate::platform::background_priority())
+        .build()
+        .expect("linalg thread pool")
+}
+
+/// Threads and pool of the calling thread (quiet or normal).
+fn active_pool() -> (usize, &'static rayon::ThreadPool) {
+    if quiet() {
+        (QUIET_THREADS.min(threads()), quiet_pool())
+    } else {
+        (threads(), pool())
+    }
 }
 
 /// Below this many multiply-adds a product runs on the calling thread (splitting costs more than it saves).
@@ -156,7 +195,7 @@ fn portable(ta: bool, tb: bool, m: usize, n: usize, k: usize, a: &[f32], lda: us
         };
     };
     let work = m.saturating_mul(n).saturating_mul(k);
-    let t = threads();
+    let (t, pool) = active_pool();
     if t <= 1 || work < PARALLEL_FROM {
         return block(0, m, 0, n);
     }
@@ -164,7 +203,7 @@ fn portable(ta: bool, tb: bool, m: usize, n: usize, k: usize, a: &[f32], lda: us
     let (along, len, align) = if m >= 4 * t { (true, m, 8) } else { (false, n, 16) };
     let parts = t.min(len.div_ceil(align)).max(1);
     let step = len.div_ceil(parts).div_ceil(align) * align;
-    pool().scope(|s| {
+    pool.scope(|s| {
         let mut o = 0;
         while o < len {
             let l = step.min(len - o);
@@ -176,10 +215,11 @@ fn portable(ta: bool, tb: bool, m: usize, n: usize, k: usize, a: &[f32], lda: us
 
 /// Elementwise over a slice; large slices are split over the pool on the portable backend.
 fn elementwise(v: &mut [f32], f: fn(f32) -> f32) {
-    if backend() == Backend::Portable && v.len() >= 1 << 16 && threads() > 1 {
+    let (t, pool) = active_pool();
+    if backend() == Backend::Portable && v.len() >= 1 << 16 && t > 1 {
         use rayon::prelude::*;
-        let chunk = v.len().div_ceil(threads()).max(1 << 14);
-        pool().install(|| v.par_chunks_mut(chunk).for_each(|c| c.iter_mut().for_each(|x| *x = f(*x))));
+        let chunk = v.len().div_ceil(t).max(1 << 14);
+        pool.install(|| v.par_chunks_mut(chunk).for_each(|c| c.iter_mut().for_each(|x| *x = f(*x))));
     } else {
         v.iter_mut().for_each(|x| *x = f(*x));
     }

@@ -1,4 +1,4 @@
-//! Import from a memory card or folder into date folders `YYYY/YYYY-MM-DD`.
+//! Import from a memory card or folder into date folders (pattern: [`crate::folder_pattern`], default `YYYY/YYYY-MM-DD`).
 //!
 //! - The source is only read. Each copy is created as a hidden partial file in the target folder, flushed to disk,
 //!   read back past the system's file cache and compared with the source via SHA-256; only then does it appear under
@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rusqlite::params;
 
 use crate::db::{Db, Root};
-use crate::import_journal::{Journal, Planned};
+use crate::import_steps as steps;
 
 #[derive(Clone, Debug, Default)]
 pub struct Candidate {
@@ -38,6 +38,13 @@ pub struct Candidate {
     pub identical: bool,
     /// partial checksum (only computed where a file of the same size exists in the library or the source)
     pub partial: Option<String>,
+    /// modification time of the file (seconds; `None` for a camera)
+    pub mtime: Option<i64>,
+}
+
+/// Modification time of a file in seconds.
+pub(crate) fn mtime_secs(m: &std::fs::Metadata) -> Option<i64> {
+    m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64)
 }
 
 /// Mounted memory cards (drives with `DCIM`); while the import window is open [`crate::card_watch`] keeps them current.
@@ -90,7 +97,7 @@ pub fn list(source: &Path) -> Vec<Candidate> {
         .into_iter()
         .map(|(p, fm, m)| {
             let tag = local_date(m.modified().unwrap_or(std::time::UNIX_EPOCH));
-            Candidate { path: p, size: m.len(), format: fm, tag, ..Default::default() }
+            Candidate { path: p, size: m.len(), format: fm, tag, mtime: mtime_secs(&m), ..Default::default() }
         })
         .collect();
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -99,7 +106,7 @@ pub fn list(source: &Path) -> Vec<Candidate> {
 
 /// The library photo a candidate marked "already there" stands for: same size and partial checksum, else same size and
 /// name (the comparison of [`classify`] / [`known_by_name`]).
-fn library_image_of(db: &Db, k: &Candidate) -> Option<i64> {
+pub(crate) fn library_image_of(db: &Db, k: &Candidate) -> Option<i64> {
     let name = crate::nfc(&k.path.file_name()?.to_string_lossy());
     let q = "SELECT b.id FROM image b JOIN file d ON d.id = b.file WHERE d.size = ?1 AND b.copy IS NULL AND (d.partial_hash = ?2 OR d.name = ?3 COLLATE NOCASE) ORDER BY (d.partial_hash = ?2) DESC LIMIT 1";
     db.conn.query_row(q, params![k.size as i64, k.partial, name], |r| r.get(0)).ok()
@@ -118,7 +125,7 @@ pub fn list_flat(dir: &Path) -> Vec<Candidate> {
             }
             let fm = crate::format_from_extension(&n)?;
             let m = e.metadata().ok()?;
-            Some(Candidate { path: e.path(), size: m.len(), format: fm.to_string(), tag: local_date(m.modified().unwrap_or(std::time::UNIX_EPOCH)), ..Default::default() })
+            Some(Candidate { path: e.path(), size: m.len(), format: fm.to_string(), tag: local_date(m.modified().unwrap_or(std::time::UNIX_EPOCH)), mtime: mtime_secs(&m), ..Default::default() })
         })
         .collect();
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -128,30 +135,85 @@ pub fn list_flat(dir: &Path) -> Vec<Candidate> {
 /// Like [`scan`], in two steps so that the dialog shows something right away: `upfront` gets all photos right after
 /// listing (day still by modification time, "already there" provisionally by name and size); then capture dates and
 /// partial checksums are read in parallel (`progress`: read, total) and the complete result is returned.
+///
+/// Photos imported from this drive before are recognised by their remembered origin right after listing
+/// ([`known_by_origin`]): no header and no partial checksum is read for them.
 pub fn scan_with(db: &Db, source: &Path, upfront: &dyn Fn(Vec<Candidate>), progress: &(dyn Fn(usize, usize) + Sync)) -> Vec<Candidate> {
     let mut out = list(source);
-    for k in &mut out {
-        k.duplicate = known_by_name(db, k);
+    let known = known_by_origin(db, source, &out);
+    for (k, known) in out.iter_mut().zip(&known) {
+        k.duplicate = *known || known_by_name(db, k);
     }
     upfront(out.clone());
-    complete(db, &mut out, progress);
+    let mut rest: Vec<Candidate> = out.iter().zip(&known).filter(|(_, k)| !**k).map(|(c, _)| c.clone()).collect();
+    complete(db, &mut rest, progress);
+    let mut rest = rest.into_iter();
+    for (k, known) in out.iter_mut().zip(&known) {
+        if !*known {
+            if let Some(r) = rest.next() {
+                *k = r;
+            }
+        }
+    }
     out
+}
+
+/// Which candidates the library knows by their origin (schema 22, `import_origin`): imported before from the same
+/// drive, the same path on it, the same size and modification time (FAT: ±2 s, ±1 h) – and still in the library.
+/// One query for the whole drive; nothing is read from the source. A drive without identity: none.
+pub fn known_by_origin(db: &Db, source: &Path, cands: &[Candidate]) -> Vec<bool> {
+    let none = vec![false; cands.len()];
+    let Some(v) = crate::platform::volume::identify(source) else { return none };
+    let Some(id) = v.id.clone() else { return none };
+    let mut by_rel: HashMap<String, Vec<(u64, i64)>> = HashMap::new();
+    let Ok(mut st) = db.conn.prepare("SELECT o.rel, o.size, o.mtime FROM import_origin o JOIN file f ON f.id = o.file WHERE o.volume = ?1") else { return none };
+    let Ok(rows) = st.query_map([&id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)?))) else { return none };
+    for (rel, size, mtime) in rows.flatten() {
+        by_rel.entry(rel).or_default().push((size, mtime));
+    }
+    if by_rel.is_empty() {
+        return none;
+    }
+    let Some(base) = crate::platform::volume::relative(&v, source) else { return none };
+    cands
+        .iter()
+        .map(|k| {
+            let Ok(rel) = k.path.strip_prefix(source) else { return false };
+            let rel = crate::nfc(&crate::slash_path(&base.join(rel).to_string_lossy()));
+            by_rel.get(&rel).is_some_and(|v| v.iter().any(|(size, m)| *size == k.size && crate::import_service::mtime_matches(Some(*m), k.mtime)))
+        })
+        .collect()
 }
 
 /// Second step of [`scan_with`]: capture dates, RAW+JPEG days, partial checksums, "already there" and "identical".
 pub fn complete(db: &Db, out: &mut [Candidate], progress: &(dyn Fn(usize, usize) + Sync)) {
-    // a partial checksum is only needed where a file of the same size exists (library or source): almost never for new photos
+    // a partial checksum is only needed where a file of the same size exists: in the source, or in the library with the
+    // same name or capture time (a file of the same size, another name and another capture time is another photo).
+    // Almost never for new photos; files without a capture time (or library files without one) are compared anyway.
     let mut per_size: HashMap<u64, usize> = HashMap::new();
     for k in out.iter() {
         *per_size.entry(k.size).or_default() += 1;
     }
-    let need: Vec<bool> = out.iter().map(|k| per_size[&k.size] > 1 || library_has_size(db, k.size)).collect();
+    let mut library: HashMap<u64, Vec<(String, Option<String>)>> = HashMap::new();
+    if let Ok(mut st) = db.conn.prepare_cached("SELECT name, capture_time FROM file WHERE size = ?1") {
+        for k in out.iter() {
+            if per_size[&k.size] > 1 || library.contains_key(&k.size) {
+                continue;
+            }
+            let rows: Vec<(String, Option<String>)> = st.query_map([k.size as i64], |r| Ok((r.get::<_, String>(0)?.to_lowercase(), r.get(1)?))).map(|rows| rows.flatten().collect()).unwrap_or_default();
+            library.insert(k.size, rows);
+        }
+    }
+    let need = |k: &Candidate, capture: Option<&str>| {
+        let name = crate::nfc(&k.path.file_name().unwrap_or_default().to_string_lossy()).to_lowercase();
+        needs_partial(per_size[&k.size] > 1, library.get(&k.size).map(Vec::as_slice).unwrap_or_default(), &name, capture)
+    };
     // capture dates: only the file header; several at once (card and disk deliver faster that way), with low priority
     let total = out.len();
     let read_result = std::sync::atomic::AtomicUsize::new(0);
-    let read = |(k, need): (&Candidate, &bool)| {
+    let read = |k: &Candidate| {
         let a = crate::exif::read(&k.path, &k.format).and_then(|a| a.capture);
-        let s = if *need { crate::reconcile::partial_sum(&k.path) } else { None };
+        let s = if need(k, a.as_deref()) { crate::reconcile::partial_sum(&k.path) } else { None };
         progress(read_result.fetch_add(1, Ordering::Relaxed) + 1, total);
         (a, s)
     };
@@ -159,9 +221,9 @@ pub fn complete(db: &Db, out: &mut [Candidate], progress: &(dyn Fn(usize, usize)
     let read_all: Vec<(Option<String>, Option<String>)> = match &pool {
         Some(pool) => pool.install(|| {
             use rayon::prelude::*;
-            out.par_iter().zip(need.par_iter()).map(read).collect()
+            out.par_iter().map(read).collect()
         }),
-        None => out.iter().zip(need.iter()).map(read).collect(),
+        None => out.iter().map(read).collect(),
     };
     for (k, (a, s)) in out.iter_mut().zip(read_all) {
         if let Some(t) = a.as_deref().and_then(|a| a.get(..10)) {
@@ -172,6 +234,13 @@ pub fn complete(db: &Db, out: &mut [Candidate], progress: &(dyn Fn(usize, usize)
     }
     raw_days(out);
     classify(db, out, pool.as_ref());
+}
+
+/// Does a candidate need its partial checksum? `twin_in_source`: another file of the source has its size; `library`:
+/// (lowercase name, capture time) of the library files of its size. Only a library file that may be the same photo
+/// counts: the same name, the same capture time, or no capture time on either side.
+fn needs_partial(twin_in_source: bool, library: &[(String, Option<String>)], name: &str, capture: Option<&str>) -> bool {
+    twin_in_source || (!library.is_empty() && (capture.is_none() || library.iter().any(|(n, c)| n == name || c.is_none() || c.as_deref() == capture)))
 }
 
 /// RAW+JPEG: the date of the RAW for the whole group.
@@ -288,13 +357,6 @@ pub(crate) fn classify(db: &Db, out: &mut [Candidate], pool: Option<&rayon::Thre
     }
 }
 
-/// The originals of one copied photo (RAW, JPEG, XMP) and its verified copies in the target.
-#[derive(Debug, Clone)]
-pub(crate) struct Disposal {
-    originals: Vec<PathBuf>,
-    copies: Vec<PathBuf>,
-}
-
 #[derive(Debug, Default, Clone)]
 pub struct Report {
     pub copied: usize,
@@ -313,8 +375,8 @@ pub struct Report {
     /// originals moved to the Trash after the verified copy was entered in the library ("move"), counted per photo
     /// (RAW+JPEG = one)
     pub moved: usize,
-    /// "move": photos whose copies are all verified, waiting for [`dispose_entered`]
-    pub(crate) disposal: Vec<Disposal>,
+    /// "move": photos whose copies are all verified, waiting for [`steps::dispose_batch`]
+    pub(crate) disposal: Vec<steps::Disposal>,
     /// the originals went to a trash on the card or a drive whose space is only freed when that trash is emptied
     pub trash_on_volume: bool,
     /// cancelled by the user
@@ -343,6 +405,12 @@ pub fn copy_verified_as(source: &Path, target_dir: &Path, name: &str, bytes: &mu
 /// Like [`copy_verified_as`]; also returns the SHA-256 of the file. The copy is flushed to disk and read back past the
 /// system's file cache, so the comparison proves what is on the target (NAS, external drive), not what is in memory.
 pub fn copy_verified_sum(source: &Path, target_dir: &Path, name: &str, bytes: &mut dyn FnMut(u64)) -> Result<(PathBuf, String), String> {
+    copy_verified_placed(source, target_dir, name, bytes).map(|(p, s, _)| (p, s))
+}
+
+/// Like [`copy_verified_sum`]; also says whether the copy was made now (`false`: the same content was there already
+/// under the name or a numbered one, it was taken instead of a second copy).
+pub(crate) fn copy_verified_placed(source: &Path, target_dir: &Path, name: &str, bytes: &mut dyn FnMut(u64)) -> Result<(PathBuf, String, bool), String> {
     crate::write_target::check(target_dir)?;
     std::fs::create_dir_all(target_dir).map_err(|e| format!("{}: {e}", target_dir.display()))?;
     tidy_side_files(target_dir);
@@ -360,12 +428,17 @@ pub fn copy_verified_sum(source: &Path, target_dir: &Path, name: &str, bytes: &m
         let _ = std::fs::remove_file(&part);
         return Err(format!("Prüfsumme stimmt nicht: {}", source.display()));
     }
-    place(&part, target_dir, &name, &a).map(|p| (p, a))
+    place_new(&part, target_dir, &name, &a).map(|(p, created)| (p, a, created))
 }
 
 /// Give a verified partial file `part` (in `target_dir`) its name: hard link to `name` or, if taken by other content,
 /// `NAME-1.EXT` …; never overwrites. The same content already under the name: the partial file goes, that one stays.
 pub(crate) fn place(part: &Path, target_dir: &Path, name: &str, a: &str) -> Result<PathBuf, String> {
+    place_new(part, target_dir, name, a).map(|(p, _)| p)
+}
+
+/// Like [`place`]; `true` when the name was given now, `false` when the same content was found there.
+fn place_new(part: &Path, target_dir: &Path, name: &str, a: &str) -> Result<(PathBuf, bool), String> {
     let name = name.to_string();
     let (stem, ext) = match name.rsplit_once('.') {
         Some((s, e)) => (s.to_string(), format!(".{e}")),
@@ -377,7 +450,7 @@ pub(crate) fn place(part: &Path, target_dir: &Path, name: &str, a: &str) -> Resu
             // same file already there → do nothing
             if crate::relocate::sha256(&target).ok().as_deref() == Some(a) {
                 let _ = std::fs::remove_file(part);
-                return Ok(target);
+                return Ok((target, false));
             }
             continue;
         }
@@ -385,7 +458,7 @@ pub(crate) fn place(part: &Path, target_dir: &Path, name: &str, a: &str) -> Resu
         // exclusive rename or hard links, e.g. exFAT cards/disks and some SMB shares – plain hard_link failed there for
         // every photo and left a full partial copy behind each time)
         match crate::files::rename_no_replace(part, &target) {
-            Ok(()) => return Ok(target),
+            Ok(()) => return Ok((target, true)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => {
                 let _ = std::fs::remove_file(part);
@@ -445,17 +518,13 @@ fn read_uncached(p: &Path, chunk: &mut dyn FnMut(&[u8])) -> Result<String, Strin
     };
     #[cfg(not(windows))]
     let mut f = std::fs::File::open(p).map_err(err)?;
+    // pages still cached (the copy was just written, also by an earlier process) would answer the read: dropped first
+    crate::files::drop_cached_pages(&f);
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
-        // SAFETY: plain fcntl on an open descriptor
+        // SAFETY: plain fcntl on an open descriptor; the read does not fill the cache again
         unsafe { libc::fcntl(f.as_raw_fd(), libc::F_NOCACHE, 1) };
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::AsRawFd;
-        // SAFETY: advisory call on an open descriptor
-        unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
     }
     // unbuffered reads need a buffer aligned to the sector size (Windows); 4 KB alignment suits every drive
     const CHUNK: usize = 1 << 20;
@@ -481,6 +550,18 @@ fn tidy_side_files(dir: &Path) {
     if !DONE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(dir.to_path_buf()) {
         return;
     }
+    remove_side_files(dir, 3600);
+}
+
+/// Resuming an import: partial files of an ended process in `dir` go at once (they only take space); partial files
+/// of this process only when older than a minute (a copy of this process may be running there).
+pub(crate) fn tidy_side_files_now(dir: &Path) {
+    remove_side_files(dir, 0);
+}
+
+/// Remove own partial files in `dir`: of other processes older than `age` seconds, of this one older than a minute
+/// (only when `age` is 0, i.e. when resuming).
+fn remove_side_files(dir: &Path, age: u64) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let own = std::process::id().to_string();
     for e in rd.flatten() {
@@ -489,10 +570,18 @@ fn tidy_side_files(dir: &Path) {
         let Some((_, marker)) = rest.rsplit_once('.') else { continue };
         let parts: Vec<&str> = marker.split('-').collect();
         let ours = parts.len() == 3 && parts[0].chars().all(|c| c.is_ascii_digit()) && parts[1].chars().all(|c| c.is_ascii_digit()) && parts[2].chars().all(|c| c.is_ascii_hexdigit());
-        if !ours || parts[0] == own {
+        if !ours {
             continue;
         }
-        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 3600);
+        let limit = if parts[0] == own {
+            if age > 0 {
+                continue;
+            }
+            60
+        } else {
+            age
+        };
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() >= limit);
         if old {
             let _ = std::fs::remove_file(e.path());
         }
@@ -523,14 +612,14 @@ pub fn import(candidates: &[Candidate], target: &Path, backup: Option<&Path>, ca
 }
 
 /// Sidecars of a photo next to it (XMP): `NAME.xmp` and `NAME.EXT.xmp`.
-fn sidecar_xmp(p: &Path) -> Vec<PathBuf> {
+pub(crate) fn sidecar_xmp(p: &Path) -> Vec<PathBuf> {
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     [p.with_extension("xmp"), p.with_file_name(format!("{name}.xmp"))].into_iter().filter(|x| x != p && x.is_file()).collect()
 }
 
 /// Name of the copy of sidecar `x` of a photo named `photo` whose copy landed at `copy` (`None`: not copied, the name
 /// stays). `NAME.xmp` becomes `NEWSTEM.xmp`, `NAME.EXT.xmp` becomes `NEWNAME.EXT.xmp`.
-fn xmp_name_for(x: &Path, photo: &str, copy: Option<&Path>) -> String {
+pub(crate) fn xmp_name_for(x: &Path, photo: &str, copy: Option<&Path>) -> String {
     let xname = x.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let Some(new) = copy.and_then(|c| c.file_name()).map(|n| n.to_string_lossy().into_owned()) else { return xname };
     if new == photo {
@@ -565,16 +654,7 @@ pub fn photos(candidates: &[Candidate]) -> Vec<Vec<&Candidate>> {
 /// Copy only: the source is only read. Moving needs the library (originals go only once their copies are entered,
 /// see [`dispose_entered`]), so it runs through [`run_import`].
 pub fn import_with(candidates: &[Candidate], target: &Path, by_date: bool, backup: Option<&Path>, cancel: &AtomicBool, progress: &dyn Fn(State)) -> Report {
-    copy_photos(candidates, target, by_date, backup, false, None, None, cancel, progress)
-}
-
-/// What one attempt at a photo produced (merged into the report only once it is final).
-#[derive(Default)]
-struct Attempt {
-    copies: Vec<(PathBuf, PathBuf, String, u64)>,
-    backed_up: usize,
-    folder: Vec<PathBuf>,
-    error: Vec<(PathBuf, String)>,
+    copy_photos(candidates, target, by_date, "", backup, false, None, cancel, progress)
 }
 
 /// Is every place this photo needs reachable (source folder, target, backup)?
@@ -637,9 +717,9 @@ fn copy_photos(
     candidates: &[Candidate],
     target: &Path,
     by_date: bool,
+    pattern: &str,
     backup: Option<&Path>,
     moving: bool,
-    journal: Option<&Journal>,
     src: Option<&dyn crate::import_source::Source>,
     cancel: &AtomicBool,
     progress: &dyn Fn(State),
@@ -682,10 +762,10 @@ fn copy_photos(
         f(&mut s);
         state.set(s);
     };
+    let at = steps::Placement { target, by_date, pattern, backup, camera: src };
     'photos: for (i, group) in groups.iter().enumerate() {
         set(&|s| s.file = i);
         notify(true);
-        let rel = |k: &Candidate| if by_date && is_day(&k.tag) { format!("{}/{}", &k.tag[..4], k.tag) } else { String::new() };
         let roots = watched(group, &bases);
         // a camera (no drive): it says itself whether it is connected and ready
         let camera = group.iter().any(|k| is_camera(&k.path));
@@ -705,71 +785,12 @@ fn copy_photos(
                 None => continue,
             }
             set(&|s| s.bytes = start_bytes);
-            let mut a = Attempt::default();
-            for k in group {
-                let r = rel(k);
-                let dir = if r.is_empty() { target.to_path_buf() } else { target.join(&r) };
-                let before = state.get().bytes;
-                let name = k.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let mut bytes = |n: u64| {
-                    set(&|s| s.bytes = before + n);
-                    notify(false);
-                };
-                let copy = if is_camera(&k.path) {
-                    match src {
-                        Some(s) => crate::import_source::fetch_verified(s, k, &dir, &name, &mut bytes),
-                        None => Err(format!("{}: Kamera nicht verbunden", k.path.display())),
-                    }
-                } else {
-                    copy_verified_sum(&k.path, &dir, &name, &mut bytes)
-                };
-                set(&|s| s.bytes = before + k.size);
-                let first = match copy {
-                    Ok((z, sum)) => {
-                        a.copies.push((k.path.clone(), z.clone(), sum, k.size));
-                        if !a.folder.contains(&dir) {
-                            a.folder.push(dir.clone());
-                        }
-                        Some(z)
-                    }
-                    Err(e) => {
-                        a.error.push((k.path.clone(), e));
-                        None
-                    }
-                };
-                let xmps = sidecar_xmp(&k.path);
-                for x in &xmps {
-                    // the XMP follows the photo's name (`NAME-1.EXT` after a name clash), else it would belong to the other photo
-                    let xname = xmp_name_for(x, &name, first.as_deref());
-                    if let Err(e) = copy_verified_as(x, &dir, &xname, &mut |_| {}) {
-                        a.error.push((k.path.clone(), e));
-                    }
-                }
-                if let Some(s) = backup {
-                    let backup_dir = if r.is_empty() { s.to_path_buf() } else { s.join(&r) };
-                    // second copy from the first one just verified (faster than reading the card a second time)
-                    let from = first.clone().unwrap_or_else(|| k.path.clone());
-                    let before = state.get().bytes;
-                    let copy = copy_verified_sum(&from, &backup_dir, &k.path.file_name().unwrap_or_default().to_string_lossy(), &mut |n| {
-                        set(&|s| s.bytes = before + n);
-                        notify(false);
-                    });
-                    set(&|s| s.bytes = before + k.size);
-                    let backup_copy = copy.as_ref().ok().map(|(p, _)| p.clone());
-                    match copy {
-                        Ok(_) => a.backed_up += 1,
-                        Err(e) => a.error.push((k.path.clone(), format!("Sicherung: {e}"))),
-                    }
-                    for x in &xmps {
-                        let xname = xmp_name_for(x, &name, backup_copy.as_deref());
-                        if let Err(e) = copy_verified_as(x, &backup_dir, &xname, &mut |_| {}) {
-                            a.error.push((k.path.clone(), format!("Sicherung: {e}")));
-                        }
-                    }
-                }
-            }
+            let a = steps::copy_group(group, &at, &mut |n| {
+                set(&|s| s.bytes = start_bytes + n);
+                notify(false);
+            });
             // a camera that was pulled during the transfer may say so only a moment later
-            if !a.error.is_empty() && camera {
+            if !a.errors.is_empty() && camera {
                 for _ in 0..4 {
                     if !there() {
                         break;
@@ -778,33 +799,28 @@ fn copy_photos(
                 }
             }
             // an error because a drive went away: wait for it and try this photo again (finished copies are found again)
-            if !a.error.is_empty() && !there() {
+            if !a.errors.is_empty() && !there() {
                 continue;
             }
             break a;
         };
-        let all_ok = attempt.error.is_empty();
-        let copies: Vec<PathBuf> = attempt.copies.iter().map(|c| c.1.clone()).collect();
-        for (src, dst, sum, size) in attempt.copies {
-            if let Some(j) = journal {
-                j.done(&src, &dst);
-            }
+        set(&|s| s.bytes = start_bytes + group.iter().map(|k| k.size).sum::<u64>() * if backup.is_some() { 2 } else { 1 });
+        let all_ok = attempt.complete();
+        let copies: Vec<(PathBuf, String)> = attempt.files.iter().map(|c| (c.dst.clone(), c.sha256.clone())).collect();
+        for c in attempt.files {
             b.copied += 1;
-            b.bytes += size;
-            b.target_files.push(dst);
-            b.source_files.push(src);
-            b.sums.push(sum);
+            b.bytes += c.size;
+            b.target_files.push(c.dst);
+            b.source_files.push(c.source);
+            b.sums.push(c.sha256);
         }
-        for d in attempt.folder {
+        for d in attempt.folders {
             if !b.folder.contains(&d) {
                 b.folder.push(d);
             }
         }
         b.backed_up += attempt.backed_up;
-        for (src, e) in attempt.error {
-            if let Some(j) = journal {
-                j.failed(&src, &e);
-            }
+        for (_, e) in attempt.errors {
             b.error.push(e);
         }
         set(&|s| {
@@ -813,19 +829,9 @@ fn copy_photos(
             s.errors = b.error.len();
         });
         // move: only when every file of the photo (both halves, XMP, second copy) is verified; the originals go later,
-        // once the copies are entered in the library (`dispose_entered`)
+        // once the copies are entered in the library (`steps::dispose_batch`)
         if moving && all_ok {
-            let mut originals: Vec<PathBuf> = Vec::new();
-            // RAW and JPEG of a photo share `NAME.xmp`: list it once (a second trash move of the same file would fail
-            // and report the photo as not moved)
-            for k in group {
-                for f in std::iter::once(k.path.clone()).chain(sidecar_xmp(&k.path)) {
-                    if !originals.contains(&f) {
-                        originals.push(f);
-                    }
-                }
-            }
-            b.disposal.push(Disposal { originals, copies });
+            b.disposal.push(disposal_of(group, copies, false));
         }
     }
     set(&|s| s.file = groups.len().saturating_sub(1));
@@ -834,33 +840,19 @@ fn copy_photos(
     b
 }
 
-/// "Move": the one place where originals leave the source – after their copies are verified (`copy_photos`) **and**
-/// entered in the library (`register`, committed). A photo with a copy not in the library keeps its originals (named
-/// in the report). The target folders are flushed first, so a copy's name survives a power cut. `trashed`: photos
-/// disposed of so far.
-fn dispose_entered(db: &Db, b: &mut Report, dispose: &dyn Fn(&[PathBuf]) -> Result<(), String>, journal: Option<&Journal>, trashed: &dyn Fn(usize)) {
-    let mut synced: HashSet<PathBuf> = HashSet::new();
-    for d in std::mem::take(&mut b.disposal) {
-        if let Some(c) = d.copies.iter().find(|c| db.image_to_path(c).is_none()) {
-            b.error.push(format!("Original nicht in den Papierkorb gelegt, Kopie nicht in der Bibliothek: {}", c.display()));
-            continue;
-        }
-        for dir in d.copies.iter().filter_map(|c| c.parent()) {
-            if synced.insert(dir.to_path_buf()) {
-                crate::files::sync_dir_best_effort(dir);
+/// The originals of a photo (its files and their sidecars, each once: RAW and JPEG share `NAME.xmp`) for
+/// [`steps::dispose_batch`].
+pub(crate) fn disposal_of(group: &[&Candidate], copies: Vec<(PathBuf, String)>, recheck: bool) -> steps::Disposal {
+    let mut originals: Vec<PathBuf> = Vec::new();
+    for k in group {
+        for f in std::iter::once(k.path.clone()).chain(sidecar_xmp(&k.path)) {
+            if !originals.contains(&f) {
+                originals.push(f);
             }
-        }
-        match dispose(&d.originals) {
-            Ok(()) => {
-                if let Some(j) = journal {
-                    d.originals.iter().for_each(|f| j.disposed(f));
-                }
-                b.moved += 1;
-                trashed(b.moved);
-            }
-            Err(e) => b.error.push(format!("Original nicht in den Papierkorb gelegt: {e}")),
         }
     }
+    let planned = group.iter().map(|k| steps::PlannedFile { path: k.path.clone(), size: k.size, mtime: k.mtime, partial: k.partial.clone() }).collect();
+    steps::Disposal { originals, planned, copies, recheck }
 }
 
 /// Dispose of the originals of a moved photo: on a network drive into its own trash folder (`network_trash`, the
@@ -877,58 +869,33 @@ pub fn dispose_originals(files: &[PathBuf], source_root: Option<&Path>, is_netwo
     }
 }
 
-/// Register new date folders in the library and sync – afterwards the images are under "Zuletzt importiert".
-///
-/// - Target inside a root folder (on this Mac, an external drive or the NAS): the new folders belong to it.
-/// - Target outside all root folders: it becomes a root folder itself. If it already contains root folders (chosen a
-///   level too high), the topmost folder of each import folder that contains none becomes the root folder instead
-///   (import folders inside one of those root folders belong to it).
-///
-/// If a background run is currently locking the database, it retries for up to about a minute. If it still fails,
-/// the photos are complete in the target and appear under "Nicht im Katalog", where they can be added.
+/// Enter the copies of a report in the library as one import run ("Zuletzt importiert"), see
+/// [`steps::register_batch`]. If a background run is locking the database, it retries for up to about a minute; if it
+/// still fails, the photos are complete in the target and appear under "Nicht im Katalog".
 pub fn register(db: &Db, target: &Path, b: &Report) -> Result<crate::reconcile::Report, String> {
-    use crate::not_in_catalog::with_retry;
-    let slash = |p: &Path| format!("{}/", crate::slash_path(p.to_string_lossy().trim_end_matches(['/', '\\'])));
-    let contains_root = |p: &Path| -> Result<bool, String> {
-        let s = crate::path_key(&slash(p));
-        Ok(db.roots().map_err(|e| e.to_string())?.iter().any(|r| crate::path_key(&r.path).starts_with(&s)))
-    };
-    let total = if db.root_to_path(target).is_none() && !contains_root(target)? {
-        // a target of its own: it becomes a root folder of the library as a whole
-        with_retry(|| crate::reconcile::add_root(db, target, &|_| {})).map(|(_, a)| a)?
-    } else {
-        // the target lies in a root folder or holds one: exactly the copies come in, as if added in place (folders
-        // of the library take them, a folder outside becomes a partly added one); nothing else of the target
-        let folders: Vec<PathBuf> = b.target_files.iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect::<BTreeSet<_>>().into_iter().collect();
-        let candidates: Vec<Candidate> = folders.iter().flat_map(|d| list_flat(d)).collect();
-        let n = add_in_place(db, &candidates, Some(target), Some(&folders), Some(&b.target_files))?;
-        crate::reconcile::Report { newly_added: n, ..Default::default() }
-    };
-    store_sums(db, b);
-    Ok(total)
+    let run = crate::not_in_catalog::with_retry(|| db.new_run("import", &target.to_string_lossy()).map_err(|e| e.to_string()))?;
+    let files: Vec<steps::ToEnter> = b.target_files.iter().zip(&b.sums).map(|(p, s)| steps::ToEnter { dst: p.clone(), sha256: s.clone(), origin: None }).collect();
+    let entered = steps::register_batch(db, target, &files, run)?;
+    let n = entered.iter().filter(|e| e.new).count();
+    close_run(db, run, n);
+    Ok(crate::reconcile::Report { newly_added: n, run, ..Default::default() })
 }
 
-/// Store the checksums of the copies just made (partial checksum for recognising them next time, SHA-256 from the
-/// verified copy). Failure only costs reading them again later.
-fn store_sums(db: &Db, b: &Report) {
-    let rows: Vec<(i64, Option<String>, &String)> = b
-        .target_files
-        .iter()
-        .zip(&b.sums)
-        .filter_map(|(p, sum)| {
-            let file = db.image_to_path(p).and_then(|i| db.file_of(i))?;
-            Some((file, crate::reconcile::partial_sum(p), sum))
-        })
-        .collect();
+/// Close the run of an import: finished with the number of new photos; a run that got no photo is removed (it would
+/// show nowhere).
+pub(crate) fn close_run(db: &Db, run: i64, added: usize) {
     let r = crate::not_in_catalog::with_retry(|| {
-        let tx = db.conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        for (file, part, sum) in &rows {
-            tx.execute("UPDATE file SET partial_hash = coalesce(?2, partial_hash), sha256 = ?3 WHERE id = ?1", params![file, part, sum]).map_err(|e| e.to_string())?;
+        let f = |e: rusqlite::Error| e.to_string();
+        let empty = !db.conn.query_row("SELECT EXISTS (SELECT 1 FROM image WHERE run = ?1)", [run], |r| r.get::<_, bool>(0)).map_err(f)?;
+        if empty {
+            db.conn.execute("DELETE FROM run WHERE id = ?1", [run]).map_err(f)?;
+        } else {
+            db.finish_run(run, added as i64, "{}").map_err(f)?;
         }
-        tx.commit().map_err(|e| e.to_string())
+        Ok(())
     });
     if let Err(e) = r {
-        eprintln!("import: checksums not stored: {e}");
+        eprintln!("import: run {run} not closed: {e}");
     }
 }
 
@@ -980,6 +947,8 @@ pub struct Options {
     pub source: Option<PathBuf>,
     pub target: Option<PathBuf>,
     pub by_date: bool,
+    /// folder pattern for `by_date` ([`crate::folder_pattern`]; empty = default)
+    pub folder_pattern: String,
     pub backup: Option<PathBuf>,
     pub collection: CollectionTarget,
     /// name of a collection set (e.g. "Importe") into which a *new* collection is placed; created if needed
@@ -997,8 +966,8 @@ pub struct Options {
     pub stars: u8,
     pub label: u8,
     pub copyright: String,
-    /// keep a journal (crash → "import the rest")
-    pub journal: bool,
+    /// creator for every imported photo (empty: leave as it is; `crate::text_fields`)
+    pub creator: String,
     /// "Hinzufügen" only: the folders added take in no new photos later ("Später neue Fotos in diesen Ordnern
     /// aufnehmen" off, [`crate::manage::set_takes_new`]): only the photos chosen now are in the library, a later sync
     /// takes in nothing new there and marks nothing missing. Off by default (the folders follow the disk).
@@ -1010,7 +979,7 @@ pub struct Options {
 }
 
 impl Options {
-    /// The settings worth remembering in the journal (to import the rest after a crash).
+    /// The settings worth remembering in the journal (to import the rest after a crash, or to add in place again).
     pub fn to_json(&self) -> serde_json::Value {
         let collection = match &self.collection {
             CollectionTarget::Nothing => serde_json::Value::Null,
@@ -1018,14 +987,16 @@ impl Options {
             CollectionTarget::New(n) => serde_json::json!({"new": n}),
         };
         serde_json::json!({
-            "mode": self.mode.key(), "source": self.source, "target": self.target, "by_date": self.by_date, "backup": self.backup,
+            "mode": self.mode.key(), "source": self.source, "target": self.target, "by_date": self.by_date, "folder_pattern": self.folder_pattern, "backup": self.backup,
             "collection": collection, "parent": self.parent_name, "keywords": self.keywords, "stars": self.stars, "label": self.label,
-            "copyright": self.copyright, "fence": self.fence,
+            "copyright": self.copyright, "creator": self.creator, "fence": self.fence, "overwrite": self.overwrite_existing,
+            "folders": self.folders, "files": self.files,
         })
     }
 
     pub fn from_json(v: &serde_json::Value) -> Options {
         let path = |k: &str| v[k].as_str().map(PathBuf::from);
+        let paths = |k: &str| v[k].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(PathBuf::from)).collect::<Vec<_>>());
         let collection = if let Some(id) = v["collection"]["id"].as_i64() {
             CollectionTarget::Existing(id)
         } else if let Some(n) = v["collection"]["new"].as_str() {
@@ -1038,18 +1009,19 @@ impl Options {
             source: path("source"),
             target: path("target"),
             by_date: v["by_date"].as_bool().unwrap_or(true),
+            folder_pattern: v["folder_pattern"].as_str().unwrap_or("").to_string(),
             backup: path("backup"),
             collection,
             parent_name: v["parent"].as_str().map(str::to_string),
             keywords: v["keywords"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default(),
-            folders: None,
-            files: None,
+            folders: paths("folders"),
+            files: paths("files"),
             stars: v["stars"].as_u64().unwrap_or(0).min(5) as u8,
             label: v["label"].as_u64().unwrap_or(0).min(9) as u8,
             copyright: v["copyright"].as_str().unwrap_or("").to_string(),
-            journal: true,
+            creator: v["creator"].as_str().unwrap_or("").to_string(),
             fence: v["fence"].as_bool().unwrap_or(false),
-            overwrite_existing: false,
+            overwrite_existing: v["overwrite"].as_bool().unwrap_or(false),
         }
     }
 }
@@ -1089,7 +1061,7 @@ pub fn folders_of(candidates: &[Candidate]) -> Vec<(PathBuf, usize, bool)> {
     m.into_iter().map(|(p, (n, all))| (p, n, all)).collect()
 }
 
-fn add_in_place(db: &Db, candidates: &[Candidate], source: Option<&Path>, chosen: Option<&[PathBuf]>, files: Option<&[PathBuf]>) -> Result<usize, String> {
+pub(crate) fn add_in_place(db: &Db, candidates: &[Candidate], source: Option<&Path>, chosen: Option<&[PathBuf]>, files: Option<&[PathBuf]>) -> Result<usize, String> {
     use crate::not_in_catalog::with_retry;
     let all: BTreeSet<PathBuf> = candidates.iter().filter_map(|k| k.path.parent().map(Path::to_path_buf)).collect();
     let picked: Option<HashSet<&Path>> = files.map(|f| f.iter().map(PathBuf::as_path).collect());
@@ -1379,43 +1351,34 @@ pub fn run_import(
     cancel: &AtomicBool,
     progress: &dyn Fn(State),
 ) -> Outcome {
-    run_import_in(db, candidates, opt, dispose, cancel, progress, None)
+    import_core(db, candidates, opt, dispose, cancel, progress, None)
 }
 
 /// Like [`run_import`] from a source that is not a folder (a camera, [`crate::import_source`]): only copying; "move"
 /// copies as well (nothing is ever deleted on a camera), "add in place" is not possible.
-#[allow(clippy::too_many_arguments)]
-pub fn run_import_from(
-    db: &dyn Fn() -> Result<Db, String>,
-    src: &dyn crate::import_source::Source,
-    candidates: &[Candidate],
-    opt: &Options,
-    cancel: &AtomicBool,
-    progress: &dyn Fn(State),
-    journal_dir: Option<&Path>,
-) -> Outcome {
+pub fn run_import_from(db: &dyn Fn() -> Result<Db, String>, src: &dyn crate::import_source::Source, candidates: &[Candidate], opt: &Options, cancel: &AtomicBool, progress: &dyn Fn(State)) -> Outcome {
     if opt.mode == Mode::InPlace {
         return Outcome { catalog_error: Some("Von einer Kamera lässt sich nur kopieren".into()), ..Default::default() };
     }
     let opt = Options { mode: Mode::CopyFiles, ..opt.clone() };
     let never = |_: &[PathBuf]| -> Result<(), String> { Err("nichts wird auf der Kamera gelöscht".into()) };
-    import_core(db, candidates, &opt, &never, cancel, progress, journal_dir, Some(src))
+    import_core(db, candidates, &opt, &never, cancel, progress, Some(src))
 }
 
-/// Like [`run_import`]; `journal_dir`: where the journal goes (default: [`crate::import_journal::folder`]).
-pub fn run_import_in(
-    db: &dyn Fn() -> Result<Db, String>,
-    candidates: &[Candidate],
-    opt: &Options,
-    dispose: &dyn Fn(&[PathBuf]) -> Result<(), String>,
-    cancel: &AtomicBool,
-    progress: &dyn Fn(State),
-    journal_dir: Option<&Path>,
-) -> Outcome {
-    import_core(db, candidates, opt, dispose, cancel, progress, journal_dir, None)
+/// Same as [`run_import`] (kept for callers that name it).
+pub fn run_import_in(db: &dyn Fn() -> Result<Db, String>, candidates: &[Candidate], opt: &Options, dispose: &dyn Fn(&[PathBuf]) -> Result<(), String>, cancel: &AtomicBool, progress: &dyn Fn(State)) -> Outcome {
+    import_core(db, candidates, opt, dispose, cancel, progress, None)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The candidates of the chosen folders and photos (every mode: moving never touches a photo of a folder left out).
+pub(crate) fn chosen_candidates(candidates: &[Candidate], opt: &Options) -> Vec<Candidate> {
+    let picked: Option<HashSet<&Path>> = opt.files.as_ref().map(|f| f.iter().map(PathBuf::as_path).collect());
+    let folder_ok = |k: &Candidate| opt.folders.as_ref().is_none_or(|f| k.path.parent().is_some_and(|p| f.iter().any(|x| x == p)));
+    candidates.iter().filter(|k| folder_ok(k) && picked.as_ref().is_none_or(|f| f.contains(k.path.as_path()))).cloned().collect()
+}
+
+/// Synchronous import (one batch) over the steps of [`crate::import_steps`] – the same steps in the same order as
+/// the import service, used by tests and by dropping files onto a collection.
 fn import_core(
     db: &dyn Fn() -> Result<Db, String>,
     candidates: &[Candidate],
@@ -1423,7 +1386,6 @@ fn import_core(
     dispose: &dyn Fn(&[PathBuf]) -> Result<(), String>,
     cancel: &AtomicBool,
     progress: &dyn Fn(State),
-    journal_dir: Option<&Path>,
     src: Option<&dyn crate::import_source::Source>,
 ) -> Outcome {
     use crate::not_in_catalog::with_retry;
@@ -1434,44 +1396,20 @@ fn import_core(
         last.set(s);
         progress(s);
     };
-    // the journal ends only once the copies are entered (and the originals of "move" disposed of): a run whose copies
-    // did not reach the library is offered again after the next start
-    let mut journal: Option<Journal> = None;
-    // only the chosen folders, in every mode (moving never touches a photo of a folder left out)
     let all_candidates = candidates;
-    let only_chosen: Vec<Candidate>;
-    let picked: Option<HashSet<&Path>> = opt.files.as_ref().map(|f| f.iter().map(PathBuf::as_path).collect());
-    let candidates: &[Candidate] = if opt.folders.is_some() || picked.is_some() {
-        let folder_ok = |k: &Candidate| opt.folders.as_ref().is_none_or(|f| k.path.parent().is_some_and(|p| f.iter().any(|x| x == p)));
-        only_chosen = candidates.iter().filter(|k| folder_ok(k) && picked.as_ref().is_none_or(|f| f.contains(k.path.as_path()))).cloned().collect();
-        &only_chosen
-    } else {
-        candidates
-    };
+    let chosen: Vec<Candidate> = chosen_candidates(candidates, opt);
+    let candidates: &[Candidate] = &chosen;
     // copy and move with only photos already in the library: nothing is copied, they only get the collection and details
     let only_there = opt.mode != Mode::InPlace && !candidates.is_empty() && candidates.iter().all(|k| k.duplicate);
-    let paths: Vec<PathBuf> = match opt.mode {
-        Mode::InPlace => candidates.iter().map(|k| k.path.clone()).collect(),
-        Mode::CopyFiles | Mode::MoveFiles if only_there => {
-            e.copy_file.duplicate = candidates.len();
-            Vec::new()
-        }
-        Mode::CopyFiles | Mode::MoveFiles => {
-            let Some(target) = &opt.target else {
-                e.catalog_error = Some("kein Zielordner gewählt".into());
-                return e;
-            };
-            journal = opt.journal.then(|| {
-                let planned: Vec<Planned> = candidates.iter().filter(|k| !k.duplicate).map(|k| Planned { path: k.path.clone(), size: k.size, format: k.format.clone(), tag: k.tag.clone() }).collect();
-                match journal_dir {
-                    Some(d) => Journal::start_in(d, opt.to_json(), &planned),
-                    None => Journal::start(opt.to_json(), &planned),
-                }
-            });
-            e.copy_file = copy_photos(candidates, target, opt.by_date, opt.backup.as_deref(), opt.mode == Mode::MoveFiles, journal.as_ref(), src, cancel, &progress);
-            e.copy_file.target_files.clone()
-        }
-    };
+    if opt.mode != Mode::InPlace && !only_there {
+        let Some(target) = &opt.target else {
+            e.catalog_error = Some("kein Zielordner gewählt".into());
+            return e;
+        };
+        e.copy_file = copy_photos(candidates, target, opt.by_date, &opt.folder_pattern, opt.backup.as_deref(), opt.mode == Mode::MoveFiles, src, cancel, &progress);
+    } else if only_there {
+        e.copy_file.duplicate = candidates.len();
+    }
     let kept = |e: &mut Outcome| {
         if !e.copy_file.disposal.is_empty() {
             e.notes.push(format!("Originale nicht in den Papierkorb gelegt ({} Fotos): Kopien nicht in der Bibliothek eingetragen", e.copy_file.disposal.len()));
@@ -1485,131 +1423,96 @@ fn import_core(
             return e;
         }
     };
-    // photos in the library before this run (their rating and label are kept unless `overwrite_existing`)
-    let mut before: HashSet<i64> = paths.iter().filter_map(|p| db.image_to_path(p)).collect();
-    let entry = match opt.mode {
-        Mode::InPlace => add_in_place(&db, all_candidates, opt.source.as_deref(), opt.folders.as_deref(), opt.files.as_deref()).and_then(|n| {
-            if opt.fence {
-                // the source folder (all below it) and every folder of a chosen photo
-                let dirs: BTreeSet<PathBuf> = opt.source.iter().filter(|q| q.is_dir()).cloned().chain(candidates.iter().filter_map(|k| k.path.parent().map(Path::to_path_buf))).collect();
-                for d in &dirs {
-                    with_retry(|| crate::manage::set_takes_new(&db, d, false).map(|_| ()).map_err(|e| e.to_string()))?;
-                }
-            }
-            Ok(n)
-        }),
-        _ if only_there => Ok(0),
-        _ => register(&db, opt.target.as_deref().unwrap_or(Path::new("")), &e.copy_file).map(|a| a.newly_added),
-    };
-    match entry {
-        Ok(n) => e.added = n,
-        Err(x) => {
-            e.catalog_error = Some(x);
-            kept(&mut e);
-            return e;
-        }
-    }
-    if opt.mode == Mode::MoveFiles {
-        dispose_entered(&db, &mut e.copy_file, dispose, journal.as_ref(), &|n| progress(State { trashed: n, ..last.get() }));
-    }
-    if let Some(j) = &journal {
-        j.finish(e.copy_file.cancelled);
-    }
-    let found: Vec<(PathBuf, i64)> = paths.iter().filter_map(|p| db.image_to_path(p).map(|i| (p.clone(), i))).collect();
-    let mut ids: Vec<i64> = found.iter().map(|(_, i)| *i).collect();
-    // copy and move: photos skipped as already in the library still get the collection, keywords, rating and label
-    if opt.mode != Mode::InPlace {
-        let mut seen: HashSet<i64> = ids.iter().copied().collect();
-        for k in candidates.iter().filter(|k| k.duplicate) {
-            if let Some(b) = library_image_of(&db, k).filter(|b| seen.insert(*b)) {
-                ids.push(b);
-                before.insert(b);
-            }
-        }
-    }
-    for (p, i) in &found {
-        if let Some(f) = db.file_of(*i) {
-            e.files.push((p.clone(), f));
-            e.images.push(*i);
-        }
-    }
-    // every photo this import brought is one run: "Zuletzt importiert" shows all of them, whichever root folders and
-    // sync runs took them in (folder model, F6)
-    let fresh: Vec<i64> = found.iter().map(|(_, i)| *i).filter(|i| !before.contains(i)).collect();
-    let kind = if opt.mode == Mode::InPlace { "folder" } else { "import" };
+    // (image, existed before this import): an existing rating or label is kept unless `overwrite_existing`
+    let mut images: Vec<(i64, bool)> = Vec::new();
     let source = opt.source.as_deref().or(opt.target.as_deref()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    match with_retry(|| crate::folder_model::claim_run(&db, kind, &source, &fresh)) {
-        Ok(r) => e.run = r,
-        Err(x) => e.notes.push(format!("Import nicht als Lauf vermerkt: {x}")),
-    }
-    // in place: photos whose content is in the library at another place already are taken in all the same, and named
-    // in one line with "Zeigen" (F5); copying and moving skip them before copying (`classify`)
-    if opt.mode == Mode::InPlace {
-        let files: Vec<i64> = fresh.iter().filter_map(|b| db.file_of(*b)).collect();
-        match crate::folder_model::content_twins(&db, &files) {
-            Ok(t) => e.twins = t,
-            Err(x) => e.notes.push(format!("Inhaltsgleiche Fotos nicht geprüft: {x}")),
-        }
-    }
-    if ids.is_empty() {
-        return e;
-    }
-    if !opt.keywords.is_empty() {
-        match with_retry(|| crate::sync::change_keywords(&db, &ids, &opt.keywords, &[]).map_err(|x| x.to_string())) {
-            Ok(_) => e.keyword_images = ids.len(),
-            Err(x) => e.notes.push(format!("Stichwörter nicht gesetzt: {x}")),
-        }
-    }
-    // rating and label: through the store (the library is the main store; sidecars follow if they are switched on)
-    if opt.stars > 0 || opt.label > 0 {
-        // also the photos that were in the library already (copy and move skip them)
-        for (f, existed) in ids.iter().filter_map(|b| db.file_of(*b).map(|f| (f, before.contains(b)))).collect::<Vec<(i64, bool)>>() {
-            let (s, flag, l) = crate::store::meta(f, None).unwrap_or((0, 0, 0));
-            let new = rating_after(opt, existed, (s, flag, l));
-            if new != (s, flag, l) {
-                crate::store::set_meta(f, None, new);
+    match opt.mode {
+        Mode::InPlace => match steps::add_in_place(&db, all_candidates, opt) {
+            Ok(d) => {
+                e.added = d.added;
+                for (p, f, i, existed) in &d.found {
+                    e.files.push((p.clone(), *f));
+                    e.images.push(*i);
+                    images.push((*i, *existed));
+                }
+                e.run = d.run;
+                e.twins = d.twins;
+                e.notes.extend(d.notes);
             }
-        }
-    }
-    let copyright = opt.copyright.trim();
-    if !copyright.is_empty() {
-        let r = with_retry(|| {
-            let tx = db.conn.unchecked_transaction().map_err(|x| x.to_string())?;
-            for i in &ids {
-                tx.execute("UPDATE image SET copyright = ?2 WHERE id = ?1", params![i, copyright]).map_err(|x| x.to_string())?;
-            }
-            // sidecars next to the photos carry it too (only when writing them is switched on)
-            for (_, f) in &e.files {
-                crate::store::queue_sidecar(&tx, *f)?;
-            }
-            tx.commit().map_err(|x| x.to_string())
-        });
-        if let Err(x) = r {
-            e.notes.push(format!("Copyright nicht gesetzt: {x}"));
-        }
-    }
-    let collection = match &opt.collection {
-        CollectionTarget::Nothing => None,
-        CollectionTarget::Existing(id) => db.collections().ok().and_then(|s| s.into_iter().find(|x| x.id == *id)).map(|s| (s.id, s.name)),
-        CollectionTarget::New(name) => match with_retry(|| {
-            let parent = match opt.parent_name.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-                Some(u) => Some(db.find_or_create_collection_set(u).map_err(|x| x.to_string())?),
-                None => None,
-            };
-            db.create_collection_in(name, parent).map_err(|x| x.to_string())
-        }) {
-            Ok(id) => Some((id, name.trim().to_string())),
             Err(x) => {
-                e.notes.push(format!("Sammlung nicht angelegt: {x}"));
-                None
+                e.catalog_error = Some(x);
+                return e;
             }
         },
-    };
-    if let Some((id, name)) = collection {
-        match with_retry(|| db.add_to_collection(id, &ids).map_err(|x| x.to_string())) {
-            Ok(n) => e.collection = Some((name, n)),
-            Err(x) => e.notes.push(format!("Sammlung: {x}")),
+        Mode::CopyFiles | Mode::MoveFiles => {
+            if !e.copy_file.target_files.is_empty() {
+                let target = opt.target.as_deref().unwrap_or(Path::new(""));
+                let run = match with_retry(|| db.new_run("import", &source).map_err(|x| x.to_string())) {
+                    Ok(r) => r,
+                    Err(x) => {
+                        e.catalog_error = Some(x);
+                        kept(&mut e);
+                        return e;
+                    }
+                };
+                let files: Vec<steps::ToEnter> = e.copy_file.target_files.iter().zip(&e.copy_file.sums).map(|(p, s)| steps::ToEnter { dst: p.clone(), sha256: s.clone(), origin: None }).collect();
+                match steps::register_batch(&db, target, &files, run) {
+                    Ok(entered) => {
+                        e.added = entered.iter().filter(|x| x.new).count();
+                        for x in &entered {
+                            e.files.push((x.dst.clone(), x.file));
+                            e.images.push(x.image);
+                            images.push((x.image, !x.new));
+                        }
+                    }
+                    Err(x) => {
+                        close_run(&db, run, 0);
+                        e.catalog_error = Some(x);
+                        kept(&mut e);
+                        return e;
+                    }
+                }
+                close_run(&db, run, e.added);
+                e.run = Some(run).filter(|_| !e.images.is_empty());
+            }
+            if opt.mode == Mode::MoveFiles {
+                let items = std::mem::take(&mut e.copy_file.disposal);
+                for chunk in items.chunks(50) {
+                    for r in steps::dispose_batch(&db, chunk, dispose) {
+                        match r {
+                            steps::Disposed::Moved | steps::Disposed::WereGone => {
+                                e.copy_file.moved += 1;
+                                progress(State { trashed: e.copy_file.moved, ..last.get() });
+                            }
+                            steps::Disposed::Kept(why) => e.copy_file.error.push(why),
+                        }
+                    }
+                }
+            }
+            // photos skipped as already in the library still get the collection, keywords, rating and label
+            let mut seen: HashSet<i64> = images.iter().map(|(i, _)| *i).collect();
+            for k in candidates.iter().filter(|k| k.duplicate) {
+                if let Some(b) = library_image_of(&db, k).filter(|b| seen.insert(*b)) {
+                    images.push((b, true));
+                }
+            }
         }
+    }
+    if images.is_empty() {
+        return e;
+    }
+    let collection = match steps::resolve_collection(&db, opt) {
+        Ok(c) => c,
+        Err(x) => {
+            e.notes.push(format!("Sammlung nicht angelegt: {x}"));
+            None
+        }
+    };
+    let d = steps::apply_details(&db, opt, collection.as_ref().map(|c| c.0), &images);
+    e.keyword_images = d.keyword_images;
+    e.notes.extend(d.notes);
+    if let Some((_, name)) = collection {
+        e.collection = Some((name, d.collection_added));
     }
     e
 }
@@ -1677,7 +1580,7 @@ pub fn add_dropped(db: &dyn Fn() -> Result<Db, String>, paths: &[PathBuf], colle
 
 /// Rating, flag and label of a photo after the import: the chosen rating and label (0 = leave). A photo that was in
 /// the library before keeps a rating or label it has, unless `overwrite_existing`.
-fn rating_after(opt: &Options, existed: bool, (s, flag, l): (u8, i8, u8)) -> (u8, i8, u8) {
+pub(crate) fn rating_after(opt: &Options, existed: bool, (s, flag, l): (u8, i8, u8)) -> (u8, i8, u8) {
     let keep = existed && !opt.overwrite_existing;
     let stars = if opt.stars > 0 && !(keep && s > 0) { opt.stars } else { s };
     let label = if opt.label > 0 && !(keep && l > 0) { opt.label } else { l };
@@ -1686,6 +1589,21 @@ fn rating_after(opt: &Options, existed: bool, (s, flag, l): (u8, i8, u8)) -> (u8
 
 #[cfg(test)]
 mod tests {
+
+    /// Partial checksums of the source only where a library file of the same size may be the same photo.
+    #[test]
+    fn partial_checksum_only_for_possible_twins() {
+        use super::needs_partial;
+        let lib = vec![("img_0001.cr3".to_string(), Some("2026-12-01T10:00:00".to_string()))];
+        assert!(!needs_partial(false, &[], "img_0002.cr3", Some("2026-12-01T10:00:00")), "size not in the library");
+        assert!(needs_partial(true, &[], "img_0002.cr3", None), "same size twice in the source");
+        assert!(needs_partial(false, &lib, "IMG_0001.CR3".to_lowercase().as_str(), Some("2026-12-02T08:00:00")), "same name");
+        assert!(needs_partial(false, &lib, "img_0001-1.cr3", Some("2026-12-01T10:00:00")), "same capture time, renamed");
+        assert!(!needs_partial(false, &lib, "img_4711.cr3", Some("2026-12-02T08:00:00")), "same size only: another photo");
+        assert!(needs_partial(false, &lib, "img_4711.png", None), "no capture time: compared by content");
+        let no_time = vec![("x.png".to_string(), None)];
+        assert!(needs_partial(false, &no_time, "img_4711.cr3", Some("2026-12-02T08:00:00")), "library file without capture time");
+    }
 
     /// "Hinzufügen" (in place) of a folder whose top level is in a fenced root folder already: the subfolders come in,
     /// also one below a folder without photos (the sync only walks into known folders there).
@@ -1851,7 +1769,7 @@ mod tests {
 
     /// "Move" from `card` into `target`, without date folders, collection or journal.
     fn move_options(card: &Path, target: &Path) -> Options {
-        Options { mode: Mode::MoveFiles, source: Some(card.to_path_buf()), target: Some(target.to_path_buf()), by_date: false, collection: CollectionTarget::Nothing, journal: false, ..Options::default() }
+        Options { mode: Mode::MoveFiles, source: Some(card.to_path_buf()), target: Some(target.to_path_buf()), by_date: false, collection: CollectionTarget::Nothing, ..Options::default() }
     }
 
     /// Ersatz trash in the test folder (never the real one): moves the files there and counts them.
@@ -1865,7 +1783,7 @@ mod tests {
         }
     }
 
-    /// Normal "move": the originals go to the Trash only after their copies are entered, the journal says so and ends.
+    /// Normal "move": the originals go to the Trash only after their copies are entered.
     #[test]
     fn move_disposes_originals_after_the_copies_are_entered() {
         let dir = tmp("verschieben-eingetragen");
@@ -1876,7 +1794,6 @@ mod tests {
         std::fs::write(card.join("B.JPG"), content(3, 800)).unwrap();
         let target = dir.join("Ziel");
         let trash = dir.join("Ersatz-Papierkorb");
-        let journal = dir.join("journal");
         let dbp = dir.join("library.sqlite");
         let open = || Db::open(&dbp).map_err(|e| e.to_string());
         // the originals must still be there when the copies are entered: the trash checks that the library has them
@@ -1890,8 +1807,8 @@ mod tests {
         };
         let k = list(&card);
         let trashed = std::sync::Mutex::new(0usize);
-        let opt = Options { journal: true, ..move_options(&card, &target) };
-        let e = run_import_in(&open, &k, &opt, &dispose, &AtomicBool::new(false), &|s| *trashed.lock().unwrap() = s.trashed, Some(&journal));
+        let opt = move_options(&card, &target);
+        let e = run_import_in(&open, &k, &opt, &dispose, &AtomicBool::new(false), &|s| *trashed.lock().unwrap() = s.trashed);
         assert!(e.catalog_error.is_none() && e.copy_file.error.is_empty(), "{e:?}");
         assert_eq!((e.copy_file.copied, e.copy_file.moved, e.added), (3, 2, 3), "{e:?}");
         assert_eq!(*trashed.lock().unwrap(), 2, "progress counts the photos in the Trash");
@@ -1899,15 +1816,12 @@ mod tests {
             assert!(!card.join(n).exists() && trash.join(n).exists(), "{n}");
             assert!(open().unwrap().image_to_path(&target.join(n)).is_some(), "{n}");
         }
-        let text = std::fs::read_to_string(std::fs::read_dir(&journal).unwrap().next().unwrap().unwrap().path()).unwrap();
-        assert_eq!(text.matches("\"disposed\"").count(), 3, "{text}");
-        assert!(crate::import_journal::unfinished_in(&journal).is_empty(), "the run ended");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A crash between copying and entering (here: the library cannot be opened): the originals stay untouched, the
-    /// copies are verified in the target, the journal has no end. Resuming finds the copies again (no second copy),
-    /// enters them and only then disposes of the originals.
+    /// The library cannot be opened after copying (as after a crash between copying and entering): the originals stay
+    /// untouched, the copies are verified in the target. A second run finds the copies again (no second copy), enters
+    /// them and only then disposes of the originals.
     #[test]
     fn move_keeps_originals_until_the_copies_are_entered() {
         let dir = tmp("verschieben-absturz");
@@ -1919,12 +1833,11 @@ mod tests {
         std::fs::write(card.join("B.JPG"), content(6, 800)).unwrap();
         let target = dir.join("Ziel");
         let trash = dir.join("Ersatz-Papierkorb");
-        let journal = dir.join("journal");
         let dbp = dir.join("library.sqlite");
         let k = list(&card);
-        let opt = Options { journal: true, ..move_options(&card, &target) };
+        let opt = move_options(&card, &target);
         let broken = || -> Result<Db, String> { Err("Bibliothek gesperrt (Test)".into()) };
-        let e = run_import_in(&broken, &k, &opt, &ersatz_trash(&trash), &AtomicBool::new(false), &|_| {}, Some(&journal));
+        let e = run_import_in(&broken, &k, &opt, &ersatz_trash(&trash), &AtomicBool::new(false), &|_| {});
         assert_eq!((e.copy_file.copied, e.copy_file.moved), (3, 0), "{e:?}");
         assert!(e.catalog_error.is_some(), "{e:?}");
         assert!(e.notes.iter().any(|n| n.contains("Originale nicht in den Papierkorb gelegt (2 Fotos)")), "{:?}", e.notes);
@@ -1932,20 +1845,9 @@ mod tests {
             assert!(card.join(n).exists() && !trash.join(n).exists(), "{n} must stay on the card");
             assert!(target.join(n).exists(), "{n} copied");
         }
-        // after the "crash" (a journal of another process): the files whose originals are still there are offered
-        let path = std::fs::read_dir(&journal).unwrap().next().unwrap().unwrap().path();
-        std::fs::rename(&path, journal.join("1-1.jsonl")).unwrap();
-        let u = crate::import_journal::unfinished_in(&journal);
-        assert_eq!(u.len(), 1);
-        assert_eq!(u[0].finished(), 0);
-        let rest: HashSet<PathBuf> = u[0].rest().into_iter().map(|p| p.path).collect();
-        assert_eq!(rest.len(), 3);
-        crate::import_journal::dismiss(&u[0]);
-        // "Rest importieren" with a working library
         let open = || Db::open(&dbp).map_err(|e| e.to_string());
         let k = scan(&open().unwrap(), &card);
-        let k: Vec<Candidate> = k.into_iter().filter(|c| rest.contains(&c.path)).collect();
-        let e = run_import_in(&open, &k, &opt, &ersatz_trash(&trash), &AtomicBool::new(false), &|_| {}, Some(&journal));
+        let e = run_import_in(&open, &k, &opt, &ersatz_trash(&trash), &AtomicBool::new(false), &|_| {});
         assert!(e.catalog_error.is_none() && e.copy_file.error.is_empty(), "{e:?}");
         assert_eq!(e.copy_file.moved, 2, "{e:?}");
         for n in ["A.CR3", "A.JPG", "A.xmp", "B.JPG"] {
@@ -1953,7 +1855,6 @@ mod tests {
         }
         assert!(!target.join("A-1.CR3").exists() && !target.join("B-1.JPG").exists(), "the copies were found again, not made twice");
         assert!(open().unwrap().image_to_path(&target.join("B.JPG")).is_some());
-        assert!(crate::import_journal::unfinished_in(&journal).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1982,7 +1883,7 @@ mod tests {
         };
         let target = dir.join("Ziel");
         let open = || Db::open(&dir.join("library.sqlite")).map_err(|e| e.to_string());
-        let b = run_import_in(&open, &k, &move_options(&card, &target), &dispose, &AtomicBool::new(false), &|_| {}, None).copy_file;
+        let b = run_import_in(&open, &k, &move_options(&card, &target), &dispose, &AtomicBool::new(false), &|_| {}).copy_file;
         std::fs::set_permissions(card.join("B.JPG"), std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(b.moved, 1, "{b:?}");
         assert_eq!(disposed.lock().unwrap().iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>(), vec!["A.CR3", "A.JPG"]);
@@ -2014,7 +1915,7 @@ mod tests {
             Ok(())
         };
         let open = || Db::open(&dir.join("library.sqlite")).map_err(|e| e.to_string());
-        let b = run_import_in(&open, &k, &move_options(&card, &target), &dispose, &AtomicBool::new(false), &|_| {}, None).copy_file;
+        let b = run_import_in(&open, &k, &move_options(&card, &target), &dispose, &AtomicBool::new(false), &|_| {}).copy_file;
         assert!(b.error.is_empty(), "{:?}", b.error);
         assert_eq!(std::fs::read(target.join("A.xmp")).unwrap(), b"<alt/>", "the other photo's XMP stays");
         assert_eq!(std::fs::read(target.join("A-1.xmp")).unwrap(), b"<neu/>");
@@ -2104,6 +2005,48 @@ mod tests {
         let f = dir.join("a.bin");
         std::fs::write(&f, content(9, 3_000_000)).unwrap();
         assert_eq!(sha256_uncached(&f).unwrap(), crate::relocate::sha256(&f).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Share of the pages of `p` that are in the file cache right now (`mincore` on a fresh mapping), 0 … 1.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn cached_share(p: &Path) -> f64 {
+        use std::os::fd::AsRawFd;
+        let f = std::fs::File::open(p).unwrap();
+        let len = f.metadata().unwrap().len() as usize;
+        // SAFETY: the mapping lives only in this block; mincore fills one byte per page into `v`
+        unsafe {
+            let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
+            let pages = len.div_ceil(page);
+            let m = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, f.as_raw_fd(), 0);
+            assert_ne!(m, libc::MAP_FAILED);
+            let mut v = vec![0u8; pages];
+            assert_eq!(libc::mincore(m, len, v.as_mut_ptr() as _), 0);
+            libc::munmap(m, len);
+            v.iter().filter(|b| **b & 1 != 0).count() as f64 / pages as f64
+        }
+    }
+
+    /// I1 (review 1.9.0): the SHA-256 check of a copy reads the drive, not the file cache. A copy leaves no pages in
+    /// the cache, and the check drops the pages of a file that is cached (a copy of an earlier process) before
+    /// reading it; afterwards nothing of it is cached, so no byte of the check came from memory.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn checksum_of_a_copy_reads_the_drive() {
+        let dir = tmp("nocache-copy");
+        let source = dir.join("q.bin");
+        std::fs::write(&source, content(3, 8_000_000)).unwrap();
+        let (copy, sum) = crate::files::side_copy_with_sum(&source, &dir.join("Z.bin"), &mut |_| {}).unwrap();
+        assert!(cached_share(&copy) < 0.05, "the fresh copy is still in the file cache: {:.0} %", 100.0 * cached_share(&copy));
+        assert_eq!(sha256_uncached(&copy).unwrap(), sum);
+        // a file written the usual way is cached; the check reads past it
+        let cached = dir.join("c.bin");
+        std::fs::write(&cached, content(4, 8_000_000)).unwrap();
+        let before = cached_share(&cached);
+        let want = crate::relocate::sha256(&cached).unwrap();
+        assert_eq!(sha256_uncached(&cached).unwrap(), want);
+        let after = cached_share(&cached);
+        assert!(after < 0.05, "check read from the cache: {:.0} % cached before, {:.0} % after", 100.0 * before, 100.0 * after);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -67,11 +67,14 @@ fn fts_quote(s: &str) -> String {
 
 /// Texts of the index: image → all words (file name, folder, camera, …, keywords with parent terms, collections).
 /// `only`: only this image (for the small update after a change), otherwise all.
-fn index_texts(c: &rusqlite::Connection, only: Option<i64>) -> Result<HashMap<i64, String>, String> {
+fn index_texts(c: &rusqlite::Connection, only: Option<&[i64]>) -> Result<HashMap<i64, String>, String> {
     let f = |e: rusqlite::Error| e.to_string();
-    // `only` is a number, not text: safe to put into the statement (and the primary key is used)
+    // `only` are numbers, not text: safe to put into the statement (and the primary key is used)
     let (w_image, w_bs, w_sb) = match only {
-        Some(i) => (format!(" WHERE b.id = {i}"), format!(" WHERE image = {i}"), format!(" WHERE sb.image = {i}")),
+        Some(ids) => {
+            let l = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+            (format!(" WHERE b.id IN ({l})"), format!(" WHERE image IN ({l})"), format!(" WHERE sb.image IN ({l})"))
+        }
         None => (String::new(), String::new(), String::new()),
     };
     // keywords with all parent terms
@@ -97,7 +100,9 @@ fn index_texts(c: &rusqlite::Connection, only: Option<i64>) -> Result<HashMap<i6
         let mut st = c
             .prepare(&format!(
                 "SELECT b.id, d.name, st.name || ' ' || o.path, coalesce(d.camera,''), coalesce(d.lens,''), coalesce(b.caption,''), coalesce(b.copy,''), d.format,
-                        coalesce(b.lr_text,'') || ' ' || coalesce(d.textmeta,''),
+                        coalesce(b.lr_text,'') || ' ' || coalesce(d.textmeta,'') || ' ' || coalesce(b.copyright,'') || ' ' ||
+                        coalesce((SELECT m.title FROM image_meta m WHERE m.image = b.id),'') || ' ' ||
+                        coalesce((SELECT group_concat(x.value, ' ') FROM image_field x WHERE x.image = b.id),''),
                         coalesce((SELECT group_concat(coalesce(k.keywords,'') || ' ' || coalesce(k.scene,'') || ' ' || coalesce(k.reason,''), ' ') FROM ai k WHERE k.file = d.id), ''),
                         coalesce((SELECT p.name FROM place p WHERE p.file = d.id), '')
                  FROM image b JOIN file d ON d.id=b.file JOIN folder o ON o.id=d.folder JOIN root_folder st ON st.id=o.root{w_image}"
@@ -150,28 +155,99 @@ fn index_columns(t: &str) -> (String, String) {
 }
 
 /// Rebuild the full-text index completely. Returns: (documents, milliseconds).
+///
+/// With an index in place the rebuild is one transaction (a search never sees a half index). Without one (first start,
+/// restored backup; decision E6) nobody searches it yet: it is filled in blocks of [`BUILD_BLOCK`] images, each a
+/// short transaction, so the user's writes (stars, flags) never wait long; the index counts as there only at the end.
 pub fn build_index(db: &Db) -> Result<(usize, u128), String> {
     let f = |e: rusqlite::Error| e.to_string();
     let t = Instant::now();
     let c = &db.conn;
     let texts = index_texts(c, None)?;
+    let stepwise = db.info("search_index").is_none();
     let tx = c.unchecked_transaction().map_err(f)?;
     tx.execute("DELETE FROM search_word", []).map_err(f)?;
     tx.execute("DELETE FROM search_trigram", []).map_err(f)?;
-    {
-        let mut w = tx.prepare("INSERT INTO search_word(rowid, text) VALUES(?1, ?2)").map_err(f)?;
-        let mut tr = tx.prepare("INSERT INTO search_trigram(rowid, text) VALUES(?1, ?2)").map_err(f)?;
-        for (b, t) in &texts {
-            let (stems, raw) = index_columns(t);
-            w.execute(params![b, stems]).map_err(f)?;
-            tr.execute(params![b, raw]).map_err(f)?;
-        }
+    let mut sorted: Vec<(&i64, &String)> = texts.iter().collect();
+    sorted.sort_unstable_by_key(|(b, _)| **b);
+    let mut tx = Some(tx);
+    for block in sorted.chunks(if stepwise { BUILD_BLOCK } else { usize::MAX }) {
+        let t = match tx.take() {
+            Some(t) => t,
+            None => c.unchecked_transaction().map_err(f)?,
+        };
+        insert_rows(&t, block.iter().map(|(b, t)| (**b, t.as_str())))?;
+        t.commit().map_err(f)?;
     }
-    tx.execute("INSERT INTO search_word(search_word) VALUES('optimize')", []).map_err(f)?;
-    tx.execute("INSERT INTO search_trigram(search_trigram) VALUES('optimize')", []).map_err(f)?;
-    tx.commit().map_err(f)?;
+    if let Some(t) = tx.take() {
+        t.commit().map_err(f)?;
+    }
+    // merge the segments into one (fast searches; a few hundred ms for 25 000 images)
+    c.execute("INSERT INTO search_word(search_word) VALUES('optimize')", []).map_err(f)?;
+    c.execute("INSERT INTO search_trigram(search_trigram) VALUES('optimize')", []).map_err(f)?;
     let _ = db.set_info("search_index", &crate::now().to_string());
     Ok((texts.len(), t.elapsed().as_millis()))
+}
+
+/// Images per transaction while the index is built without an existing one ([`build_index`]).
+const BUILD_BLOCK: usize = 2000;
+
+/// Images per transaction of an incremental update ([`update_images`]). Measured with 25 000 synthetic photos
+/// (1.9.0): blocks of 100 kept every lock ≤ 1.2 s but wrote 800 MB (each block leaves an FTS segment, the automatic
+/// merging rewrites them again and again); larger blocks write far less, see CHANGELOG 1.9.0.
+pub const UPDATE_BLOCK: usize = 1000;
+
+fn insert_rows<'a>(c: &rusqlite::Connection, rows: impl Iterator<Item = (i64, &'a str)>) -> Result<(), String> {
+    let f = |e: rusqlite::Error| e.to_string();
+    let mut w = c.prepare_cached("INSERT INTO search_word(rowid, text) VALUES(?1, ?2)").map_err(f)?;
+    let mut tr = c.prepare_cached("INSERT INTO search_trigram(rowid, text) VALUES(?1, ?2)").map_err(f)?;
+    for (b, t) in rows {
+        let (stems, raw) = index_columns(t);
+        w.execute(params![b, stems]).map_err(f)?;
+        tr.execute(params![b, raw]).map_err(f)?;
+    }
+    Ok(())
+}
+
+/// Bring the index entries of these images up to date in blocks of [`UPDATE_BLOCK`] (one short transaction each).
+/// Does nothing as long as there is no index. Returns the number of images updated.
+pub fn update_images(db: &Db, images: &[i64]) -> Result<usize, String> {
+    update_images_in(db, images, UPDATE_BLOCK)
+}
+
+/// [`update_images`] with its own block size (measurements).
+pub fn update_images_in(db: &Db, images: &[i64], block: usize) -> Result<usize, String> {
+    let f = |e: rusqlite::Error| e.to_string();
+    if images.is_empty() || db.info("search_index").is_none() {
+        return Ok(0);
+    }
+    for chunk in images.chunks(block.max(1)) {
+        let texts = index_texts(&db.conn, Some(chunk))?;
+        let list = chunk.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let tx = db.conn.unchecked_transaction().map_err(f)?;
+        tx.execute(&format!("DELETE FROM search_word WHERE rowid IN ({list})"), []).map_err(f)?;
+        tx.execute(&format!("DELETE FROM search_trigram WHERE rowid IN ({list})"), []).map_err(f)?;
+        insert_rows(&tx, chunk.iter().filter_map(|b| texts.get(b).map(|t| (*b, t.as_str()))))?;
+        tx.commit().map_err(f)?;
+    }
+    Ok(images.len())
+}
+
+/// Add the images the index does not hold yet (new photos of an import or sync) and drop entries of images that are
+/// gone. Incremental, in blocks ([`update_images`]); returns the number of images added.
+pub fn update_missing(db: &Db) -> Result<usize, String> {
+    let f = |e: rusqlite::Error| e.to_string();
+    if db.info("search_index").is_none() {
+        return Ok(0);
+    }
+    let missing: Vec<i64> = {
+        let mut st = db.conn.prepare("SELECT id FROM image WHERE id NOT IN (SELECT rowid FROM search_word) ORDER BY id").map_err(f)?;
+        let r = st.query_map([], |r| r.get(0)).map_err(f)?.collect::<rusqlite::Result<_>>().map_err(f)?;
+        r
+    };
+    db.conn.execute("DELETE FROM search_word WHERE rowid NOT IN (SELECT id FROM image)", []).map_err(f)?;
+    db.conn.execute("DELETE FROM search_trigram WHERE rowid NOT IN (SELECT id FROM image)", []).map_err(f)?;
+    update_images(db, &missing)
 }
 
 /// Bring the index entry of one image up to date (after a change of its keywords or people) instead of rebuilding
@@ -181,7 +257,7 @@ pub fn update_image(db: &Db, image: i64) -> Result<bool, String> {
     if db.info("search_index").is_none() {
         return Ok(false);
     }
-    let texts = index_texts(&db.conn, Some(image))?;
+    let texts = index_texts(&db.conn, Some(&[image]))?;
     // a savepoint also works inside the transaction of the caller (blocks of the Apple Photos import)
     let c = &db.conn;
     c.execute_batch("SAVEPOINT suche_bild").map_err(f)?;
@@ -205,11 +281,10 @@ pub fn update_image(db: &Db, image: i64) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Bring the index entries of the images of these files up to date (e.g. after they got a place name). Few files are
-/// updated one by one in short transactions; many at once rebuild the index (one pass is cheaper then). Does nothing
-/// as long as there is no index. Returns the number of images updated.
+/// Bring the index entries of the images of these files up to date (e.g. after they got a place name), incrementally
+/// in short blocks however many (decision E6, 1.9.0; before, more than 500 rebuilt the whole index in one
+/// transaction). Does nothing as long as there is no index. Returns the number of images updated.
 pub fn update_files(db: &Db, files: &[i64]) -> Result<usize, String> {
-    const ONE_BY_ONE: usize = 500;
     let f = |e: rusqlite::Error| e.to_string();
     if files.is_empty() || db.info("search_index").is_none() {
         return Ok(0);
@@ -222,17 +297,9 @@ pub fn update_files(db: &Db, files: &[i64]) -> Result<usize, String> {
         let r = st.query_map([], |r| r.get::<_, i64>(0)).map_err(f)?.collect::<rusqlite::Result<Vec<_>>>().map_err(f)?;
         images.extend(r);
     }
-    if images.len() > ONE_BY_ONE {
-        return build_index(db).map(|(n, _)| n);
-    }
-    for chunk in images.chunks(100) {
-        let tx = db.conn.unchecked_transaction().map_err(f)?;
-        for &b in chunk {
-            update_image(db, b)?;
-        }
-        tx.commit().map_err(f)?;
-    }
-    Ok(images.len())
+    images.sort_unstable();
+    images.dedup();
+    update_images(db, &images)
 }
 
 // ───────────────────────────────────────────── Query language
@@ -364,7 +431,8 @@ fn compare(field: &str, value: &str) -> Cmp {
         return Cmp::Number(">=", 6.0);
     }
     // time of day: a name ("abend") or hours ("6-9", ">=20")
-    let numeric = matches!(field, "aperture" | "focal" | "iso" | "shutter" | "year" | "month" | "day" | "rating" | "weekday")
+    let numeric = matches!(field, "aperture" | "focal" | "iso" | "shutter" | "year" | "month" | "day" | "rating" | "weekday" | "aesthetic")
+        || crate::aesthetic::choice::Choice::of_search_field(field).is_some()
         || (field == "time" && crate::search_fields::time_of_day_named(value).is_none());
     if numeric {
         for op in ["<=", ">=", "<", ">", "="] {
@@ -601,6 +669,11 @@ pub fn number_matches(field: &str, cmp: &Cmp, z: &crate::db::Row) -> bool {
         "year" => number_ok(z.year().map(|v| v as f64), cmp, field),
         "month" => number_ok(z.month().filter(|v| (1..=12).contains(v)).map(|v| v as f64), cmp, field),
         "day" => number_ok(z.day().map(|v| v as f64), cmp, field),
+        "aesthetic" => number_ok(z.aesthetic.map(f64::from), cmp, field),
+        f if crate::aesthetic::choice::Choice::of_search_field(f).is_some() => {
+            let c = crate::aesthetic::choice::Choice::of_search_field(f);
+            number_ok(c.and_then(|c| z.aesthetic_ranks.get(c)).map(f64::from), cmp, "aesthetic")
+        }
         "weekday" => number_ok(weekday_of(z).map(f64::from), cmp, field),
         "time" => match cmp {
             Cmp::Text(t) => match (crate::search_fields::time_of_day_named(t), hour_of(z)) {
@@ -870,7 +943,8 @@ fn eval_term(k: &Context, kind: &Kind, index: &HashMap<i64, usize>) -> Vec<bool>
                     "format" => text_ok(Some(z.format.as_str()), cmp),
                     "name" => text_ok(Some(&z.name), cmp) || text_ok(z.copy.as_deref(), cmp),
                     "folder" => text_ok(k.folder_paths.get(&z.folder).map(String::as_str), cmp),
-                    "aperture" | "focal" | "iso" | "shutter" | "year" | "month" | "day" | "weekday" | "time" => number_matches(f, cmp, z),
+                    "aperture" | "focal" | "iso" | "shutter" | "year" | "month" | "day" | "weekday" | "time" | "aesthetic" => number_matches(f, cmp, z),
+                    f if crate::aesthetic::choice::Choice::of_search_field(f).is_some() => number_matches(f, cmp, z),
                     "rating" => number_ok(Some(z.stars as f64), cmp, "rating"),
                     "date" => match (z.capture.as_deref(), cmp) {
                         (Some(a), Cmp::Text(t)) => {
@@ -1167,6 +1241,41 @@ pub fn lightroom_rules(lua: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// 1.9 (E6): many changed files update the index incrementally (no rebuild), new photos go in, all are found.
+    #[test]
+    fn incremental_update_many() {
+        let base = std::env::temp_dir().join(format!("graineo-search-inc-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&base).unwrap();
+        let db = Db::open(&base.join("library.sqlite")).unwrap();
+        let c = &db.conn;
+        c.execute("INSERT INTO root_folder(id, path, name, origin) VALUES(1, '/x/', 'x', 'own')", []).unwrap();
+        c.execute("INSERT INTO folder(id, root, path) VALUES(1, 1, '')", []).unwrap();
+        let add = |from: i64, to: i64| {
+            for i in from..to {
+                c.execute("INSERT INTO file(id, folder, name, format) VALUES(?1, 1, ?2, 'JPG')", params![i, format!("F{i}.JPG")]).unwrap();
+                c.execute("INSERT INTO image(id, file) VALUES(?1, ?1)", [i]).unwrap();
+            }
+        };
+        add(1, 1201);
+        build_index(&db).unwrap();
+        let count = |q: &str| -> i64 { c.query_row("SELECT count(*) FROM search_trigram WHERE search_trigram MATCH ?1", [q], |r| r.get(0)).unwrap() };
+        assert_eq!(count("jpg"), 1200);
+        // 1 200 files get a new camera: more than the former limit of 500
+        c.execute("UPDATE file SET camera = 'Zebracam'", []).unwrap();
+        let files: Vec<i64> = (1..1201).collect();
+        let before = db.info("search_index");
+        assert_eq!(update_files(&db, &files).unwrap(), 1200);
+        assert_eq!(count("zebracam"), 1200);
+        assert_eq!(db.info("search_index"), before, "no rebuild");
+        // new photos, one removed
+        add(1201, 1301);
+        c.execute("DELETE FROM file WHERE id = 5", []).unwrap();
+        assert_eq!(update_missing(&db).unwrap(), 100);
+        assert_eq!(count("jpg"), 1299);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn stems() {
         assert_eq!(root(&fold_text("Wände")), "wand");
@@ -1365,6 +1474,8 @@ mod tests {
             "flag:picked", "flag:markiert", "flag:flagged", "flag:marqué", "flag:retenue", "flag:marcada", "flag:フラグ付き",
             "flag:rejected", "flag:rejetée", "flag:rechazada", "flag:除外", "flag:none", "flag:aucun", "flag:なし",
             "ai:good", "ai:gut", "ai:fair", "ai:bonne", "ai:buena", "ai:良", "ai:中", "ai:除外", "ai:rejected",
+            "aesthetic:>=80", "ästhetik:50-75", "ae:90",
+            "aesthetic.personal:>=75", "ästhetik.persönlich:>=75", "ae.g:90-100", "aesthetic.topiq:<50", "ästhetik.einer:>=80", "ae.all:>=60",
             "has:person", "no:keyword", "hat:person", "ohne:stichwort", "edited:<2d", "imported:<1w", "format:X3F",
         ] {
             assert!(understood(q), "{q}");
@@ -1374,6 +1485,30 @@ mod tests {
         }
         // Spanish "tarde" is the evening, as the interface shows it
         assert_eq!(crate::search_fields::time_of_day_named("tarde"), Some(3));
+    }
+
+    #[test]
+    fn aesthetic_fields_per_choice() {
+        use crate::aesthetic::choice::PhotoRanks;
+        let z = Row { aesthetic: Some(80), aesthetic_ranks: PhotoRanks::new([Some(80), Some(40), None], [true, true, false]), ..Default::default() };
+        let hit = |q: &str| match parse(q).clauses.as_slice() {
+            [c] => match c.as_slice() {
+                [t] => match &t.kind {
+                    Kind::Field(f, cmp) => number_matches(f, cmp, &z),
+                    _ => panic!("{q}"),
+                },
+                _ => panic!("{q}"),
+            },
+            _ => panic!("{q}"),
+        };
+        assert!(hit("aesthetic:>=75"));
+        assert!(hit("ästhetik.persönlich:>=75"));
+        assert!(!hit("aesthetic.general:>=75"));
+        assert!(hit("ae.g:30-50"));
+        assert!(!hit("aesthetic.topiq:>=0"));
+        assert!(hit("ästhetik.einer:>=80"));
+        assert!(!hit("ae.all:>=50"));
+        assert!(hit("ae.all:40"));
     }
 
     #[test]

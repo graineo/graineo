@@ -172,6 +172,9 @@ impl App {
             Some(_) => None,
             None => self.lib.exposure_line(e.image),
         };
+        // the camera's exposure compensation appended when it is not 0 (issue #13)
+        let comp = field("Korrektur").and_then(|v| crate::exposure_comp::from_details(&v)).or_else(|| self.lib.exposure_comp.get(&e.path, Some(ctx)));
+        let exposure = with_compensation(exposure, comp);
         let size = c.filter(|c| c.loaded.full_size[0] > 0 && c.loaded.full_size[1] > 0).map(|c| {
             let mut s = crate::binning_ui::info_size(&c.loaded);
             if let Some(k) = c.loaded.previews.foreign.as_ref().and_then(|d| d.hdr.as_ref()) {
@@ -187,6 +190,10 @@ impl App {
         let mut v = rows(self.info_level, name, camera.as_deref(), exposure.as_deref(), lens.as_deref(), date.as_deref(), size.as_deref(), format.as_deref());
         if let Some(note) = crate::library_ui::virtual_note(e.file, e.state as i64) {
             v.push(Row::new(note, ""));
+        }
+        // the camera JPEG of a RAW+JPEG pair is open (its edits are the JPEG's own): said first
+        if self.lib.is_pair_jpeg(e.image) {
+            v.insert(0, Row { strong: true, ..Row::new(crate::tr("Kamera-JPEG").to_string(), "") });
         }
         // conditions of this photo (damaged, Sigma-exact unavailable, look missing …): at every level
         for n in self.photo_notices(i) {
@@ -290,6 +297,15 @@ impl App {
 }
 
 /// The file's kind for the bar's last row: "NEF · RAW", "X3F · Foveon-RAW", "JPEG" …
+/// The exposure row with the compensation appended ("1/160 s · f/9 · ISO 64 · +0,7 EV"); 0 EV is left out.
+pub fn with_compensation(exposure: Option<String>, comp: Option<f64>) -> Option<String> {
+    let comp = comp.map(crate::exposure_comp::text).filter(|t| t != "0 EV");
+    match (exposure, comp) {
+        (Some(e), Some(c)) => Some(format!("{e} · {c}")),
+        (e, c) => e.or(c),
+    }
+}
+
 fn format_of(path: &std::path::Path) -> Option<String> {
     let ext = path.extension()?.to_string_lossy().to_uppercase();
     Some(match crate::image_kind::from_extension(&ext) {
@@ -336,6 +352,15 @@ mod tests {
         // opened with I (no level remembered from the arrow): closing gives one row
         let mut none = 0;
         assert_eq!(arrow_level(3, &mut none), 1);
+    }
+
+    #[test]
+    fn compensation_is_appended_unless_zero() {
+        let e = Some("1/160 s · f/9".to_string());
+        assert_eq!(with_compensation(e.clone(), Some(2.0 / 3.0)).as_deref(), Some(format!("1/160 s · f/9 · {}", crate::exposure_comp::text(2.0 / 3.0)).as_str()));
+        assert_eq!(with_compensation(e.clone(), Some(0.0)), e);
+        assert_eq!(with_compensation(e.clone(), None), e);
+        assert_eq!(with_compensation(None, Some(-1.0)).as_deref(), Some("−1 EV"));
     }
 
     #[test]

@@ -4,14 +4,37 @@ use std::ffi::OsStr;
 
 /// Open a file, folder or address with the responsible application.
 pub fn open(p: impl AsRef<OsStr>) {
-    let program = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "linux") {
+    #[cfg(windows)]
+    {
+        shell_execute(p.as_ref());
+        return;
+    }
+    #[allow(unreachable_code)]
+    let program = if cfg!(target_os = "linux") {
         "xdg-open"
     } else {
         "open"
     };
     let _ = std::process::Command::new(program).arg(p.as_ref()).spawn();
+}
+
+/// Windows: `ShellExecuteW` with "open" hands files, folders and addresses to their default application.
+/// `explorer.exe <url>` fails on long addresses with a query (the pre-filled issue page of Help → Report a
+/// Problem …) and silently opens a folder window instead.
+#[cfg(windows)]
+fn shell_execute(p: &OsStr) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &OsStr| s.encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let target = wide(p);
+    let verb = wide(OsStr::new("open"));
+    // SAFETY: both strings are NUL-terminated UTF-16 buffers that live until the call returns.
+    let r = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+    // values <= 32 are errors; fall back to explorer for files and folders
+    if r as isize <= 32 {
+        let _ = std::process::Command::new("explorer").arg(p).spawn();
+    }
 }
 
 /// Reveal a file in the file manager (selected).

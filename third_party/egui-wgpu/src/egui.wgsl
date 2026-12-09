@@ -19,6 +19,10 @@ struct Locals {
     /// graineo: colour proof of photo textures. [0..3) rows linear sRGB → proof space,
     /// [3..6) rows back, [6] flags (x: limit, y: warning), [7] warning colour (sRGB-encoded).
     photo_proof: array<vec4<f32>, 8>,
+
+    /// graineo: display profile. [0..3) rows linear sRGB → linear display RGB, [3] flags (x: on),
+    /// [4..52) per channel 64 display encodings over sRGB-encoded linear values (16 vec4 per channel).
+    display_profile: array<vec4<f32>, 52>,
 };
 @group(0) @binding(0) var<uniform> r_locals: Locals;
 
@@ -216,11 +220,36 @@ fn photo_proof(tex: vec4<f32>) -> vec4<f32> {
     return tex;
 }
 
+// graineo: one node of a channel's display table (64 floats packed into 16 vec4)
+fn display_node(c: u32, i: u32) -> f32 {
+    let k = c * 64u + i;
+    return r_locals.display_profile[4u + k / 4u][k % 4u];
+}
+
+// graineo: last step for every pixel – sRGB (gamma-space, premultiplied) → monitor profile. Off (flag 0) on sRGB
+// monitors, on macOS (the window server converts) and when no profile is known.
+fn display_transform(c: vec4<f32>) -> vec4<f32> {
+    if r_locals.display_profile[3].x < 0.5 || c.a <= 0.0 {
+        return c;
+    }
+    let p = r_locals.display_profile;
+    let lin = linear_from_extended(clamp(c.rgb / c.a, vec3<f32>(0.0), vec3<f32>(1.0)));
+    let d = clamp(vec3<f32>(dot(p[0].xyz, lin), dot(p[1].xyz, lin), dot(p[2].xyz, lin)), vec3<f32>(0.0), vec3<f32>(1.0));
+    let u = extended_from_linear(d) * 63.0;
+    var out = vec3<f32>(0.0);
+    for (var ch = 0u; ch < 3u; ch++) {
+        let i = min(u32(u[ch]), 62u);
+        let f = u[ch] - f32(i);
+        out[ch] = mix(display_node(ch, i), display_node(ch, i + 1u), f);
+    }
+    return vec4<f32>(out * c.a, c.a);
+}
+
 @fragment
 fn fs_main_linear_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
     // We expect "normal" textures that are NOT sRGB-aware.
     let tex_gamma = photo_proof(sample_texture(in));
-    var out_color_gamma = in.color * tex_gamma;
+    var out_color_gamma = display_transform(in.color * tex_gamma);
     // Dither the float color down to eight bits to reduce banding.
     // This step is optional for egui backends.
     // Note that dithering is performed on the gamma encoded values,
@@ -237,7 +266,7 @@ fn fs_main_linear_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
 fn fs_main_gamma_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
     // We expect "normal" textures that are NOT sRGB-aware.
     let tex_gamma = photo_proof(sample_texture(in));
-    var out_color_gamma = in.color * tex_gamma;
+    var out_color_gamma = display_transform(in.color * tex_gamma);
     // Dither the float color down to eight bits to reduce banding.
     // This step is optional for egui backends.
     if r_locals.dithering == 1 {

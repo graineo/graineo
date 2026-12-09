@@ -141,7 +141,7 @@ pub fn library(args: &[String]) -> Result<()> {
         bail!("GRAINEO_DATA_DIR must point to a test folder");
     }
     let folder = PathBuf::from(args.first().context("FOLDER missing")?);
-    let db = library::db::Db::standard().map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db = library::tool_guard::open_for_tool(false).map_err(anyhow::Error::msg)?;
     let (root, report) = library::reconcile::add_root(&db, &folder, &|_| {}).map_err(|e| anyhow::anyhow!("{e}"))?;
     let n = library::exif::backfill(&db, 100_000, &AtomicBool::new(false)).map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("root {root}: {}, shooting data {n}", report.json());

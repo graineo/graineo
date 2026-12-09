@@ -1,7 +1,10 @@
 //! Slideshow: the photos of the selection (from two on) or of the view, full screen on the window's display.
 //!
-//! - Only the library's developed previews are shown (never a new render): the next and the previous slide are
-//!   requested ahead, a slide's time only starts once its photo is there, so nothing waits or stutters.
+//! - The library's developed previews are shown at once; a sharp version in the screen's size is developed in the
+//!   background (current, then next slide) and fades in over it. The timer runs from the moment a slide is shown
+//!   (issue #11: before, it started only with the sharp version, so a slow computer set the pace instead of the
+//!   timer); a change by the timer waits for the next sharp version only briefly ([`grace`]). The screen never turns
+//!   black between slides: when a slide has no texture (yet), the last one drawn stays.
 //! - Calm Ken Burns: at most 7 % zoom over the whole time, aimed at the faces of the photo (face detection of the
 //!   library), else at the brightest region of the preview, else the middle. The view never leaves the photo.
 //!   Off with the system's "reduce motion".
@@ -35,10 +38,12 @@ const IDLE_HIDE: f64 = 2.0;
 const TOAST: f64 = 1.4;
 /// Sharp versions kept (current and next slide, also pairs, and the one before for paging back).
 const SHARP_KEEP: usize = 6;
+/// How long (s) the slide on screen waits for a stored version being read before developing the photo after all; a
+/// coming slide waits longer (reading is far cheaper than developing, and the store reads other photos meanwhile).
+const STORED_WAIT: f64 = 1.5;
+const STORED_WAIT_AHEAD: f64 = 10.0;
 /// The sharp version fades in over the preview in this time (seconds).
 const SHARP_FADE: f64 = 0.5;
-/// A slide waits at most this long for its sharp version before its time runs anyway (seconds).
-const SHARP_WAIT: f64 = 12.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Transition {
@@ -451,6 +456,17 @@ pub fn place(screen: Rect, aspects: &[f32], fill: bool, margin: f32, aims: &[(Op
         .collect()
 }
 
+/// How long a change by the timer may wait for the next slide's sharp version (seconds): a quarter of the slide's
+/// time, 0.3 … 1.5 s. After that the slide changes with the preview and the sharp version fades in when it is there.
+pub fn grace(seconds: f32) -> f64 {
+    (seconds.max(1.0) as f64 * 0.25).clamp(0.3, 1.5)
+}
+
+/// May the slide change now? `manual`: asked for by a key or the bar; `waited`: seconds since the timer ran out.
+pub fn may_change(manual: bool, sharp_ready: bool, waited: f64, seconds: f32) -> bool {
+    manual || sharp_ready || waited >= grace(seconds)
+}
+
 /// `inner` (texture coordinates relative to `crop`) mapped into the photo.
 pub fn within(crop: Rect, inner: Rect) -> Rect {
     Rect::from_min_max(
@@ -505,8 +521,10 @@ pub(crate) struct Slideshow {
     rects: Vec<(i64, Rect)>,
     test: Vec<(String, f64)>,
     test_start: Option<f64>,
-    /// the slide's time runs from here: once its sharp versions are there (or failed, or took too long)
+    /// the slide's time runs from here: from the moment it is shown
     timer_at: Option<f64>,
+    /// the last slide drawn in full (stands in when the current one has no texture: never a black screen)
+    last_drawn: Option<(usize, f64)>,
     /// the change to `want` was asked for by a key or the bar (changes as soon as the preview is there)
     want_manual: bool,
     sharp: HashMap<i64, Sharp>,
@@ -518,6 +536,8 @@ pub(crate) struct Slideshow {
     sharp_tx: Option<mpsc::Sender<SharpDone>>,
     /// level each photo needs (from its rectangle on the screen, last frame)
     sharp_need: HashMap<i64, u32>,
+    /// since when a stored version is being read ([`STORED_WAIT`])
+    stored_wait: HashMap<i64, f64>,
     opened_at: f64,
     /// screen size of the last frame: the sizes needed are measured again when it changes
     last_screen: Vec2,
@@ -570,9 +590,11 @@ impl App {
         s.sharp_tx = Some(tx);
         s.sharp_rx = Some(rx);
         s.timer_at = None;
+        s.last_drawn = None;
         s.want_manual = false;
         s.sharp_failed.clear();
         s.sharp_need.clear();
+        s.stored_wait.clear();
         s.was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         s.open = true;
         if !s.was_fullscreen {
@@ -666,10 +688,21 @@ impl App {
                 let t = ((now - shown_p) / (dur + fade)) as f32;
                 self.slideshow_draw(&painter, screen, p, t, 1.0, false, now);
             }
+            let mut drawn = false;
             if let Some(sh) = shown {
                 let t = ((now - sh - paused_for) / (dur + fade)) as f32;
                 let alpha = fading.map(|f| f.2).unwrap_or(1.0);
-                self.slideshow_draw(&painter, screen, cur, t, alpha, true, now);
+                drawn = self.slideshow_draw(&painter, screen, cur, t, alpha, true, now);
+                if drawn {
+                    self.slideshow.last_drawn = Some((cur, sh));
+                }
+            }
+            // no texture for the current slide (yet): the last slide drawn stays instead of a black screen
+            if !drawn && fading.is_none() {
+                if let Some((p, shown_p)) = self.slideshow.last_drawn.filter(|(p, _)| *p != cur) {
+                    let t = ((now - shown_p) / (dur + fade)) as f32;
+                    self.slideshow_draw(&painter, screen, p, t.min(1.0), 1.0, false, now);
+                }
             }
             self.slideshow_overlay(ui, screen, now);
         });
@@ -845,17 +878,31 @@ impl App {
                     continue;
                 }
             }
-            // the large preview (offline copy, developed large level) when it is large enough
-            if let Some((tex, true)) = self.lib.large_preview(p.image) {
-                let sz = tex.size_vec2();
-                if sz.x.max(sz.y) as u32 * 100 >= need * 98 {
+            // a stored version showing the current development, large enough (offline copy, developed large level, a
+            // render of an earlier slideshow): no development
+            let e = &self.entries[p.pos];
+            let expected = crate::browse::expected(&e.settings, e.stored, &e.path, e.copy.as_deref());
+            match self.lib.stored_version(p.image, expected, need) {
+                crate::stored_view::Version::Ready(tex) => {
+                    crate::log(&format!("slideshow stored: {} {}x{} for level {need}", p.name, tex.size()[0], tex.size()[1]));
                     let s = &mut self.slideshow;
+                    s.stored_wait.remove(&p.image);
                     s.sharp.insert(p.image, Sharp { tex, level: need, fingerprint, at: now });
                     for old in lru_touch(&mut s.sharp_order, p.image, SHARP_KEEP) {
                         s.sharp.remove(&old);
                     }
                     continue;
                 }
+                // being read: a moment, then developed after all (a file gone meanwhile never blocks the slide)
+                crate::stored_view::Version::Loading if now - *self.slideshow.stored_wait.entry(p.image).or_insert(now) < self.slideshow_stored_wait(p.image) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                    continue;
+                }
+                _ => {}
+            }
+            let target = self.lib.stored_target(p.image, expected);
+            if target.is_none() {
+                crate::log(&format!("slideshow sharp: {} not stored (virtual copy or no preview store)", p.name));
             }
             let e = &self.entries[p.pos];
             let (path, settings, stored) = (e.path.clone(), e.settings.clone(), e.stored);
@@ -868,11 +915,29 @@ impl App {
             crate::threads::spawn(lane, move || {
                 let t0 = std::time::Instant::now();
                 let result = crate::photo_copy::develop_level(&path, &settings, stored, need);
-                let _ = tx.send(SharpDone { image, level: need, fingerprint, result, ms: t0.elapsed().as_millis(), name });
+                let ms = t0.elapsed().as_millis();
+                let keep = result.as_ref().ok().cloned();
+                let _ = tx.send(SharpDone { image, level: need, fingerprint, result, ms, name });
                 ctx2.request_repaint();
+                // stored as the photo's large version: the next show with the same state does not develop it again
+                if let (Some(img), Some(t)) = (keep, target) {
+                    // a thread of its own (the background pool may be busy with offline copies for minutes), "utility":
+                    // one JPEG of ≈ 1 MB; at background priority it took 10–20 s and was often lost when the show ended
+                    let _ = std::thread::Builder::new().name("slideshow-store".into()).spawn(move || {
+                        library::platform::set_priority(library::platform::Priority::Utility);
+                        crate::stored_view::store(&t, img);
+                    });
+                }
             });
             return;
         }
+    }
+
+    /// [`STORED_WAIT`] for a photo of the slide on screen, else [`STORED_WAIT_AHEAD`].
+    fn slideshow_stored_wait(&self, image: i64) -> f64 {
+        let s = &self.slideshow;
+        let on_screen = s.slides.get(s.cur).is_some_and(|sl| sl.photos().iter().any(|&q| s.photos[q].image == image));
+        if on_screen { STORED_WAIT } else { STORED_WAIT_AHEAD }
     }
 
     /// Is the first photo of slide `sl` there to be shown?
@@ -898,8 +963,8 @@ impl App {
             return;
         }
         // its time starts with the sharp version (or when that failed or took too long)
-        if self.slideshow.timer_at.is_none() && (self.slideshow_sharp_ready(self.slideshow.cur) || now - self.slideshow.shown_at.unwrap_or(now) > SHARP_WAIT) {
-            self.slideshow.timer_at = Some(now);
+        if self.slideshow.timer_at.is_none() {
+            self.slideshow.timer_at = self.slideshow.shown_at;
         }
         let s = &self.slideshow;
         let fade = if s.opts.transition == Transition::Dissolve && !crate::zoom::reduced_motion() { DISSOLVE } else { 0.0 };
@@ -917,7 +982,7 @@ impl App {
         if let Some(w) = self.slideshow.want {
             // by the timer: wait for the next slide's sharp version (prepared during this one, normally there);
             // by a key: as soon as its preview is there, the sharp one fades in
-            let sharp_ok = self.slideshow.want_manual || self.slideshow_sharp_ready(w) || now - self.slideshow.timer_at.unwrap_or(now) > SHARP_WAIT;
+            let sharp_ok = may_change(self.slideshow.want_manual, self.slideshow_sharp_ready(w), now - self.slideshow.timer_at.unwrap_or(now), self.slideshow.opts.seconds);
             if w == self.slideshow.cur {
                 self.slideshow.want = None;
             } else if sharp_ok && self.slideshow_ready(w) {
@@ -942,14 +1007,16 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn slideshow_draw(&mut self, painter: &egui::Painter, screen: Rect, sl: usize, t: f32, alpha: f32, current: bool, now: f64) {
-        let Some(slide) = self.slideshow.slides.get(sl).copied() else { return };
+    /// Returns: was it drawn (all its photos had a texture)?
+    fn slideshow_draw(&mut self, painter: &egui::Painter, screen: Rect, sl: usize, t: f32, alpha: f32, current: bool, now: f64) -> bool {
+        let Some(slide) = self.slideshow.slides.get(sl).copied() else { return false };
         let photos: Vec<Photo> = slide.photos().into_iter().map(|p| self.slideshow.photos[p].clone()).collect();
         let mut tex = Vec::new();
         for p in &photos {
-            match self.lib.large_preview(p.image) {
-                Some((t, _)) => tex.push(t),
-                None => return,
+            // the sharp version stands in when the library's texture was given up (memory)
+            match self.lib.large_preview(p.image).map(|t| t.0).or_else(|| self.slideshow.sharp.get(&p.image).map(|x| x.tex.clone())) {
+                Some(t) => tex.push(t),
+                None => return false,
             }
         }
         let opts = self.slideshow.opts.clone();
@@ -1007,6 +1074,7 @@ impl App {
                 self.slideshow.rects.push((p.image, *r));
             }
         }
+        true
     }
 
     /// Info line, rating mark, pause sign, bar with the options.
@@ -1339,6 +1407,17 @@ impl Slideshow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_timer_waits_only_briefly_for_the_sharp_version() {
+        assert!(may_change(true, false, 0.0, 3.0));
+        assert!(may_change(false, true, 0.0, 3.0));
+        assert!(!may_change(false, false, 0.5, 3.0));
+        assert!(may_change(false, false, 0.75, 3.0));
+        // long slides: at most 1.5 s; short ones at least 0.3 s
+        assert_eq!(grace(30.0), 1.5);
+        assert_eq!(grace(1.0), 0.3);
+    }
 
     #[test]
     fn order_keeps_all_and_starts_with_first() {

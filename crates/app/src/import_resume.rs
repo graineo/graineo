@@ -97,11 +97,13 @@ impl LibraryView {
                     imp.target = opt.target.clone().or(imp.target.take());
                     imp.target_missing = None;
                     imp.by_date = opt.by_date;
+                    imp.folder_pattern = opt.folder_pattern.clone();
                     imp.backup = opt.backup.clone();
                     imp.keywords = opt.keywords.join(", ");
                     imp.stars = opt.stars;
                     imp.label = opt.label;
                     imp.copyright = opt.copyright.clone();
+                    imp.creator = opt.creator.clone();
                     match &opt.collection {
                         CollectionTarget::Nothing => imp.collection = Choice::Nothing,
                         CollectionTarget::Existing(id) => imp.collection = Choice::Existing(*id),

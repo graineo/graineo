@@ -207,7 +207,7 @@ fn contrast(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
 
 fn highlights(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
     match doc {
-        Some(_) => pct(ui, "Lichter", &mut s.highlight, "Helle Bildbereiche örtlich abdunkeln (−) oder aufhellen (+)", None),
+        Some(_) => shadows_highlights(s, |s| pct(ui, "Lichter", &mut s.highlight, "Helle Bildbereiche örtlich abdunkeln (−) oder aufhellen (+)", None)),
         None => {
             let on = !s.film.is_active();
             enabled(ui, on, |ui| lr::slider(ui, "Lichter", &mut s.highlight, -2.0..=2.0, 0.0, 0.05))
@@ -215,9 +215,20 @@ fn highlights(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool
     }
 }
 
+/// Shadows or Highlights of a non-Sigma photo moved by `slider`: a version-3 edit with both at 0 takes the current
+/// kernels ([`develop::process::shadows_highlights_touched`]).
+fn shadows_highlights(s: &mut Settings, slider: impl FnOnce(&mut Settings) -> bool) -> bool {
+    let was_neutral = s.shadow == 0.0 && s.highlight == 0.0;
+    let changed = slider(s);
+    if changed {
+        develop::process::shadows_highlights_touched(s, was_neutral);
+    }
+    changed
+}
+
 fn shadows(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
     match doc {
-        Some(_) => pct(ui, "Tiefen", &mut s.shadow, "Dunkle Bildbereiche örtlich aufhellen (+) oder abdunkeln (−)", None),
+        Some(_) => shadows_highlights(s, |s| pct(ui, "Tiefen", &mut s.shadow, "Dunkle Bildbereiche örtlich aufhellen (+) oder abdunkeln (−)", None)),
         None => {
             let on = !s.film.is_active();
             enabled(ui, on, |ui| lr::slider(ui, "Tiefen", &mut s.shadow, -2.0..=2.0, 0.0, 0.05))
@@ -438,7 +449,8 @@ fn sigma_sharpness(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> b
     scaled(ui, "Foveon-Schärfe", &mut s.sigma_sharpness, 1.0, -2.0..=2.0, 0.0, 0.1, "0 = Grundschärfung, −2 = ungeschärft, +2 = kräftig", None)
 }
 fn sharpen(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
-    scaled(ui, "Betrag", &mut s.sharpen, 1.0, 0.0..=2.0, 0.0, 0.01, "Zusätzlich zur Foveon-Schärfung", None)
+    // shown on the scale of the detail graph (and the Lightroom export): stored 0…2, shown 0…100
+    scaled(ui, "Schärfen", &mut s.sharpen, 50.0, 0.0..=100.0, 0.0, 1.0, "Zusätzlich zur Foveon-Schärfung", None)
 }
 fn lens_deblur(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
     scaled(ui, "Objektiv-Unschärfe", &mut s.lens_deblur, 1.0, 0.0..=1.0, 0.0, 0.01, crate::glow_ui::DEBLUR_HINT, None)
@@ -630,7 +642,7 @@ pub static ENTRIES: &[Entry] = &[
     Entry { id: "lens.defringe_purple", label: "Betrag", section: "Objektivkorrekturen", kind: For::Both, draw: defringe_purple, reset: reset_field!(defringe_purple_amount), group: Some("Violette Säume"), when: always },
     Entry { id: "lens.defringe_green", label: "Betrag", section: "Objektivkorrekturen", kind: For::Both, draw: defringe_green, reset: reset_field!(defringe_green_amount), group: Some("Grüne Säume"), when: always },
     Entry { id: "sharpening.foveon", label: "Foveon-Schärfe", section: "Details", kind: For::Sigma, draw: sigma_sharpness, reset: reset_field!(sigma_sharpness), group: None, when: always },
-    Entry { id: "sharpening.amount", label: "Betrag", section: "Details", kind: For::Both, draw: sharpen, reset: reset_field!(sharpen), group: Some("Details"), when: always },
+    Entry { id: "sharpening.amount", label: "Schärfen", section: "Details", kind: For::Both, draw: sharpen, reset: reset_field!(sharpen), group: None, when: always },
     Entry { id: "sharpening.lens_deblur", label: "Objektiv-Unschärfe", section: "Details", kind: For::Both, draw: lens_deblur, reset: reset_field!(lens_deblur), group: None, when: always },
     Entry { id: "noise.detail_fine", label: crate::detail_ui::FINE_KEY, section: "Rauschen", kind: For::Sigma, draw: detail_fine, reset: reset_field!(detail_fine), group: None, when: sigma_denoise },
     Entry { id: "noise.detail_structure", label: crate::detail_ui::STRUCTURE_KEY, section: "Rauschen", kind: For::Sigma, draw: detail_structure, reset: reset_field!(detail_structure), group: None, when: sigma_denoise },

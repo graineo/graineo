@@ -62,6 +62,8 @@ const C_GREY: f32 = 0.008;
 const C_FULL: f32 = 0.04;
 /// Table steps over the hue circle.
 const STEPS: usize = 720;
+/// Chroma ramp of [`apply_pixel`] (grey, full), for its GPU version.
+pub(crate) const CHROMA_RAMP: [f32; 2] = [C_GREY, C_FULL];
 
 fn is_true(v: &bool) -> bool {
     *v
@@ -162,6 +164,11 @@ impl HueCurve {
             })
             .unzip();
         Self { shift, chroma }
+    }
+
+    /// The two tables (shift in degrees, chroma factor), equally spaced over 0 … 360° (the GPU version).
+    pub(crate) fn tables(&self) -> (&[f32], &[f32]) {
+        (&self.shift, &self.chroma)
     }
 
     /// Chroma factor at hue `h` (degrees).

@@ -36,6 +36,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use image::RgbImage;
 
 mod backlog;
+pub mod guarded_read;
 pub mod legacy_keys;
 pub mod turn;
 mod workarounds;
@@ -400,11 +401,21 @@ pub struct Cache {
     paused: AtomicBool,
     /// last look at the free space while paused ([`Cache::paused_now`])
     space_looked: Mutex<Option<std::time::Instant>>,
+    /// keys (file version) whose preview failed for good ([`guarded_read::failed_for_good`]): not tried again, also
+    /// after a restart, until the file changes (a new key)
+    unreadable: Mutex<HashSet<u64>>,
 }
+
+/// File in the cache folder listing the keys of [`Cache::unreadable`] (one hex key per line).
+const UNREADABLE_FILE: &str = "failed-previews.txt";
 
 /// File of a thumbnail in the cache folder `dir` (two hex digits of the key as subfolder).
 pub fn file_in(dir: &Path, key: u64, level: u32) -> PathBuf {
     dir.join(format!("{:02x}", key >> 56)).join(format!("{key:016x}-{level}.jpg"))
+}
+
+fn read_unreadable(dir: &Path) -> HashSet<u64> {
+    std::fs::read_to_string(dir.join(UNREADABLE_FILE)).map(|t| t.lines().filter_map(|l| u64::from_str_radix(l.trim(), 16).ok()).collect()).unwrap_or_default()
 }
 
 /// Is this a folder of the cache (two hex digits, e.g. `3f`)?
@@ -448,6 +459,24 @@ impl Cache {
             state: Mutex::new(state),
             paused: AtomicBool::new(false),
             space_looked: Mutex::new(None),
+            unreadable: Mutex::new(read_unreadable(dir)),
+        }
+    }
+
+    /// Did the preview of this file version fail for good (damaged file, ImageIO hung)?
+    pub fn is_unreadable(&self, key: u64) -> bool {
+        self.unreadable.lock().unwrap_or_else(|e| e.into_inner()).contains(&key)
+    }
+
+    /// Remember a final failure (also for the next start); the file changed is a new key and is tried again.
+    pub fn mark_unreadable(&self, key: u64) {
+        if !self.unreadable.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            return;
+        }
+        use std::io::Write;
+        let written = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join(UNREADABLE_FILE)).and_then(|mut f| writeln!(f, "{key:016x}"));
+        if let Err(e) = written {
+            eprintln!("previews: failed preview not remembered: {e}");
         }
     }
 
@@ -712,7 +741,8 @@ impl Cache {
     }
 
     /// Tidy away previews of levels other than `small` and `large` (earlier levels, e.g. 256 or the former grid
-    /// level 1024) and the large previews of photos on this Mac (they only get the small one). Missing previews of the chosen levels are first derived from a larger level present, without
+    /// level 1024) and the large previews of photos on this Mac that do not show the development (camera JPEGs left over;
+    /// a developed one, stored by the slideshow, stays). Missing previews of the chosen levels are first derived from a larger level present, without
     /// the original: the small one for every photo, the large one for protected photos. A superfluous preview of a
     /// protected photo (other drive, not reachable) only goes once the chosen level of its kind (small/large) exists,
     /// so such a photo never ends up without a view. `go_on` is asked between photos (stops early, e.g. when the
@@ -747,8 +777,9 @@ impl Cache {
                 }
             }
             for l in levels {
-                // photos on this Mac keep only the small level (no offline copy)
-                if l == small || (l == large && is_protected) {
+                // photos on this Mac keep only the small level (no offline copy) – and a developed large version the
+                // slideshow stored (it shows the development in screen size; the cache limit trims it like any other)
+                if l == small || (l == large && (is_protected || self.is_developed(key, l))) {
                     continue;
                 }
                 let replacement = if l <= SMALL_MAX { small } else { large };
@@ -1229,10 +1260,10 @@ pub fn load(path: &Path, format: &str, max: u32) -> Result<(RgbImage, Meta), Str
         _ => {
             #[cfg(target_os = "macos")]
             {
+                // the embedded thumbnail (HEIC: 320 px) suffices for the small level – otherwise decode downscaled;
+                // checked (TIFF) and under a time limit: damaged files made ImageIO hang (guarded_read.rs)
+                let (w, h, rgb) = guarded_read::thumb(path, format, max)?;
                 let e = crate::imageio::properties(path);
-                // the embedded thumbnail (HEIC: 320 px) suffices for the small level – otherwise decode downscaled
-                let embedded = crate::imageio::thumb(path, max, false).filter(|(w, h, _)| (*w).max(*h) >= max * 9 / 10);
-                let (w, h, rgb) = embedded.or_else(|| crate::imageio::thumb(path, max, true)).ok_or("ImageIO kann die Datei nicht lesen")?;
                 let img = downscale(RgbImage::from_raw(w, h, rgb).ok_or("Bildgröße passt nicht")?, max);
                 let m = e.map(|e| Meta { width: e.width, height: e.height, capture: e.capture, camera: e.camera }).unwrap_or_default();
                 Ok((img, m))
@@ -1253,7 +1284,7 @@ fn load_image_own(path: &Path, format: &str, max: u32) -> Result<(RgbImage, Meta
     let scaled = (format == "JPG").then(|| std::fs::read(path).ok().and_then(|b| jpeg_downscaled(&b, max))).flatten();
     let img = match scaled {
         Some(img) => img,
-        None => image::open(path).map_err(|e| e.to_string())?.to_rgb8(),
+        None => crate::imageio_common::decode_unlimited(path)?.to_rgb8(),
     };
     let e = crate::imageio::properties(path);
     // upright by the file's EXIF orientation, as ImageIO's thumbnail on macOS (before, a JPEG/PNG/TIFF taken
@@ -1327,6 +1358,13 @@ pub fn remove_developed(file: i64, levels: &[u32]) {
 pub fn remove_all_developed(file: i64) {
     let levels = developed_index().lock().unwrap().get(&file).cloned().unwrap_or_default();
     remove_developed(file, &levels);
+}
+
+/// [`remove_all_developed`] for every file of a removal (after its commit).
+pub fn forget_files(files: &[i64]) {
+    for &f in files {
+        remove_all_developed(f);
+    }
 }
 
 /// Photo on this Mac: remove its developed large previews (no offline copy here). The small level `small` is
@@ -1675,6 +1713,9 @@ impl Generator {
 /// Does a background job still have something to do: the preview is missing, or the offline copy of a RAW is only
 /// the camera JPEG (stand-in) and its development has not failed in this run.
 fn to_do(inn: &Inner, a: &Job) -> bool {
+    if inn.cache.is_unreadable(a.key) {
+        return false;
+    }
     if !inn.cache.has(a.key, a.level) {
         return true;
     }
@@ -1703,6 +1744,11 @@ fn note_shown_result(inn: &Inner, a: &Job, ok: bool) {
     let mut retry = inn.retry.lock().unwrap_or_else(|e| e.into_inner());
     if ok {
         retry.remove(&(a.key, a.level));
+        return;
+    }
+    // failed for good (damaged file): no further attempts
+    if inn.cache.is_unreadable(a.key) {
+        retry.insert((a.key, a.level), (RETRY_DELAYS.len(), None, a.clone()));
         return;
     }
     let attempts = retry.get(&(a.key, a.level)).map_or(0, |e| e.0) + 1;
@@ -1863,7 +1909,20 @@ fn produce(cache: &Cache, a: &Job, develop: bool) -> Result<(RgbImage, Option<Me
         }
     }
     // upright as the library shows it (developed previews already contain the orientation)
-    let loaded = || test_read_hook(&a.path).and_then(|_| load_upright(&a.path, &a.format, a.level, a.orientation)).map(|(img, m)| (img, m, false));
+    // a file version that failed for good is not read again (guarded_read.rs); a new final failure is remembered
+    let loaded = || {
+        if cache.is_unreadable(a.key) {
+            return Err(guarded_read::final_error("failed before"));
+        }
+        let r = test_read_hook(&a.path).and_then(|_| load_upright(&a.path, &a.format, a.level, a.orientation)).map(|(img, m)| (img, m, false));
+        if let Err(e) = &r {
+            if guarded_read::failed_for_good(e) {
+                eprintln!("preview: {} – {e}; not tried again until the file changes", a.path.display());
+                cache.mark_unreadable(a.key);
+            }
+        }
+        r
+    };
     // a larger level already in the store serves as well and is much faster than decoding the original
     // (e.g. the small level after changing it, from the large one)
     let from_store = || {
@@ -2182,6 +2241,44 @@ mod tests {
         d
     }
 
+    /// A truncated TIFF (strips beyond the end of the file) fails at once instead of reaching ImageIO, the failure is
+    /// remembered across a restart (new cache handle on the same folder) and the file is not read again; an intact
+    /// TIFF still makes its preview, and the background has nothing left to do for the damaged one.
+    #[test]
+    fn damaged_tiff_fails_once_and_for_good() {
+        let d = tmp("damaged-tiff");
+        let good = crate::tiff_check::tests::tiff(2);
+        let photos = d.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        let cut = photos.join("cut.tif");
+        std::fs::write(&cut, &good[..good.len() - 10]).unwrap();
+        let ok = photos.join("ok.tif");
+        std::fs::write(&ok, &good).unwrap();
+        let cache_dir = d.join("cache");
+        let job = |file: i64, path: &Path| Job { file, path: path.to_path_buf(), format: "TIFF".into(), key: 0xA000 + file as u64, level: 64, orientation: None };
+        {
+            let cache = Cache::open(&cache_dir);
+            let t = std::time::Instant::now();
+            let e = ensure(&cache, &job(1, &cut)).unwrap_err();
+            assert!(guarded_read::failed_for_good(&e), "{e}");
+            assert!(t.elapsed() < std::time::Duration::from_secs(2));
+            assert!(cache.is_unreadable(0xA001));
+            #[cfg(target_os = "macos")]
+            assert_eq!(ensure(&cache, &job(2, &ok)), Ok(true));
+        }
+        // "next start": a new cache on the same folder knows it, nothing is read (the file now intact would decode)
+        std::fs::write(&cut, &good).unwrap();
+        let cache = Arc::new(Cache::open(&cache_dir));
+        assert!(cache.is_unreadable(0xA001));
+        let e = ensure(&cache, &job(1, &cut)).unwrap_err();
+        assert!(e.contains("failed before"), "{e}");
+        let inn = Inner::new(cache, Box::new(|_| {}));
+        assert!(!to_do(&inn, &job(1, &cut)), "background skips it");
+        // a shown job gives up at once
+        note_shown_result(&inn, &job(1, &cut), false);
+        assert!(inn.retry.lock().unwrap().get(&(0xA001, 64)).is_some_and(|e| e.1.is_none()));
+    }
+
     /// Only the photo opened in the single image view (urgent) has its stand-in
     /// developed later; fields of a comparison and photos read ahead never queue a development (it ran on for minutes
     /// after closing a comparison of Quattro X3F).
@@ -2436,6 +2533,26 @@ mod tests {
         assert!(c.write(a, 1024, &img(1024)));
         assert_eq!(c.tidy_levels(512, 2560, &|| false), (0, 0));
         assert!(c.has(a, 1024));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A developed large version of a photo on this Mac (stored by the slideshow) stays when tidying; an unmarked one
+    /// (camera JPEG of an earlier version) goes.
+    #[test]
+    fn tidying_keeps_a_developed_large_version_of_a_local_photo() {
+        let d = tmp("tidy-developed");
+        let c = Cache::open(&d);
+        let img = RgbImage::from_fn(900, 600, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, 90]));
+        let (dev, cam) = (6u64 << 56, 7u64 << 56);
+        for k in [dev, cam] {
+            assert!(c.write(k, 512, &img));
+        }
+        assert!(c.write_marked(dev, 2560, &img));
+        assert!(c.write(cam, 2560, &img));
+        c.set_protection(HashSet::new(), HashSet::new());
+        c.tidy_levels(512, 2560, &|| true);
+        assert_eq!(c.levels_of(dev), vec![512, 2560]);
+        assert_eq!(c.levels_of(cam), vec![512]);
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -2707,5 +2824,48 @@ mod nef_tests {
             }
         }
         assert!(n > 0, "no SRW/IIQ found");
+    }
+}
+
+/// Manual probe over real files (not run by default): `GRAINEO_TIFF_PROBE_DIR=<folder> cargo test -p library
+/// tiff_probe -- --ignored --nocapture` prints, per file, the structural check verdict and the preview result and time
+/// at both levels through the real path ([`load`]: check, ImageIO under the time limit).
+#[cfg(test)]
+mod tiff_probe {
+    #[test]
+    #[ignore]
+    fn tiff_probe() {
+        let Ok(dir) = std::env::var("GRAINEO_TIFF_PROBE_DIR") else { return };
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
+        files.sort();
+        for p in files {
+            let check = crate::tiff_check::check(&p);
+            let mut out = format!("{:<34} check {:<10}", p.file_name().unwrap().to_string_lossy(), if check.is_ok() { "ok" } else { "DEFECT" });
+            for level in [super::small(), super::large()] {
+                let t = std::time::Instant::now();
+                let r = super::load(&p, "TIFF", level);
+                let ms = t.elapsed().as_millis();
+                match r {
+                    Ok((img, _)) => out += &format!(" | {level}: {}x{} {ms} ms", img.width(), img.height()),
+                    Err(e) => out += &format!(" | {level}: ERR {e} {ms} ms"),
+                }
+            }
+            if check.is_err() {
+                // what ImageIO itself does with the file (no check, 30 s limit)
+                for level in [super::small(), super::large()] {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let q = p.clone();
+                    let t = std::time::Instant::now();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::imageio::thumb(&q, level, true).map(|r| (r.0, r.1)));
+                    });
+                    match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+                        Ok(r) => out += &format!(" | imageio {level}: {r:?} {} ms", t.elapsed().as_millis()),
+                        Err(_) => out += &format!(" | imageio {level}: HANG > 30 s"),
+                    }
+                }
+            }
+            println!("{out}");
+        }
     }
 }

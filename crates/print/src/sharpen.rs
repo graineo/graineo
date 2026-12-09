@@ -128,6 +128,17 @@ pub fn unsharp_linear_ratio(data: &mut [u16], w: usize, h: usize, sigma: f64, am
     }
 }
 
+/// Pixels around a pixel that [`unsharp_linear_ratio`] with `sigma` reads: the radius of its wider blur (the guard
+/// next to clipped highlights, at twice the sigma).
+pub fn reach(sigma: f64) -> usize {
+    radius((2.0 * sigma).max(1.0)).max(radius(sigma))
+}
+
+/// Kernel radius of [`gaussian`].
+fn radius(sigma: f64) -> usize {
+    (sigma * 3.0).ceil().max(1.0) as usize
+}
+
 /// `n` zeros, or `None` when the memory is not there.
 fn zeros(n: usize) -> Option<Vec<f32>> {
     let mut v = Vec::new();
@@ -138,7 +149,7 @@ fn zeros(n: usize) -> Option<Vec<f32>> {
 
 /// Separable Gaussian blur (edges repeated); `None` without memory for its buffers.
 fn gaussian(src: &[f32], w: usize, h: usize, sigma: f64) -> Option<Vec<f32>> {
-    let r = (sigma * 3.0).ceil().max(1.0) as isize;
+    let r = radius(sigma) as isize;
     let mut k: Vec<f32> = (-r..=r).map(|i| (-(i as f64 * i as f64) / (2.0 * sigma * sigma)).exp() as f32).collect();
     let sum: f32 = k.iter().sum();
     k.iter_mut().for_each(|v| *v /= sum);

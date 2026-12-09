@@ -46,6 +46,13 @@ pub fn read_reader(mut r: x3f_core::Reader, offset: f32, unit_scale: [f32; 3], f
     r.load_camf().map_err(err)?;
     r.load_property_list().map_err(err)?;
     r.load_raw().map_err(err)?;
+    from_reader(&r, offset, unit_scale, fix_bad)
+}
+
+/// [`read_reader`] on a reader whose CAMF, property and RAW sections are loaded (e.g. the one of x3fuse-core's
+/// preparation, `x3f_core::prepare_scene_linear_with_raw`: the file is decoded once).
+pub fn from_reader(r: &x3f_core::Reader, offset: f32, unit_scale: [f32; 3], fix_bad: bool) -> Result<RawGrid, String> {
+    let err = |e: x3f_core::Error| e.to_string();
     let opts = |enc| x3f_core::ProcessOptions { color_encoding: enc, crop: true, fix_bad, apply_sgain: Some(false), denoise_intensity: 0, ..Default::default() };
     let low = r.get_image(&opts(x3f_core::ColorEncoding::Unprocessed)).map_err(err)?;
     let top = r.get_image(&opts(x3f_core::ColorEncoding::Qtop)).map_err(err)?;

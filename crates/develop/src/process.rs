@@ -25,13 +25,24 @@
 //!   (`rawdev::render::sh_curve`): no halo along edges, no tone reversal.
 //!   A process-2 edit whose mixer is touched in 1.8 moves to 3 when neither slider is set and texture is 0 (then
 //!   nothing else differs; for a non-Sigma photo also only without colour noise reduction).
+//! - 4 (1.9): as 3, plus Shadows/Highlights of non-Sigma RAWs keep fine detail: the zone curve decides by the
+//!   surroundings: the pixel's deviation from the local mean of the edge-preserving mask's grid (texture: grass,
+//!   foliage) is taken out of the decision through a soft limit ([`crate::tone_eq::DetailLimit`],
+//!   `rawdev::render::SH_DETAIL_LIMIT`; two levels: blades against the cell means, the shading of leaves and clumps
+//!   against block means), so a lifted meadow keeps the contrast of its blades and a field of leaves its depth while
+//!   edges stay free of halos; and the noise brake counts the brightening by Shadows/Highlights.
+//!   Without Shadows and Highlights version 4 renders exactly as 3.
 
 /// Kernels up to graineo 1.6.
 pub const LEGACY: u8 = 1;
 /// Kernels of 1.7 (perceptual colour mixer, new grading, clarity and texture).
 pub const MODERN: u8 = 2;
-/// Current kernels (since 1.8: soft colour mixer ranges, narrower Shadows/Highlights zones).
-pub const CURRENT: u8 = 3;
+/// Kernels of 1.8 (soft colour mixer ranges, narrower Shadows/Highlights zones, mid texture).
+pub const V18: u8 = 3;
+/// Kernels of 1.9 (Shadows/Highlights keep fine detail, noise brake sees Shadows).
+pub const V19: u8 = 4;
+/// Current kernels: the ones new edits start with.
+pub const CURRENT: u8 = V19;
 
 /// Value of a stored edit without the field (serde default).
 pub fn legacy() -> u8 {
@@ -52,28 +63,28 @@ pub fn modern(s: &crate::Settings) -> bool {
 /// Does the colour mixer of this edit weight its ranges softly (version 3 or later)?
 #[inline]
 pub fn smooth_mixer(s: &crate::Settings) -> bool {
-    s.process >= CURRENT
+    s.process >= V18
 }
 
 /// Do Shadows/Highlights of this edit act on the narrower zones of 1.8 (version 3 or later; non-Sigma RAWs)? Since
 /// 1.8.1 they act through the tone equalizer's edge-preserving mask (`rawdev::render::sh_curve`).
 #[inline]
 pub fn narrow_tone_zones(s: &crate::Settings) -> bool {
-    s.process >= CURRENT
+    s.process >= V18
 }
 
 /// Does texture of this edit act on medium detail (fur, cloth, foliage) instead of the finest one (version 3 or later,
 /// [`crate::local_contrast`])?
 #[inline]
 pub fn mid_texture(s: &crate::Settings) -> bool {
-    s.process >= CURRENT
+    s.process >= V18
 }
 
 /// Does the colour noise reduction of non-Sigma RAWs keep the luminance per pixel (version 3 or later,
 /// `raw::noise::apply`)?
 #[inline]
 pub fn color_nr_keeps_luminance(s: &crate::Settings) -> bool {
-    s.process >= CURRENT
+    s.process >= V18
 }
 
 /// Would the colour noise reduction render differently under version 3 (`foreign`: a non-Sigma photo, whose colour
@@ -84,12 +95,28 @@ fn color_nr_differs(s: &crate::Settings, foreign: bool) -> bool {
     foreign && color > 0.0
 }
 
-/// The edit's colour mixer was changed in this version: a version-2 edit moves to 3 only when the soft ranges are the
-/// only difference – Shadows, Highlights and texture at 0 and, for a non-Sigma photo (`foreign`), no colour noise
+/// The edit's colour mixer was changed in this version: a version-2 edit moves to the current kernels only when the
+/// soft ranges are the only difference (version 4 differs from 3 only with Shadows/Highlights) – Shadows, Highlights and texture at 0 and, for a non-Sigma photo (`foreign`), no colour noise
 /// reduction – so nothing else of the photo changes; otherwise, and for older edits, the kernels stay until "Update"
 /// is used. `foreign` unknown (e.g. pasting settings without the photo): pass `true`, the safe side.
 pub fn mixer_touched(s: &mut crate::Settings, foreign: bool) {
     if s.process == MODERN && s.shadow == 0.0 && s.highlight == 0.0 && s.raw.texture == 0.0 && !color_nr_differs(s, foreign) {
+        s.process = CURRENT;
+    }
+}
+
+/// Do Shadows/Highlights of this edit keep fine detail and count for the noise brake (version 4 or later; non-Sigma
+/// RAWs, `rawdev::render::SH_DETAIL_LIMIT`)?
+#[inline]
+pub fn sh_keeps_detail(s: &crate::Settings) -> bool {
+    s.process >= V19
+}
+
+/// Shadows or Highlights were moved while both stood at 0 (`was_neutral`): a version-3 edit moves to the current
+/// kernels, since without both sliders version 4 renders exactly as 3 (nothing else of the photo changes). Older
+/// versions and edits with a slider already set keep their kernels until "Update" is used.
+pub fn shadows_highlights_touched(s: &mut crate::Settings, was_neutral: bool) {
+    if s.process == V18 && was_neutral {
         s.process = CURRENT;
     }
 }
@@ -137,5 +164,23 @@ mod tests {
         let mut s = crate::Settings { process: LEGACY, ..Default::default() };
         mixer_touched(&mut s, false);
         assert_eq!(s.process, LEGACY);
+    }
+
+    /// Moving Shadows/Highlights from 0 lifts a version-3 edit only (without them 4 renders as 3).
+    #[test]
+    fn shadows_highlights_lift_only_from_3() {
+        let mut s = crate::Settings { process: V18, shadow: 0.2, ..Default::default() };
+        shadows_highlights_touched(&mut s, true);
+        assert_eq!(s.process, V19);
+        let mut s = crate::Settings { process: V18, shadow: 0.3, ..Default::default() };
+        shadows_highlights_touched(&mut s, false);
+        assert_eq!(s.process, V18);
+        let mut s = crate::Settings { process: MODERN, shadow: 0.2, ..Default::default() };
+        shadows_highlights_touched(&mut s, true);
+        assert_eq!(s.process, MODERN);
+        // the version-3 features stay on in version 4
+        let s = crate::Settings { process: V19, ..Default::default() };
+        assert!(smooth_mixer(&s) && narrow_tone_zones(&s) && mid_texture(&s) && color_nr_keeps_luminance(&s) && sh_keeps_detail(&s));
+        assert!(!sh_keeps_detail(&crate::Settings { process: V18, ..Default::default() }));
     }
 }

@@ -65,9 +65,9 @@ pub(super) fn kernels(g: &Gpu, l: &mut Run, mos: &wgpu::Buffer, w: usize, h: usi
             p[49 + 2 * k] = v[1] as f32;
         }
         // grid of the isolated green pixels (every 3 pixels in both directions) for the R/B kernel at the green pixel
-        let phase = |n: usize, start: i64, want: i32| -> usize { (5..8usize).find(|&v| (start + v as i64 - want as i64).rem_euclid(3) == 0).unwrap_or(5).max(5) + 0 * n };
-        let x0 = phase(0, -(PAD as i64), sgcol);
-        let y0 = phase(0, r0 as i64 - PAD as i64, sgrow);
+        let phase = |start: i64, want: i32| -> usize { (5..8usize).find(|&v| (start + v as i64 - want as i64).rem_euclid(3) == 0).unwrap_or(5).max(5) };
+        let x0 = phase(-(PAD as i64), sgcol);
+        let y0 = phase(r0 as i64 - PAD as i64, sgrow);
         p[264] = x0 as f32;
         p[265] = y0 as f32;
         let dim_rb1 = ((wb.saturating_sub(10)) / 3 + 1, (hb.saturating_sub(10)) / 3 + 1, 1);

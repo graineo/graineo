@@ -229,11 +229,25 @@ impl App {
             None => {}
         }
         // a switch, not a choice: marked like the overlays (auto_advance.rs)
-        let t_auto = lr::with_shortcut("Nach Markieren weiter", crate::auto_advance::SHORTCUT);
+        let t_auto = lr::with_shortcut("Nach Markieren weiter · Rechtsklick: je Art", crate::auto_advance::SHORTCUT);
         let auto = [(Cell::Symbol(lr::Icon::CaretRight, lr::TEXT()), crate::auto_advance::enabled(), t_auto.as_str())];
-        if lr::bar_cells(ui, "weiter", &auto, &[], lr::BAR_CELL, CellOn::Mark).0.is_some() {
+        let (click, rect) = lr::bar_cells(ui, "weiter", &auto, &[], lr::BAR_CELL, CellOn::Mark);
+        if click.is_some() {
             crate::auto_advance::toggle();
         }
+        // right click: the switch per kind of rating (issue #9)
+        // (a hover response: the cell keeps its own left click; `hovered()` stays false under the cell's click sense,
+        // so the pointer position decides)
+        let hover = ui.interact(rect, ui.scope_id().with("weiter-kinds"), egui::Sense::hover());
+        let open = hover.contains_pointer() && ui.input(|i| i.pointer.secondary_clicked());
+        egui::Popup::menu(&hover).open_memory(open.then_some(egui::containers::SetOpenCommand::Bool(true))).at_pointer_fixed().show(|ui| {
+            for k in crate::auto_advance::Kind::ALL {
+                let mut on = crate::auto_advance::enabled_for(k);
+                if lr::switch_label(ui, &mut on, crate::tr(k.label())).clicked() {
+                    crate::auto_advance::toggle_kind(k);
+                }
+            }
+        });
     }
 
     fn toolbar_stars(&mut self, ui: &mut egui::Ui, i: usize) {
@@ -242,7 +256,7 @@ impl App {
         let cells: Vec<_> = (1..=5u8)
             .map(|n| {
                 let set = n <= rating;
-                (Cell::Text(if set { "★" } else { "☆" }, 14.0, if set { Color32::from_rgb(0xe8, 0xc5, 0x5a) } else { lr::TEXT_DIM() }), false, tips[n as usize - 1].as_str())
+                (Cell::Text(if set { "★" } else { "☆" }, 14.0, if set { lr::STAR_GOLD() } else { lr::STAR_OFF() }), false, tips[n as usize - 1].as_str())
             })
             .collect();
         if let Some(k) = lr::bar_cells(ui, "sterne", &cells, &[], STAR_CELL, CellOn::Fill).0 {

@@ -295,8 +295,14 @@ impl Stress {
 /// Time from a slider change to the finished image (`GRAINEO_EDIT_LOG=1` or `GRAINEO_STRESS_EDIT=1`, needs
 /// `GRAINEO_DATA_DIR`): every frame the current photo's settings are compared with the previous frame; a change
 /// is remembered and its time logged when the render for exactly these settings arrives
-/// (`time: edit <kind> rendered after <ms> ms`) and, for noise, when the exact Sigma base is in place
+/// (`time: edit <kind> rendered after <ms> ms`), when its textures are uploaded (`time: edit <kind> applied after <ms>
+/// ms`, end to end) and, for noise, when the exact Sigma base is in place
 /// (`time: edit noise exact after <ms> ms`). Works for the stress test and for real mouse input alike.
+/// Milliseconds since `at`.
+pub fn ms_since(at: std::time::Instant) -> f64 {
+    at.elapsed().as_secs_f64() * 1000.0
+}
+
 pub struct EditLog {
     on: bool,
     last: Option<(usize, develop::Settings)>,
@@ -347,12 +353,12 @@ impl EditLog {
         }
     }
 
-    /// A render for `s` arrived: kind and milliseconds of the last change with these settings.
-    pub fn rendered(&mut self, s: &develop::Settings) -> Option<(&'static str, f64)> {
+    /// A render for `s` arrived: kind and time of the last change with these settings.
+    pub fn rendered(&mut self, s: &develop::Settings) -> Option<(&'static str, std::time::Instant)> {
         let pos = self.marks.iter().rposition(|m| m.2 == *s)?;
         let (file_kind, at, _) = self.marks[pos].clone();
         self.marks.drain(..=pos);
-        Some((file_kind, at.elapsed().as_secs_f64() * 1000.0))
+        Some((file_kind, at))
     }
 
     /// The Sigma base for `key` arrived: milliseconds since the noise change with this key.

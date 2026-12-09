@@ -523,6 +523,10 @@ pub fn start(cache: Arc<Cache>) {
         apply_priority(Stage::Work);
         loop {
             wait_for_poke();
+            // an import is running: one pass after it, not one per batch it enters (quiet, no double work)
+            while library::import_service::active() {
+                std::thread::sleep(Duration::from_secs(2));
+            }
             // the search index has priority (first start, restored backup): wait until it is built, at most 5 minutes
             if index_missing() {
                 apply_priority(Stage::WaitIndex);
@@ -537,11 +541,17 @@ pub fn start(cache: Arc<Cache>) {
             if !enabled() {
                 continue;
             }
+            // its turn in the upkeep's priority list (E4: after previews, shooting data and index, taking turns with
+            // faces, offline copies and vectors)
+            while library::upkeep::may_run(library::upkeep::Chore::Series).is_err() && !cancelled() {
+                std::thread::sleep(Duration::from_secs(2));
+            }
             let Ok(db) = Db::standard() else { continue };
             RUNNING.store(true, Ordering::Relaxed);
             let t = Instant::now();
             let r = pass(&db, &cache);
             RUNNING.store(false, Ordering::Relaxed);
+            library::upkeep::done(library::upkeep::Chore::Series);
             if trace() {
                 // what the title bar showed before 1.8.0-test.9: one blink per pass
                 crate::log(&format!("series trace: pass {} ms, waiting {}, recheck {}", t.elapsed().as_millis(), WAITING.load(Ordering::Relaxed), RECHECK.load(Ordering::Relaxed)));

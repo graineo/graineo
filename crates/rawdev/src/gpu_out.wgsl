@@ -432,19 +432,89 @@ fn equalizer(xl: f32, mk: f32) -> f32 {
 // Header of a pack at o, indices as tone_eq.rs PACK_*: 0 gw, 1 gh, 2 cell, 3 log2 white, 4 brightness floor, 5 x0,
 // 6 y0, 7 step, 8 exposure offset, 9 compensation on, 10 mask exposure, 11 mask contrast, 12 amount, 13 offset of a,
 // 14 offset of b, 15 offset of the fine-adjustment table (0 = none), 16 its length, 17 offset of the added table
-// (0 = none), 18 its length, 19 its lower end in EV (offsets relative to o). Tables: 512 entries per EV.
+// (0 = none), 18 its length, 19 its lower end in EV, 20 offset of the cell means of the detail limit, 21 detail
+// limit on, 22 its width σ, 23/24 range width τ and reach (cells) of its local mean, 25 the added table counts for
+// the noise brake, 26 its 1/κ², 27 mid level on, 28–31 its σ, τ, reach (blocks) and 1/κ², 32 offset of the block
+// means, 33/34 their grid size, 35 block size in analysed pixels, 36 offset of the block spreads, 37 their 1/κ², 38
+// κ² of the mid level's texture gate (offsets relative to o).
+// Tables: 512 entries per EV.
 fn teq_table(off: u32, len: u32, t: f32) -> f32 {
     let tt = clamp(t, 0.0, f32(len - 1u));
     let i = min(u32(tt), len - 2u);
     let f = tt - f32(i);
     return b[off + i] + f * (b[off + i + 1u] - b[off + i]);
 }
+// local mean of one level of the detail limit (tone_eq.rs Grid::local_mean; fine: cell means, mid: block means):
+// the means within the reach (b[o + 24] / b[o + 30]), tent over
+// the distance times the likeness to the pixel, 1 / (1 + ((g − l)/τ)²)², τ = b[o + 23]; (mean, spread)
+fn teq_local_mean(o: u32, mid: bool, fx0: f32, fy0: f32, l: f32) -> vec2<f32> {
+    // level parameters (fine: cell means; mid: block means of tone_eq.rs MID_CELLS cells)
+    var off = o + u32(b[o + 20u]);
+    var gw = i32(b[o]);
+    var gh = i32(b[o + 1u]);
+    var cell = b[o + 2u];
+    if (mid) {
+        off = o + u32(b[o + 32u]);
+        gw = i32(b[o + 33u]);
+        gh = i32(b[o + 34u]);
+        cell = b[o + 35u];
+    }
+    let r = b[o + select(24u, 30u, mid)];
+    let inv_tau = 1.0 / b[o + select(23u, 29u, mid)];
+    let fx = clamp(fx0 / cell - 0.5, 0.0, f32(gw - 1));
+    let fy = clamp(fy0 / cell - 0.5, 0.0, f32(gh - 1));
+    let xa = i32(max(ceil(fx - r), 0.0));
+    let xb = min(i32(floor(fx + r)), gw - 1);
+    let ya = i32(max(ceil(fy - r), 0.0));
+    let yb = min(i32(floor(fy + r)), gh - 1);
+    var sw = 0.0;
+    var sg = 0.0;
+    var sgg = 0.0;
+    for (var cy = ya; cy <= yb; cy++) {
+        let wy = 1.0 - abs(f32(cy) - fy) / r;
+        if (wy <= 0.0) { continue; }
+        for (var cx = xa; cx <= xb; cx++) {
+            let wx = 1.0 - abs(f32(cx) - fx) / r;
+            if (wx <= 0.0) { continue; }
+            let g = b[off + u32(cy * gw + cx)];
+            let t = (g - l) * inv_tau;
+            let q = 1.0 / (1.0 + t * t);
+            var w = wx * wy * q * q;
+            if (mid && b[o + 37u] > 0.0) {
+                // blocks a hard edge crosses hardly count (tone_eq.rs DetailLevel::inner_inv_kappa2)
+                let u = b[o + u32(b[o + 36u]) + u32(cy * gw + cx)] * b[o + 37u];
+                w = w / (1.0 + u * u);
+            }
+            sw += w;
+            sg += w * g;
+            sgg += w * g * g;
+        }
+    }
+    if (sw > 1e-6) {
+        let m = sg / sw;
+        return vec2<f32>(m, max(sgg / sw - m * m, 0.0));
+    }
+    return vec2<f32>(l, 0.0);
+}
+// the detail of l at one level (tone_eq.rs Grid::level_detail): deviation from the local mean, softly limited (width
+// σ), divided by 1 + (spread/κ²)²; (detail, spread)
+fn teq_level_detail(o: u32, mid: bool, px: f32, py: f32, l: f32) -> vec2<f32> {
+    let ms = teq_local_mean(o, mid, px, py, l);
+    let d = l - ms.x;
+    let t = d / b[o + select(22u, 28u, mid)];
+    let q = ms.y * b[o + select(26u, 31u, mid)];
+    return vec2<f32>((d / (1.0 + t * t)) / (1.0 + q * q), ms.y);
+}
 fn teq_coeff(off: u32, gw: i32, x0: i32, x1: i32, y0: i32, y1: i32, tx: f32, ty: f32) -> f32 {
     let top = b[off + u32(y0 * gw + x0)] * (1.0 - tx) + b[off + u32(y0 * gw + x1)] * tx;
     let bottom = b[off + u32(y1 * gw + x0)] * (1.0 - tx) + b[off + u32(y1 * gw + x1)] * tx;
     return top * (1.0 - ty) + bottom * ty;
 }
+// (x: whole correction, y: the added table alone) of the pack at o for pixel (x, y)
 fn teq_ev(o: u32, x: i32, y: i32, cam: vec3<f32>) -> f32 {
+    return teq_parts(o, x, y, cam).x;
+}
+fn teq_parts(o: u32, x: i32, y: i32, cam: vec3<f32>) -> vec2<f32> {
     let gw = i32(b[o]);
     let gh = i32(b[o + 1u]);
     let cell = b[o + 2u];
@@ -475,8 +545,38 @@ fn teq_ev(o: u32, x: i32, y: i32, cam: vec3<f32>) -> f32 {
             if (pe > -7.0 && zone > -6.5) { ev += a * sm(-6.5, -3.0, zone) * sm(-7.0, -4.0, pe); }
         }
     }
-    if (b[o + 17u] > 0.0) { ev += teq_table(o + u32(b[o + 17u]), u32(b[o + 18u]), (raw_zone - b[o + 19u]) * 512.0); }
-    return ev;
+    var extra = 0.0;
+    if (b[o + 17u] > 0.0) {
+        // detail limit (tone_eq.rs Mask::ev_detail_limited): the pixel's deviation from the local mean (cell means),
+        // softly limited, leaves the decision of the added table
+        var decide = raw_zone;
+        if (b[o + 21u] > 0.5) {
+            // position in analysed pixels
+            let px = b[o + 5u] + (f32(x) + 0.5) * b[o + 7u];
+            let py = b[o + 6u] + (f32(y) + 0.5) * b[o + 7u];
+            // tone_eq.rs Grid::limit_detail: fine level, then the mid level scaled by the texture gate
+            let fd = teq_level_detail(o, false, px, py, lb);
+            var dl = lb - fd.x;
+            if (b[o + 27u] > 0.5) {
+                let k2 = b[o + 38u];
+                var gate = 1.0;
+                if (k2 > 0.0) { gate = fd.y / (fd.y + k2); }
+                dl = dl - teq_level_detail(o, true, px, py, dl).x * gate;
+            }
+            decide = ca * dl + cb - b[o + 3u] + b[o + 8u];
+        }
+        extra = teq_table(o + u32(b[o + 17u]), u32(b[o + 18u]), (decide - b[o + 19u]) * 512.0);
+        ev += extra;
+    }
+    return vec2<f32>(ev, extra);
+}
+// brightening by the added tables that count for the noise brake (PACK_BRAKE, tone_eq.rs Apply::brightening_ev)
+fn teq_brake_ev(x: i32, y: i32, cam: vec3<f32>) -> f32 {
+    var e = 0.0;
+    if (b[1u + 25u] > 0.5) { e += max(teq_parts(1u, x, y, cam).y, 0.0); }
+    let o2 = u32(b[0]);
+    if (o2 > 0u && b[o2 + 25u] > 0.5) { e += max(teq_parts(o2, x, y, cam).y, 0.0); }
+    return e;
 }
 fn teq_gain(x: i32, y: i32, cam: vec3<f32>) -> f32 {
     var g = 1.0;
@@ -605,7 +705,10 @@ fn scene_pixel(x: i32, y: i32, w: i32, h: i32, teq: bool) -> vec3<f32> {
     if (brake) {
         let vb = scene_m(cam);
         let yb = max(p[21] * vb.x + p[22] * vb.y + p[23] * vb.z, 1e-9);
-        let gb = exp2(max(p[57], 0.0) + max(equalizer(log2(yb / MITTELGRAU), mk), 0.0));
+        var lift = max(p[57], 0.0) + max(equalizer(log2(yb / MITTELGRAU), mk), 0.0);
+        // process 4: Shadows/Highlights through the tone equalizer count too (render.rs prepare)
+        if (teq) { lift += teq_brake_ev(x, y, cam); }
+        let gb = exp2(lift);
         if (gb > 1.0) {
             let dl = cam - base;
             let dy = 0.2126 * dl.x + 0.7152 * dl.y + 0.0722 * dl.z;
@@ -648,19 +751,28 @@ fn roll_pull(t: f32, reach: f32) -> f32 {
     return 0.8 * (roll_ramp(t + knee + 0.1) - roll_ramp(t - reach + 0.1));
 }
 
+// The pixel kernels run over a rectangle of the stage: work size p[0] × p[1] (output index), offset p[89], p[90] in a
+// stage of p[91] × p[92] (input buffer a, luminance map, noise brake, tone equalizer); the whole stage is the
+// rectangle at 0, 0 of its own size.
+struct At { x: i32, y: i32, w: i32, h: i32, i: u32, ok: bool }
+fn at(g: vec3<u32>) -> At {
+    let rw = i32(p[0]);
+    let rh = i32(p[1]);
+    let x = i32(g.x);
+    let y = i32(g.y);
+    return At(x + i32(p[89]), y + i32(p[90]), i32(p[91]), i32(p[92]), u32(y * rw + x), x < rw && y < rh);
+}
+
 // Film (render.rs scene_linear): linear sRGB of the scene, negative parts cut, as f32 bits in f (three per pixel)
 @compute @workgroup_size(16, 16)
 fn aus_szene(@builtin(global_invocation_id) g: vec3<u32>) { scene_out(g, false); }
 @compute @workgroup_size(16, 16)
 fn aus_szene_teq(@builtin(global_invocation_id) g: vec3<u32>) { scene_out(g, true); }
 fn scene_out(g: vec3<u32>, teq: bool) {
-    let w = i32(p[0]);
-    let h = i32(p[1]);
-    let x = i32(g.x);
-    let y = i32(g.y);
-    if (x >= w || y >= h) { return; }
-    let i = u32(y * w + x);
-    let v = scene_pixel(x, y, w, h, teq);
+    let q = at(g);
+    if (!q.ok) { return; }
+    let i = q.i;
+    let v = scene_pixel(q.x, q.y, q.w, q.h, teq);
     let s = vec3<f32>(
         p[33] * v.x + p[34] * v.y + p[35] * v.z,
         p[36] * v.x + p[37] * v.y + p[38] * v.z,
@@ -670,19 +782,9 @@ fn scene_out(g: vec3<u32>, teq: bool) {
     atomicStore(&f[3u * i + 2u], bitcast<u32>(max(s.z, 0.0)));
 }
 
-@compute @workgroup_size(16, 16)
-fn aus_pixel(@builtin(global_invocation_id) g: vec3<u32>) { pixel_out(g, false); }
-@compute @workgroup_size(16, 16)
-fn aus_pixel_teq(@builtin(global_invocation_id) g: vec3<u32>) { pixel_out(g, true); }
-fn pixel_out(g: vec3<u32>, teq: bool) {
-    let w = i32(p[0]);
-    let h = i32(p[1]);
-    let x = i32(g.x);
-    let y = i32(g.y);
-    if (x >= w || y >= h) { return; }
-    let i = u32(y * w + x);
-    let v = scene_pixel(x, y, w, h, teq);
-    // tone curve per channel with hue preservation
+// Tone and colour of a scene pixel up to linear sRGB (render.rs Params::pixel before the gamut step): tone curve per
+// channel with hue preservation, primaries, curve saturation, sRGB, standard look, presence.
+fn tone_color(v: vec3<f32>) -> vec3<f32> {
     var pd = desaturate_negative(v);
     // primaries handling (process 2): working → rendering in p[66..75], back in p[75..84]
     if (p[65] > 0.5) {
@@ -719,7 +821,13 @@ fn pixel_out(g: vec3<u32>, teq: bool) {
         let kk = max((1.0 + p[13]) * (1.0 + vv), 0.0);
         s = vec3<f32>(y2) + (s - vec3<f32>(y2)) * kk;
     }
-    // gamut: desaturate negative components towards the luminance
+    return s;
+}
+
+// The rest of render.rs Params::pixel: gamut (negative components desaturated towards the luminance), black & white,
+// encoding clipped to 0 … 1, camera look.
+fn encoded_srgb(s0: vec3<f32>) -> vec3<f32> {
+    var s = s0;
     let yg = 0.2126 * s.x + 0.7152 * s.y + 0.0722 * s.z;
     let mnn = min(s.x, min(s.y, s.z));
     if (mnn < 0.0 && yg > 0.0) {
@@ -732,20 +840,59 @@ fn pixel_out(g: vec3<u32>, teq: bool) {
         let o = kamera_look(enc);
         enc = enc + p[17] * (o - enc);
     }
-    let q = vec3<u32>(u32(clamp(enc.x, 0.0, 1.0) * 65535.0 + 0.5), u32(clamp(enc.y, 0.0, 1.0) * 65535.0 + 0.5), u32(clamp(enc.z, 0.0, 1.0) * 65535.0 + 0.5));
+    return enc;
+}
+
+@compute @workgroup_size(16, 16)
+fn aus_pixel(@builtin(global_invocation_id) g: vec3<u32>) { pixel_out(g, false); }
+@compute @workgroup_size(16, 16)
+fn aus_pixel_teq(@builtin(global_invocation_id) g: vec3<u32>) { pixel_out(g, true); }
+fn pixel_out(g: vec3<u32>, teq: bool) {
+    let q = at(g);
+    if (!q.ok) { return; }
+    let i = q.i;
+    let enc = encoded_srgb(tone_color(scene_pixel(q.x, q.y, q.w, q.h, teq)));
+    let u = vec3<u32>(u32(clamp(enc.x, 0.0, 1.0) * 65535.0 + 0.5), u32(clamp(enc.y, 0.0, 1.0) * 65535.0 + 0.5), u32(clamp(enc.z, 0.0, 1.0) * 65535.0 + 0.5));
     // 16-bit values, two per word (index 3·i + channel)
     for (var ch = 0u; ch < 3u; ch++) {
         let el = 3u * i + ch;
-        atomicOr(&f[el >> 1u], q[ch] << ((el & 1u) * 16u));
+        atomicOr(&f[el >> 1u], u[ch] << ((el & 1u) * 16u));
     }
+}
+
+// Wide-gamut display (render.rs Params::pixel_extended): extended sRGB-encoded floats, unclipped (values below 0 and
+// above 1 stay), three per pixel in f. A camera look is a table on the sRGB cube: with it the pixel is the 16-bit one.
+@compute @workgroup_size(16, 16)
+fn aus_wide(@builtin(global_invocation_id) g: vec3<u32>) { wide_out(g, false); }
+@compute @workgroup_size(16, 16)
+fn aus_wide_teq(@builtin(global_invocation_id) g: vec3<u32>) { wide_out(g, true); }
+fn wide_out(g: vec3<u32>, teq: bool) {
+    let q = at(g);
+    if (!q.ok) { return; }
+    let i = q.i;
+    let s = tone_color(scene_pixel(q.x, q.y, q.w, q.h, teq));
+    var enc = vec3<f32>(0.0);
+    if (p[16] > 0.5) {
+        enc = encoded_srgb(s);
+    } else if (p[15] > 0.5) {
+        enc = vec3<f32>(srgb_oetf(0.2126 * s.x + 0.7152 * s.y + 0.0722 * s.z));
+    } else {
+        enc = vec3<f32>(srgb_oetf(s.x), srgb_oetf(s.y), srgb_oetf(s.z));
+    }
+    atomicStore(&f[3u * i], bitcast<u32>(enc.x));
+    atomicStore(&f[3u * i + 1u], bitcast<u32>(enc.y));
+    atomicStore(&f[3u * i + 2u], bitcast<u32>(enc.z));
 }
 
 // ---- False color suppression (X-Trans; false_color.rs is the reference) ------------------------------------
 // Works in place on the finished 16-bit image f (two values per word): aus_fc_yuv computes luminance and the two
 // color differences into a, b, c; aus_fc_median compares each pixel's color with the color median of its 5×5
-// neighborhood and only rewrites the outliers. p[2] = strength 0 … 1.
+// neighborhood and only rewrites the outliers. p[2] = strength 0 … 1, p[3] = layout of f: 0 = 16 bit (two values per
+// word, clamped to 0 … 1), 1 = extended floats of the wide output (one per word, unclamped: values below 0 and above 1
+// stay, the luminance of an outlier is kept exactly).
 
 fn fc_value(el: u32) -> f32 {
+    if (p[3] > 0.5) { return bitcast<f32>(atomicLoad(&f[el])); }
     let word = atomicLoad(&f[el >> 1u]);
     return f32((word >> ((el & 1u) * 16u)) & 0xFFFFu) / 65535.0;
 }
@@ -775,6 +922,10 @@ fn fc_smooth(a0: f32, b0: f32, x: f32) -> f32 {
 }
 
 fn fc_write(el: u32, v: f32) {
+    if (p[3] > 0.5) {
+        atomicStore(&f[el], bitcast<u32>(v));
+        return;
+    }
     let q = u32(clamp(v, 0.0, 1.0) * 65535.0 + 0.5);
     let sh = (el & 1u) * 16u;
     atomicAnd(&f[el >> 1u], ~(0xFFFFu << sh));

@@ -203,7 +203,7 @@ pub fn resize_cpu(img: &Rgb16, nw: usize, nh: usize, filter: ResizeFilter) -> Rg
 /// 20–42 ms and bit-identical to the previous export, GPU path 47–129 ms (uploading the 16-bit image costs more than the
 /// computation) – so the processor computes; the GPU path only with `GRAINEO_RESIZE_GPU=1` (measurements).
 pub fn resize(img: &Rgb16, nw: usize, nh: usize, filter: ResizeFilter) -> Rgb16 {
-    if std::env::var_os("GRAINEO_RESIZE_GPU").is_some() {
+    if pools::exec::stage(pools::Stage::Resize) {
         if let Some(out) = crate::resize_gpu::resize(img, nw, nh, filter) {
             return out;
         }

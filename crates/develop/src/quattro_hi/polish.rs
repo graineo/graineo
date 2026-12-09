@@ -11,6 +11,59 @@ use rayon::prelude::*;
 
 use super::curve;
 
+/// Step 4 of one development: which local contrast follows the reconstruction, and the sharpening. Computed on the
+/// processor ([`Polish::apply`]) or, for the box contrast, on the graphics card right after step 3 without the
+/// image leaving it ([`Polish::card_numbers`], `finish.wgsl`).
+#[derive(Clone, Copy, Debug)]
+pub struct Polish {
+    pub contrast: Contrast,
+    /// detail step 0 … 6 (3 = camera setting)
+    pub step: usize,
+    pub iso_factor: f32,
+    pub pooled: bool,
+}
+
+/// The local contrast of [`Polish`].
+#[derive(Clone, Copy, Debug)]
+pub enum Contrast {
+    /// box means ([`local_contrast`], ISO factors from 8 on)
+    Boxes,
+    /// lightness over several scales (`crate::quattro_lce`, below ISO factor 8); processor only
+    Lightness { portrait: bool },
+}
+
+/// Settings of [`Polish`] for `finish.wgsl`: the box-contrast passes (radius, strength), their dead band, and the
+/// sharpening (absolute and relative limit, lookup factor, luma factor, gain, amount table).
+pub(super) struct CardPolish {
+    pub passes: [(usize, f32); 2],
+    pub dead_band: f32,
+    pub sharpening: [f32; 5],
+    pub amounts: Vec<f32>,
+}
+
+impl Polish {
+    /// Local contrast and sharpening on the processor, in place (`detail`: the detail signal of step 3).
+    pub fn apply(&self, rgb: &mut [f32], w: usize, h: usize, detail: &[f32]) {
+        match self.contrast {
+            Contrast::Boxes => local_contrast(rgb, w, h, self.step, self.iso_factor, self.pooled),
+            Contrast::Lightness { portrait } => crate::quattro_lce::apply_step(rgb, w, h, portrait, 1.0, self.step),
+        }
+        sharpen(rgb, detail, self.step, self.iso_factor, 0.0, self.pooled);
+    }
+
+    /// The settings for the graphics card; `None` for a contrast the card does not compute.
+    pub(super) fn card_numbers(&self) -> Option<CardPolish> {
+        let Contrast::Boxes = self.contrast else { return None };
+        let s = Sharpening::new(self.step, self.iso_factor, 0.0, self.pooled);
+        Some(CardPolish {
+            passes: contrast_passes(self.step, self.pooled),
+            dead_band: DEAD_BAND_PER_ISO * self.iso_factor,
+            sharpening: [s.absolute, s.relative, s.lookup, s.luma, s.gain],
+            amounts: s.amounts,
+        })
+    }
+}
+
 /// The two passes of the local contrast at the camera's detail step: window radius and strength.
 fn contrast_passes(step: usize, pooled: bool) -> [(usize, f32); 2] {
     let level = step.min(6) as f32 / 3.0;

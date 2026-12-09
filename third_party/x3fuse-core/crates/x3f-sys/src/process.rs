@@ -37,8 +37,6 @@ use crate::*;
 use crate::highlight_recovery::{channel_reliability, LocalRecovery, SensorReliability};
 use crate::sysabi as libc;
 
-mod spp;
-pub use spp::{SppSource, SppTileCache, SppWorking};
 
 // ----------------------------------------------------------------------
 // CAMERAID constants — bindgen drops them because `src/x3f_io.h` uses
@@ -1281,7 +1279,7 @@ struct WbColorShading {
     denom: f64,
 }
 
-unsafe fn is_merrill_model(x3f: *mut x3f_t) -> bool {
+pub unsafe fn is_merrill_model(x3f: *mut x3f_t) -> bool {
     let mut cammodel: *mut libc::c_char = ptr::null_mut();
     if unsafe { x3f_get_prop_entry(x3f, c"CAMMODEL".as_ptr() as *mut _, &mut cammodel) } == 0 {
         return false;
@@ -1293,7 +1291,7 @@ unsafe fn is_merrill_model(x3f: *mut x3f_t) -> bool {
     )
 }
 
-pub(crate) unsafe fn merrill_count_scale(x3f: *mut x3f_t) -> Option<f64> {
+pub unsafe fn merrill_count_scale(x3f: *mut x3f_t) -> Option<f64> {
     // X3F 4+ stores a process version; model alone cannot select its gain.
     // graineo addition: 3.1 (0x0003_0001) is a Merrill file saved again by SPP (adjustments and an
     // extra preview); its sensor data are unchanged, so it is treated like 3.0.
@@ -2082,7 +2080,7 @@ unsafe fn merrill_iso_gain(x3f: *mut x3f_t) -> Option<f64> {
     merrill_render_iso_gain(capture, sensor, fallback, iso_range)
 }
 
-fn merrill_render_color_mode(mode: &[u8]) -> Option<&'static CStr> {
+pub fn merrill_render_color_mode(mode: &[u8]) -> Option<&'static CStr> {
     // As-shot CLI policy: SPP receives an editable adjustment enum, while this
     // renderer uses the header's mode. Its separate monochrome path is unported.
     let end = mode
@@ -2118,7 +2116,7 @@ fn merrill_temperature_gain(gain: [f64; 3]) -> [f64; 3] {
 /// `gain = ((baseGain * FNumberGainFact) * TempGainFact) * SensorAdjustmentGainFact`
 /// with the shared missing/wrong-shape default 1 and the native
 /// temperature validity guard.
-unsafe fn merrill_request_gain(
+pub unsafe fn merrill_request_gain(
     x3f: *mut x3f_t,
     wb: *mut libc::c_char,
     control: Control<'_>,
@@ -2136,7 +2134,7 @@ unsafe fn merrill_request_gain(
 
 /// The CAMF inputs of the Merrill request gains: WhiteBalanceGains of the
 /// white balance, and the F-number, temperature and sensor gain factors.
-pub(crate) struct MerrillGainParts {
+pub struct MerrillGainParts {
     pub white_balance: [f64; 3],
     /// SD1 Merrill (process 2.0.x) divides by 0.55; DP Merrill doubles.
     pub divide: bool,
@@ -2145,7 +2143,7 @@ pub(crate) struct MerrillGainParts {
     pub sensor: [f64; 3],
 }
 
-pub(crate) unsafe fn merrill_gain_parts(
+pub unsafe fn merrill_gain_parts(
     x3f: *mut x3f_t,
     wb: *mut libc::c_char,
     control: Control<'_>,
@@ -2298,7 +2296,7 @@ pub(crate) unsafe fn merrill_float_gain_front(
 /// the adjustment flag (1 = HI, 3 = MED, 4 = LOW, else empty); the
 /// corpus-bound choice reads PROP RESOLUTION. Both retained
 /// references are HI.
-unsafe fn merrill_resolution_string(x3f: *mut x3f_t) -> String {
+pub unsafe fn merrill_resolution_string(x3f: *mut x3f_t) -> String {
     let mut property = ptr::null_mut();
     if unsafe { x3f_get_prop_entry(x3f, c"RESOLUTION".as_ptr().cast_mut(), &mut property) } == 0
         || property.is_null()
@@ -2312,7 +2310,7 @@ unsafe fn merrill_resolution_string(x3f: *mut x3f_t) -> String {
 
 /// Half-open rects from the camera file and the DarkShieldColRange
 /// matrix shared by the radial and highlight stages.
-pub(crate) unsafe fn merrill_rects(
+pub unsafe fn merrill_rects(
     x3f: *mut x3f_t,
 ) -> crate::Result<([i32; 4], [i32; 4], [i32; 4])> {
     let read_rect = |name: &std::ffi::CStr| -> Option<[i32; 4]> {
@@ -2866,7 +2864,7 @@ pub(crate) unsafe fn merrill_highlight_restoration(
 /// stay outside the verified contract. The supported corpus models
 /// are all camfile version 3 (the same model mapping the request
 /// gain uses).
-unsafe fn merrill_despeckle_strength(x3f: *mut x3f_t) -> crate::Result<f32> {
+pub(crate) unsafe fn merrill_despeckle_strength(x3f: *mut x3f_t) -> crate::Result<f32> {
     let mut dim0: libc::c_int = 0;
     let mut dim1: libc::c_int = 0;
     let mut table: *mut f64 = ptr::null_mut();
@@ -3056,12 +3054,26 @@ pub(crate) unsafe fn merrill_cr_offset(
 /// The owned Merrill float raster after the ordered native preprocess
 /// stages, in gained sensor-count units. Interleaved RGB, `row_stride`
 /// floats per row; row padding keeps the decoded layout.
-pub(crate) struct MerrillPreparedFloat {
+pub struct MerrillPreparedFloat {
     pub data: Vec<f32>,
     pub width: usize,
     pub height: usize,
     pub row_stride: usize,
+    /// graineo addition: what the highlight hook of the preparation did (`None` without a hook or when it left the
+    /// image to the own steps)
+    pub highlight: crate::float_front::HighlightCapture,
+    /// graineo addition: the prepared image kept on the graphics card (`Fits::Card` where the card computed the last
+    /// stages), for the tile noise reduction
+    pub card: Option<PreparedCard>,
 }
+
+/// graineo addition: a prepared image kept on the graphics card (see `MerrillPreparedFloat::card`).
+#[cfg(all(feature = "spp-gpu", not(target_arch = "wasm32")))]
+pub type PreparedCard = crate::spp_denoise::gpu::CardImage;
+/// graineo addition: without the graphics card nothing is kept there.
+#[cfg(not(all(feature = "spp-gpu", not(target_arch = "wasm32"))))]
+pub enum PreparedCard {}
+
 
 /// Run the ordered Merrill float preprocess stages on the decoded image:
 ///
@@ -3083,7 +3095,7 @@ pub(crate) struct MerrillPreparedFloat {
 /// short detail. Every error and cancellation propagates. With `fix_bad`,
 /// a missing primary list or BadnessTable is an error: the native caller
 /// reads an uninitialized count without the list.
-pub(crate) unsafe fn merrill_prepare_float(
+pub unsafe fn merrill_prepare_float(
     x3f: *mut x3f_t,
     wb: *mut libc::c_char,
     apply_sgain: bool,
@@ -3091,6 +3103,26 @@ pub(crate) unsafe fn merrill_prepare_float(
     despeckle_strength: Option<f32>,
     control: Control<'_>,
     observe: &mut dyn FnMut(&'static str, &[f32], String),
+) -> crate::Result<MerrillPreparedFloat> {
+    unsafe {
+        merrill_prepare_float_with(x3f, wb, apply_sgain, fix_bad, despeckle_strength, control, observe, crate::cr_offset::Fits::Processor, None)
+    }
+}
+
+/// graineo addition: [`merrill_prepare_float`] with the patch fits of the row offset correction where `fits` says
+/// (the way of computing, `spp::SppEngine`) and the application's highlight reconstruction `highlight` in place of the
+/// own one when it handles the image (its result in `MerrillPreparedFloat::highlight`).
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn merrill_prepare_float_with(
+    x3f: *mut x3f_t,
+    wb: *mut libc::c_char,
+    apply_sgain: bool,
+    fix_bad: bool,
+    despeckle_strength: Option<f32>,
+    control: Control<'_>,
+    observe: &mut dyn FnMut(&'static str, &[f32], String),
+    fits: crate::cr_offset::Fits,
+    highlight_hook: Option<crate::float_front::HighlightHook>,
 ) -> crate::Result<MerrillPreparedFloat> {
     use crate::float_front::repair;
     control.check()?;
@@ -3247,25 +3279,27 @@ pub(crate) unsafe fn merrill_prepare_float(
     let (active, keep, col_range) = unsafe { merrill_rects(x3f)? };
     let highlight =
         unsafe { merrill_highlight_restoration(x3f, active, keep, col_range, control)? };
+    let mut capture = None;
     let detail = if let Some(highlight) = highlight {
         let mut sat = highlight.sat;
-        // graineo addition: the own reconstruction (`restore_own`), or the second own one
-        // (`restore_opposed`) with the test switch `GRAINEO_MERRILL_NEW=highlights`.
-        let restore = if crate::merrill_new::active("highlights") {
-            crate::float_front::HighlightRestoration::restore_opposed
+        // graineo addition: the own reconstruction (`restore_own`, replaced by `highlight_hook` when that handles the
+        // image), or the second own one (`restore_opposed`) with the test switch `GRAINEO_MERRILL_NEW=highlights`.
+        let stats = if crate::merrill_new::active("highlights") {
+            highlight.restore.restore_opposed(&mut data, width, height, row_stride, &mut sat, highlight.valid, control)?
         } else {
-            crate::float_front::HighlightRestoration::restore_own
+            let (stats, c) = highlight.restore.restore_own(
+                &mut data,
+                width,
+                height,
+                row_stride,
+                &mut sat,
+                highlight.valid,
+                highlight_hook,
+                control,
+            )?;
+            capture = c;
+            stats
         };
-        let stats = restore(
-            &highlight.restore,
-            &mut data,
-            width,
-            height,
-            row_stride,
-            &mut sat,
-            highlight.valid,
-            control,
-        )?;
         format!(
             "donors={} removed={} occupied={} dense={} lut={}",
             stats.donors, stats.removed, stats.occupied, stats.dense_pixels, stats.have_lut
@@ -3274,6 +3308,15 @@ pub(crate) unsafe fn merrill_prepare_float(
         "none".to_string()
     };
     observe("highlight", &data, detail);
+    // graineo: despeckle and row offsets on the graphics card, the result kept there (fast way)
+    #[cfg(all(feature = "spp-gpu", not(target_arch = "wasm32")))]
+    if fits == crate::cr_offset::Fits::Card {
+        if let Some(card) = unsafe { merrill_card_stages(x3f, wb, &mut data, width, height, row_stride, despeckle_strength, control)? } {
+            observe("despeckle", &data, format!("card records={:?}", card.speckles));
+            observe("offset", &data, format!("card {:?}", card.offsets));
+            return Ok(MerrillPreparedFloat { data, width, height, row_stride, highlight: capture, card: Some(card.card) });
+        }
+    }
     let despeckle = unsafe { merrill_despeckle_inputs(x3f, wb, despeckle_strength, control)? };
     let detail = match despeckle {
         Some((gain, adjust, rect)) => format!(
@@ -3287,7 +3330,7 @@ pub(crate) unsafe fn merrill_prepare_float(
     let offset = unsafe { merrill_cr_offset(x3f, wb, control)? };
     let detail = match offset {
         Some(offset) => {
-            let stats = crate::cr_offset::correct(
+            let stats = crate::cr_offset::correct_with(
                 &mut data,
                 width,
                 height,
@@ -3296,6 +3339,7 @@ pub(crate) unsafe fn merrill_prepare_float(
                 offset.gains,
                 offset.rect,
                 control,
+                fits,
             )?;
             format!(
                 "patches={} accepted={} rows={}",
@@ -3310,7 +3354,40 @@ pub(crate) unsafe fn merrill_prepare_float(
         width,
         height,
         row_stride,
+        highlight: capture,
+        card: None,
     })
+}
+
+/// graineo addition: despeckle and row offsets of [`merrill_prepare_float_with`] on the graphics card
+/// (`crate::prepare_card`); `None` where the card cannot (`data` unchanged, the processor computes them).
+#[cfg(all(feature = "spp-gpu", not(target_arch = "wasm32")))]
+#[allow(clippy::too_many_arguments)]
+unsafe fn merrill_card_stages(
+    x3f: *mut x3f_t,
+    wb: *mut libc::c_char,
+    data: &mut [f32],
+    width: usize,
+    height: usize,
+    row_stride: usize,
+    despeckle_strength: Option<f32>,
+    control: Control<'_>,
+) -> crate::Result<Option<crate::prepare_card::CardStages>> {
+    let despeckle = match unsafe { merrill_despeckle_inputs(x3f, wb, despeckle_strength, control)? } {
+        Some((gain, adjust, rect)) => Some(crate::float_front::Despeckle::new(gain, adjust, rect)?),
+        None => None,
+    };
+    let offsets = match unsafe { merrill_cr_offset(x3f, wb, control)? } {
+        Some(o) => match crate::cr_offset::CardFits::new(data.len(), width, height, row_stride, o.iso, o.gains, o.rect)? {
+            Some(fits) => Some(fits),
+            None => return Ok(None),
+        },
+        None => None,
+    };
+    if despeckle.is_none() && offsets.is_none() {
+        return Ok(None);
+    }
+    crate::prepare_card::run(data, width, height, row_stride, despeckle.as_ref(), offsets.as_ref(), control)
 }
 
 unsafe fn merrill_wb_gain(x3f: *mut x3f_t, wb: *mut libc::c_char) -> Option<[f64; 3]> {
@@ -3364,7 +3441,7 @@ unsafe fn merrill_wb_gain(x3f: *mut x3f_t, wb: *mut libc::c_char) -> Option<[f64
     }))
 }
 
-pub(crate) unsafe fn color_mode_base_calibration(
+pub unsafe fn color_mode_base_calibration(
     x3f: *mut x3f_t,
     mut wb: *mut libc::c_char,
     sensor: crate::ColorModeSensor,
@@ -4129,7 +4206,7 @@ unsafe fn make_merrill_render(
     })
 }
 
-unsafe fn make_color_mode_render_luts(
+pub unsafe fn make_color_mode_render_luts(
     x3f: *mut x3f_t,
     encoding: x3f_color_encoding_t,
     exif: &crate::jpeg_exif::JpegExif,
@@ -4189,7 +4266,7 @@ unsafe fn make_merrill_render_luts(
 /// "-ToneLUT-BnW-" curve; the TCColorModeSettings row is the one of
 /// "Monochrome" (absent from the compensations list, so its length). Toning
 /// gains are 1,1,1 for plain Monochrome.
-pub(crate) unsafe fn make_merrill_mono_render_luts(
+pub unsafe fn make_merrill_mono_render_luts(
     x3f: *mut x3f_t,
     encoding: x3f_color_encoding_t,
     exif: &crate::jpeg_exif::JpegExif,
@@ -4376,7 +4453,7 @@ fn merrill_prop_aperture(value: &str) -> Option<(u32, u32)> {
     }
 }
 
-pub(crate) unsafe fn merrill_exif(
+pub unsafe fn merrill_exif(
     x3f: *mut x3f_t,
     control: Control<'_>,
 ) -> crate::Result<crate::jpeg_exif::JpegExif> {
@@ -6429,25 +6506,11 @@ unsafe fn get_image_impl(
     mut merge: Option<&mut MergeFrame>,
 ) -> crate::Result<()> {
     let dng_recovery = options.dng_highlight_recovery;
+    // graineo: the Merrill SPP render lives in the `x3f-spp` crate; `x3f-core` sends `spp_denoise` requests there.
     if options.spp_denoise {
-        if control.denoise_options != crate::DenoiseOptions::default() {
-            return Err(crate::Error::InvalidData(
-                "SPP denoising requires default denoise options",
-            ));
-        }
-        if options.rgb_chroma_lut == Some(true) {
-            return Err(crate::Error::InvalidData(
-                "SPP processing cannot combine with RGB chroma LUT recovery; select one pipeline",
-            ));
-        }
-        spp::validate_mode(
-            encoding,
-            options.cineon,
-            denoise,
-            control.denoise_backend,
-            unsafe { is_merrill_model(x3f) },
-            &unsafe { merrill_resolution_string(x3f) },
-        )?;
+        return Err(crate::Error::InvalidData(
+            "SPP processing is provided by x3f-spp, not by x3f-sys",
+        ));
     }
     let dng_mapping = if options.dng_shoulder {
         DngMapping::Shoulder
@@ -6475,23 +6538,6 @@ unsafe fn get_image_impl(
     } else {
         None
     };
-
-    if options.spp_denoise {
-        return unsafe {
-            spp::render(
-                x3f,
-                image,
-                ilevels,
-                encoding,
-                crop != 0,
-                fix_bad != 0,
-                apply_sgain != 0,
-                wb,
-                control,
-                resolved.as_ref(),
-            )
-        };
-    }
 
     if encoding == x3f_color_encoding_e_QTOP {
         let mut qtop: x3f_area16_t = unsafe { std::mem::zeroed() };
@@ -7207,89 +7253,6 @@ mod tests {
     }
 
     use super::{intermediate_levels, shoulder_compress, INTERMEDIATE_UNIT};
-
-    #[test]
-    fn spp_rejects_custom_denoise_options_before_processing() {
-        use super::*;
-        let defaults = crate::DenoiseOptions::default();
-        for denoise_options in [
-            crate::DenoiseOptions {
-                algorithm: crate::DenoiseAlgorithm::Bm3d,
-                ..defaults
-            },
-            crate::DenoiseOptions {
-                luminance: true,
-                ..defaults
-            },
-            crate::DenoiseOptions {
-                chroma: false,
-                ..defaults
-            },
-            crate::DenoiseOptions {
-                strength: 2.0,
-                ..defaults
-            },
-            crate::DenoiseOptions {
-                nlm: crate::NlmOptions {
-                    luma_patch: 5,
-                    ..defaults.nlm
-                },
-                ..defaults
-            },
-            crate::DenoiseOptions {
-                nlm: crate::NlmOptions {
-                    chroma_patch: 5,
-                    ..defaults.nlm
-                },
-                ..defaults
-            },
-            crate::DenoiseOptions {
-                nlm: crate::NlmOptions {
-                    luma_search: 13,
-                    ..defaults.nlm
-                },
-                ..defaults
-            },
-            crate::DenoiseOptions {
-                nlm: crate::NlmOptions {
-                    chroma_search: 13,
-                    ..defaults.nlm
-                },
-                ..defaults
-            },
-        ] {
-            let mut x3f: x3f_t = unsafe { std::mem::zeroed() };
-            let mut image: x3f_area16_t = unsafe { std::mem::zeroed() };
-            let result = unsafe {
-                get_image_controlled(
-                    &mut x3f,
-                    &mut image,
-                    ptr::null_mut(),
-                    x3f_color_encoding_e_SRGB,
-                    1,
-                    1,
-                    10,
-                    1,
-                    ptr::null_mut(),
-                    ProcessingOptions {
-                        spp_denoise: true,
-                        ..ProcessingOptions::default()
-                    },
-                    Control::none()
-                        .with_denoise_options(denoise_options)
-                        .unwrap(),
-                )
-            };
-            assert!(matches!(
-                result,
-                Err(crate::Error::InvalidData(
-                    "SPP denoising requires default denoise options"
-                ))
-            ));
-            assert!(image.buf.is_null());
-            assert!(image.data.is_null());
-        }
-    }
 
     #[test]
     fn merrill_colordq_camf_boundaries_use_native_skip_key_and_table_shapes() {
@@ -8579,87 +8542,9 @@ mod tests {
     }
 }
 
-/// graineo addition: what [`spp_base`] computes. One request for every kind of SPP working image (colour or
-/// monochrome, processor or graphics card, noise sliders, Foveon detail, CA correction), with an optional kept
-/// preparation and tile stand of the photo.
-pub struct SppRequest<'a> {
-    /// Colour mode; `None`: the legacy matrix of the as-shot setting (no colour mode resolved)
-    pub color_mode: Option<crate::ColorMode>,
-    /// Noise reduction on the graphics card (feature `spp-gpu`; without one, or for parameters it does not support,
-    /// automatically on the processor – [`spp_last_used_gpu`] tells which). The result deviates minimally (f32
-    /// rounding) from the bit-exact processor result.
-    pub gpu: bool,
-    /// Noise sliders luminance and colour (0…1 in quarter steps, 0.5 = SPP's middle position) and Foveon detail gains
-    pub sliders: crate::SppNoiseSliders,
-    /// Chromatic aberration correction as in SPP (`None` = without, bit-identical to the result before it existed)
-    pub ca: Option<&'a crate::SppCaCorrection>,
-    /// Monochrome working image with this B/W mix (`m_ColorMixing`, SPP default 0.33/0.33/0.34) instead of colour
-    pub mono_mix: Option<[f64; 3]>,
-    /// The kept preparation of the photo ([`spp_source`]), made the same way (`gpu`; monochrome: processor)
-    pub source: Option<&'a SppSource>,
-    /// The kept tile stand of the photo for the processor noise reduction (filled or used, see [`spp::SppTileCache`])
-    pub tiles: Option<&'a mut SppTileCache>,
-}
-
-/// graineo addition (not part of x3fuse-core): the SPP working image of a Merrill photo before the tone curve and
-/// output matrix – RGB counts (f32, interleaved) of the active area after Sigma's preparation, noise reduction,
-/// colour matrix and ColorDQ (colour), or grey counts after Sigma's monochrome noise reduction and base sharpening
-/// (monochrome), with the detail image "L" of the sharpening. Expects loaded CAMF, PROP and thumbnail sections and,
-/// without `request.source`, the loaded RAW section.
-///
-/// # Safety
-/// `x3f` must be a valid, loaded Merrill data set.
-pub unsafe fn spp_base(x3f: *mut x3f_t, request: SppRequest<'_>, control: Control<'_>) -> crate::Result<SppWorking> {
-    let wb = unsafe { x3f_get_wb(x3f) };
-    if let Some(mix) = request.mono_mix {
-        return unsafe { spp::mono_working(x3f, wb, control, request.sliders, mix, request.source) };
-    }
-    let resolved = match request.color_mode {
-        Some(mode) => Some(unsafe { crate::resolve_color_mode(x3f, mode) }?),
-        None => None,
-    };
-    unsafe {
-        spp::working(
-            x3f,
-            wb,
-            true,
-            true,
-            control,
-            resolved.as_ref(),
-            request.gpu,
-            request.sliders,
-            request.ca,
-            request.source,
-            request.tiles,
-        )
-    }
-}
-
-/// graineo addition: the preparation of a Merrill photo for [`spp_base`] (see [`spp::SppSource`]); `gpu`: as the
-/// graphics card path prepares (row offset fits there), otherwise as the processor path and the monochrome path.
-/// Expects loaded CAMF, RAW, PROP and thumbnail sections.
-///
-/// # Safety
-/// `x3f` must be a valid, loaded Merrill data set.
-pub unsafe fn spp_source(x3f: *mut x3f_t, gpu: bool, control: Control<'_>) -> crate::Result<SppSource> {
-    let wb = unsafe { x3f_get_wb(x3f) };
-    unsafe { spp::source(x3f, wb, gpu, control) }
-}
-
-/// graineo addition: did the last SPP noise reduction (process-wide) run on the GPU?
-pub fn spp_last_used_gpu() -> bool {
-    spp::LAST_USED_GPU.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// graineo addition: set when a GPU device of the noise reduction was lost (driver reset,
-/// watchdog timeout). The failed device is kept and every later call computes on the CPU.
-pub(crate) static GPU_DEVICE_LOST: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// graineo addition: was a GPU device of the noise reduction lost (see `GPU_DEVICE_LOST`)?
-pub fn gpu_device_lost() -> bool {
-    GPU_DEVICE_LOST.load(std::sync::atomic::Ordering::Relaxed)
-}
+// graineo addition: the lost-device flag of the GPU noise reductions lives in `x3f-base` (shared with the SPP
+// pipeline crate).
+pub use x3f_base::gpu_device_lost;
 
 /// graineo addition: frees the buffers cached by the SPP GPU noise reduction
 /// (≈ 0.9 GB GPU/unified memory at Merrill size). The next GPU run allocates

@@ -11,13 +11,15 @@ categories = ["multimedia::images"]
 description = "Safe Rust API for reading and converting Sigma Foveon X3F raw images."
 
 [features]
-gpu = ["x3f-sys/gpu"]
+gpu = ["x3f-sys/gpu", "x3f-spp/gpu"]
 # graineo addition: SPP noise reduction on the GPU.
-spp-gpu = ["x3f-sys/spp-gpu"]
+spp-gpu = ["x3f-sys/spp-gpu", "x3f-spp/spp-gpu"]
 serde = ["x3f-sys/serde", "dep:serde"]
 
 [dependencies]
 x3f-sys.workspace = true
+# graineo: the Merrill SPP render (split out of x3f-sys)
+x3f-spp.workspace = true
 thiserror.workspace = true
 libc = "0.2"
 serde = { version = "1", features = ["derive"], optional = true }

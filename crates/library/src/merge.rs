@@ -254,19 +254,6 @@ fn free_name(c: &Connection, folder: i64, stem: &str) -> R<String> {
     Err("kein freier Name".into())
 }
 
-/// `info` key: the highest file id a merged photo ever got.
-const LAST_FILE_ID: &str = "merge_last_file_id";
-/// `info` key: the highest image id a merged photo ever got.
-const LAST_IMAGE_ID: &str = "merge_last_image_id";
-
-/// SQL expression for the id of a new `file` row of an ordinary photo: above every id in use **and** above every id
-/// a merged photo ever had. The database alone would give the id of a removed row again (highest id + 1); a merged
-/// photo that was removed can come back with ⌘Z, and its cache files and previews hang on its id – so no other
-/// photo ever takes it.
-pub const NEW_FILE_ID: &str = "(SELECT max(coalesce((SELECT max(id) FROM file), 0), coalesce((SELECT CAST(value AS INTEGER) FROM info WHERE name = 'merge_last_file_id'), 0)) + 1)";
-/// [`NEW_FILE_ID`] for a new `image` row.
-pub const NEW_IMAGE_ID: &str = "(SELECT max(coalesce((SELECT max(id) FROM image), 0), coalesce((SELECT CAST(value AS INTEGER) FROM info WHERE name = 'merge_last_image_id'), 0)) + 1)";
-
 /// `info` key: merged photos whose first computation has not ended (JSON list of [`Unfinished`]).
 const UNFINISHED: &str = "merge_unfinished";
 
@@ -312,26 +299,6 @@ pub fn note_finished(c: &Connection, files: &[i64]) -> R<()> {
     Ok(())
 }
 
-/// A file id for a new merged photo: above every id in use and above every id a merged photo ever had (remembered in
-/// `info`, also after that photo was removed). Inside the caller's transaction.
-fn fresh_file_id(tx: &Connection) -> R<i64> {
-    let used: i64 = tx.query_row("SELECT coalesce(max(id), 0) FROM file", [], |r| r.get(0)).map_err(e)?;
-    let last: i64 = tx.query_row("SELECT value FROM info WHERE name = ?1", [LAST_FILE_ID], |r| r.get::<_, String>(0)).optional().map_err(e)?.and_then(|v| v.parse().ok()).unwrap_or(0);
-    let id = used.max(last) + 1;
-    tx.execute("INSERT INTO info(name, value) VALUES(?1, ?2) ON CONFLICT(name) DO UPDATE SET value = excluded.value", params![LAST_FILE_ID, id.to_string()]).map_err(e)?;
-    Ok(id)
-}
-
-/// Remember `file` (and `image`) as ids a merged photo had: the highest ones ever are kept in `info`.
-fn note_merged_ids(tx: &Connection, file: i64, image: Option<i64>) -> R<()> {
-    let sql = "INSERT INTO info(name, value) VALUES(?1, ?2) ON CONFLICT(name) DO UPDATE SET value = max(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))";
-    tx.execute(sql, params![LAST_FILE_ID, file.to_string()]).map_err(e)?;
-    if let Some(image) = image {
-        tx.execute(sql, params![LAST_IMAGE_ID, image.to_string()]).map_err(e)?;
-    }
-    Ok(())
-}
-
 /// Create the virtual result of a merge: a `file` row next to the reference (shooting data of the reference), its
 /// original `image` and the recipe. `sources`: library files in source order; `reference`: index into `sources`.
 pub fn create(db: &Db, kind: &str, sources: &[i64], reference: usize, settings: &str, algo: u32) -> R<Created> {
@@ -360,25 +327,22 @@ pub fn create_in(tx: &Connection, kind: &str, sources: &[i64], reference: usize,
     let new_name = free_name(tx, folder, &stem)?;
     // shooting data of the reference; exposure time/ISO left empty (a merge has no single exposure, and the series
     // detection must not take the result for one more bracket frame)
-    // a file id no merged photo ever had: the database gives the id of a removed row again (highest id + 1), and
-    // the cache files, grid previews and what a session remembers of a merged photo hang on that id – a new merged
-    // photo must never inherit them from one that was removed
-    let file = fresh_file_id(tx)?;
+    // (its file and image id are never given to another photo: `file` and `image` give ids with AUTOINCREMENT,
+    // `crate::id_sequence` – the cache files and previews of a removed merged photo meet no other photo)
     tx.execute(
-        "INSERT INTO file(id, folder, name, format, camera, capture_time, width, height, orientation, status, lens, aperture, focal_length, exif, text_read, xmp_read)
-         SELECT ?4, folder, ?2, 'DNG', camera, capture_time, width, height, orientation, ?3, lens, aperture, focal_length, 1, 1, 1 FROM file WHERE id = ?1",
-        params![rf, new_name, STATUS_VIRTUAL, file],
+        "INSERT INTO file(folder, name, format, camera, capture_time, width, height, orientation, status, lens, aperture, focal_length, exif, text_read, xmp_read)
+         SELECT folder, ?2, 'DNG', camera, capture_time, width, height, orientation, ?3, lens, aperture, focal_length, 1, 1, 1 FROM file WHERE id = ?1",
+        params![rf, new_name, STATUS_VIRTUAL],
     )
     .map_err(e)?;
+    let file = tx.last_insert_rowid();
     // the import run of the reference: the merged photo belongs to the same import ("Zuletzt importiert")
     tx.execute(
-        &format!("INSERT INTO image(id, file, changed, run) VALUES({NEW_IMAGE_ID}, ?1, ?2, (SELECT run FROM image WHERE file = ?3 ORDER BY id LIMIT 1))"),
+        "INSERT INTO image(file, changed, run) VALUES(?1, ?2, (SELECT run FROM image WHERE file = ?3 ORDER BY id LIMIT 1))",
         params![file, crate::now(), rf],
     )
     .map_err(e)?;
     let image = tx.last_insert_rowid();
-    // (its image id is never given to another photo either, see [`NEW_IMAGE_ID`])
-    tx.execute("INSERT INTO info(name, value) VALUES(?1, ?2) ON CONFLICT(name) DO UPDATE SET value = max(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))", params![LAST_IMAGE_ID, image.to_string()]).map_err(e)?;
     tx.execute(
         "INSERT INTO merge(file, kind, sources, settings, algo, state, created) VALUES(?1, ?2, ?3, ?4, ?5, 'virtual', ?6)",
         params![file, kind, serde_json::to_string(&src).map_err(|x| x.to_string())?, settings, algo as i64, crate::now()],
@@ -726,9 +690,7 @@ pub fn copy_from(src: &Connection, db: &Db) -> R<Copied> {
             out.lost += 1;
             continue;
         };
-        let images = copy_rows(src, &tx, "image", "file = ?1", old_file, &["id", "lr_id", "lr_state", "run"], &[("file", Value::Integer(file))])?;
-        // (these ids belong to a merged photo from now on: never given to another photo, see [`NEW_FILE_ID`])
-        note_merged_ids(&tx, file, images.iter().map(|i| i.1).max())?;
+        copy_rows(src, &tx, "image", "file = ?1", old_file, &["id", "lr_id", "lr_state", "run"], &[("file", Value::Integer(file))])?;
         copy_rows(src, &tx, "develop_state", "file = ?1", old_file, &["id"], &[("file", Value::Integer(file))])?;
         copy_rows(src, &tx, "merge", "file = ?1", old_file, &[], &[("file", Value::Integer(file)), ("sources", Value::Text(serde_json::to_string(&new_sources).map_err(|x| x.to_string())?))])?;
         tx.commit().map_err(e)?;
@@ -819,9 +781,9 @@ mod tests {
         let a = create(&db, "hdr", &[1, 2, 3], 1, "{}", 1).unwrap();
         let snap = take_out(&db, &[a.file]).unwrap();
         // as the sync inserts a new photo
-        db.conn.execute(&format!("INSERT INTO file(id, folder, name, format) VALUES({NEW_FILE_ID}, 1, 'IMG_9.CR2', 'CR2')"), []).unwrap();
+        db.conn.execute("INSERT INTO file(folder, name, format) VALUES(1, 'IMG_9.CR2', 'CR2')", []).unwrap();
         let file = db.conn.last_insert_rowid();
-        db.conn.execute(&format!("INSERT INTO image(id, file) VALUES({NEW_IMAGE_ID}, ?1)"), [file]).unwrap();
+        db.conn.execute("INSERT INTO image(file) VALUES(?1)", [file]).unwrap();
         let image = db.conn.last_insert_rowid();
         assert!(file > a.file && image > a.image, "file {file} (merge {}), image {image} (merge {})", a.file, a.image);
         bring_back(&db, &snap).unwrap();
@@ -830,7 +792,7 @@ mod tests {
         assert_eq!(back, a.image);
         // a library that never had a merged photo: ids as the database gives them
         let (db2, dir2) = library();
-        db2.conn.execute(&format!("INSERT INTO file(id, folder, name, format) VALUES({NEW_FILE_ID}, 1, 'IMG_9.CR2', 'CR2')"), []).unwrap();
+        db2.conn.execute("INSERT INTO file(folder, name, format) VALUES(1, 'IMG_9.CR2', 'CR2')", []).unwrap();
         assert_eq!(db2.conn.last_insert_rowid(), 4);
         drop((db, db2));
         let _ = std::fs::remove_dir_all(dir);
@@ -1235,7 +1197,7 @@ mod tests {
         create(&db, "hdr", &[1, 2], 0, "{}", 1).unwrap();
         let v: i32 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(v, crate::db::VERSION);
-        assert_eq!(crate::db::SCHEMA_COMPATIBLE, 20, "older versions with schema 20 still open it");
+        assert_eq!(crate::db::SCHEMA_COMPATIBLE, 23, "versions before schema 23 would reuse ids");
         drop(db);
         // reopening keeps everything
         let db = Db::open(&dir.join("library.sqlite")).unwrap();

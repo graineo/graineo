@@ -1,0 +1,27 @@
+[package]
+name = "x3f-spp-denoise"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Tiled noise reduction of the Merrill SPP pipeline (CPU, optional wgpu/WGSL). graineo addition (split out of x3f-sys)."
+
+[features]
+# tile noise reduction on the GPU (wgpu/WGSL)
+gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck", "x3f-base/gpu"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "30", optional = true, default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
+pollster = { version = "0.4", optional = true }
+bytemuck = { version = "1", optional = true }
+
+[dependencies]
+x3f-base.workspace = true
+rayon = "1.10"
+
+[lints.rust]
+dead_code = "allow"
+
+[lints.clippy]
+all = "allow"

@@ -103,7 +103,7 @@ fn compare(a: &develop::Rgb16, b: &develop::Rgb16, name: &str) -> (f64, f32, usi
 fn fusion_vs_cpu() {
     let Ok(p) = std::env::var("GRAINEO_BENCH_RAW") else { return };
     let p = std::path::PathBuf::from(p);
-    let Some(g) = rawdev::gpu::gpu() else {
+    let Some(g) = rawdev::gpu::gpu_for_test() else {
         println!("no GPU");
         return;
     };
@@ -159,7 +159,7 @@ fn fusion_vs_cpu() {
 fn fusion_slider_values() {
     let Ok(p) = std::env::var("GRAINEO_BENCH_RAW") else { return };
     let p = std::path::PathBuf::from(p);
-    if rawdev::gpu::gpu().is_none() {
+    if rawdev::gpu::gpu_for_test().is_none() {
         return;
     }
     let mut states: Vec<(&str, develop::Settings)> = Vec::new();

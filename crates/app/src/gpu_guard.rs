@@ -200,13 +200,33 @@ fn skip_warm_up(windows: bool, vendor: u32, integrated: bool) -> bool {
     windows && integrated && vendor == 0x8086
 }
 
-/// Warm the GPU paths up (devices, shaders), so that the first photo is refined quickly: one after another on one
-/// thread at background priority, a few seconds after the start, only when the graphics card may compute.
+/// Format of the first photo opened in this session: its GPU paths are warmed first ([`pools::gpu_warm`]).
+static FIRST_OPENED: std::sync::OnceLock<pools::WarmFormat> = std::sync::OnceLock::new();
+
+/// Note the kind of a photo being opened (only the first one counts). Cheap; called on every photo change.
+pub fn note_opened(kind: crate::image_kind::ImageKind) {
+    use crate::image_kind::ImageKind;
+    let format = match kind {
+        ImageKind::Foveon => pools::WarmFormat::Sigma,
+        ImageKind::Raw | ImageKind::Done => pools::WarmFormat::Mosaic,
+        ImageKind::Other => return,
+    };
+    let _ = FIRST_OPENED.set(format);
+}
+
+/// Warm the GPU paths up (device, shaders, pipelines) so that the first photo is refined quickly: every path in the
+/// list of [`pools::gpu_warm`], one after another on one thread, from the start on (while the splash stands), only
+/// when the graphics card may compute. Never in the way of the user's own work: before each path the thread waits
+/// while a photo is being opened or preloaded ([`warm_up_pause`]), and the paths of the first photo's format go next
+/// as soon as one is opened ([`note_opened`]).
 pub fn warm_up_later() {
+    develop::register_gpu_warm_up();
+    rawdev::register_gpu_warm_up();
+    masks::register_gpu_warm_up();
     let _ = std::thread::Builder::new().name("gpu-warm-up".into()).spawn(|| {
         library::platform::background_priority();
-        std::thread::sleep(std::time::Duration::from_secs(4));
-        crate::jobs::wait_for_foreground(std::time::Duration::from_secs(20));
+        // its test jobs on the card go after every job a view or an export waits for (`pools::card`)
+        pools::set_intent(pools::Intent::Idle);
         if let Some(&(vendor, integrated)) = WINDOW_ADAPTER.get() {
             if skip_warm_up(cfg!(windows), vendor, integrated) {
                 crate::log("gpu warm-up: skipped (integrated Intel GPU under Windows; devices are created by the first photo)");
@@ -217,14 +237,38 @@ pub fn warm_up_later() {
             crate::log("gpu warm-up: skipped (graphics card switched off)");
             return;
         }
+        crate::log("gpu warm-up: started");
+        // The paths are one-time initialisations (`OnceLock`) that every GPU job of the photo on screen waits for
+        // while they are being made; a waiting thread lends no priority to the one building them. At background
+        // priority the build lands on the efficiency cores and, with the computer busy, took 46.8 s in
+        // 1.9.0-test.1 while the photo on screen waited behind it (its wide-gamut job sat at the gate `RENDER_WIDE`
+        // behind a job blocked in `rawdev::gpu::gpu()`). So they are made at the priority of near-future work, and
+        // the thread goes back to the background afterwards.
+        library::platform::set_priority(library::platform::Priority::Utility);
         let t = std::time::Instant::now();
-        let r = develop::spp::gpu_adapter();
-        crate::log(&format!("SPP-GPU: {r:?}"));
-        if pools::gpu_allowed() {
-            rawdev::gpu::warm_up();
-        }
-        crate::log(&format!("gpu warm-up: done in {:.1} s", t.elapsed().as_secs_f64()));
+        let n = pools::gpu_warm::run(&|| FIRST_OPENED.get().copied(), &warm_up_pause);
+        library::platform::background_priority();
+        crate::log(&format!("gpu warm-up: {n} paths in {:.1} s (first: {:?})", t.elapsed().as_secs_f64(), FIRST_OPENED.get()));
     });
+}
+
+/// Before each warm-up path: wait while the user's own work computes (a photo being opened or preloaded; at most
+/// 20 s at a time, so that a hang elsewhere does not stop the warm-up). This replaces the former fixed 4 s delay at
+/// the start: a photo opened at the start (or right after) gets processor and card first; the warm-up only finishes
+/// the path it is building. Test aid `GRAINEO_GPU_WARM_DELAY_MS=<ms>` (with `GRAINEO_DATA_DIR`): this long a pause
+/// before each path (splash screenshots of the progress line).
+fn warm_up_pause() {
+    static DELAY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let delay = *DELAY.get_or_init(|| {
+        crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_GPU_WARM_DELAY_MS").ok()).and_then(|v| v.parse().ok()).unwrap_or(0)
+    });
+    if delay > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+    }
+    let t = std::time::Instant::now();
+    while library::foreground::computing() && t.elapsed() < std::time::Duration::from_secs(20) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 #[cfg(test)]

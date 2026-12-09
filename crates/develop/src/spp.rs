@@ -10,6 +10,42 @@ use x3f_core::{ColorEncoding, ColorMode, ProcessOptions, Reader};
 
 use crate::Rgb16;
 
+/// The way of computing Sigma's Merrill base: `Reference` (bit-exact, every stage on the processor; `scripts/check.sh`)
+/// or `Fast` (visually indistinguishable by [`crate::visual_equivalence`]; graphics card where usable). Chosen once, in
+/// the base key ([`crate::SppKey::engine`], from [`crate::Settings::spp_key`]); everything below follows the key.
+pub use x3f_core::SppEngine;
+
+/// The user's choice of the exact way (setting `sigmaEngine` = `"exact"`, applied by the application at start and on
+/// change). Off by default: the fast way.
+static EXACT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Choose the exact (bit-exact, slower) way for Sigma bases instead of the fast one (setting "Sigma: genau").
+pub fn set_exact(on: bool) {
+    EXACT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Has the user chosen the exact way?
+pub fn exact_chosen() -> bool {
+    EXACT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The application's way of computing Sigma bases (preview, full view, export): fast unless the user chose the exact
+/// way ([`set_exact`]) or the way of computing is `Reference` ([`pools::exec`]). Without the graphics card (setting "Grafikkarte verwenden" off, device lost, software
+/// rendering) always the reference: the fast way would run its processor fallback, which is not faster than the
+/// reference in a way worth a second result, so a session without card keeps the bit-exact result.
+pub fn preferred_engine() -> SppEngine {
+    engine(pools::gpu_allowed() && !exact_chosen() && pools::exec::mode() == pools::Exec::Fast)
+}
+
+/// `Fast` when `gpu`, otherwise `Reference` (measuring tools that compare the two).
+pub fn engine(gpu: bool) -> SppEngine {
+    if gpu {
+        SppEngine::Fast
+    } else {
+        SppEngine::Reference
+    }
+}
+
 fn color_mode(name: Option<&str>) -> Option<ColorMode> {
     Some(match name? {
         "SunsetRed" => ColorMode::SunsetRed,
@@ -30,7 +66,6 @@ fn color_mode(name: Option<&str>) -> Option<ColorMode> {
 /// The file with its camera data (directory, embedded JPEG, properties, CAMF), without the RAW section.
 fn open_meta(path: &Path) -> Result<Reader, String> {
     let t = std::time::Instant::now();
-    crate::merrill_highlights::install();
     let mut r = Reader::open(path).map_err(|e| e.to_string())?;
     let t_open = t.elapsed();
     // The embedded JPEG provides the EXIF colour space, by which the source matrix is chosen (as in SPP).
@@ -112,16 +147,19 @@ pub fn write_dng(path: &Path, out: &Path, mode: Option<&str>, xmp: Option<String
 
 /// SPP working image (via our addition to x3fuse-core): RGB counts after Sigma's
 /// preprocessing, noise reduction, colour matrix of the colour mode and ColorDQ, before
-/// tone curve and gamma, with neutral sliders. Basis for [`crate::render_counts`] (full resolution). Merrill: on the
-/// processor (bit-exact), on the graphics card only with `X3F_SPP_GPU=1` (measurements); the fingerprint of
-/// `graineo-dev spphash`.
+/// tone curve and gamma, with neutral sliders. Basis for [`crate::render_counts`] (full resolution). Merrill: the
+/// reference way (bit-exact); the fingerprint of `graineo-dev spphash`.
 pub fn working(path: &Path, mode: Option<&str>) -> Result<crate::Linear, String> {
+    working_with(path, mode, SppEngine::Reference)
+}
+
+/// [`working`] computed the way `engine` (`graineo-dev spphash --fast`: fingerprint of the fast way).
+pub fn working_with(path: &Path, mode: Option<&str>, engine: SppEngine) -> Result<crate::Linear, String> {
     let cancel = std::sync::atomic::AtomicBool::new(false);
     if crate::quattro::is_prepared(path) {
-        return quattro_working(path, mode, &cancel);
+        return quattro_working(path, mode, engine, &cancel);
     }
-    let gpu = std::env::var("X3F_SPP_GPU").is_ok_and(|v| v != "0" && !v.is_empty());
-    let request = MerrillRequest { mode, gpu, sliders: x3f_core::SppNoiseSliders::NEUTRAL, ca: None, mono_mix: None };
+    let request = MerrillRequest { mode, engine, sliders: x3f_core::SppNoiseSliders::NEUTRAL, ca: None, mono_mix: None, test_overrides: None };
     let w = merrill_base(path, &request, &cancel)?;
     Ok(crate::Linear { mono: false, haze: None, toneq: None, width: w.width, height: w.height, data: w.data, detail: None })
 }
@@ -129,16 +167,22 @@ pub fn working(path: &Path, mode: Option<&str>) -> Result<crate::Linear, String>
 /// What [`merrill_base`] computes (see `x3f_core::SppRequest`).
 struct MerrillRequest<'a> {
     mode: Option<&'a str>,
-    gpu: bool,
+    engine: SppEngine,
     sliders: x3f_core::SppNoiseSliders,
     ca: Option<&'a x3f_core::SppCaCorrection>,
     mono_mix: Option<[f64; 3]>,
+    /// Test overrides of noise parameters (`x3f_core::SppRequest::test_overrides`), developer tools only
+    test_overrides: Option<&'a str>,
 }
 
 thread_local! {
     /// Did the last [`merrill_base`] on this thread start from a kept preparation?
     static LAST_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+/// Did the graphics card compute the noise reduction of the last Merrill base (process-wide; the app's timing log asks
+/// from another thread)? Set from what the computation reports (`SppWorking::used_gpu`).
+static LAST_USED_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Did the last Merrill base on this thread start from a kept preparation ([`crate::merrill_source`])? Such a base
 /// is no measure of the whole computation (the app's self-measurement skips it). Ask on the same thread right after.
@@ -155,21 +199,24 @@ fn merrill_base(path: &Path, request: &MerrillRequest<'_>, cancel: &std::sync::a
     crate::install_gpu_hooks();
     let mut r = open_meta(path)?;
     let mono = request.mono_mix.is_some();
-    // the monochrome path prepares as the processor path does
-    let gpu_fits = request.gpu && !mono;
-    let kept = crate::merrill_source::prepared(path, &mut r, gpu_fits, cancel)?;
+    // the monochrome path computes the reference way
+    let engine = if mono { SppEngine::Reference } else { request.engine };
+    let kept = crate::merrill_source::prepared(path, &mut r, engine, cancel)?;
     LAST_KEPT.with(|k| k.set(!kept.computed));
-    // the tile stand serves the processor noise reduction only
-    let mut tiles = (!request.gpu && !mono).then(|| kept.take_tiles());
+    // the tile stand of the photo serves whichever processor tile stage runs (colour only)
+    let mut tiles = (!mono).then(|| kept.take_tiles());
     let run = |m: x3f_core::ColorMode, tiles: Option<&mut x3f_core::SppTileCache>| {
         let req = x3f_core::SppRequest {
             color_mode: (!mono).then_some(m),
-            gpu: request.gpu,
+            engine,
             sliders: request.sliders,
             ca: request.ca,
             mono_mix: request.mono_mix,
             source: Some(&kept.prepared.source),
             tiles,
+            // the kept preparation carries the highlight rebuild already
+            highlight: None,
+            test_overrides: request.test_overrides,
         };
         r.spp_base(req, cancel).map_err(|e| e.to_string())
     };
@@ -184,8 +231,12 @@ fn merrill_base(path: &Path, request: &MerrillRequest<'_>, cancel: &std::sync::a
         kept.keep_tiles(tiles);
     }
     let w = w?;
+    LAST_USED_GPU.store(w.used_gpu, std::sync::atomic::Ordering::Relaxed);
+    if w.used_gpu {
+        pools::compute_path::note_card_work();
+    }
     if !mono {
-        if let Some(wt) = crate::merrill_highlights::weight_of(&kept.prepared.highlight, w.width, w.height) {
+        if let Some(wt) = crate::merrill_highlights::weight_of(kept.prepared.source.highlight(), w.width, w.height) {
             crate::highlight_post::remember(path, wt);
         }
     }
@@ -193,23 +244,27 @@ fn merrill_base(path: &Path, request: &MerrillRequest<'_>, cancel: &std::sync::a
 }
 
 /// SPP working image for a base key (colour mode + noise sliders, see
-/// [`crate::Settings::spp_key`]): Sigma's noise reduction with the slider steps as in SPP.
-/// `gpu`: noise reduction on the GPU, if compiled in,
-/// available and implemented for the parameters (otherwise CPU, bit-exact). With detail image "L" for the
-/// sharpness slider ([`crate::Linear::detail`]).
-pub fn working_key(
-    path: &Path,
-    key: &crate::SppKey,
-    gpu: bool,
-    cancel: &std::sync::atomic::AtomicBool,
-) -> Result<crate::Linear, String> {
+/// [`crate::Settings::spp_key`]): Sigma's noise reduction with the slider steps as in SPP, computed the way of
+/// [`crate::SppKey::engine`]. With detail image "L" for the sharpness slider ([`crate::Linear::detail`]).
+/// Never `Ok` with a picture without pixels ([`crate::Linear::check_filled`]).
+pub fn working_key(path: &Path, key: &crate::SppKey, cancel: &std::sync::atomic::AtomicBool) -> Result<crate::Linear, String> {
+    let lin = working_key_with(path, key, None, cancel)?;
+    lin.check_filled()?;
+    Ok(lin)
+}
+
+/// [`working_key`] with test overrides of the noise parameters (`key=value,…`, see `x3f_core::SppRequest::test_overrides`;
+/// Merrill only). Developer tools only: neither the disk cache nor the kept tile stand knows them.
+pub fn working_key_test(path: &Path, key: &crate::SppKey, overrides: &str, cancel: &std::sync::atomic::AtomicBool) -> Result<crate::Linear, String> {
+    working_key_with(path, key, Some(overrides), cancel)
+}
+
+fn working_key_with(path: &Path, key: &crate::SppKey, test: Option<&str>, cancel: &std::sync::atomic::AtomicBool) -> Result<crate::Linear, String> {
     // lens profile (distortion, vignetting): on the base without it
     if let Some(g) = &key.lens {
         let plain = crate::SppKey { lens: None, ..key.clone() };
-        return working_key(path, &plain, gpu, cancel).map(|lin| crate::lens::correct_base(path, g, lin));
+        return working_key_with(path, &plain, test, cancel).map(|lin| crate::lens::correct_base(path, g, lin));
     }
-    // setting "Grafikkarte verwenden" off: the processor path (bit-exact)
-    let gpu = gpu && pools::gpu_allowed();
     if crate::quattro::is_prepared(path) {
         return quattro_working_nr(path, key, cancel);
     }
@@ -218,7 +273,7 @@ pub fn working_key(
     if key.mono {
         let sliders = x3f_core::SppNoiseSliders { luma: s.luma, chroma: s.chroma, texture: [1.0, 1.0] };
         let mix = if key.mono_mix == [0; 3] { [0.33, 0.33, 0.34] } else { key.mono_mix.map(|m| f64::from(m) / 1000.0) };
-        let request = MerrillRequest { mode: None, gpu: false, sliders, ca: None, mono_mix: Some(mix) };
+        let request = MerrillRequest { mode: None, engine: SppEngine::Reference, sliders, ca: None, mono_mix: Some(mix), test_overrides: test };
         return Ok(crate::mono::base(merrill_base(path, &request, cancel)?));
     }
     // highlight sliders of the Merrill rebuild away from the middle: on the kept base, no new development
@@ -228,7 +283,7 @@ pub fn working_key(
         k0.highlight = crate::HighlightSliders::new(0.5, 0.5);
         // without a known weight the base is developed here (the hook runs and leaves it), not read from the disk cache
         let known = crate::highlight_post::weight(path).is_some();
-        let base = crate::highlight_post::base(path, &k0, || if known { crate::diskcache::working_key(path, &k0, gpu, cancel) } else { working_key(path, &k0, gpu, cancel) })?;
+        let base = crate::highlight_post::base(path, &k0, || if known { crate::diskcache::working_key(path, &k0, cancel) } else { working_key_with(path, &k0, test, cancel) })?;
         let mut lin = (*base).clone();
         if let Some(Some(w)) = crate::highlight_post::weight(path) {
             crate::highlight_post::apply(&mut lin, &w, key.highlight.colour(), key.highlight.structure());
@@ -238,7 +293,7 @@ pub fn working_key(
     // Lens correction (CA) as in SPP; off or without a profile → `None`, bit-identical as before.
     let ca = crate::lens::correction(path, &key.ca);
     let sliders = x3f_core::SppNoiseSliders { luma: s.luma, chroma: s.chroma, texture: key.texture_gains() };
-    let request = MerrillRequest { mode: key.mode.as_deref(), gpu, sliders, ca: ca.as_ref(), mono_mix: None };
+    let request = MerrillRequest { mode: key.mode.as_deref(), engine: key.engine, sliders, ca: ca.as_ref(), mono_mix: None, test_overrides: test };
     let w = merrill_base(path, &request, cancel)?;
     // Detail image "L" for the sharpness slider (Δ relative to sharpness 0, see crate::sharpness)
     let detail = crate::sharpness::SharpDetail { l: w.sharp_l, base: w.sharpen_base, scale: 1.0 };
@@ -248,18 +303,27 @@ pub fn working_key(
     // so only together with `GRAINEO_NO_DISK_CACHE` (otherwise the result would end up under the
     // normal key).
     let proto = std::env::var_os("GRAINEO_NO_DISK_CACHE").and(std::env::var("GRAINEO_CHROMA_BM3D").ok());
+    #[cfg(feature = "spp-gpu")]
+    let prototype = proto.is_some();
     if let Some((strength, guided)) = proto.and_then(|v| {
         let (a, b) = v.split_once(',').map_or((v.as_str(), ""), |(a, b)| (a, b));
         Some((a.parse::<f32>().ok()?, b == "y"))
     }) {
         let t = std::time::Instant::now();
         let control = x3f_core::Control::new(cancel)
-            .with_denoise_backend(if gpu { x3f_core::DenoiseBackend::Auto } else { x3f_core::DenoiseBackend::Cpu });
+            .with_denoise_backend(if key.engine == SppEngine::Fast { x3f_core::DenoiseBackend::Auto } else { x3f_core::DenoiseBackend::Cpu });
         let info = x3f_core::chroma_bm3d_rgb(&mut data, w.width, w.height, strength, guided, control)
             .map_err(|e| e.to_string())?;
         eprintln!("chroma BM3D strength {strength} {}: σ U/V {:.3}/{:.3}, {} {:.2?}",
             if guided { "(search on Y)" } else { "" }, info.sigma[0], info.sigma[1],
             if info.gpu { "GPU" } else { "CPU" }, t.elapsed());
+    }
+    // the counts as the tile noise reduction left them on the shared device: the output stage reads them there
+    #[cfg(feature = "spp-gpu")]
+    if let (Some(r), false) = (w.resident, prototype) {
+        if r.width == w.width && r.height == w.height {
+            crate::sigma_out_gpu::adopt(&data, r.buffer);
+        }
     }
     Ok(crate::Linear { mono: false, haze: None, toneq: None, width: w.width, height: w.height, data, detail: Some(std::sync::Arc::new(detail)) })
 }
@@ -267,31 +331,56 @@ pub fn working_key(
 /// Quattro: in the middle position the noise reduction of the preparation is kept (first stage on the colour grid,
 /// see [`crate::quattro_nr`]); changed sliders act as before via our own noise reduction.
 fn quattro_working_nr(path: &Path, key: &crate::SppKey, cancel: &std::sync::atomic::AtomicBool) -> Result<crate::Linear, String> {
-    let mut lin = quattro_working_nr_base(path, key, cancel)?;
-    // Foveon detail bands after the noise reduction (Quattro and Classic, see crate::foveon_texture)
-    if key.texture != crate::TEXTURE_NEUTRAL {
-        let (w, h) = (lin.width, lin.height);
-        crate::foveon_texture::apply(&mut lin.data, w, h, key.texture_gains());
+    if key.texture == crate::TEXTURE_NEUTRAL {
+        return quattro_working_nr_base(path, key, cancel);
     }
+    // Foveon detail bands after the noise reduction (Quattro and Classic, see crate::foveon_texture), on the base
+    // without them, which is kept for the next move of the detail sliders
+    let mut lin = before_texture(path, key, cancel)?;
+    let (w, h) = (lin.width, lin.height);
+    crate::foveon_texture::apply(&mut lin.data, w, h, key.texture_gains());
     Ok(lin)
 }
 
-fn quattro_working_nr_base(path: &Path, key: &crate::SppKey, cancel: &std::sync::atomic::AtomicBool) -> Result<crate::Linear, String> {
-    if key.neutral_noise() {
-        let q = crate::quattro::prepared(path)?;
-        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err("abgebrochen".into());
+/// The Quattro/Classic base without Foveon detail bands for `key`, kept once (the last photo and key whose detail
+/// sliders moved): a move of only the detail sliders starts at the bands. Filled only once a detail slider is away
+/// from neutral, so an ordinary opening holds nothing extra. Tied to the prepared file it came from (a new
+/// preparation, e.g. after [`crate::quattro::forget`], computes it again).
+fn before_texture(path: &Path, key: &crate::SppKey, cancel: &std::sync::atomic::AtomicBool) -> Result<crate::Linear, String> {
+    type Entry = (std::path::PathBuf, crate::SppKey, std::sync::Weak<crate::quattro::Prepared>, std::sync::Arc<crate::Linear>);
+    static KEPT: std::sync::Mutex<Option<Entry>> = std::sync::Mutex::new(None);
+    let k0 = crate::SppKey { texture: crate::TEXTURE_NEUTRAL, ..key.clone() };
+    let q = crate::quattro::prepared(path, key.engine)?;
+    let hit = KEPT.lock().unwrap().as_ref().filter(|(p, k, prep, _)| p == path && *k == k0 && std::sync::Weak::as_ptr(prep) == std::sync::Arc::as_ptr(&q)).map(|e| e.3.clone());
+    let base = match hit {
+        Some(b) => b,
+        None => {
+            // drop the previous entry before computing the next one (peak memory)
+            *KEPT.lock().unwrap() = None;
+            let b = std::sync::Arc::new(quattro_working_nr_base(path, &k0, cancel)?);
+            *KEPT.lock().unwrap() = Some((path.to_path_buf(), k0, std::sync::Arc::downgrade(&q), b.clone()));
+            b
         }
-        return Ok(crate::quattro::counts_hl(&q, key.mode.as_deref(), key.binning, key.highlight));
+    };
+    Ok((*base).clone())
+}
+
+fn quattro_working_nr_base(path: &Path, key: &crate::SppKey, cancel: &std::sync::atomic::AtomicBool) -> Result<crate::Linear, String> {
+    // the preparation and the chain stop between their steps once the photo is left (`pools::abandon`)
+    pools::abandon::scope(cancel, || quattro_working_nr_base_in(path, key, cancel))
+}
+
+fn quattro_working_nr_base_in(path: &Path, key: &crate::SppKey, cancel: &std::sync::atomic::AtomicBool) -> Result<crate::Linear, String> {
+    let q = crate::quattro::prepared(path, key.engine)?;
+    if key.neutral_noise() {
+        return finished(cancel, crate::quattro::counts_hl(&q, key.mode.as_deref(), key.binning, key.highlight));
     }
-    let q = crate::quattro::prepared(path)?;
+    pools::abandon::check()?;
     // high-ISO path: the sliders move from the preparation's result (see `crate::quattro::counts_with_sliders`)
     if let Some(lin) = crate::quattro::counts_with_sliders_hl(&q, key.mode.as_deref(), key.binning, key.nr, key.detail, key.highlight) {
-        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err("abgebrochen".into());
-        }
-        return Ok(lin);
+        return finished(cancel, lin);
     }
+    pools::abandon::check()?;
     // Classic: the chain again with the sliders (they act in its range-based reconstruction)
     if q.classic.is_some() {
         let [sw, sh] = q.stored_size.unwrap_or([q.raw.columns, q.raw.rows]);
@@ -300,39 +389,60 @@ fn quattro_working_nr_base(path: &Path, key: &crate::SppKey, cancel: &std::sync:
         if q.stored_size.is_some() {
             lin = crate::quattro::resample_linear(&lin, q.raw.columns, q.raw.rows);
         }
-        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err("abgebrochen".into());
-        }
-        return Ok(crate::quattro::counts_from_linear(&q, &lin, key.mode.as_deref(), key.binning));
+        return finished(cancel, crate::quattro::counts_from_linear(&q, &lin, key.mode.as_deref(), key.binning));
     }
     let mut lin = match q.classic.as_ref() {
         Some(l) => (**l).clone(),
         None => crate::linearize(&q.raw, &q.cal),
     };
     crate::denoise::denoise(&mut lin, &q.cal, key.sliders());
+    finished(cancel, crate::quattro::counts_from_linear(&q, &lin, key.mode.as_deref(), key.binning))
+}
+
+/// The end of every Quattro/Classic base: the cancel flag is asked only after the computation, since the photo can be
+/// left while the chain computes – the chain then stops early and leaves an empty picture (`pools::abandon`), which is
+/// never a base. A base without pixels is refused for any other reason as well ([`crate::Linear::check_filled`]).
+fn finished(cancel: &std::sync::atomic::AtomicBool, lin: crate::Linear) -> Result<crate::Linear, String> {
     if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-        return Err("abgebrochen".into());
+        return Err(pools::abandon::ABANDONED.into());
     }
-    Ok(crate::quattro::counts_from_linear(&q, &lin, key.mode.as_deref(), key.binning))
+    lin.check_filled()?;
+    Ok(lin)
 }
 
 /// Quattro: working image from x3fuse-core's preprocessing (no SPP-accurate base; see
 /// [`crate::quattro`]). The preprocessing itself cannot be cancelled, but is cached.
-fn quattro_working(path: &Path, mode: Option<&str>, cancel: &std::sync::atomic::AtomicBool) -> Result<crate::Linear, String> {
-    let q = crate::quattro::prepared(path)?;
-    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-        return Err("abgebrochen".into());
-    }
-    Ok(crate::quattro::counts(&q, mode, crate::Binning::Off))
+fn quattro_working(path: &Path, mode: Option<&str>, engine: SppEngine, cancel: &std::sync::atomic::AtomicBool) -> Result<crate::Linear, String> {
+    let q = pools::abandon::scope(cancel, || crate::quattro::prepared(path, engine))?;
+    finished(cancel, crate::quattro::counts(&q, mode, crate::Binning::Off))
 }
 
-/// Did the last SPP noise reduction run on the GPU?
+/// The finished image of a Sigma photo at full resolution (16-bit sRGB, as the export), computed the way `engine`
+/// from the base of `settings`. Returns whether the graphics card computed (Merrill: the noise reduction; Quattro: the
+/// chain's card parts were allowed). For comparing the ways ([`crate::visual_equivalence`]); without the disk cache.
+pub fn render_full(path: &Path, settings: &crate::Settings, engine: SppEngine) -> Result<(Rgb16, bool), String> {
+    let settings = crate::Settings { sigma_engine: Some(engine), ..settings.clone() };
+    let session = crate::Session::open(path).map_err(|e| e.to_string())?;
+    let key = settings.spp_key(path);
+    let lin = working_key(path, &key, &std::sync::atomic::AtomicBool::new(false))?;
+    let used_gpu = if crate::quattro::is_prepared(path) { crate::quattro_hi::gpu::Exec::for_engine(engine).uses_card() } else { last_used_gpu() };
+    let base = crate::session::SppBase::new(key, lin, path);
+    let img = crate::session::full_from_base(&session.cal, &base, &settings).ok_or("settings do not use the Sigma base")?;
+    Ok((img, used_gpu))
+}
+
+/// Did the graphics card compute the noise reduction of the last Merrill base (process-wide)?
 pub fn last_used_gpu() -> bool {
-    x3f_core::spp_last_used_gpu()
+    LAST_USED_GPU.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// GPU adapter for the SPP noise reduction (or the reason why none is available).
+/// Warm-up entry of the Sigma noise reduction and the Merrill preparation ([`pools::gpu_warm`]).
+pub(crate) static GPU_WARM: pools::Warm = pools::Warm { label: "Sigma noise reduction", formats: &[pools::WarmFormat::Sigma], run: || drop(gpu_adapter()) };
+
 pub fn gpu_adapter() -> Result<String, String> {
+    // the noise reduction's device is the shared one only when the hooks are in place before its first use
+    crate::install_gpu_hooks();
     x3f_core::spp_gpu_adapter()
 }
 
@@ -348,4 +458,53 @@ pub fn sync_gpu_lost() {
 /// Frees the cached GPU buffers of the noise reduction (≈ 0.9 GB).
 pub fn gpu_release() {
     x3f_core::spp_gpu_release();
+}
+
+#[cfg(test)]
+mod base_end_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn filled() -> crate::Linear {
+        crate::Linear { mono: false, haze: None, toneq: None, width: 2, height: 1, data: vec![1.0; 6], detail: None }
+    }
+
+    /// The cancel flag is asked after the computation, and a picture without pixels is never a base.
+    #[test]
+    fn a_base_ends_only_with_pixels_and_without_cancel() {
+        let go = AtomicBool::new(false);
+        assert!(finished(&go, filled()).is_ok());
+        let empty = crate::Linear { width: 0, height: 0, data: Vec::new(), ..filled() };
+        assert!(finished(&go, empty).is_err());
+        let short = crate::Linear { data: vec![1.0; 5], ..filled() };
+        assert!(finished(&go, short).is_err());
+        let left = AtomicBool::new(true);
+        assert_eq!(finished(&left, filled()).err().as_deref(), Some(pools::abandon::ABANDONED));
+    }
+
+    /// Real file (only with `GRAINEO_TEST_QUATTRO_HI_PHOTO=<dp/sd Quattro X3F at ISO ≥ 400>`): the photo is left while
+    /// the high-ISO chain computes (the cancel flag turns while the chain runs, after any check before it). The chain
+    /// stops early with an empty picture; the base must end with an error, never with that picture (1.9.0-test.6:
+    /// it became the base, was stored in the disk cache, and every opening crashed in the output stage).
+    #[test]
+    fn a_quattro_base_left_during_the_chain_is_no_base() {
+        let Some(path) = std::env::var_os("GRAINEO_TEST_QUATTRO_HI_PHOTO").map(std::path::PathBuf::from).filter(|p| p.is_file()) else {
+            eprintln!("GRAINEO_TEST_QUATTRO_HI_PHOTO not set, skipped");
+            return;
+        };
+        let q = crate::quattro::prepared(&path, SppEngine::Fast).unwrap();
+        assert!(q.full.is_some(), "the file takes the high-ISO chain");
+        let cancel = AtomicBool::new(false);
+        let r = pools::abandon::scope(&cancel, || {
+            // left: as the job's flag turns while the chain computes
+            cancel.store(true, Ordering::SeqCst);
+            let lin = crate::quattro::counts(&q, None, crate::Binning::Off);
+            assert_eq!((lin.width, lin.height), (0, 0), "the chain stops early for a left photo");
+            finished(&cancel, lin)
+        });
+        assert!(r.is_err());
+        // not left: a full base
+        let lin = pools::abandon::scope(&AtomicBool::new(false), || crate::quattro::counts(&q, None, crate::Binning::Off));
+        assert!(finished(&AtomicBool::new(false), lin).is_ok());
+    }
 }

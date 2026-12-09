@@ -49,19 +49,8 @@ impl GainTable {
     }
 }
 
-/// FNV-1a over the little-endian f32 bits of the raster (the
-/// recorded hashes use `to_le_bytes` order; this platform is
-/// little-endian). Matches the archived native-oracle hashes.
-pub(crate) fn fnv1a_f32(values: &[f32]) -> u64 {
-    let mut hash = 0xcbf29ce484222325_u64;
-    for value in values {
-        for byte in value.to_bits().to_le_bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-    }
-    hash
-}
+/// FNV-1a over the little-endian f32 bits of the raster (defined in `x3f-base`, shared with the SPP pipeline).
+pub(crate) use x3f_base::fixtures::fnv1a_f32;
 
 /// Native WB radial shading for the ordered Merrill float frontend,
 /// stage 2. Reconstructed from the native preprocess step (geometry
@@ -436,22 +425,21 @@ pub struct HighlightInput<'a> {
     pub threshold: f64,
 }
 
-/// graineo addition: replacement of the own highlight reconstruction registered by the application; returns `true`
-/// when it handled the image (the own steps are then skipped).
-pub type HighlightHook = fn(&mut HighlightInput<'_>) -> bool;
-
-static HIGHLIGHT_HOOK: std::sync::RwLock<Option<HighlightHook>> = std::sync::RwLock::new(None);
-
-/// graineo addition: registers (or removes) the [`HighlightHook`].
-pub fn set_highlight_hook(hook: Option<HighlightHook>) {
-    if let Ok(mut h) = HIGHLIGHT_HOOK.write() {
-        *h = hook;
-    }
+/// graineo addition: weight of the areas a [`HighlightHook`] rebuilt (valid rectangle: width, height, values 0…1).
+#[derive(Clone, Debug)]
+pub struct HighlightWeight {
+    pub width: usize,
+    pub height: usize,
+    pub data: std::sync::Arc<Vec<f32>>,
 }
 
-pub(crate) fn highlight_hook() -> Option<HighlightHook> {
-    HIGHLIGHT_HOOK.read().ok().and_then(|h| *h)
-}
+/// graineo addition: what a [`HighlightHook`] did: `None` = it did not handle the image (the own steps ran),
+/// `Some(None)` = handled, nothing rebuilt, `Some(Some(w))` = handled with the weight of the rebuilt areas.
+pub type HighlightCapture = Option<Option<HighlightWeight>>;
+
+/// graineo addition: replacement of the own highlight reconstruction, handed in by the caller of the preparation
+/// (`spp_source`, `SppRequest::highlight`); returns `None` when it leaves the image to the own steps.
+pub type HighlightHook = fn(&mut HighlightInput<'_>) -> HighlightCapture;
 
 #[derive(Clone, Copy, Debug)]
 pub struct HighlightRestoration {
@@ -624,6 +612,38 @@ impl Despeckle {
         self.rect
     }
 
+    /// graineo addition: the thresholds of the native detection, 4096 per channel (for the detection on the card,
+    /// `crate::prepare_card`).
+    pub(crate) fn thresholds(&self) -> &[[f32; 4096]; 3] {
+        &self.lut
+    }
+
+    /// graineo addition: is the native detection and the replacement of [`Self::apply`] the one that runs (not the
+    /// own detection of the test switch)?
+    pub(crate) fn is_native(&self) -> bool {
+        self.own.is_none() && !crate::merrill_new::active("outliers")
+    }
+
+    /// graineo addition: the rows and columns (inclusive) [`Self::detect`] scans as one raster-order range, `None`
+    /// where it would fail or find nothing (then the processor decides).
+    pub(crate) fn scan_area(&self, width: usize, height: usize, row_stride: usize, len: usize) -> Option<([u32; 2], [u32; 2])> {
+        if height < 8 || width > u16::MAX as usize || height > u16::MAX as usize {
+            return None;
+        }
+        if row_stride < width * 3 || len < row_stride * (height - 1) + width * 3 {
+            return None;
+        }
+        let [left, top, _, _] = self.rect;
+        let col_begin = i64::from(left) - 4;
+        let col_end = width as i64 - i64::from(left) + 2;
+        let row_begin = (i64::from(top) - 4).max(0);
+        let row_end = (height as i64 - (i64::from(top) - 4)).min(height as i64 - 1);
+        if row_begin > row_end || col_begin > col_end || row_begin < 1 || row_end > height as i64 - 2 || col_begin < 1 || col_end > width as i64 - 2 {
+            return None;
+        }
+        Some(([row_begin as u32, row_end as u32], [col_begin as u32, col_end as u32]))
+    }
+
     /// The per-pixel channel mask (C0 bit 4, C1 bit 2, C2 bit 1) of
     /// the native predicate: a strict horizontal maximum or minimum
     /// that clears the cross and diagonal neighbor thresholds. The
@@ -695,6 +715,22 @@ impl Despeckle {
         let u = &data[(y - 1) * row_stride..][..n];
         let m = &data[y * row_stride..][..n];
         let d = &data[(y + 1) * row_stride..][..n];
+        // graineo: four columns at a time in NEON lanes (same comparisons, bit-identical), the rest below
+        #[cfg(target_arch = "aarch64")]
+        let x0 = {
+            let mut x = x0;
+            while x + 3 <= x1 {
+                // SAFETY: columns x - 1 ..= x + 4 lie inside the slices (x >= 1, (x + 4) * 3 + 3 <= (x1 + 2) * 3)
+                let masks = unsafe { self.detect_four(u, m, d, x) };
+                for (k, &mask) in masks.iter().enumerate() {
+                    if mask != 0 {
+                        row.push(mark(x + k, mask));
+                    }
+                }
+                x += 4;
+            }
+            x
+        };
         for x in x0..=x1 {
             let mut mask = 0u32;
             for ch in 0..3 {
@@ -716,6 +752,66 @@ impl Despeckle {
             if mask != 0 {
                 row.push(mark(x, mask));
             }
+        }
+    }
+
+    /// graineo: the channel masks of the native detection for columns `x .. x + 4` of one row (`u`, `m`, `d`: the rows
+    /// above, at and below), the comparisons of [`Self::detect_row`] in NEON lanes: `vminnmq`/`vmaxnmq` are the
+    /// NaN-ignoring `f32::min`/`max`, the float-to-index conversion saturates like `as usize`, the thresholds are looked
+    /// up per lane.
+    ///
+    /// # Safety
+    /// `x >= 1` and `(x + 5) * 3 <= m.len()` (same for `u`, `d`).
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    unsafe fn detect_four(&self, u: &[f32], m: &[f32], d: &[f32], x: usize) -> [u32; 4] {
+        use std::arch::aarch64::*;
+        debug_assert!(x >= 1 && (x + 5) * 3 <= m.len() && (x + 5) * 3 <= u.len() && (x + 5) * 3 <= d.len());
+        unsafe {
+            let at = |s: &[f32], col: usize| vld3q_f32(s.as_ptr().add(col * 3));
+            let (ml, mc, mr) = (at(m, x - 1), at(m, x), at(m, x + 1));
+            let (ul, uc, ur) = (at(u, x - 1), at(u, x), at(u, x + 1));
+            let (dl, dc, dr) = (at(d, x - 1), at(d, x), at(d, x + 1));
+            let pick = |v: float32x4x3_t, ch: usize| match ch {
+                0 => v.0,
+                1 => v.1,
+                _ => v.2,
+            };
+            let mut masks = [0u32; 4];
+            for ch in 0..3 {
+                let (c, l, r, t, b) = (pick(mc, ch), pick(ml, ch), pick(mr, ch), pick(uc, ch), pick(dc, ch));
+                let (cul, cur, cdl, cdr) = (pick(ul, ch), pick(ur, ch), pick(dl, ch), pick(dr, ch));
+                let cu = vminnmq_f32(c, vdupq_n_f32(4095.0));
+                let iu = vcvtq_u32_f32(vmaxnmq_f32(cu, vdupq_n_f32(0.0)));
+                let id = vcvtq_u32_f32(vminnmq_f32(vmaxnmq_f32(c, vdupq_n_f32(0.0)), vdupq_n_f32(4095.0)));
+                let lut = &self.lut[ch];
+                let mut iu_a = [0u32; 4];
+                let mut id_a = [0u32; 4];
+                vst1q_u32(iu_a.as_mut_ptr(), iu);
+                vst1q_u32(id_a.as_mut_ptr(), id);
+                let tu_a = iu_a.map(|i| lut[i as usize]);
+                let td_a = id_a.map(|i| lut[i as usize]);
+                let (tu, td) = (vld1q_f32(tu_a.as_ptr()), vld1q_f32(td_a.as_ptr()));
+                let cmax = vmaxnmq_f32(vmaxnmq_f32(vmaxnmq_f32(l, r), t), b);
+                let dmax = vmaxnmq_f32(vmaxnmq_f32(vmaxnmq_f32(cul, cur), cdl), cdr);
+                let cmin = vminnmq_f32(vminnmq_f32(vminnmq_f32(l, r), t), b);
+                let dmin = vminnmq_f32(vminnmq_f32(vminnmq_f32(cul, cur), cdl), cdr);
+                let up = vandq_u32(
+                    vandq_u32(vcgtq_f32(c, l), vcgtq_f32(c, r)),
+                    vandq_u32(vcgtq_f32(cu, vaddq_f32(cmax, tu)), vcgtq_f32(cu, vaddq_f32(dmax, tu))),
+                );
+                let dn = vandq_u32(
+                    vandq_u32(vcltq_f32(c, l), vcltq_f32(c, r)),
+                    vandq_u32(vcltq_f32(c, vsubq_f32(cmin, td)), vcltq_f32(c, vsubq_f32(dmin, td))),
+                );
+                let hit = vandq_u32(vorrq_u32(up, dn), vdupq_n_u32(1 << (2 - ch)));
+                let mut h = [0u32; 4];
+                vst1q_u32(h.as_mut_ptr(), hit);
+                for k in 0..4 {
+                    masks[k] |= h[k];
+                }
+            }
+            masks
         }
     }
 
@@ -926,9 +1022,9 @@ impl Despeckle {
 
 /// graineo: evidence range (in detection thresholds of the unmarked layers) over which a speckle
 /// goes from "replace by the neighbour median" to "limit to the neighbour extreme".
-const SPECKLE_LAYER_EVIDENCE: [f32; 2] = [0.15, 1.0];
+pub(crate) const SPECKLE_LAYER_EVIDENCE: [f32; 2] = [0.15, 1.0];
 /// graineo: share of the excess beyond the neighbour extreme kept for a speckle that all layers show.
-const SPECKLE_KEEP: f32 = 0.25;
+pub(crate) const SPECKLE_KEEP: f32 = 0.25;
 
 /// The ordered Merrill float frontend, stage 1: ApplyGains.
 ///

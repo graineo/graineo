@@ -26,8 +26,8 @@ include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 // `libc::*` call sites resolve through the shim on wasm32 without
 // touching their bodies.
 pub mod control;
-/// graineo addition: test switch for the alternative Merrill parts.
-pub mod merrill_new;
+/// graineo addition: test switch for the alternative Merrill parts (defined in `x3f-base`).
+pub use x3f_base::merrill_new;
 #[doc(hidden)] // Shared implementation detail for x3f-core's metadata writer.
 pub mod jpeg_exif;
 pub mod sysabi;
@@ -54,11 +54,16 @@ mod _wasm_c_shim_anchors {
 }
 
 // graineo addition: graphics card chosen by the host program
-mod adapter_pick;
+use x3f_base::adapter_pick;
 pub use adapter_pick::{set_adapter_pick, AdapterPick};
 // graineo addition: GPU error count of the host program (silently discarded GPU work)
-mod gpu_error_count;
+use x3f_base::gpu_error_count;
 pub use gpu_error_count::{set_gpu_error_count, GpuErrorCount};
+// graineo addition: the host program's turn for the card and its memory book
+pub use x3f_base::gpu_host::{set_gpu_host, GpuHost};
+// graineo addition: the host program's graphics device, shared with the SPP tile noise reduction
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+pub use x3f_base::shared_device::{set_shared_device, DeviceSource, SharedDevice};
 
 // Rust NLM and BM3D denoising, called directly by the pipeline on every target.
 mod denoise;
@@ -201,9 +206,13 @@ pub use spatial_gain::{
 // kernels, including image resampling. These modules are crate-private.
 pub(crate) mod cr_offset;
 pub(crate) mod float_front;
+// graineo addition: despeckle and row offsets of the Merrill preparation on the graphics card
+#[cfg(all(feature = "spp-gpu", not(target_arch = "wasm32")))]
+pub(crate) mod prepare_card;
 // graineo addition: highlight reconstruction registered by the application
-pub use float_front::{set_highlight_hook, HighlightHook, HighlightInput};
-pub(crate) mod spp_denoise;
+pub use float_front::{HighlightCapture, HighlightHook, HighlightInput, HighlightWeight};
+// graineo: the SPP tile noise reduction is its own crate, used under its old module name.
+pub(crate) use x3f_spp_denoise as spp_denoise;
 
 // M6e: incremental native Rust port of src/x3f_process.c. M6e1 lifts
 // the color math accessors (x3f_get_gain, x3f_get_bmt_to_xyz,
@@ -222,39 +231,29 @@ pub use color_modes::{
     ColorModeRenderLuts, ColorModeSensor, ColorModeToneParameters,
 };
 pub use process::get_merge_frame_controlled;
-pub use process::{
-    gpu_device_lost, spp_base, spp_gpu_adapter, spp_gpu_release, spp_last_used_gpu, spp_source,
-    SppRequest, SppSource, SppTileCache, SppWorking,
-};
+pub use process::{gpu_device_lost, spp_gpu_adapter, spp_gpu_release};
+
+/// graineo addition: the building blocks of the Merrill preparation, calibration and output that the SPP render
+/// (crate `x3f-spp`) is composed of. Low-level and `unsafe` like the rest of this crate: every function expects a
+/// valid, loaded Merrill data set (`*mut x3f_t` with the sections it names).
+#[doc(hidden)]
+pub mod spp_blocks {
+    pub use crate::cr_offset::Fits;
+    pub use crate::merrill::RenderLuts;
+    pub use crate::merrill_mono::MonoRenderLuts;
+    pub use crate::meta::camf_find_by_name;
+    pub use crate::process::{
+        color_mode_base_calibration, is_merrill_model, make_color_mode_render_luts, make_merrill_mono_render_luts,
+        merrill_count_scale, merrill_exif, merrill_gain_parts, merrill_prepare_float, merrill_prepare_float_with,
+        merrill_render_color_mode, merrill_rects, merrill_request_gain, merrill_resolution_string, MerrillGainParts,
+        MerrillPreparedFloat, PreparedCard,
+    };
+}
 pub use spp_denoise::ca::CaCorrection as SppCaCorrection;
 pub use spp_denoise::params::NoiseSliders as SppNoiseSliders;
-/// graineo: reference data of these tests are kept outside this copy; the tests that need
-/// them run only when `GRAINEO_PRIVATE_FIXTURES` names the folder holding them (otherwise they return early).
+/// graineo: test fixtures (reference data kept outside this copy), shared with the SPP pipeline crate.
 #[cfg(test)]
-pub(crate) mod fixtures {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-
-    fn dir() -> Option<std::path::PathBuf> {
-        std::env::var_os("GRAINEO_PRIVATE_FIXTURES").map(std::path::PathBuf::from)
-    }
-
-    /// Is any of `names` unavailable?
-    pub fn missing(names: &[&str]) -> bool {
-        names.iter().any(|n| dir().is_none_or(|d| !d.join(n).is_file()))
-    }
-
-    /// Content of fixture `name` (only after [`missing`] said it exists).
-    pub fn get(name: &str) -> &'static str {
-        static CACHE: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
-        let mut c = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-        c.entry(name.to_string())
-            .or_insert_with(|| {
-                let path = dir().expect("GRAINEO_PRIVATE_FIXTURES").join(name);
-                Box::leak(std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())).into_boxed_str())
-            })
-    }
-}
+pub(crate) use x3f_base::fixtures;
 pub use process::{
     color_mode_calibration, get_image_controlled, get_preview_controlled,
     get_scene_linear_controlled, x3f_get_bmt_to_xyz, x3f_get_digital_iso_gain,

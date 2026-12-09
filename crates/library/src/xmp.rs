@@ -56,6 +56,11 @@ pub struct Values {
     pub time_correction: Option<(String, String)>,
     /// copyright given in graineo (`dc:rights`); `None`: a `dc:rights` already in the file stays untouched
     pub copyright: Option<String>,
+    /// title, description, creator set in graineo (`dc:title`, `dc:description`, `dc:creator`); `None`: one already in
+    /// the file stays untouched. Read back from a sidecar as well (`crate::text_fields`)
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub creator: Option<String>,
 }
 
 /// May graineo write a sidecar (XMP) at `p`? Test and development runs must never write next to the person's photos
@@ -283,6 +288,10 @@ pub fn read_text(text: &str) -> Option<Values> {
         }
     }
     w.keywords = sw;
+    w.copyright = named_text(text, "dc:rights");
+    w.title = named_text(text, "dc:title");
+    w.description = named_text(text, "dc:description");
+    w.creator = named_text(text, "dc:creator");
     Some(w)
 }
 
@@ -444,9 +453,13 @@ pub fn insert_into(old: &str, w: &Values) -> Option<String> {
         }
         new.push_str("    </rdf:Bag>\n   </lr:hierarchicalSubject>");
     }
-    if let Some(c) = w.copyright.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-        body = without_element(&body, "dc:rights");
-        new.push_str(&format!("\n   <dc:rights>\n    <rdf:Alt>\n     <rdf:li xml:lang=\"x-default\">{}</rdf:li>\n    </rdf:Alt>\n   </dc:rights>", esc(c)));
+    // the texts set in graineo: replaced; a foreign one stays when graineo has none
+    for (name, v) in [("dc:title", &w.title), ("dc:description", &w.description), ("dc:rights", &w.copyright), ("dc:creator", &w.creator)] {
+        let Some(c) = v.as_deref().map(str::trim).filter(|c| !c.is_empty()) else { continue };
+        tag = without_attr(&tag, name);
+        body = without_element(&body, name);
+        let (list, lang) = if name == "dc:creator" { ("rdf:Seq", "") } else { ("rdf:Alt", " xml:lang=\"x-default\"") };
+        new.push_str(&format!("\n   <{name}>\n    <{list}>\n     <rdf:li{lang}>{}</rdf:li>\n    </{list}>\n   </{name}>", esc(c)));
     }
     if let Some(k) = &w.copies_json {
         new.push_str(&format!("\n   <graineo:VirtualCopies>{}</graineo:VirtualCopies>", esc(k)));
@@ -466,6 +479,50 @@ pub fn insert_into(old: &str, w: &Values) -> Option<String> {
             ));
         }
         new.push_str("     </rdf:Bag>\n    </mwg-rs:RegionList>\n   </mwg-rs:Regions>");
+    }
+    let body = format!("{}{new}\n  ", body.trim_end());
+    Some(format!("{}{tag}>{body}</rdf:Description>{rest}", &old[..d]))
+}
+
+/// Set descriptive texts in the sidecar at `p` (`dc:title`, `dc:description`, `dc:rights`: language alternative;
+/// `dc:creator`: ordered list), each given as (name, value); `None` removes it. Everything else in the file stays. A
+/// file that is not readable XMP is never replaced here (error).
+pub fn set_texts(p: &Path, texts: &[(&str, Option<&str>)]) -> Result<(), String> {
+    if !writes_allowed(p) {
+        return Ok(());
+    }
+    let old = match std::fs::read_to_string(p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => new_file(),
+        Err(e) => return Err(format!("{}: {e}", p.display())),
+    };
+    let text = set_texts_in(&old, texts).ok_or_else(|| format!("{}: not readable XMP", p.display()))?;
+    crate::files::write_atomic(p, text.as_bytes()).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// [`set_texts`] on the text of a packet.
+pub fn set_texts_in(old: &str, texts: &[(&str, Option<&str>)]) -> Option<String> {
+    let d = old.find("<rdf:Description")?;
+    let tag_end = d + old[d..].find('>')?;
+    let itself = old.as_bytes()[tag_end - 1] == b'/';
+    let mut tag = old[d..if itself { tag_end - 1 } else { tag_end }].to_string();
+    let (mut body, rest) = if itself {
+        (String::new(), &old[tag_end + 1..])
+    } else {
+        let e = tag_end + 1 + matching_end(&old[tag_end + 1..])?;
+        (old[tag_end + 1..e].to_string(), &old[e + "</rdf:Description>".len()..])
+    };
+    if !old.contains("xmlns:dc=") {
+        tag.push_str("\n    xmlns:dc=\"http://purl.org/dc/elements/1.1/\"");
+    }
+    let mut new = String::new();
+    for (name, v) in texts {
+        tag = without_attr(&tag, name);
+        body = without_element(&body, name);
+        let Some(v) = v.map(str::trim).filter(|v| !v.is_empty()) else { continue };
+        let list = if *name == "dc:creator" { "rdf:Seq" } else { "rdf:Alt" };
+        let lang = if *name == "dc:creator" { "" } else { " xml:lang=\"x-default\"" };
+        new.push_str(&format!("\n   <{name}>\n    <{list}>\n     <rdf:li{lang}>{}</rdf:li>\n    </{list}>\n   </{name}>", esc(v)));
     }
     let body = format!("{}{new}\n  ", body.trim_end());
     Some(format!("{}{tag}>{body}</rdf:Description>{rest}", &old[..d]))
@@ -522,11 +579,11 @@ pub fn read_develop(p: &Path) -> Result<Option<String>, String> {
 }
 
 /// All descriptive text fields of an XMP packet for search: title, description, keywords,
-/// location (city, state, country, sublocation), headline, instructions, comment. Creator, rights and source
-/// stay out (they are in almost every photo and would flood every name search).
+/// location (city, state, country, sublocation), headline, instructions, comment, creator and rights (searching for
+/// a name finds the photos of that creator). Source and credit stay out.
 pub fn text_fields(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for name in ["dc:title", "dc:description", "dc:subject", "exif:UserComment"] {
+    for name in ["dc:title", "dc:description", "dc:subject", "exif:UserComment", "dc:creator", "dc:rights"] {
         if let Some(content) = element(text, name) {
             let li = li_texts(content);
             if li.is_empty() {
@@ -543,6 +600,20 @@ pub fn text_fields(text: &str) -> Vec<String> {
     }
     out.retain(|t| !t.trim().is_empty() && !t.contains('<'));
     out
+}
+
+/// One named text of an XMP packet (`dc:creator`, `dc:rights`, `photoshop:Credit` …) for the Info panel: as attribute,
+/// as plain element or as list (`rdf:Seq`/`rdf:Bag`/`rdf:Alt`, entries joined by "; "). `None` when empty.
+pub fn named_text(text: &str, name: &str) -> Option<String> {
+    let v = match element(text, name) {
+        Some(content) => {
+            let li = li_texts(content);
+            if li.is_empty() { unescape(content.trim()) } else { li.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("; ") }
+        }
+        None => attr(text, name)?,
+    };
+    let v = v.trim().to_string();
+    (!v.is_empty() && !v.contains('<')).then_some(v)
 }
 
 /// XMP packet from the head of a JPEG file (APP1). Only the segments before the image are read.
@@ -1107,5 +1178,32 @@ mod tests {
         assert!(allowed_by(None, None, home_photo));
         assert!(!allowed_by(Some("1"), None, &data.join("a.xmp")));
         assert!(allowed_by(Some("0"), Some(&data), home_photo));
+    }
+
+    #[test]
+    fn texts_are_set_replaced_and_removed() {
+        let a = set_texts_in(&new_file(), &[("dc:creator", Some("A & B")), ("dc:title", Some("T"))]).unwrap();
+        assert_eq!(named_text(&a, "dc:creator").as_deref(), Some("A & B"));
+        assert_eq!(named_text(&a, "dc:title").as_deref(), Some("T"));
+        let b = set_texts_in(&a, &[("dc:title", None), ("dc:creator", Some("C"))]).unwrap();
+        assert_eq!(named_text(&b, "dc:title"), None);
+        assert_eq!(named_text(&b, "dc:creator").as_deref(), Some("C"));
+        // the rating written later keeps the texts
+        let c = insert_into(&b, &Values { stars: 2, ..Default::default() }).unwrap();
+        assert_eq!(named_text(&c, "dc:creator").as_deref(), Some("C"));
+    }
+
+    /// The sidecar of a library photo carries title, description, creator and copyright, and reads them back.
+    #[test]
+    fn sidecar_texts_round_trip() {
+        let w = Values { stars: 2, title: Some("T & U".into()), description: Some("D".into()), creator: Some("C".into()), copyright: Some("© R".into()), ..Default::default() };
+        let t = insert_into(&new_file(), &w).unwrap();
+        let back = read_text(&t).unwrap();
+        assert_eq!((back.title.as_deref(), back.description.as_deref(), back.creator.as_deref(), back.copyright.as_deref()), (Some("T & U"), Some("D"), Some("C"), Some("© R")));
+        // written again with a new creator only: replaced, the others stay when graineo has none
+        let t2 = insert_into(&t, &Values { creator: Some("C2".into()), ..Default::default() }).unwrap();
+        let b2 = read_text(&t2).unwrap();
+        assert_eq!((b2.creator.as_deref(), b2.title.as_deref()), (Some("C2"), Some("T & U")));
+        assert_eq!(t2.matches("<dc:creator>").count(), 1);
     }
 }

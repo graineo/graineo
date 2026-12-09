@@ -57,6 +57,12 @@ impl Lattice {
         (self.first.1..gh).step_by(self.step.1)
     }
 
+    /// The lattice of [`fill_top`] for the card: first column and row, spacing, number of columns and rows; `None`
+    /// where `fill_top` leaves the layer (spacing 1).
+    pub fn card_cells(&self, gw: usize, gh: usize) -> Option<[u32; 6]> {
+        (self.step.0 > 1 && self.step.1 > 1).then(|| [self.first.0, self.first.1, self.step.0, self.step.1, self.columns(gw).count(), self.rows(gh).count()].map(|v| v as u32))
+    }
+
     /// Number of lattice cells in a `gw × gh` grid.
     pub fn count(&self, gw: usize, gh: usize) -> usize {
         self.columns(gw).count() * self.rows(gh).count()

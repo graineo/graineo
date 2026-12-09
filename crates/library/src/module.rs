@@ -177,6 +177,51 @@ pub const IMAGE: Definition = Definition {
     class: LicenseClass::Open,
 };
 
+/// CLIP ViT-L/14 image part plus the improved-aesthetic MLP: the image vector of the aesthetic scorer
+/// "improved-aesthetic" (and of the personal scorer on L/14). The full CLIP file (text and image part, 1.7 GB) comes
+/// from Hugging Face at a pinned revision; at installation only the image part is kept ([`CLIP_L14_IMAGE`], bytes
+/// unchanged). The MLP (`sac+logos+ava1-l14-linearMSE.pth`, Apache-2.0) comes with the module from the authors'
+/// repository at a pinned commit (one module instead of a dependency between two).
+pub const CLIP_L14: Definition = Definition {
+    id: "clip-l14",
+    name: "Ästhetik (CLIP ViT-L/14 + improved-aesthetic)",
+    repo: "openai/clip-vit-large-patch14",
+    revision: "32bd64288804d66eefd0ccbe215aa642df71cc41",
+    files: &[
+        f("model.safetensors", "model.safetensors", 1710540580, "a2bf730a0c7debf160f7a6b50b3aaf3703e7e88ac73de7a314903141db026dcb"),
+        f("config.json", "config.json", 4519, "8a09b467700c58138c29d53c605b34ebc69beaadd13274a8a2af8ad2c2f4032a"),
+        f("preprocessor_config.json", "preprocessor_config.json", 316, "910e70b3956ac9879ebc90b22fb3bc8a75b6a0677814500101a4c072bd7857bd"),
+        f("README.md", "README.md", 7947, "de4274ec48590ab3aa1c239720ff55e99a37f4165c117ba3ad7af2b7df72687c"),
+        f(
+            "https://raw.githubusercontent.com/christophschuhmann/improved-aesthetic-predictor/6934dd81792f086e613a121dbce43082cb8be85e/sac%2Blogos%2Bava1-l14-linearMSE.pth",
+            crate::aesthetic::improved::MLP_FILE,
+            3714759,
+            "21dd590f3ccdc646f0d53120778b296013b096a035a2718c9cb0d511bff0f1e0",
+        ),
+        f(
+            "https://raw.githubusercontent.com/christophschuhmann/improved-aesthetic-predictor/6934dd81792f086e613a121dbce43082cb8be85e/LICENSE",
+            "LICENSE-improved-aesthetic-predictor.txt",
+            11357,
+            "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        ),
+    ],
+    license: "MIT/Apache-2.0 (CLIP: MIT, OpenAI, model card openai/clip-vit-large-patch14; improved-aesthetic-predictor: Apache-2.0, code and weights by C. Schuhmann, github.com/christophschuhmann/improved-aesthetic-predictor, trained on SAC, LAION-Logos and AVA ratings)",
+    purpose: "Ästhetik: bewertet Fotos nach allgemeinem Geschmack (improved-aesthetic)",
+    derived: Some(&Derived { from: "model.safetensors", target: CLIP_L14_IMAGE, size: CLIP_L14_IMAGE_SIZE, sha256: CLIP_L14_IMAGE_SHA, make: extract_clip_image }),
+    info: None,
+    class: LicenseClass::Open,
+};
+
+/// Image part of CLIP ViT-L/14 in the module folder.
+pub const CLIP_L14_IMAGE: &str = "image.safetensors";
+pub const CLIP_L14_IMAGE_SIZE: u64 = 1_215_914_856;
+pub const CLIP_L14_IMAGE_SHA: &str = "9f4718da43c0110374953e381cc40347b7203c1700a09c649f42b5e030ab9429";
+
+/// Keeps only the image part of a full CLIP file (tensor bytes unchanged).
+fn extract_clip_image(src: &Path, out: &Path) -> Result<(), String> {
+    crate::semantic::safetensors_subset(src, out, &crate::semantic::is_image_tensor)
+}
+
 /// SigLIP 2 Base (stage "Ausgewogen" of the search, `search_model.rs`): image and text tower in one file.
 pub const SIGLIP_BASE: Definition = Definition {
     id: "siglip2-base",
@@ -380,6 +425,43 @@ pub const DEPTH_BASE: Definition = Definition {
     class: LicenseClass::NonCommercial(&DEPTH_NC_TERMS),
 };
 
+/// Terms of the TOPIQ weights: CC BY-NC-SA 4.0 on the authors' weight repository (`cardData.license` of
+/// `chaofengc/IQA-PyTorch-Weights`).
+pub const TOPIQ_NC_TERMS: NonCommercial = NonCommercial {
+    name: "CC BY-NC-SA 4.0",
+    url: "https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode",
+    summary: "Das Modell darf mit Namensnennung genutzt werden, aber nicht für kommerzielle Zwecke; Bewertungen von Auftrags- oder Berufsfotos sind kommerziell.",
+    source: "https://huggingface.co/chaofengc/IQA-PyTorch-Weights",
+    attribution: "TOPIQ (C. Chen, J. Mo, J. Hou, H. Wu, L. Liao, W. Sun, Q. Yan, W. Lin), IEEE TIP 2024, arXiv:2308.03060; weights cfanet_iaa_ava_swin from chaofengc/IQA-PyTorch-Weights, CC BY-NC-SA 4.0, trained on AVA; converted locally to Safetensors by graineo",
+};
+
+/// Optional third aesthetic scorer TOPIQ-IAA (Swin-B backbone, trained on AVA): non-commercial use only. The
+/// checkpoint comes only from the authors' weight repository at a pinned revision; at installation it is turned into
+/// Safetensors locally (safe reader without running the pickle, [`crate::pth`]), the checkpoint is removed. graineo
+/// never hosts or ships the file or the conversion.
+pub const TOPIQ_IAA: Definition = Definition {
+    id: "topiq-iaa",
+    name: "Ästhetik TOPIQ-IAA (nicht kommerziell)",
+    repo: "chaofengc/IQA-PyTorch-Weights",
+    revision: "f480f1d8f73dfa374670097cb4098d4a13704165",
+    files: &[f("cfanet_iaa_ava_swin-393b41b4.pth", TOPIQ_SOURCE, 507630813, "393b41b49c41bf0ffa43ab7e13b26f374e211085f5fe2eba3408e89c8b67f935")],
+    license: "CC BY-NC-SA 4.0 (weights: chaofengc/IQA-PyTorch-Weights, model card licence; TOPIQ by C. Chen et al., trained on AVA); network implemented by graineo after the paper",
+    purpose: "Ästhetik: bewertet Fotos nach den Pixeln der Vorschau (TOPIQ-IAA, nur nicht-kommerziell)",
+    derived: Some(&Derived { from: TOPIQ_SOURCE, target: crate::aesthetic::topiq::FILE, size: TOPIQ_SIZE, sha256: TOPIQ_SHA, make: convert_topiq }),
+    info: None,
+    class: LicenseClass::NonCommercial(&TOPIQ_NC_TERMS),
+};
+
+/// The downloaded checkpoint in the module folder (consumed at installation).
+const TOPIQ_SOURCE: &str = "cfanet_iaa_ava_swin.pth";
+pub const TOPIQ_SIZE: u64 = 489_772_528;
+pub const TOPIQ_SHA: &str = "a0cc6300c33f403703a73bf397949c86aa4e696b7fa75e4665ef32481026a6d4";
+
+/// Checkpoint → Safetensors with the tensors the network needs (deterministic).
+pub fn convert_topiq(src: &Path, out: &Path) -> Result<(), String> {
+    crate::pth::to_safetensors(src, out, &crate::aesthetic::topiq::is_needed)
+}
+
 /// Neural denoising of RAWs (RawNIND UtNet2, linear variant), run by graineo's own executor (`raw::ai_denoise`). The
 /// package of the darktable project bundles a Bayer and a linear variant; only the linear one is kept (it runs after
 /// the classic demosaic). Not on Hugging Face: the GitHub release of darktable-ai at the commit of tag
@@ -414,7 +496,7 @@ fn extract_linear_model(src: &Path, out: &Path) -> Result<(), String> {
 }
 
 /// One entry of a zip archive whose name ends with `suffix` (stored or deflated, at most `limit` bytes unpacked).
-fn zip_entry(z: &[u8], suffix: &str, limit: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn zip_entry(z: &[u8], suffix: &str, limit: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let u16_at = |p: usize| z.get(p..p + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize).ok_or("zip: truncated");
     let u32_at = |p: usize| z.get(p..p + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize).ok_or("zip: truncated");
@@ -456,7 +538,7 @@ fn zip_entry(z: &[u8], suffix: &str, limit: usize) -> Result<Vec<u8>, String> {
     Err(format!("zip: {suffix} not found"))
 }
 
-pub const ALL: [&Definition; 8] = [&TEXT, &MCLIP, &IMAGE, &MOBILESAM, &LAMA, &DEPTH, &DEPTH_BASE, &AI_DENOISE];
+pub const ALL: [&Definition; 10] = [&TEXT, &MCLIP, &IMAGE, &CLIP_L14, &TOPIQ_IAA, &MOBILESAM, &LAMA, &DEPTH, &DEPTH_BASE, &AI_DENOISE];
 
 /// Modules not offered for download (Settings → Modules lists them only once installed, so they can be
 /// removed; the tools that need them stay hidden without the files). Empty: LaMa was withheld for a short
@@ -476,6 +558,10 @@ pub const SEARCH: [&Definition; 2] = [&SIGLIP_BASE, &SIGLIP_LARGE];
 /// signed module list with own mirrors (FAHRPLAN 19): such a list would set a base URL here, the
 /// pinned size and SHA-256 per file stay the check.
 pub fn url_for(d: &Definition, path: &str) -> String {
+    // a file from another fixed source than the module's repository (e.g. a small head from the authors' GitHub)
+    if path.starts_with("https://") {
+        return path.to_string();
+    }
     // graineo never hosts a non-commercial module: always its original source
     match mirror_base().filter(|_| non_commercial(d).is_none()) {
         Some(base) => format!("{}/{}/{}/{}", base.trim_end_matches('/'), d.id, d.revision, path),
@@ -655,9 +741,11 @@ pub fn install(d: &Definition, progress: &dyn Fn(u64, u64, &str), cancel: &Atomi
         if let Some(p) = z.parent() {
             std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
-        if let Some(q) = local.as_ref().filter(|_| d.repo.starts_with("https://")) {
-            // Test: a module outside Hugging Face from a plain local folder (read-only, linked)
-            let real = std::fs::canonicalize(q.join(path)).map_err(|_| format!("{path} nicht im lokalen Ordner"))?;
+        if let Some(q) = local.as_ref().filter(|_| d.repo.starts_with("https://") || path.starts_with("https://")) {
+            // Test: a module (or one file of it) outside Hugging Face from a plain local folder (read-only, linked;
+            // a file with its own https source under its target name)
+            let rel = if path.starts_with("https://") { target } else { path };
+            let real = std::fs::canonicalize(q.join(rel)).map_err(|_| format!("{rel} nicht im lokalen Ordner"))?;
             progress(finished, total.max(1), &format!("prüfe {path}"));
             if std::fs::metadata(&real).map_or(0, |m| m.len()) != size || crate::relocate::sha256(&real)? != sha {
                 return Err(format!("Prüfsumme von {path} stimmt nicht"));
@@ -694,7 +782,7 @@ pub fn install(d: &Definition, progress: &dyn Fn(u64, u64, &str), cancel: &Atomi
         // https only, limited redirects, connection setup at most 20 s; curl aborts below
         // 1 KiB/s over 60 s. In addition the loop below ends a download whose partial file has not grown
         // for two minutes. Resuming (`-C -`) makes every abort harmless.
-        let mut kind = std::process::Command::new("curl")
+        let mut kind = sysdirs::system_command("curl")
             .args(["-sSfL", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5", "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60", "--max-filesize"])
             .arg(curl_size_limit(size).to_string())
             .args(["-C", "-", "-o"])

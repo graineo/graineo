@@ -78,9 +78,10 @@ pub fn paint_ground(painter: &egui::Painter, view: egui::Rect) {
     painter.rect_filled(view, 0.0, GREY);
 }
 
-/// Paint the white frame just outside `photo` (the visible part of the photo), `line` points thick.
-pub fn paint_frame(painter: &egui::Painter, photo: egui::Rect, line: f32) {
-    painter.rect_stroke(photo, 0.0, egui::Stroke::new(line, Color32::WHITE), egui::StrokeKind::Outside);
+/// The white frame just outside `photo` (the visible part of the photo), `line` points thick, as a shape (painted
+/// into a place in the paint order taken before the photo).
+pub fn frame_shape(photo: egui::Rect, line: f32) -> egui::Shape {
+    egui::Shape::rect_stroke(photo, 0.0, egui::Stroke::new(line, Color32::WHITE), egui::StrokeKind::Outside)
 }
 
 #[cfg(test)]

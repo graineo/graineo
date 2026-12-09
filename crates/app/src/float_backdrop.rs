@@ -9,6 +9,10 @@
 //! edge ([`FADE`]). Per frame only a small mesh is built (no new blur), so zooming and
 //! panning cost nothing beyond it.
 //!
+//! The surface's own opacity follows the backdrop (1.9): the darkest and brightest tone of the blurred copy under it
+//! decide how dense the panel colour must be for its text to keep WCAG contrast ([`lr::panel_float_alpha_over`],
+//! at least [`lr::PANEL_FLOAT_MIN_ALPHA`]), smoothed in time so it never flickers while zooming or panning.
+//!
 //! Surfaces drawn before the viewer (fields of the right panel) reserve a shape slot ([`reserve`]) that [`flush`]
 //! fills once the viewer has placed the photo, so the blur never lags a frame behind a zoom or pan.
 
@@ -52,6 +56,14 @@ struct Blurred {
 struct Local {
     mapping: Option<Mapping>,
     texture: Option<(usize, egui::TextureHandle)>,
+    /// CPU copy of the blurred texture (size, pixels) for measuring the backdrop under a surface
+    pixels: Option<([usize; 2], Vec<Color32>)>,
+    /// opacity of every surface of the last frame and of this one (rectangle, opacity), for the smoothing in time
+    alpha_prev: Vec<(Rect, f32)>,
+    alpha_now: Vec<(Rect, f32)>,
+    /// start of the last frame (smoothing step)
+    frame_at: Option<std::time::Instant>,
+    frame_dt: f32,
     /// reserved slots: layer, shape index, rectangle, corner radius
     slots: Vec<(egui::LayerId, egui::layers::ShapeIdx, Rect, f32, f32)>,
     /// surfaces painted right away this frame and their time (µs), for the measurement log
@@ -171,6 +183,7 @@ pub fn set_mapping(ctx: &egui::Context, m: Option<Mapping>) {
         if let Some(mut d) = done {
             if d.generation == GENERATION.load(std::sync::atomic::Ordering::Relaxed) || l.texture.as_ref().is_none_or(|(i, _)| *i != d.index) {
                 if let Some(img) = d.image.take() {
+                    l.pixels = Some((img.size, img.pixels.clone()));
                     match l.texture.as_mut() {
                         Some((i, t)) => {
                             t.set(img, egui::TextureOptions::LINEAR);
@@ -187,7 +200,14 @@ pub fn set_mapping(ctx: &egui::Context, m: Option<Mapping>) {
 
 /// Forget the photo mapping (start of a frame: views without a photo show only the surface).
 pub fn clear_mapping() {
-    LOCAL.with(|l| l.borrow_mut().mapping = None);
+    LOCAL.with(|l| {
+        let mut l = l.borrow_mut();
+        l.mapping = None;
+        let now = std::time::Instant::now();
+        l.frame_dt = l.frame_at.map_or(0.0, |t| (now - t).as_secs_f32().min(0.25));
+        l.frame_at = Some(now);
+        l.alpha_prev = std::mem::take(&mut l.alpha_now);
+    });
 }
 
 /// Reserve the place of a surface's ground in `painter`'s layer (before its content); [`flush`] fills it.
@@ -208,7 +228,7 @@ pub fn flush(ctx: &egui::Context) {
     for (layer, idx, rect, radius, opacity) in slots {
         let mut painter = ctx.layer_painter(layer).with_clip_rect(rect.expand(1.0));
         painter.multiply_opacity(opacity);
-        let shapes = shapes(rect, radius);
+        let shapes = shapes(ctx, rect, radius);
         painter.set(idx, egui::Shape::Vec(shapes));
     }
     let us = t.elapsed().as_secs_f32() * 1e6;
@@ -227,7 +247,7 @@ pub fn flush(ctx: &egui::Context) {
 /// Paint a surface right away (surfaces drawn after the viewer, e.g. the mini equalizer).
 pub fn paint(painter: &egui::Painter, rect: Rect, radius: f32) {
     let t = std::time::Instant::now();
-    for s in shapes(rect, radius) {
+    for s in shapes(painter.ctx(), rect, radius) {
         painter.add(s);
     }
     let us = t.elapsed().as_secs_f32() * 1e6;
@@ -239,7 +259,7 @@ pub fn paint(painter: &egui::Painter, rect: Rect, radius: f32) {
 }
 
 /// Blurred photo (when it lies under `rect`) and the surface over it.
-fn shapes(rect: Rect, radius: f32) -> Vec<egui::Shape> {
+fn shapes(ctx: &egui::Context, rect: Rect, radius: f32) -> Vec<egui::Shape> {
     // where no photo lies below (panels, other fields, the window ground) the surface shows as the plain panel: what
     // the design's blur makes of panel text and edges, without the ghost of the text below
     let mut out = vec![egui::Shape::rect_filled(rect, radius, lr::PANEL())];
@@ -247,13 +267,92 @@ fn shapes(rect: Rect, radius: f32) -> Vec<egui::Shape> {
         let l = l.borrow();
         (l.mapping, l.texture.as_ref().map(|(i, t)| (*i, t.id())))
     });
+    let mut target = 1.0;
     if let (Some(m), Some((i, tex))) = (mapping, tex) {
         if i == m.index && rect.intersects(m.visible.expand(FADE)) {
             out.push(egui::Shape::mesh(blur_mesh(rect, radius, &m, tex)));
+            target = LOCAL.with(|l| match &l.borrow().pixels {
+                Some((size, px)) => match backdrop_extremes(rect, &m, *size, px) {
+                    Some((d, b)) => lr::panel_float_alpha_over(d, b),
+                    None => 1.0,
+                },
+                None => lr::panel_float_alpha(),
+            });
         }
     }
-    out.push(egui::Shape::rect_filled(rect, radius, lr::PANEL_FLOAT()));
+    let alpha = smoothed(ctx, rect, target);
+    let p = lr::PANEL();
+    out.push(egui::Shape::rect_filled(rect, radius, Color32::from_rgba_unmultiplied(p.r(), p.g(), p.b(), (alpha * 255.0).round() as u8)));
     out
+}
+
+/// Time constants of the opacity (s): denser at once when the photo below gets harder to read on, thinner slowly, so
+/// zooming and panning never make the field flicker.
+const RISE_S: f32 = 0.06;
+const FALL_S: f32 = 0.45;
+
+/// The opacity of the surface at `rect` this frame: `target`, smoothed in time against the surface of the last frame
+/// that overlaps it most (surfaces have no identity; a moved or resized field still overlaps its last place).
+fn smoothed(ctx: &egui::Context, rect: Rect, target: f32) -> f32 {
+    LOCAL.with(|l| {
+        let mut l = l.borrow_mut();
+        let prev = l
+            .alpha_prev
+            .iter()
+            .map(|(r, a)| (if r.intersects(rect) { r.intersect(rect).area() } else { 0.0 }, *a))
+            .filter(|(o, _)| *o > 0.0)
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, a)| a);
+        let a = match prev {
+            Some(p) if (p - target).abs() > 0.01 => {
+                let tau = if target > p { RISE_S } else { FALL_S };
+                let k = 1.0 - (-l.frame_dt / tau).exp();
+                ctx.request_repaint();
+                p + (target - p) * k
+            }
+            _ => target,
+        };
+        l.alpha_now.push((rect, a));
+        a
+    })
+}
+
+/// Darkest and brightest colour (by luminance) of the backdrop under `rect`: the blurred copy sampled on a grid of at
+/// most 12 × 12 points, mixed with the plain panel where the photo fades out ([`edge_alpha`]). `None` when nothing of
+/// the photo lies below.
+fn backdrop_extremes(rect: Rect, m: &Mapping, size: [usize; 2], px: &[Color32]) -> Option<(Color32, Color32)> {
+    if size[0] == 0 || size[1] == 0 || px.len() < size[0] * size[1] {
+        return None;
+    }
+    let panel = lr::PANEL();
+    let luma = |c: Color32| 0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32;
+    let n = |len: f32| ((len / 12.0).ceil() as usize).clamp(2, 12);
+    let (nx, ny) = (n(rect.width()), n(rect.height()));
+    let mut lo: Option<(f32, Color32)> = None;
+    let mut hi: Option<(f32, Color32)> = None;
+    for j in 0..ny {
+        for i in 0..nx {
+            let p = egui::pos2(rect.left() + rect.width() * (i as f32 + 0.5) / nx as f32, rect.top() + rect.height() * (j as f32 + 0.5) / ny as f32);
+            let a = edge_alpha(p, m.visible);
+            if a <= 0.0 {
+                continue;
+            }
+            let uv = uv_of(p, m);
+            let x = ((uv.x * size[0] as f32) as isize).clamp(0, size[0] as isize - 1) as usize;
+            let y = ((uv.y * size[1] as f32) as isize).clamp(0, size[1] as isize - 1) as usize;
+            let c = px[y * size[0] + x];
+            let mix = |q: u8, b: u8| (q as f32 * a + b as f32 * (1.0 - a)).round() as u8;
+            let c = Color32::from_rgb(mix(c.r(), panel.r()), mix(c.g(), panel.g()), mix(c.b(), panel.b()));
+            let v = luma(c);
+            if lo.is_none_or(|(w, _)| v < w) {
+                lo = Some((v, c));
+            }
+            if hi.is_none_or(|(w, _)| v > w) {
+                hi = Some((v, c));
+            }
+        }
+    }
+    Some((lo?.1, hi?.1))
 }
 
 /// Alpha of the blurred photo at `p`: 1 inside the visible photo, fading out over [`FADE`] across its edge.

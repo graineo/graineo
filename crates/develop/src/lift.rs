@@ -101,6 +101,16 @@ pub fn noise_model(y: &[f32], w: usize, h: usize) -> (f32, f32) {
             blocks.push(((sm / n) as f32, var));
         }
     }
+    noise_model_from_blocks(blocks)
+}
+
+/// Blocks of 16 × 16 pixels along each axis that [`noise_model`] measures on an image of `len` pixels.
+pub(crate) fn noise_blocks(len: usize) -> usize {
+    len.saturating_sub(16).div_ceil(16)
+}
+
+/// The fit of [`noise_model`] from its block statistics (mean brightness, residual variance per block, row by row).
+pub(crate) fn noise_model_from_blocks(mut blocks: Vec<(f32, f32)>) -> (f32, f32) {
     if blocks.len() < 32 {
         return (0.0, 1.0);
     }

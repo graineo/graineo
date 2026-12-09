@@ -27,7 +27,7 @@ impl crate::App {
         self.rough_views_checked = true;
         let mut dropped = 0;
         for image in photos {
-            if crate::browse::developed(image).is_some() {
+            if crate::browse::has_developed(image) {
                 crate::browse::forget_developed(image);
                 crate::developed_cache::discard(image);
                 // also the copy in memory (the photo may be the one opening right now)

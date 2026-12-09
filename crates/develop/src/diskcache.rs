@@ -40,8 +40,8 @@ use crate::{Linear, SppKey};
 /// bracket levelled to its base exposure (the stored base of an X3I carries the factor in its calibration); 13 = Quattro
 /// capture ISO 400–3200 on the high-ISO path (outlier repair, first stage on the stored values, own brightness smoothing); 14 = Quattro high-ISO
 /// path with the maker's outlier repair, grid brightness share and from ISO 6400 on as well; 15 = Quattro from capture ISO
-/// 400 on through the full chain of the maker's software; 16 = log-domain residual gain and colour gate, highlight pixels from the same layer only; 17 = Classic highlights (clipping level of small clipped lights, later fade), SD9 coring and white balance exposure time; 18 = dp Quattro highlight pixels: own value corrected by the layer's response and kept within the neighbours' range ; 19 = dp Quattro highlight pixels back to the means of the same layer's neighbours (the calibrated replacement only by switch); 20 = the Quattro high-ISO chain written anew ([`crate::quattro_hi`]: same steps, other rounding; the image border is developed like the rest); 21 = merged SFD bracket (X3I): first stage at the level of the base exposure, layers stored scaled, clipped highlights of the exposures neutral at the measured saturation; sd Quattro H: grid cells with a clipped top pixel neutral; 22 = Quattro binned by 4 has the full binned width (was 4 pixels narrower than the session); 23 = Quattro detail steps away from the middle below ISO 800: the local contrast follows the step (bases stored with a detail step by version 22 differ); 24 = Classic at a reduced resolution with non-square pixels (SD9/SD10 MED) at the output size of the camera data (was the stored size, squeezed); 25 = that resampling with the maker's kernel and sample positions (was a triangle filter); 26 = DP Merrill at MED/LOW with FPNSuppression other than 1: black level from the maker's fixed dark-shield rectangle; 27 = Quattro: range filter of the first noise reduction stage with a vectorised exponential, local contrast below ISO 800 and on the high-ISO path in f32 (ΔE00 against version 26 below 0.001 on average).
-pub const COMPUTE_PATH_VERSION: u32 = 27;
+/// 400 on through the full chain of the maker's software; 16 = log-domain residual gain and colour gate, highlight pixels from the same layer only; 17 = Classic highlights (clipping level of small clipped lights, later fade), SD9 coring and white balance exposure time; 18 = dp Quattro highlight pixels: own value corrected by the layer's response and kept within the neighbours' range ; 19 = dp Quattro highlight pixels back to the means of the same layer's neighbours (the calibrated replacement only by switch); 20 = the Quattro high-ISO chain written anew ([`crate::quattro_hi`]: same steps, other rounding; the image border is developed like the rest); 21 = merged SFD bracket (X3I): first stage at the level of the base exposure, layers stored scaled, clipped highlights of the exposures neutral at the measured saturation; sd Quattro H: grid cells with a clipped top pixel neutral; 22 = Quattro binned by 4 has the full binned width (was 4 pixels narrower than the session); 23 = Quattro detail steps away from the middle below ISO 800: the local contrast follows the step (bases stored with a detail step by version 22 differ); 24 = Classic at a reduced resolution with non-square pixels (SD9/SD10 MED) at the output size of the camera data (was the stored size, squeezed); 25 = that resampling with the maker's kernel and sample positions (was a triangle filter); 26 = DP Merrill at MED/LOW with FPNSuppression other than 1: black level from the maker's fixed dark-shield rectangle; 27 = Quattro: range filter of the first noise reduction stage with a vectorised exponential, local contrast below ISO 800 and on the high-ISO path in f32 (ΔE00 against version 26 below 0.001 on average); 28 = Merrill fast way: GPU shaders without loop counters (the high-ISO prefilter path rounds differently, ΔE00 against version 27 max 0.2 on single pixels); 29 = Merrill fast way: row offset fits over row moments (same acceptance decisions, row offsets within 0.001 counts).
+pub const COMPUTE_PATH_VERSION: u32 = 29;
 /// Upper limit of the cache.
 pub const MAX_BYTES: u64 = 20 << 30;
 /// At least this much must remain free on the volume.
@@ -61,14 +61,14 @@ pub fn dir() -> Option<PathBuf> {
 }
 
 /// Test variables that change the base without being part of the key also bypass the cache.
-const UNKEYED_TEST_VARS: [&str; 2] = ["GRAINEO_NO_DISK_CACHE", "X3F_SPP_TEST"];
+const UNKEYED_TEST_VARS: [&str; 1] = ["GRAINEO_NO_DISK_CACHE"];
 
 /// Developer switches of the Sigma development (measurements: another merge of an X3I bracket, single steps of the
 /// Quattro chain on or off) change the base as well and are not part of the key: a run with one of them neither reads
 /// nor writes the cache, so a measurement never leaves a deviating base behind for normal runs. Switches that only
 /// log, time or choose the processor (the key names it) do not count.
 const UNKEYED_SWITCH_PREFIXES: [&str; 2] = ["GRAINEO_QUATTRO_", "GRAINEO_X3I_"];
-const HARMLESS_SWITCHES: [&str; 4] = ["GRAINEO_QUATTRO_LOG", "GRAINEO_QUATTRO_TIMING", "GRAINEO_QUATTRO_GPU", "GRAINEO_QUATTRO_GPU_PROFILE"];
+const HARMLESS_SWITCHES: [&str; 3] = ["GRAINEO_QUATTRO_LOG", "GRAINEO_QUATTRO_TIMING", "GRAINEO_QUATTRO_GPU"];
 
 fn changes_the_base(name: &str) -> bool {
     UNKEYED_TEST_VARS.contains(&name) || (UNKEYED_SWITCH_PREFIXES.iter().any(|p| name.starts_with(p)) && !HARMLESS_SWITCHES.contains(&name))
@@ -92,12 +92,14 @@ fn compute_line(version: u32) -> String {
 }
 
 /// Full key text (also stored in the file header and compared on reading).
-fn key_text(path: &Path, key: &SppKey, gpu: bool) -> Option<String> {
-    key_text_for(path, key, gpu, COMPUTE_PATH_VERSION)
+fn key_text(path: &Path, key: &SppKey) -> Option<String> {
+    key_text_for(path, key, COMPUTE_PATH_VERSION)
 }
 
 /// [`key_text`] for a given version of the computing method (tests simulate other versions).
-fn key_text_for(path: &Path, key: &SppKey, gpu: bool, version: u32) -> Option<String> {
+fn key_text_for(path: &Path, key: &SppKey, version: u32) -> Option<String> {
+    // the way of computing; written as before (`gpu=true` = the fast way), so existing entries stay valid
+    let gpu = key.engine == crate::spp::SppEngine::Fast;
     let path = std::fs::canonicalize(path).ok()?;
     let m = std::fs::metadata(&path).ok()?;
     // Append CA correction only if on, so existing entries stay valid.
@@ -121,6 +123,9 @@ fn key_text_for(path: &Path, key: &SppKey, gpu: bool, version: u32) -> Option<St
     let ca = ca + &crate::quattro_hi::cache_tag();
     // Quattro detail step away from the camera's setting (only then, so existing entries stay valid)
     let ca = if key.detail == 0 { ca } else { ca + &format!("detail={}\n", key.detail) };
+    // revision of the fast way (2: Quattro's first stage below the high-ISO chain on the graphics card), so its
+    // entries never mix with those of the earlier fast way
+    let ca = if gpu { ca + "fast=2\n" } else { ca };
     // Foveon detail bands away from Sigma's detail (only then, so existing entries stay valid)
     let ca = if key.texture == crate::settings::TEXTURE_NEUTRAL { ca } else { ca + &format!("texture={},{}\n", key.texture[0], key.texture[1]) };
     // own highlight rebuild of Foveon layers (only when switched on, so existing entries stay valid)
@@ -190,20 +195,19 @@ pub fn highlight_note(path: &Path) -> Option<u8> {
 
 /// SPP base from the cache or newly computed (and then stored).
 /// Bit-exactly the same result as [`crate::spp::working_key`] with the same arguments.
-pub fn working_key(path: &Path, key: &SppKey, gpu: bool, cancel: &AtomicBool) -> Result<Linear, String> {
+pub fn working_key(path: &Path, key: &SppKey, cancel: &AtomicBool) -> Result<Linear, String> {
     // lens profile (distortion, vignetting): a step on the stored base without it, not stored itself
     if let Some(g) = &key.lens {
         let plain = SppKey { lens: None, ..key.clone() };
-        return working_key(path, &plain, gpu, cancel).map(|lin| crate::lens::correct_base(path, g, lin));
+        return working_key(path, &plain, cancel).map(|lin| crate::lens::correct_base(path, g, lin));
     }
     LAST_HIT.with(|h| h.set(false));
-    let gpu = gpu && pools::gpu_allowed();
     // Grey bases (black and white the Sigma way) are cheap to compute and are not stored
     // a mix of the neural denoising (0 < ai < 100) is cheap from its two stored bases and is not stored itself
     let mix = key.ai > 0 && key.ai < 100;
     // Merrill with the highlight sliders away from the middle: a cheap step on the stored base, not stored itself
     let hl_step = !key.prepared && key.highlight.on && !key.highlight.is_default();
-    let entry = if disabled() || key.mono || mix || hl_step { None } else { key_text(path, key, gpu).and_then(|t| Some((file_for(path, &t)?, t))) };
+    let entry = if disabled() || key.mono || mix || hl_step { None } else { key_text(path, key).and_then(|t| Some((file_for(path, &t)?, t))) };
     if let Some((file, text)) = &entry {
         if let Some(lin) = load(file, text) {
             log(|| format!("Plattencache: Treffer {}", file.display()));
@@ -213,10 +217,12 @@ pub fn working_key(path: &Path, key: &SppKey, gpu: bool, cancel: &AtomicBool) ->
     }
     let errors = pools::gpu_errors();
     let lin = if key.ai > 0 {
-        crate::ai_denoise::working(path, key, cancel, &|k| working_key(path, k, gpu, cancel))?
+        crate::ai_denoise::working(path, key, cancel, &|k| working_key(path, k, cancel))?
     } else {
-        crate::spp::working_key(path, key, gpu, cancel)?
+        crate::spp::working_key(path, key, cancel)?
     };
+    // never stored nor handed out without pixels (also not from the neural denoising)
+    lin.check_filled()?;
     // Stored only when no GPU error was counted meanwhile (also GPU work the driver discarded silently, see
     // `pools::gpu_errors`): the GPU paths then compute on the processor, but a base is kept on disk for good and
     // must never carry a stale GPU buffer, so a doubtful one is not stored (computed again next time).
@@ -534,7 +540,9 @@ fn load(file: &Path, text: &str) -> Option<Linear> {
     let mut buf = vec![0u8; len];
     f.read_exact(&mut buf).ok()?;
     let t_read = t.elapsed();
-    let lin = parse(&buf, text);
+    // a base without pixels (an earlier version stored one when the photo was left during the Quattro chain) counts as
+    // damaged
+    let lin = parse(&buf, text).filter(|l| l.check_filled().is_ok());
     log(|| format!("disk cache: read {t_read:.0?}, unpacked+verified {:.0?}", t.elapsed() - t_read));
     if lin.is_none() {
         // Damaged or outdated: discard
@@ -822,7 +830,7 @@ mod tests {
         let photo = dir.join("PHOTO.X3F");
         std::fs::write(&photo, b"not a real photo, only its path, size and time count").unwrap();
         let key = SppKey::default();
-        let text = key_text(&photo, &key, false).unwrap();
+        let text = key_text(&photo, &key).unwrap();
         assert!(text.contains(&compute_line(COMPUTE_PATH_VERSION)), "{text}");
         // nothing of the program itself in the key
         assert!(!text.contains("exe=") && !text.contains("app="), "{text}");
@@ -847,7 +855,7 @@ mod tests {
         assert!(file.exists());
 
         // another computing method: another key (other file name), the old entry does not count …
-        let newer = key_text_for(&photo, &key, false, COMPUTE_PATH_VERSION + 1).unwrap();
+        let newer = key_text_for(&photo, &key, COMPUTE_PATH_VERSION + 1).unwrap();
         assert_ne!(newer, text);
         assert_ne!(file_for(&photo, &newer), file_for(&photo, &text));
         assert!(!written_by(&file, COMPUTE_PATH_VERSION + 1));
@@ -874,7 +882,7 @@ mod tests {
     #[test]
     fn print_key_text() {
         if let Some(p) = std::env::var_os("GRAINEO_KEY_TEXT_OF") {
-            println!("KEY<{}>KEY", key_text(Path::new(&p), &SppKey::default(), false).unwrap());
+            println!("KEY<{}>KEY", key_text(Path::new(&p), &SppKey::default()).unwrap());
         }
     }
 
@@ -909,7 +917,7 @@ mod tests {
 
     #[test]
     fn developer_switches_bypass_the_cache() {
-        for v in ["GRAINEO_NO_DISK_CACHE", "X3F_SPP_TEST", "GRAINEO_X3I_MERGE", "GRAINEO_QUATTRO_HIGHPATH", "GRAINEO_QUATTRO_RAWGRID", "GRAINEO_QUATTRO_HIGH6400", "GRAINEO_QUATTRO_FULL_ALL", "GRAINEO_QUATTRO_FULL_DUMP2"] {
+        for v in ["GRAINEO_NO_DISK_CACHE", "GRAINEO_X3I_MERGE", "GRAINEO_QUATTRO_HIGHPATH", "GRAINEO_QUATTRO_RAWGRID", "GRAINEO_QUATTRO_HIGH6400", "GRAINEO_QUATTRO_FULL_ALL", "GRAINEO_QUATTRO_FULL_DUMP2"] {
             assert!(changes_the_base(v), "{v}");
         }
         for v in ["GRAINEO_QUATTRO_LOG", "GRAINEO_QUATTRO_TIMING", "GRAINEO_QUATTRO_GPU", "GRAINEO_DATA_DIR", "GRAINEO_LOG", "PATH"] {
@@ -955,6 +963,21 @@ mod tests {
         let (d0, d1) = (lin.detail.as_ref().unwrap(), back.detail.as_ref().unwrap());
         assert_eq!((d0.l.as_slice(), d0.base, d0.scale), (d1.l.as_slice(), d1.base, d1.scale));
         assert!(load(&file, "anders").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A stored base without pixels (an earlier version stored one when the photo was left during the Quattro chain;
+    /// every later opening then crashed in the output stage) is never handed out: it counts as damaged and is removed.
+    #[test]
+    fn an_empty_base_on_disk_is_never_loaded() {
+        let dir = std::env::temp_dir().join(format!("x3f-cache-empty-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("e-f.sppc");
+        let empty = Linear { mono: false, haze: None, toneq: None, width: 0, height: 0, data: Vec::new(), detail: None };
+        std::env::set_var("GRAINEO_CACHE_MIN_FREE_GB", "0");
+        store(&file, "k", &empty).unwrap();
+        assert!(load(&file, "k").is_none());
+        assert!(!file.exists(), "the empty entry is removed");
         let _ = std::fs::remove_dir_all(dir);
     }
 

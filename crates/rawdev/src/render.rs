@@ -104,10 +104,60 @@ pub fn tone_zones(shadows: f32, highlights: f32, u: f32, narrow: bool) -> f32 {
 /// Steepest fall of the Shadows/Highlights curve of process 3 in EV per EV: where the mask follows the pixel (edges,
 /// fine detail) the output still rises by at least 0.3 EV per EV, nothing turns lighter than its brighter surroundings.
 pub const SH_MAX_FALL: f32 = 0.7;
-/// Detail limit of Shadows/Highlights of process 3 in EV ([`develop::tone_eq::ExtraCurve::with_detail_limit`]):
-/// deviations from the mask well below it (fur, foliage, texture) keep their contrast, larger ones (edges the mask
-/// bleeds across) take the pixel's own brightness.
-pub const SH_DETAIL_SIGMA: f32 = 0.4;
+/// Detail limit of Shadows/Highlights of process 4 ([`develop::tone_eq::DetailLimit`]), chosen by measurement on five
+/// RAWs (two meadows in evening shade, dune grass, forest and snow, bare tree against an evening sky) at Shadows
+/// +30/+60/+100 and Highlights −60, against 1.8.1 and against plain exposure, and on the halo comparison of
+/// 05.12.2026 (`docs/analyse-schatten-matsch-2026-12-06.md`):
+/// - width σ = 1 EV: texture deviations of 0.2–0.5 EV leave the decision to 80–96 %, deviations of 2 EV and more (a
+///   thin branch, an edge crossing the cell) fall back to the pixel, which the mask follows as in 1.8.1; σ 0.5 kept
+///   less detail (meadow 0.73 against 0.78) without any gain at edges.
+/// - range width τ = 0.5 EV of the local mean: cells across an edge with 1 EV and more difference weigh under 4 %,
+///   so the local mean stays on the pixel's side; with a plain mean (τ → ∞) flat surfaces next to an edge moved by
+///   up to −0.15 EV (a seam), with 0.5 by at most −0.03 EV.
+/// - reach 2 cells of the grid (≈ 6 pixels of the analysed preview): wider reaches kept no more detail with τ 0.5
+///   but widened the seam.
+/// - spread κ = 0.25 EV: pixels on the transition of a hard edge (horizon, sky against a roof) see cell means from
+///   both sides; without this brake they got a light and a dark line of 1–2 px (−0.11 EV at Highlights −100), with
+///   κ 0.25 at most −0.03 EV (1.8.1 itself shows ±0.02 there); the meadow keeps 0.78 instead of 0.80.
+///
+/// Mid level (blocks of 4 × 4 cells, ≈ 12 preview pixels), added after a field of leaves (Nikon D850, evening shade)
+/// still looked flat at Shadows +100: the fine level kept the blades, but the shading of leaves and clumps over
+/// 16–64 pixels was still followed by the mask and compressed where the curve falls (band 16–64 px kept 0.84 at
+/// exposure 0 and 0.51 at exposure +0.86, plain exposure 0.95–0.99); with the mid level 0.92 and 0.68, fine detail
+/// (2–8 px) 0.86 → 0.94 and 0.62 → 0.79:
+/// - width σ = 2 EV and range width τ = 1 EV: leaf shading of 0.3–1 EV counts in the block mean and leaves the
+///   decision; τ 1.5 kept a little more (0.83 at +0.86) but blocks across edges then weighed in (0.2–0.35 EV next to
+///   the edges of a red tower and a horizon).
+/// - reach 3 blocks; 4 blocks and σ 2.5 kept no more. Blocks of 2 or 3 cells kept less (0.69/0.74 against 0.76).
+/// - spread κ² = 1/8 EV² and inner spread κ² = 1/8 EV²: blocks a hard edge crosses (cell means disagree inside) and
+///   pixels whose block means disagree keep the plain decision; 1/4 kept 0.76 instead of 0.72 at +0.86 but moved the
+///   surface next to a tower edge by 0.13 instead of 0.07 EV.
+/// - texture gate κ² = 0.005 EV² (cell means spreading by ≈ 0.07 EV): only inside texture. Without it a flat surface
+///   beside a soft 1 EV step (a lit field next to a shaded one) got a rim of −0.066/+0.050 EV (1.8.1: −0.022/+0.012,
+///   test `detail_limit_keeps_texture_without_halo`), with it −0.041/+0.028; the field keeps 0.92/0.68 instead of
+///   0.94/0.72.
+/// Edges: the horizon stays within ±0.03 EV of 1.8.1 (no line), thin rims 1–4 px at most +0.037/−0.053 EV (1.8.1
+/// +0.026/−0.037); what moves more next to the tower (up to 0.07 EV) is its restored cylinder shading, not a rim.
+pub const SH_DETAIL_LIMIT: develop::tone_eq::DetailLimit = develop::tone_eq::DetailLimit {
+    fine: develop::tone_eq::DetailLevel { sigma: 1.0, tau: 0.5, radius: 2.0, inv_kappa2: 16.0, inner_inv_kappa2: 0.0, texture_kappa2: 0.0 },
+    mid: Some(develop::tone_eq::DetailLevel { sigma: 2.0, tau: 1.0, radius: 3.0, inv_kappa2: 8.0, inner_inv_kappa2: 8.0, texture_kappa2: 0.005 }),
+};
+
+/// Does this edit render Shadows/Highlights with the detail limit (process 4, a slider set, developed view)?
+pub fn sh_detail_needed(s: &Settings) -> bool {
+    sh_needed(s) && develop::process::sh_keeps_detail(s)
+}
+
+/// The tone-equalizer stage of Shadows/Highlights (process 3 and later) for the masks `tm`, with exposure `ev` acting
+/// after it: the curve [`sh_curve`] on the edge-preserving mask, in process 4 with the detail limit and counted by the
+/// noise brake. `None` when Shadows/Highlights do not act. Shared by the CPU stage ([`prepare`]) and the GPU
+/// pack (`RawDoc::gpu_toneq`).
+pub fn sh_apply<'a>(s: &Settings, tm: &'a ToneMasks, ev: f32) -> Option<develop::tone_eq::Apply<'a>> {
+    let mask = tm.sh.as_ref()?;
+    let detail = develop::process::sh_keeps_detail(s).then_some(SH_DETAIL_LIMIT);
+    let brake = detail.is_some();
+    Some(develop::tone_eq::Apply::new(&sh_mask_settings(), mask, ev, false).with_extra(sh_curve(s)).with_detail_limit(detail).with_brake(brake))
+}
 
 /// Do Shadows/Highlights of this edit act through the tone equalizer's mask (process 3, a slider set)?
 pub fn sh_on_toneq(s: &Settings) -> bool {
@@ -156,7 +206,7 @@ pub fn sh_needed(s: &Settings) -> bool {
 }
 
 /// Masks of the tone-equalizer stage of an image or a part of it: the equalizer's own (its settings) and the one of
-/// Shadows/Highlights of process 3 ([`sh_mask_settings`]); each only when needed.
+/// Shadows/Highlights of process 3 and later ([`sh_mask_settings`]); each only when needed.
 #[derive(Clone, Default)]
 pub struct ToneMasks {
     pub eq: Option<develop::tone_eq::Mask>,
@@ -232,7 +282,7 @@ impl Params {
         }
         let plain = doc.plain.load(std::sync::atomic::Ordering::Relaxed) || linear;
         // per-camera saturation of the standard development (only for RAWs; finished images skip the curve)
-        let saturation = if doc.finished || doc.apple.is_some() || camera_look || plain { 1.0 } else { raw::development::camera_saturation(&doc.info.maker, &doc.info.model) };
+        let saturation = if doc.finished || doc.apple.is_some() || camera_look || plain { 1.0 } else { raw::development::camera_saturation_for(&doc.info.maker, &doc.info.model, s.process) };
         // process 2: inset primaries around the curve, so bright saturated colours run smoothly to white
         let primaries = (develop::process::modern(s) && !doc.finished && !linear).then_some(SIGMOID_PRIMARIES);
         let tone = Sigmoid { contrast: 1.8 * (0.55 * c).exp2(), saturation, primaries, ..raw::development::default_tone() };
@@ -308,7 +358,9 @@ impl Params {
             haze: None,
             toneq: None,
             brake: self.brake,
-            scene: false,
+            kind: crate::gpu::OutKind::Encoded,
+            keep: false,
+            false_color: None,
         })
     }
 
@@ -445,13 +497,16 @@ impl Params {
 }
 
 /// Camera profile (DCP) at `path`, read once per process and kept (profiles are small; the file is only read).
-pub fn camera_profile(path: &str) -> Option<Arc<raw::dcp::Profile>> {
+/// `stored` is the settings value (`cameraProfile`): a profile file name resolved against the profile folders
+/// (`raw::dcp::resolve`); paths outside those folders are never opened.
+pub fn camera_profile(stored: &str) -> Option<Arc<raw::dcp::Profile>> {
+    let path = stored;
     static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Option<Arc<raw::dcp::Profile>>>>> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Some(p) = cache.lock().ok()?.get(path) {
         return p.clone();
     }
-    let p = raw::dcp::Profile::load(std::path::Path::new(path)).map(Arc::new);
+    let p = raw::dcp::resolve(path).and_then(|f| raw::dcp::Profile::load(&f)).map(Arc::new);
     if p.is_none() {
         eprintln!("camera profile not readable: {path}");
     }
@@ -583,8 +638,7 @@ pub fn prepare(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], 
         let field = match haze {
             Some(f) => f,
             None => {
-                let flat: Vec<f32> = px.iter().flatten().copied().collect();
-                own = develop::dehaze::HazeField::analyze(&flat, w, h, 1.0);
+                own = develop::companions::haze(develop::companions::Picture { data: px.as_flattened(), width: w, height: h });
                 &own
             }
         };
@@ -599,8 +653,13 @@ pub fn prepare(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], 
             }
         }
     }
+    // process 4: the masks before the noise brake, which counts the brightening by Shadows/Highlights (masks handed in
+    // come from the preview stage and do not depend on it; process 3 keeps its order)
+    let mut masks = if sh_detail_needed(s) { tone_masks(&out, w, h, s, toneq) } else { None };
+    let ev = doc.base_ev_for(s) + s.exposure as f32;
     if let Some((le, ce)) = s.noise_brake.exponents().filter(|_| brake_active(s)) {
         let p = Params::new(doc, s);
+        let sh_lift = masks.as_ref().and_then(|tm| sh_apply(s, tm, ev));
         let brake = match base {
             Some(b) if b.len() == w * h * 3 => develop::lift::Brake::from_base(b, le, ce),
             _ => {
@@ -610,7 +669,11 @@ pub fn prepare(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], 
         };
         let exposure = s.exposure as f32;
         out.par_iter_mut().enumerate().for_each(|(k, v)| {
-            let g = p.brightening_ev(*v, mask[k], exposure).exp2();
+            let mut lift = p.brightening_ev(*v, mask[k], exposure);
+            if let Some(t) = &sh_lift {
+                lift += t.brightening_ev(k % w, k / w, *v);
+            }
+            let g = lift.exp2();
             if g > 1.0 {
                 // pre-shrink the detail so that the following uniform gain g amplifies it only by g^exp
                 let q = brake.apply(*v, brake.base(k), g);
@@ -618,11 +681,12 @@ pub fn prepare(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], 
             }
         });
     }
-    if let Some(tm) = tone_masks(&out, w, h, s, toneq) {
-        let ev = doc.base_ev_for(s) + s.exposure as f32;
+    if masks.is_none() {
+        masks = tone_masks(&out, w, h, s, toneq);
+    }
+    if let Some(tm) = masks {
         let eq = tm.eq.as_ref().map(|m| develop::tone_eq::Apply::new(&s.tone_eq, m, ev, false));
-        let sh_settings = sh_mask_settings();
-        let sh = tm.sh.as_ref().map(|m| develop::tone_eq::Apply::new(&sh_settings, m, ev, false).with_extra(sh_curve(s)));
+        let sh = sh_apply(s, &tm, ev);
         out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
             for (x, v) in row.iter_mut().enumerate() {
                 // both gains from the same pixel (the GPU stage does the same, gpu_out.wgsl teq_gain)
@@ -699,8 +763,8 @@ pub fn render_finished_haze(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, m
         develop::profile::blend(&mut img, &base, s.profile_amount.clamp(0.0, 1.0));
     }
     // X-Trans: false colors at fine edges (full resolution only; the preview bins the pixels)
-    if doc.info.sensor == raw::Sensor::XTrans && s.raw.false_color > 0.0 && full_resolution(geo) {
-        crate::false_color::suppress(&mut img, s.raw.false_color);
+    if let Some(strength) = doc.false_color_strength(s, full_resolution(geo)) {
+        crate::false_color::suppress(&mut img, strength);
     }
     if s.raw.texture != 0.0 && !develop::process::modern(s) {
         structure(&mut img, s.raw.texture, geo.scale);
@@ -786,6 +850,202 @@ pub fn box_blur(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
 
 /// The blacks slider's curve, shared with the local corrections (same numbers for global and masked blacks).
 pub use masks::{blacks_ev, BLACKS_OFFSET};
+
+/// Shadows/Highlights of process 4 on a synthetic scene: fine texture keeps its contrast (detail limit), edges keep
+/// the halo freedom of process 3. As in the app the mask is analysed on a 3× smaller copy (the preview stage) and
+/// applied at full size.
+#[cfg(test)]
+mod detail_limit_tests {
+    use super::*;
+    use develop::tone_eq::{Grid, Mask};
+    use std::sync::Arc;
+
+    const W: usize = 1800;
+    const H: usize = 1350;
+    /// Horizon (sky above); below: texture left of `SPLIT`, flat ground right of it, a 1 EV brighter flat field right
+    /// of `STEP` (a soft edge); a flat disk in the sky.
+    const HORIZON: usize = 600;
+    const SPLIT: usize = 800;
+    const STEP: usize = 1350;
+    const DISK: (f32, f32, f32) = (1300.0, 300.0, 160.0);
+
+    /// Scene in log2 relative to middle gray: sky `sky` EV (with texture `sky_tex`), ground and disk `ground` EV,
+    /// texture of `tex` EV (blades one pixel wide: a fixed pseudo-random pattern) on the left part of the ground.
+    fn scene(sky: f32, sky_tex: f32, ground: f32, tex: f32) -> Vec<f32> {
+        let mut r = 0x2545F491u32;
+        let mut noise = || {
+            r ^= r << 13;
+            r ^= r >> 17;
+            r ^= r << 5;
+            (r as f32 / u32::MAX as f32) * 2.0 - 1.0
+        };
+        // uniform in −1 … 1 has a spread of 1/√3
+        let unit = 3f32.sqrt();
+        let mid = raw::tone::MID_GRAY.log2();
+        let mut out = vec![0f32; W * H * 3];
+        for y in 0..H {
+            for x in 0..W {
+                let (dx, dy) = (x as f32 - DISK.0, y as f32 - DISK.1);
+                let n = noise() * unit;
+                let ev = if y < HORIZON {
+                    if dx * dx + dy * dy < DISK.2 * DISK.2 { ground } else { sky + sky_tex * n }
+                } else if x < SPLIT {
+                    ground + tex * n
+                } else if x < STEP {
+                    ground
+                } else {
+                    ground + 1.0
+                };
+                out[(y * W + x) * 3..(y * W + x) * 3 + 3].fill((ev + mid).exp2());
+            }
+        }
+        out
+    }
+
+    /// Log2 gain per pixel of Shadows/Highlights for `process` (mask from the 3× smaller copy, as the preview stage).
+    fn gains(data: &[f32], process: u8, shadow: f64, highlight: f64) -> Vec<f32> {
+        let (w3, h3) = (W / 3, H / 3);
+        let mut small = vec![0f32; w3 * h3 * 3];
+        for y in 0..h3 {
+            for x in 0..w3 {
+                for c in 0..3 {
+                    let mut v = 0.0;
+                    for j in 0..3 {
+                        for i in 0..3 {
+                            v += data[((3 * y + j) * W + 3 * x + i) * 3 + c];
+                        }
+                    }
+                    small[(y * w3 + x) * 3 + c] = v / 9.0;
+                }
+            }
+        }
+        let s = Settings { process, shadow, highlight, ..Default::default() };
+        let grid = Arc::new(Grid::analyze(&small, w3, h3, 1.0, &sh_mask_settings()));
+        let tm = ToneMasks { eq: None, sh: Some(Mask::resample(grid, W, H, [0, 0, W, H])) };
+        let t = sh_apply(&s, &tm, 0.0).unwrap();
+        (0..W * H).map(|i| t.gain(i % W, i / W, [data[3 * i], data[3 * i + 1], data[3 * i + 2]]).log2()).collect()
+    }
+
+    fn mean(v: impl Iterator<Item = f32>) -> f32 {
+        let (s, n) = v.fold((0f64, 0usize), |(s, n), x| (s + x as f64, n + 1));
+        (s / n.max(1) as f64) as f32
+    }
+
+    /// Detail kept in the textured rectangle `[x0, x1) × [y0, y1)`: regression of the output's deviation from its 9×9
+    /// mean on the input's (1 = as before), and the mean change there (EV).
+    fn texture(data: &[f32], g: &[f32], (x0, x1, y0, y1): (usize, usize, usize, usize)) -> (f32, f32) {
+        let l = |i: usize| data[3 * i].log2();
+        let (mut sxy, mut sxx) = (0f64, 0f64);
+        let mut lift = Vec::new();
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (mut mi, mut mo) = (0f32, 0f32);
+                for j in y - 4..=y + 4 {
+                    for i in x - 4..=x + 4 {
+                        mi += l(j * W + i);
+                        mo += l(j * W + i) + g[j * W + i];
+                    }
+                }
+                let k = y * W + x;
+                let di = l(k) - mi / 81.0;
+                let dout = l(k) + g[k] - mo / 81.0;
+                sxy += (di * dout) as f64;
+                sxx += (di * di) as f64;
+                lift.push(g[k]);
+            }
+        }
+        ((sxy / sxx) as f32, mean(lift.into_iter()))
+    }
+
+    /// Rims (EV; 0 = no halo): mean gain 2–12 px from an edge minus the gain 40–80 px away on the same flat side, for
+    /// the ground below the horizon, inside the disk and on both sides of the soft 1 EV step.
+    fn rims(g: &[f32]) -> [f32; 4] {
+        let ground = |a: usize, b: usize| mean((HORIZON + a..HORIZON + b).flat_map(|y| (SPLIT + 100..STEP - 100).map(move |x| y * W + x)).map(|k| g[k]));
+        let disk = |a: f32, b: f32| {
+            mean((0..W * H).filter(|&k| {
+                let (dx, dy) = ((k % W) as f32 - DISK.0, (k / W) as f32 - DISK.1);
+                let d = DISK.2 - (dx * dx + dy * dy).sqrt();
+                d >= a && d < b
+            }).map(|k| g[k]))
+        };
+        let step = |x0: usize, x1: usize| mean((HORIZON + 150..H - 50).flat_map(|y| (x0..x1).map(move |x| y * W + x)).map(|k| g[k]));
+        [ground(2, 12) - ground(40, 80), disk(2.0, 12.0) - disk(40.0, 80.0), step(STEP - 12, STEP - 2) - step(STEP - 80, STEP - 40), step(STEP + 2, STEP + 12) - step(STEP + 40, STEP + 80)]
+    }
+
+    #[test]
+    fn detail_limit_keeps_texture_without_halo() {
+        // ground in the falling stretch of the shadows curve (−1.5 EV), blades ±0.3 EV; bright sky (+2 EV) with
+        // ±0.2 EV texture (clouds) for Highlights
+        let data = scene(2.0, 0.2, -1.5, 0.3);
+        let ground_tex = (20, SPLIT - 20, HORIZON + 120, H - 20);
+        let sky_tex = (20, DISK.0 as usize - DISK.2 as usize - 120, 20, HORIZON - 120);
+        let mut bad = Vec::new();
+        for (sh, hl) in [(0.3, 0.0), (0.6, 0.0), (1.0, 0.0), (0.0, -0.6), (0.0, -1.0), (1.0, -1.0)] {
+            let g3 = gains(&data, develop::process::V18, sh, hl);
+            let g4 = gains(&data, develop::process::V19, sh, hl);
+            let tex = if sh > 0.0 { ground_tex } else { sky_tex };
+            let (d3, l3) = texture(&data, &g3, tex);
+            let (d4, l4) = texture(&data, &g4, tex);
+            let (r3, r4) = (rims(&g3), rims(&g4));
+            println!("shadows {sh:+.1} highlights {hl:+.1}: texture detail {d3:.2} → {d4:.2}, change {l3:+.2} → {l4:+.2} EV; rims ground/disk/step dark/step bright {r3:+.3?} → {r4:+.3?} EV");
+            if d4 < 0.85 || d4 > 1.02 || (l4 - l3).abs() >= 0.12 {
+                bad.push(format!("{sh} {hl}: texture {d4} / {l3} → {l4}"));
+            }
+            if r3.iter().zip(&r4).any(|(a, b)| b.abs() > a.abs() + 0.03) {
+                bad.push(format!("{sh} {hl}: rims {r3:?} → {r4:?}"));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    /// The mid level keeps the shading of leaves (blobs of ≈ 50 px, ±0.4 EV, on ground in the falling stretch of the
+    /// curve): without it the mask follows the blobs and Shadows +100 flattens them; with it they keep most of their
+    /// contrast. Kept contrast = 1 + regression of the log gain on the blob pattern (1 = as before).
+    #[test]
+    fn mid_level_keeps_leaf_shading() {
+        let mid = raw::tone::MID_GRAY.log2();
+        let pattern = |x: usize, y: usize| 0.4 * (std::f32::consts::TAU * x as f32 / 48.0).sin() * (std::f32::consts::TAU * y as f32 / 52.0).sin();
+        let mut data = vec![0f32; W * H * 3];
+        for y in 0..H {
+            for x in 0..W {
+                let ev = if y < HORIZON { 2.0 } else { -1.5 + pattern(x, y) };
+                data[(y * W + x) * 3..(y * W + x) * 3 + 3].fill((ev + mid).exp2());
+            }
+        }
+        let kept = |limit: develop::tone_eq::DetailLimit| {
+            let g = gains_with(&data, limit, 1.0);
+            let ks: Vec<usize> = (HORIZON + 150..H - 50).flat_map(|y| (50..W - 50).map(move |x| y * W + x)).collect();
+            let gm = mean(ks.iter().map(|&k| g[k]));
+            let (mut sgp, mut spp) = (0f64, 0f64);
+            for &k in &ks {
+                let p = pattern(k % W, k / W) as f64;
+                sgp += (g[k] - gm) as f64 * p;
+                spp += p * p;
+            }
+            1.0 + (sgp / spp) as f32
+        };
+        let fine_only = kept(develop::tone_eq::DetailLimit { mid: None, ..SH_DETAIL_LIMIT });
+        let both = kept(SH_DETAIL_LIMIT);
+        println!("leaf shading kept at Shadows +100: fine level only {fine_only:.2}, with the mid level {both:.2}");
+        assert!(both >= 0.85 && both > fine_only + 0.15, "{fine_only} → {both}");
+    }
+
+    /// Log2 gain per pixel of Shadows +`shadow` (process 4) with the detail limit `limit` (mask as in [`gains`]).
+    fn gains_with(data: &[f32], limit: develop::tone_eq::DetailLimit, shadow: f64) -> Vec<f32> {
+        let (w3, h3) = (W / 3, H / 3);
+        let small: Vec<f32> = (0..w3 * h3 * 3)
+            .map(|i| {
+                let (p, c) = (i / 3, i % 3);
+                let (x, y) = (p % w3, p / w3);
+                (0..9).map(|k| data[((3 * y + k / 3) * W + 3 * x + k % 3) * 3 + c]).sum::<f32>() / 9.0
+            })
+            .collect();
+        let s = Settings { process: develop::process::V19, shadow, ..Default::default() };
+        let mask = Mask::resample(Arc::new(Grid::analyze(&small, w3, h3, 1.0, &sh_mask_settings())), W, H, [0, 0, W, H]);
+        let t = develop::tone_eq::Apply::new(&sh_mask_settings(), &mask, 0.0, false).with_extra(sh_curve(&s)).with_detail_limit(Some(limit));
+        (0..W * H).map(|i| t.gain(i % W, i / W, [data[3 * i], data[3 * i + 1], data[3 * i + 2]]).log2()).collect()
+    }
+}
 
 #[cfg(test)]
 mod blacks_tests {
@@ -1002,5 +1262,14 @@ mod primaries_tests {
                 q(&mut sat[k], 0.95)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod saturation_process_tests {
+    /// The Nikon saturation factor starts with the 1.9 kernels (edits of 1.8 and older render as before).
+    #[test]
+    fn nikon_factor_starts_with_v19() {
+        assert_eq!(raw::development::NIKON_SATURATION_PROCESS, develop::process::V19);
     }
 }

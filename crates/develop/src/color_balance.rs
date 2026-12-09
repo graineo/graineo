@@ -275,6 +275,8 @@ pub struct Grade {
 
 /// Grid points per axis of the 3D table of [`Grade::apply`].
 const LUT_N: usize = 65;
+/// Length of [`Grade::gpu_block`].
+pub const GPU_BLOCK_LEN: usize = 23 + ucs::LUT_ELEM;
 
 impl Grade {
     /// `None` when the grading does nothing (wheels at zero strength and the fine adjustment neutral).
@@ -294,7 +296,7 @@ impl Grade {
     pub fn untabled(s: &Settings) -> Option<Self> {
         let f = &s.grade_fine;
         let wheels = [s.grade_shadows, s.grade_midtones, s.grade_highlights];
-        let global_on = s.process >= crate::process::CURRENT && s.grade_global[1] > 0.0;
+        let global_on = s.process >= crate::process::V18 && s.grade_global[1] > 0.0;
         if !global_on && wheels.iter().all(|w| w[1] <= 0.0) && f.brilliance.iter().chain(f.saturation.iter()).all(|v| *v == 0.0) {
             return None;
         }
@@ -302,7 +304,7 @@ impl Grade {
         let wheel = |w: [f32; 2], k: f32| ych_to_grading(w[1].clamp(0.0, 1.0) * k, wheel_angle(w[0]));
         // process 3: each wheel's hue comes from a table of its own operation on the grey of its own range, so the
         // same wheel value tints alike in shadows, midtones and highlights (process 2 used one factor table for all)
-        let p3 = s.process >= crate::process::CURRENT;
+        let p3 = s.process >= crate::process::V18;
         let wheel_op = |w: [f32; 2], k: f32, op: Op| if p3 { ych_to_grading(w[1].clamp(0.0, 1.0) * k, wheel_angle_p3(op, w[0], w[1])) } else { wheel(w, k) };
         let sh = wheel_op(s.grade_shadows, CHROMA[0], Op::Lift);
         let mi = wheel_op(s.grade_midtones, CHROMA[1], Op::Power);
@@ -329,6 +331,20 @@ impl Grade {
     /// Points per axis and values of the 3D table over the encoded cube (empty for [`Self::untabled`]).
     pub fn table(&self) -> (usize, &[[f32; 3]]) {
         (LUT_N, &self.lut)
+    }
+
+    /// The parameters of [`Self::pixel`] for the card (`look_gpu_grade.wgsl`, same order): shadows, midtones,
+    /// highlights, saturation, brilliance (3 each), global wheel (on, a, b), mask (sw, hw, mw, fulcrum), fine, then
+    /// the sRGB gamut boundary ([`ucs::srgb_gamut_lut`]).
+    pub fn gpu_block(&self) -> Vec<f32> {
+        let mut b = Vec::with_capacity(GPU_BLOCK_LEN);
+        for v in [self.shadows, self.midtones, self.highlights, self.saturation, self.brilliance] {
+            b.extend(v);
+        }
+        let g = self.global.unwrap_or([0.0; 2]);
+        b.extend([self.global.is_some() as u32 as f32, g[0], g[1], self.sw, self.hw, self.mw, self.fulcrum, self.fine as u32 as f32]);
+        b.extend(ucs::srgb_gamut_lut());
+        b
     }
 
     fn build_table(&self) -> Vec<[f32; 3]> {

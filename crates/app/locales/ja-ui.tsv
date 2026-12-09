@@ -1026,7 +1026,6 @@ zurück ins Raster (wenn kein Werkzeug offen ist)	グリッドに戻る（ツー
 Info-Einblendung im Bild ein/aus	画像上の情報オーバーレイの表示/非表示
 vorheriges / nächstes Foto (⌥: Zoom behalten)	前 / 次の画像（⌥：ズームを維持）
 Einpassen ↔ 100 % (auch Leertaste)	全体表示 ↔ 100 %（スペースも可）
-Einpassen ↔ 100 %	全体表示 ↔ 100 %
 Vorher ↔ Nachher	補正前 ↔ 補正後
 Referenz: Kamera-JPEG	リファレンス：カメラJPEG
 Farbe ↔ Schwarzweiß	カラー ↔ 白黒
@@ -4576,7 +4575,7 @@ Morgen (5–11 Uhr)	朝（5–11時）
 Tagsüber (11–17 Uhr)	昼（11–17時）
 Abend (17–22 Uhr)	夕方（17–22時）
  · sucht …	 · 検索中…
-Freie Wörter suchen in Dateiname, Ordner, Stichwörtern, Personen, KI-Beschreibung, Bildtext und Sammlungen, auch Wortteile und Wortformen.\n\n### Vorschläge\nBeim Tippen zeigt die Liste passende Personen, Orte, Stichwörter, Sammlungen, Ordner, Kameras und Objektive mit ihrer Art. „:“ oder der Anfang eines Feldnamens zeigt die Felder; Tab oder ↩ übernimmt, z. B. camera:"" mit dem Cursor zwischen den Anführungszeichen, danach folgen die Werte. ↓/↑ wählen, Esc schließt die Liste.\n\n### Suchsyntax\na | b – eines · -wort – ohne · "…" – genau so\naperture:<=2.8 focal:20-35 iso:>=1600 shutter:<=1/60\nyear:2020 month:7 day:15 weekday:sa time:abend date:>2020-05\nrating:>=3 label:red flag:picked ai:good has:person no:keyword\n\nOrte sind Stichwörter unter einem Oberbegriff „Orte“ (oder „Places“).	任意の語で、ファイル名、フォルダ、キーワード、人物、AI の説明、キャプション、コレクションを検索できます。語の一部や語形も対象です。\n\n### 候補\n入力中、一致する人物、場所、キーワード、コレクション、フォルダ、カメラ、レンズが種類付きで表示されます。「:」またはフィールド名の先頭でフィールドが表示され、Tab または ↩ で確定すると camera:"" のように引用符の間にカーソルが入り、続いて値が表示されます。↓/↑ で選択、Esc でリストを閉じます。\n\n### 検索構文\na | b – いずれか · -語 – 除外 · "…" – 完全一致\naperture:<=2.8 focal:20-35 iso:>=1600 shutter:<=1/60\nyear:2020 month:7 day:15 weekday:土 time:夜 date:>2020-05\nrating:>=3 label:red flag:picked ai:good has:person no:keyword\n\n場所は上位語「Orte」（または「Places」）の下にあるキーワードです。
+Freie Wörter suchen in Dateiname, Ordner, Stichwörtern, Personen, KI-Beschreibung, Bildtext und Sammlungen, auch Wortteile und Wortformen.\n\n### Vorschläge\nBeim Tippen zeigt die Liste passende Personen, Orte, Stichwörter, Sammlungen, Ordner, Kameras und Objektive mit ihrer Art. „:“ oder der Anfang eines Feldnamens zeigt die Felder; Tab oder ↩ übernimmt, z. B. camera:"" mit dem Cursor zwischen den Anführungszeichen, danach folgen die Werte. ↓/↑ wählen, Esc schließt die Liste.\n\n### Suchsyntax\na | b – eines · -wort – ohne · "…" – genau so\naperture:<=2.8 focal:20-35 iso:>=1600 shutter:<=1/60\nyear:2020 month:7 day:15 weekday:sa time:abend date:>2020-05\nrating:>=3 label:red flag:picked ai:good has:person no:keyword\naesthetic:>=75 aesthetic.general:>=75 aesthetic.any:>=80 aesthetic.all:>=60\n\nOrte sind Stichwörter unter einem Oberbegriff „Orte“ (oder „Places“).	任意の語で、ファイル名、フォルダ、キーワード、人物、AI の説明、キャプション、コレクションを検索できます。語の一部や語形も対象です。\n\n### 候補\n入力中、一致する人物、場所、キーワード、コレクション、フォルダ、カメラ、レンズが種類付きで表示されます。「:」またはフィールド名の先頭でフィールドが表示され、Tab または ↩ で確定すると camera:"" のように引用符の間にカーソルが入り、続いて値が表示されます。↓/↑ で選択、Esc でリストを閉じます。\n\n### 検索構文\na | b – いずれか · -語 – 除外 · "…" – 完全一致\naperture:<=2.8 focal:20-35 iso:>=1600 shutter:<=1/60\nyear:2020 month:7 day:15 weekday:土 time:夜 date:>2020-05\nrating:>=3 label:red flag:picked ai:good has:person no:keyword\naesthetic:>=75 aesthetic.general:>=75 aesthetic.any:>=80 aesthetic.all:>=60\n\n場所は上位語「Orte」（または「Places」）の下にあるキーワードです。
 Tag (11–17 Uhr)	日中（11–17 時）
 Hoch	縦
 Quer	横
@@ -5084,8 +5083,8 @@ Läuft im Hintergrund mit Fortschritt und lässt sich abbrechen; ⌘Z nimmt alle
 Alles	すべて
 Aufnahmedaten	撮影データ
 Keine Metadaten: nur Bild und Farbprofil	メタデータなし：画像とカラープロファイルのみ
-Aufnahmedaten: Kamera, Objektiv, Blende, Zeit, ISO, Datum, Urheber	撮影データ：カメラ、レンズ、絞り、シャッター速度、ISO、日付、著作権
-Alles: zusätzlich Stichwörter, Beschreibung, Sterne, Etikett	すべて：キーワード、説明、星、ラベルも追加
+Aufnahmedaten: Kamera, Objektiv, Blende, Zeit, ISO, Datum, Urheber, Copyright	撮影データ：カメラ、レンズ、絞り、シャッター速度、ISO、日付、作成者、著作権
+Alles: zusätzlich Titel, Beschreibung, Stichwörter, Sterne, Etikett	すべて：タイトル、説明、キーワード、星、ラベルも追加
 Standort (GPS) mitschreiben	位置情報（GPS）を含める
 Nur wenn das Original einen Standort hat	元画像に位置情報がある場合のみ
 Filter werden geladen …	フィルターを読み込み中…
@@ -7106,7 +7105,7 @@ Grafikkarte nicht mehr verfügbar – graineo rechnet bis zum Neustart auf dem P
 Farbe oder Schwarzweiß.	カラーまたはモノクロ。
 **Schwarzweiß** entwickelt das Foto in Graustufen. Bei Sigma-Fotos mischt graineo dafür die Sensorschichten direkt (Abschnitt „S/W-Mischung“). Zurück auf **Farbe** stellt das farbige Bild wieder her.	**白黒**は写真をグレースケールで現像します。Sigma の写真では、graineo がセンサーの各層を直接ミックスします（「白黒ミックス」セクション）。**カラー**に戻すとカラー画像に戻ります。
 Welches Licht im Foto als neutral gilt.	写真の中でどの光をニュートラルとみなすか。
-**Wie Aufnahme** übernimmt die Einstellung der Kamera, **Automatisch** schätzt sie aus dem Bild, die Vorgaben (Tageslicht, Schatten, Bewölkt …) passen zu typischem Licht. Mit der Pipette eine Stelle anklicken, die weiß oder grau sein soll. Temperatur und Tönung darunter stimmen fein nach. Mit **W** ändern Mausrad oder senkrechtes Ziehen am Bild die Temperatur, nach einem zweiten W die Tönung (⇧ fein); das dritte W oder Esc beendet. Ein Klick setzt weiter neutral, der Modus bleibt danach an.	**撮影時の設定**はカメラの設定を使い、**自動**は画像から推定し、プリセット（昼光、日陰、曇り …）は典型的な光に合わせます。スポイトで白またはグレーであるべき箇所をクリックします。下の色温度と色かぶり補正で微調整します。 **W** では写真上でマウスホイールまたは上下ドラッグにより色温度を、もう一度 W で色かぶり補正を変更します（⇧で微調整）。3回目の W または Esc で終了。クリックは従来どおりニュートラルを設定し、その後もモードは続きます。
+**Wie Aufnahme** übernimmt die Einstellung der Kamera, **Automatisch** schätzt sie aus dem Bild, die Vorgaben (Tageslicht, Schatten, Bewölkt …) passen zu typischem Licht. Mit der Pipette eine Stelle anklicken, die weiß oder grau sein soll. Temperatur und Tönung darunter stimmen fein nach. Mit **W** ändern Mausrad oder senkrechtes Ziehen am Bild die Temperatur, nach einem zweiten W die Tönung (⇧ fein); das dritte W oder Esc beendet. Ein Klick setzt weiter neutral, der Modus bleibt danach an. **⇧-Klick** nimmt eine weitere Probe dazu, **−** und **+** ändern die Größe der Messfläche.	**撮影時の設定**はカメラの設定を使い、**自動**は画像から推定し、プリセット（昼光、日陰、曇り …）は典型的な光に合わせます。スポイトで白またはグレーであるべき箇所をクリックします。下の色温度と色かぶり補正で微調整します。 **W** では写真上でマウスホイールまたは上下ドラッグにより色温度を、もう一度 W で色かぶり補正を変更します（⇧で微調整）。3回目の W または Esc で終了。クリックは従来どおりニュートラルを設定し、その後もモードは続きます。 **⇧クリック**でサンプルを追加、**−** と **+** で測定範囲の大きさを変更します。
 Profile werden gelesen …	プロファイルを読み込み中 …
 Keine Adobe-Profile installiert	Adobe プロファイルがインストールされていません
 Profil (eigenes, lensfun oder Adobe) für dieses Foto, die Auswahl oder alle Fotos dieses Objektivs wählen	この写真、選択範囲、またはこのレンズの全写真にプロファイル（カスタム、lensfun、Adobe）を選択
@@ -7778,8 +7777,8 @@ Unterordner mit Fotos: {n}	写真のあるサブフォルダ: {n}
 {t} · 1 Foto geändert	{t} · 1枚を変更
 Farben am Bild einstellen	写真上で色を調整
 Neutral – keine Farbe	ニュートラル – 色なし
-Weißabgleich · Temperatur: Klick neutral · Rad/Ziehen ändert, ⇧ fein · W: Tönung · ⇧-Klick weitere Probe · −/+ Größe · Esc beendet	ホワイトバランス · 色温度：クリックでニュートラル · ホイール/ドラッグで変更、⇧で微調整 · W：色かぶり · ⇧クリックでサンプル追加 · −/+ サイズ · Escで終了
-Weißabgleich · Tönung: Klick neutral · Rad/Ziehen ändert, ⇧ fein · W: aus · ⇧-Klick weitere Probe · −/+ Größe · Esc beendet	ホワイトバランス · 色かぶり：クリックでニュートラル · ホイール/ドラッグで変更、⇧で微調整 · W：オフ · ⇧クリックでサンプル追加 · −/+ サイズ · Escで終了
+Temperatur · Klick: neutral · Rad: ändern · W: Tönung	色温度 · クリック: ニュートラル · ホイール: 変更 · W: 色かぶり
+Tönung · Klick: neutral · Rad: ändern · Esc beendet	色かぶり · クリック: ニュートラル · ホイール: 変更 · Esc で終了
 Farben am Bild einstellen (Farbmischer: Mausrad oder Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Farbton → Sättigung → Luminanz → aus)	写真上で色を調整（カラーミキサー：マウスホイールまたはドラッグでポインター下の色範囲を変更、⇧で微調整。もう一度C：色相 → 彩度 → 輝度 → オフ）
 Weißabgleich am Bild (Klick: neutral setzen; Mausrad oder Ziehen ändert, ⇧ fein; nochmal W: Temperatur → Tönung → aus)	写真上のホワイトバランス（クリック：ニュートラル設定、マウスホイールまたはドラッグで変更、⇧で微調整。もう一度W：色温度 → 色かぶり補正 → オフ）
 {n} ungesichtet	未確認 {n}
@@ -7990,9 +7989,389 @@ Grenze {a} nicht erreicht: {b} bei {c} px, Qualität {d}	上限 {a} に届きま
 {a} · Qualität {b}	{a} · 品質 {b}
  · auf {a} px verkleinert	 · {a} px に縮小
 Vorschauen pausiert: weniger als {a} GB frei	プレビュー一時停止: 空き容量が {a} GB 未満
+Import angehalten: Ziel voll	インポート停止: 保存先がいっぱい
+Import angehalten: Bibliothek gesperrt	インポート停止: ライブラリがロック中
+Import angehalten	インポート停止中
+Import abbrechen?	インポートを中止しますか?
+Kopiertes bleibt in der Bibliothek, der Rest wird nicht importiert.	コピー済みのものはライブラリに残り、残りはインポートされません。
+Import verwerfen?	インポートを破棄しますか?
+Schon Kopiertes bleibt in der Bibliothek, der Rest wird nicht importiert.	コピー済みのものはライブラリに残り、残りはインポートされません。
+Weiter importieren	インポートを続ける
+Import fertig	インポート完了
+IMPORT	インポート
+Geht dort weiter, wo der Import stehen blieb	中断したところから続けます
+Verwerfen …	破棄…
+Schon Kopiertes bleibt in der Bibliothek	コピー済みのものはライブラリに残ります
+Hält nach dem aktuellen Foto an	現在の写真の後で停止します
+Abbrechen …	中止…
+Kopiertes bleibt in der Bibliothek	コピー済みのものはライブラリに残ります
+WARTET	待機中
+Aus der Warteschlange nehmen	待ち行列から外す
+Ergebnis zeigen	結果を表示
+Import wartet auf die Karte	インポートはカードを待っています
+Import wartet: andere Karte eingelegt	インポート待機中: 別のカードが挿入されています
+Import wartet auf das Ziel	インポートは保存先を待っています
+Import wartet auf „Verschieben nach …“	インポートは「移動先…」を待っています
+Import unterbrochen · {a} von {b}	インポート中断 · {a} / {b}
+Import angehalten · {a} von {b}	インポート停止中 · {a} / {b}
+Import wartet	インポート待機中
+noch etwa {a}	残り約 {a}
+Import fertig · {a} · {b} Fehler	インポート完了 · {a} · エラー {b} 件
+Import abgebrochen · {a}	インポート中止 · {a}
+Import fertig · {a}	インポート完了 · {a}
+{a} von {b} Fotos	{a} / {b} 枚
+Fotos erscheinen laufend in der Bibliothek.	写真は順次ライブラリに表示されます。
+{a} einreihen	{a} を順番待ちに追加
+Wird abgeschlossen …	完了処理中…
+Startet nach dem laufenden Import.	実行中のインポートの後に開始します。
+{a} von {b} Fotos sind kopiert und eingetragen.	{b} 枚中 {a} 枚をコピーして登録しました。
+Beim nächsten Start geht der Import weiter.	次回起動時にインポートを続けます。
+Mitteilungen	通知
+Mitteilung, wenn ein Import fertig ist	インポート完了時に通知
+Nur wenn graineo nicht im Vordergrund ist.	graineo が前面にないときのみ。
+Import nicht bereit	インポートの準備ができていません
+Hinzufügen · {a}	追加中 · {a}
+Keine Fotos importiert	読み込んだ写真はありません
+Angaben übernommen · {a}	情報を適用 · {a}
+0 neu · {a} schon da	新規 0 · 既存 {a}
 Filter: {a}	フィルター: {a}
 · Filter: {a}	· フィルター: {a}
 1 Foto ausgeblendet · {a}	1 枚の写真を非表示 · {a}
 {n} Fotos ausgeblendet · {a}	{n} 枚の写真を非表示 · {a}
 Filter aufheben	フィルターを解除
 Alle Filter aufheben	すべてのフィルターを解除
+Bei Paaren	ペアの場合
+Gezeigte Fassung	表示中のバージョン
+Beide	両方
+Je Paar die Fassung, die das Raster zeigt	各ペアでグリッドに表示中のバージョン
+Je Paar das RAW	各ペアの RAW
+Je Paar das Kamera-JPEG	各ペアのカメラ JPEG
+RAW und Kamera-JPEG	RAW とカメラ JPEG
+RAW+JPEG, das RAW gilt – Klick zeigt beide	RAW+JPEG、RAW が有効 – クリックで両方を表示
+RAW+JPEG, das JPEG gilt – Klick zeigt beide	RAW+JPEG、JPEG が有効 – クリックで両方を表示
+Diese Fassung gilt – Klick klappt das Paar zu	このバージョンが有効 – クリックでペアを閉じる
+Das JPEG zeigen	JPEG を表示
+Das RAW zeigen	RAW を表示
+JPEG gezeigt	JPEG を表示
+RAW gezeigt	RAW を表示
+JPEG gezeigt ({n} Paare)	JPEG を表示（{n} ペア）
+RAW gezeigt ({n} Paare)	RAW を表示（{n} ペア）
+Gezeigte Fassung nicht gespeichert: {e}	表示バージョンを保存できません: {e}
+Kein RAW+JPEG-Paar ausgewählt	RAW+JPEG ペアが選択されていません
+Diese Fassung zeigen	このバージョンを表示
+Beide Fassungen zeigen	両方のバージョンを表示
+{n} Paare ausgewählt, verschieden	{n} ペアを選択、混在
+{n} Paare ausgewählt	{n} ペアを選択
+Referenz: RAW – ⇧R zum Umschalten	参照: RAW – ⇧R で切り替え
+RAW+JPEG: andere Fassung zeigen (Auswahl: alle Paare)	RAW+JPEG: もう一方のバージョンを表示（選択: すべてのペア）
+Paar	ペア
+Andere Fassung zeigen	もう一方のバージョンを表示
+2 Dateien: RAW und Kamera-JPEG	2 ファイル: RAW とカメラ JPEG
+{n} RAW+JPEG-Paare: je RAW und Kamera-JPEG ({m} Dateien)	RAW+JPEG ペア {n} 組: それぞれ RAW とカメラ JPEG（{m} ファイル）
+Nur das Kamera-JPEG – das RAW bleibt	カメラ JPEG のみ – RAW は残ります
+{n} Kamera-JPEGs allein – ihre RAWs bleiben	カメラ JPEG {n} 枚のみ – RAW は残ります
+Nur das RAW – das Kamera-JPEG bleibt	RAW のみ – カメラ JPEG は残ります
+{n} RAWs allein – ihre Kamera-JPEGs bleiben	RAW {n} 枚のみ – カメラ JPEG は残ります
+{a} ({d}) · {b} → Papierkorb	{a}（{d}）· {b} → ゴミ箱
+{n} RAW+JPEG-Paare	RAW+JPEG ペア {n} 組
+nur das Kamera-JPEG, das RAW bleibt	カメラ JPEG のみ、RAW は残ります
+{n} Kamera-JPEGs ohne ihre RAWs	RAW を除くカメラ JPEG {n} 枚
+nur das RAW, das Kamera-JPEG bleibt	RAW のみ、カメラ JPEG は残ります
+{n} RAWs ohne ihre Kamera-JPEGs	カメラ JPEG を除く RAW {n} 枚
+Sortieren und filtern	並べ替えとフィルター
+Filter: Etikett	フィルター: ラベル
+Filter: Sterne ab (Klick: weiter, Rechtsklick: Auswahl)	フィルター: 最低星数（クリック: 次へ、右クリック: 選択）
+Filtern	フィルター
+Sterne ab	星の下限
+Mehr in der Bibliothek	ライブラリで詳しく
+Alle Filter in der Bibliothek zeigen	ライブラリですべてのフィルターを表示
+Jetzt fertig rechnen (mehr Kerne, Lüfter möglich)	今すぐ完了（コア増加、ファンが回る場合あり）
+Jetzt fertig rechnen	今すぐ完了
+ · läuft seit {t}	 · {t} 前から実行中
+Suchindex ergänzen …	検索インデックスを更新中 …
+Ruhig: Massenarbeit pausiert (Akku)	静音：一括処理を一時停止中（バッテリー）
+Suchindex	検索インデックス
+Aufnahmedaten, Texte und Orte lesen: {a} von {b}	撮影データ・テキスト・場所を読み込み中：{b} 件中 {a} 件
+Suchvektoren	検索ベクトル
+Läuft schon mit voller Geschwindigkeit	すでに最高速度で実行中
+ · wartet auf {w}	 · {w} を待機中
+Gesichter: wartet auf {w}	顔：{w} を待機中
+Netzteil	電源アダプタ
+Auswahl · {n} Fotos	選択 · {n}枚
+Ästhetik {a} von 100 (roh {b}) · {c}	美しさ {a}/100（生値 {b}）· {c}
+Noch zu wenige bewertete Fotos ({a} von {b})	評価済みの写真がまだ足りません（{a}/{b}）
+Noch nicht gelernt	まだ学習していません
+Der persönliche Bewerter lernt aus deinen Fotos mit 3 Sternen oder mehr und markierten Fotos (mindestens 50 in 5 Ordnern). Einstellungen → Bibliothek → Ästhetik	個人の評価は★3以上とフラグ付きの写真から学習します（5フォルダーに50枚以上）。設定 → ライブラリ → 美しさ
+Alle Fotos des Bereichs, nach Wert sortiert	範囲内のすべての写真（値順）
+Die 20 Fotos mit dem höchsten Wert	値が最も高い20枚
+Die 50 Fotos mit dem höchsten Wert	値が最も高い50枚
+Top 20	上位20
+Top 50	上位50
+je Serie	シリーズごと
+Nur das Foto mit dem höchsten Wert je Serie	シリーズごとに最も値の高い写真のみ
+bewertet {a} / {b}	評価中 {a} / {b}
+bewertet …	評価中 …
+Bewerten abbrechen (berechnete Werte bleiben)	評価を中止（計算済みの値は残ります）
+Beste Fotos	ベストフォト
+{a} schon bewertet, {b} werden neu eingelesen, ca. {c}	{a}枚は評価済み、{b}枚を読み込み、約{c}
+Bewerter: {a}	評価方法: {a}
+Bewerten	評価
+Fotos des Bereichs nach Ästhetik sortiert (Auswahl, sonst die Ansicht); Fotos, Ordner oder Sammlungen hier ablegen	範囲内の写真を美しさ順に表示（選択、なければ表示中）。写真・フォルダー・コレクションをここにドロップ
+Hier ablegen: beste Fotos finden	ここにドロップ: ベストフォトを探す
+Beste Fotos finden (Auswahl, sonst die Ansicht)	ベストフォトを探す（選択、なければ表示中）
+Beste Fotos in dieser Sammlung …	このコレクションのベストフォト …
+Beste Fotos in diesem Ordner …	このフォルダーのベストフォト …
+Beste Fotos der Auswahl …	選択のベストフォト …
+Beste Fotos · {a}	ベストフォト · {a}
+Ästhetik	美しさ
+Bewerter	評価方法
+Bibliothek im Hintergrund bewerten	ライブラリをバックグラウンドで評価
+Persönlicher Bewerter	個人の評価
+Braucht mindestens {a} gute Fotos (3 Sterne oder mehr, oder markiert) in {b} Ordnern	{b}フォルダーに良い写真（★3以上またはフラグ付き）が{a}枚以上必要です
+lernt …	学習中 …
+gelernt aus {a} Fotos · {b} · {c}	{a}枚から学習 · {b} · {c}
+Treffsicherheit (AUC, nach Ordnern geprüft): {a}. Sortierhilfe: bringt Kandidaten nach oben, innerhalb einer Serie oft unsicher.	精度（AUC、フォルダー単位で検証）: {a}。並べ替えの補助で、候補を上位に出します。シリーズ内では不確かなことがあります。
+noch nicht gelernt · {a} von {b} guten Fotos	未学習 · 良い写真 {a}/{b}
+Rang 0–100, z. B. >=80	順位 0–100、例: >=80
+Persönlich	個人
+Persönlich (lernt aus deinen Sternen)	個人（あなたの★から学習）
+lernt noch	学習中
+Vorschau fehlgeschlagen	プレビューに失敗しました
+Die Datei ist beschädigt oder abgeschnitten und lässt sich nicht lesen	ファイルが破損しているか途中で切れているため、読み込めません
+Mit voller Geschwindigkeit fertig rechnen (Lüfter möglich)	全速力で計算を完了（ファンが回ることがあります）
+Modul nicht geladen	モジュールが読み込まれていません
+Bewertet Fotos nach allgemeinem Geschmack (improved-aesthetic), ohne eigene Sterne.	一般的な好みで写真を評価します（improved-aesthetic）。自分の★は不要です。
+{a} von {b} Fotos eingelesen · Rest in „Beste Fotos“	{b}枚中{a}枚を読み込み済み · 残りは「ベストフォト」で
+improved-aesthetic braucht für jedes Foto einen eigenen Bildvektor (CLIP ViT-L/14, etwa 0,4 s je Foto). Er wird leise im Hintergrund berechnet, solange dieser Bewerter gewählt ist.	improved-aesthetic には写真ごとに専用の画像ベクトル（CLIP ViT-L/14、1枚あたり約0.4秒）が必要です。この評価方法を選んでいる間、バックグラウンドで静かに計算されます。
+improved-aesthetic (allgemeiner Geschmack)	improved-aesthetic（一般的な好み）
+improved	improved
+Ästhetik (CLIP ViT-L/14 + improved-aesthetic)	美しさ（CLIP ViT-L/14 + improved-aesthetic）
+Ästhetik: bewertet Fotos nach allgemeinem Geschmack (improved-aesthetic)	美しさ：一般的な好みで写真を評価（improved-aesthetic）
+TOPIQ	TOPIQ
+TOPIQ-IAA (nicht kommerziell)	TOPIQ-IAA（非商用）
+Ästhetik TOPIQ-IAA (nicht kommerziell)	美的評価 TOPIQ-IAA（非商用）
+Ästhetik: bewertet Fotos nach den Pixeln der Vorschau (TOPIQ-IAA, nur nicht-kommerziell)	美的評価：プレビューのピクセルから写真を評価（TOPIQ-IAA、非商用のみ）
+Das Modell darf mit Namensnennung genutzt werden, aber nicht für kommerzielle Zwecke; Bewertungen von Auftrags- oder Berufsfotos sind kommerziell.	クレジット表記のうえで利用できますが、商用目的には使えません。受注・業務の写真の評価は商用にあたります。
+{a} schon bewertet, {b} werden neu bewertet, ca. {c}	{a} 枚は評価済み、{b} 枚を新たに評価、約 {c}
+Bewertet Fotos nach den Pixeln der Vorschau (TOPIQ-IAA, gelernt an AVA-Bewertungen).	プレビューのピクセルから写真を評価します（TOPIQ-IAA、AVA の評価で学習）。
+{a} von {b} Fotos bewertet	{b} 枚中 {a} 枚を評価済み
+{a} von {b} Fotos bewertet · Rest in „Beste Fotos“	{b} 枚中 {a} 枚を評価済み・残りは「ベストフォト」で
+TOPIQ-IAA rechnet für jedes Foto ein eigenes Netz auf den Pixeln der Vorschau (etwa 0,7 s je Foto). Das geschieht leise im Hintergrund, solange dieser Bewerter gewählt ist. Nur für nicht-kommerzielle Nutzung.	TOPIQ-IAA は各写真のプレビューのピクセルで独自のネットワークを計算します（1 枚あたり約 0.7 秒）。この評価方法を選んでいる間、バックグラウンドで静かに行われます。非商用のみ。
+Kameraprofile	カメラプロファイル
+Kameraprofile (DCP)	カメラプロファイル (DCP)
+Eigene Kameraprofile	自分のカメラプロファイル
+Erscheinen in der Profilwahl der Fotos dieser Kamera, zusammen mit installierten Adobe- und RawTherapee-Profilen (nur gelesen)	そのカメラの写真のプロファイル選択に、インストール済みの Adobe・RawTherapee プロファイル（読み取りのみ）と一緒に表示されます
+Ordner der eigenen Kameraprofile zeigen	自分のカメラプロファイルのフォルダを表示
+Kameraprofil hinzufügen …	カメラプロファイルを追加 …
+Kameraprofil hinzufügen	カメラプロファイルを追加
+DCP-Dateien wählen; sie werden geprüft und in den eigenen Ordner kopiert	DCP ファイルを選択。確認後、自分のフォルダにコピーされます
+Kameraprofil (DCP)	カメラプロファイル (DCP)
+Nur die eigene Kopie; im Papierkorb wiederherstellbar	自分のコピーのみ。ゴミ箱から復元できます
+„{a}“ für {b} hinzugefügt	「{a}」を {b} 用に追加しました
+{n} Kameraprofile hinzugefügt	{n} 件のカメラプロファイルを追加しました
+„{a}“ ist schon vorhanden	「{a}」はすでにあります
+{n} schon vorhanden	{n} 件はすでにあります
+„{a}“ ist kein lesbares Kameraprofil	「{a}」は読み取れるカメラプロファイルではありません
+{n} Dateien sind keine lesbaren Kameraprofile	{n} 件のファイルは読み取れるカメラプロファイルではありません
+Kameraprofil · {a}	カメラプロファイル · {a}
+Kameraprofil nicht gefunden – Matrizen der Datei	カメラプロファイルが見つかりません – ファイルの行列
+Profilordner	プロファイルフォルダ
+Sigma-Fotos auf dem Prozessor bitgleich rechnen statt schnell auf der Grafikkarte	Sigma の写真をグラフィックカードで高速に処理する代わりに、プロセッサでビット単位で同一に処理します
+Grafikkarte wird vorbereitet …	グラフィックカードを準備中 …
+Speicher knapp – warte …	メモリ不足 – 待機中 …
+Warte auf andere Berechnung …	別の計算を待機中 …
+Datei wird gelesen …	ファイルを読み込み中 …
+Warte auf genaue Basis …	正確なベースを待機中 …
+Warte auf Vorschau …	プレビューを待機中 …
+Warte auf genaue Ansicht …	正確な表示を待機中 …
+Erste Nutzung der Grafikkarte: Gerät und Shader werden eingerichtet ({p}, seit {n} s). Das geschieht einmal je Programmstart.	グラフィックカードの初回使用：デバイスとシェーダーを設定中（{p}、{n} 秒経過）。起動ごとに一度だけ行われます。
+Das System meldet Speicherdruck: Vorausarbeit ruht, die Berechnung des Fotos läuft langsamer.	システムがメモリ逼迫を報告：先行処理は停止中、写真の計算は遅くなります。
+Die Berechnung für dieses Foto wartet am Tor „{g}“, das gerade belegt ist: {h} (seit {n} s).	この写真の計算はゲート「{g}」で待機中（使用中）：{h}（{n} 秒経過）。
+andere Berechnung	別の計算
+Läuft: {k} (seit {n} s).	実行中：{k}（{n} 秒経過）。
+Uneinig	不一致
+Wo die Bewerter am weitesten auseinanderliegen (Fotos mit mindestens zwei Werten)	評価器の差が最も大きい写真（値が2つ以上ある写真）
+Spannweite {n}	差 {n}
+{c}: Rang {a} von 100 (roh {b})	{c}: 順位 {a}/100（生値 {b}）
+{c}: kein Wert	{c}: 値なし
+Schärfen 50	シャープ 50
+Rücktaste	Backspace
+Enter	Enter
+Zoom umschalten: Einpassen ↔ zuletzt benutzte Stufe (auch Leertaste)	ズーム切り替え：全体表示 ↔ 最後に使った倍率（スペースキーでも）
+Zoom umschalten	ズーム切り替え
+Einpassen ↔ zuletzt benutzte Zoomstufe an dieser Stelle (ohne aktives Werkzeug)	全体表示 ↔ この位置で最後に使った倍率（ツール未使用時）
+Fokusfeld der Kamera ein/aus (Z/Klick: zoomt an diese Stelle)	カメラのフォーカスエリア オン/オフ（Z/クリック：その位置にズーム）
+Klick oder {k}: an diese Stelle zoomen	クリックまたは {k}：この位置にズーム
+Zoom umschalten: Einpassen ↔ zuletzt benutzte Stufe (an Fokuspunkt, Gesicht oder schärfster Stelle)	ズーム切り替え：全体表示 ↔ 最後に使った倍率（フォーカス点、顔、または最もシャープな位置）
+nach Aufnahmedatum	撮影日順
+Jahr, zweistellig	年（2桁）
+Monat, englisches Kürzel	月（英語の略称）
+{w} – z. B. {e}	{w} – 例：{e}
+Vorlage {p}	テンプレート {p}
+Kein Platzhalter: {w}	プレースホルダーではありません：{w}
+Zurück auf {p}	{p} に戻す
+Ordnermuster: „/“ trennt Unterordner	フォルダーパターン：「/」でサブフォルダーを区切ります
+Bildschirmprofil	ディスプレイプロファイル
+Farben werden in das Profil des Bildschirms umgerechnet. Ohne Profil gilt sRGB.	色はディスプレイのプロファイルに変換されます。プロファイルがない場合は sRGB になります。
+sRGB (kein Profil gefunden)	sRGB（プロファイルが見つかりません）
+System: {name}	システム：{name}
+ICC-Datei wählen …	ICC ファイルを選択 …
+Bildschirmprofil wählen	ディスプレイプロファイルを選択
+Profil des Systems verwenden	システムのプロファイルを使用
+Wird gerade berechnet	計算中
+Das Foto ist nicht mehr geöffnet	写真はもう開かれていません
+Zum Bewerten im Menü ⋯ des offenen Ordners „Bewertungen als XMP“ einschalten	評価するには、開いているフォルダーのメニュー ⋯ で「評価を XMP に」をオンにしてください
+Menü	メニュー
+Von Karte, Kamera oder aus einem Ordner. Die Fotos bleiben, werden kopiert oder verschoben.	カード、カメラ、またはフォルダーから。写真はそのまま、コピー、または移動されます。
+Fotos, Sterne, Sammlungen und Bearbeitungen übernehmen. Der Katalog wird nur gelesen.	写真、星、コレクション、編集内容を取り込みます。カタログは読み取るだけです。
+Fotos durchblättern, ohne Import. Verändert nichts.	読み込まずに写真を閲覧します。何も変更しません。
+Älteste zuerst	古い順
+Dateiname A → Z	ファイル名 A → Z
+Dateiname Z → A	ファイル名 Z → A
+A → Z	A → Z
+Z → A	Z → A
+Meiste Sterne zuerst	星の多い順
+Wenigste Sterne zuerst	星の少ない順
+Eigene Reihenfolge	カスタム順
+Eigene Reihenfolge, umgekehrt	カスタム順（逆）
+{now} · Klick kehrt um	{now} · クリックで反転
+{now} · Klick: {other}	{now} · クリック: {other}
+Markierte zeigen	採用を表示
+Unmarkierte zeigen	フラグなしを表示
+Abgelehnte zeigen	不採用を表示
+Nach Markierung (P, X, U) weiter	フラグ設定後に次へ (P, X, U)
+Nach Sternen weiter	星の設定後に次へ
+Nach Farbetikett weiter	カラーラベル後に次へ
+Nach Markieren weiter · Rechtsklick: je Art	マーク後に次へ · 右クリック: 種類ごと
+{t} · ⇧-Klick: alle vier	{t} · ⇧クリック: 4つすべて
+{a} · gleich wie Aktuell	{a} · 現在と同じ
+Zweites Sicherungsziel nicht erreichbar ({d}) – wird nachgeholt	2つ目のバックアップ先に接続できません（{d}）– 後で実行します
+Bibliothek nicht erreichbar, nicht gespeichert: {e}	ライブラリに接続できません。保存されていません: {e}
+ · Ohne Grafikkarte gerechnet – {reason}	 · グラフィックカードなしで計算 – {reason}
+ · {n} von {total} ohne Grafikkarte gerechnet – {reason}	 · {total} 枚中 {n} 枚をグラフィックカードなしで計算 – {reason}
+Referenzmodus	リファレンスモード
+Darstellung ohne Grafikkarte	グラフィックカードなしの表示
+kein sicherer Grafiktreiber	安全なグラフィックドライバーがありません
+Grafikkarte ausgefallen, bis zum Neustart	グラフィックカードが停止（再起動まで）
+„Grafikkarte verwenden“ ist aus	「グラフィックカードを使用」がオフ
+keine nutzbare Grafikkarte	使用できるグラフィックカードがありません
+Grafikkarte über 20 s belegt	グラフィックカードが 20 秒以上使用中
+zu wenig Grafikspeicher für dieses Foto	この写真にはグラフィックメモリが不足
+Fehler der Grafikkarte	グラフィックカードのエラー
+kein Kartenweg für dieses Format	この形式はグラフィックカードで計算できません
+Ästhetik {a} von 100 · {c}	美しさ {a}/100 · {c}
+Der persönliche Bewerter lernt aus deinen Fotos mit 3 Sternen oder mehr und markierten Fotos. Einstellungen → Bibliothek → Ästhetik	個人の評価器は3つ星以上とフラグ付きの写真から学習します。設定 → ライブラリ → 美しさ
+{k} verwenden	{k} を使う
+Persönlich lernt …	個人が学習中 …
+Modul für {k} nicht geladen	{k} のモジュールが未読み込み
+{k} berechnen	{k} を計算
+Uneinig braucht Werte von mindestens zwei Bewertern	不一致には2つ以上の評価器の値が必要です
+Diese Fotos haben noch keine Werte	これらの写真にはまだ値がありません
+Keine Serien unter diesen Fotos	これらの写真にシリーズはありません
+Rang 0–100 nach {k}	{k} による順位 0–100
+Höchste Ästhetik zuerst	美しさの高い順
+Niedrigste Ästhetik zuerst	美しさの低い順
+Persönlich, sobald gelernt, sonst Allgemein · jetzt: {k}	学習済みなら個人、それ以外は一般 · 現在: {k}
+Persönlich, sobald gelernt, sonst Allgemein	学習済みなら個人、それ以外は一般
+TOPIQ verwenden	TOPIQ を使う
+Ästhetik Persönlich	美しさ 個人
+Rang 0–100 nach Persönlich, z. B. >=75	個人による順位 0–100、例: >=75
+Ästhetik Allgemein	美しさ 一般
+Rang 0–100 nach Allgemein, z. B. >=75	一般による順位 0–100、例: >=75
+Ästhetik TOPIQ	美しさ TOPIQ
+Rang 0–100 nach TOPIQ, z. B. >=75	TOPIQ による順位 0–100、例: >=75
+Ästhetik, mindestens einer	美しさ、いずれか
+höchster Rang der Bewerter, z. B. >=80	評価器の最高順位、例: >=80
+Ästhetik, alle	美しさ、すべて
+niedrigster Rang, alle Bewerter mit Werten, z. B. >=60	最低順位（値のある全評価器）、例: >=60
+nach	基準
+mindestens einer	いずれか
+Allgemein (improved-aesthetic, gelernt an Bewertungen vieler Menschen)	一般（improved-aesthetic、多くの人の評価から学習）
+Persönlich braucht {a} Fotos mit ≥ 3★ in {b} Ordnern (jetzt {c} in {d})	個人には {b} フォルダーに ≥ 3★ の写真が {a} 枚必要です（現在 {d} フォルダーに {c} 枚）
+alle in der Bibliothek	すべてライブラリにあります
+{n} neu	新規 {n}
++ Aufnehmen	+ 追加
++ {n} aufnehmen	+ {n} 枚を追加
+Nur Fotos zeigen, die nicht in der Bibliothek sind	ライブラリにない写真だけを表示
+Überschrift	見出し
+Beschreibung	説明
+Urheber	作成者
+Nutzungsbedingungen	使用条件
+Credit	クレジット
+Anweisungen	指示
+Stadt	都市
+Bundesland	都道府県/州
+Land	国
+Messmethode	測光方式
+Brennweite KB	35mm換算焦点距離
+Seriennr. Objektiv	レンズのシリアル番号
+Datei & Aufnahme	ファイルと撮影
+Urheber & Rechte	作成者と権利
+Kamera & Objektiv	カメラとレンズ
+Kompakt	コンパクト
+Zeitautomatik	絞り優先
+Blendenautomatik	シャッター優先
+Kreativprogramm	クリエイティブプログラム
+Actionprogramm	アクションプログラム
+Durchschnitt	平均
+Mittenbetont	中央重点
+Spot	スポット
+Mehrfeld-Spot	マルチスポット
+Mehrfeld	評価測光
+Selektiv	部分測光
+ausgelöst	発光
+nicht ausgelöst	非発光
+Nur mit Wert	値ありのみ
+Satz zurücksetzen	セットをリセット
+Felder anpassen …	項目をカスタマイズ…
+Leere Felder zeigen	空の項目を表示
+Metadatenfelder	メタデータ項目
+Feld suchen …	項目を検索…
+Kein Feld gefunden	項目が見つかりません
+Angezeigt	表示中
+Zurück zum Satz „{p}“	セット「{p}」に戻す
+Fenster schließen	ウィンドウを閉じる
+z. B. Vorname Name	例：名前 苗字
+Aus der Datei gelesen; eine Änderung gilt in graineo und im Export	ファイルから読み込み。変更は graineo と書き出しに反映されます
+{f} gesetzt	{f} を設定しました
+{f} für {n} Fotos gesetzt	{n} 枚の写真に {f} を設定しました
+Zum Bearbeiten zur Bibliothek hinzufügen oder im Menü ⋯ des offenen Ordners „Bewertungen als XMP“ einschalten	編集するにはライブラリに追加するか、開いているフォルダーの ⋯ メニューで「評価を XMP に」をオンにしてください
+Nutzung	使用条件
+Begrenzt den Platz, den neu berechenbare Daten auf diesem Mac belegen dürfen.	再計算できるデータがこの Mac で使える容量を制限します。
+• **Auto** (Standard) – 10 % des Laufwerks, mindestens 5 GB, höchstens 50 GB.\n• **10 bis 100 GB** – eine feste Grenze.\n• **Unbegrenzt** – es wird nie etwas automatisch entfernt.\n\nZur Grenze zählt, was neu berechnet werden kann: Vorschauen von Fotos auf diesem Mac (auch die großen der Diashow), Foveon- und HDR-Zwischenspeicher. Ist es mehr, entfernt graineo im Hintergrund, sobald der Mac nichts anderes tut, das Älteste zuerst, bis etwa 90 % der Grenze erreicht sind; die zuletzt benutzten Vorschauen bleiben.\n\nNie automatisch entfernt werden Offline-Kopien und Vorschauen von Fotos auf anderen Laufwerken, entwickelte Vorschauen, Fingerabdrücke und Gesichter. Originale, Bearbeitungen, die Bibliothek und ihre Sicherungen liegen nicht im Cache und sind nie betroffen.\n\n### Hinweis\nEntfernte Vorschauen entstehen bei Bedarf neu. Das kostet beim Blättern Rechenzeit, besonders bei Sigma Quattro und Fotos auf dem NAS.	• **自動**（標準）– ドライブの 10 %、最小 5 GB、最大 50 GB。\n• **10〜100 GB** – 固定の上限。\n• **無制限** – 自動では何も削除しません。\n\n上限に数えるのは再計算できるもの：この Mac の写真のプレビュー（スライドショーの大きなものを含む）、Foveon と HDR のキャッシュ。超えると、Mac が空いているときにバックグラウンドで古いものから約 90 % まで削除します。最近使ったプレビューは残ります。\n\n自動で削除しないもの：オフラインコピーと他のドライブの写真のプレビュー、現像済みプレビュー、指紋、顔。オリジナル、編集、ライブラリとそのバックアップはキャッシュになく、影響を受けません。\n\n### 注意\n削除したプレビューは必要なときに作り直されます。閲覧時に計算時間がかかります（特に Sigma Quattro と NAS 上の写真）。
+Was graineo auf diesem Rechner speichert, je Art.	graineo がこのコンピュータに保存しているもの（種類別）。
+• **Kleine und große Vorschauen, Foveon- und HDR-Zwischenspeicher** – lassen sich jederzeit leeren; sie entstehen bei Bedarf neu (das kostet Rechenzeit).\n• **Offline-Kopien** – zeigen Fotos auf getrennten Laufwerken; Leeren nur nach Rückfrage.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **Entwickelte Vorschauen, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter 20 GB freiem Platz entstehen keine neuen Vorschauen mehr (es wird nichts gelöscht).	• **小・大プレビュー、Foveon と HDR のキャッシュ** – いつでも空にできます。必要なときに作り直されます（計算時間がかかります）。\n• **オフラインコピー** – 接続されていないドライブの写真を表示します。確認後にのみ空にします。\n• **Apple 写真のオリジナル** – iCloud からの作業コピー、最大 2 GB。\n• **現像済みプレビュー、モジュール、ログ、バックアップ、ライブラリ** – ここでは空にしません。\n\nバーは合計に対する割合、フォルダアイコンは保存場所を示します。空き容量が 20 GB 未満になると新しいプレビューは作られません（何も削除しません）。
+Foveon: Schichten	Foveon：レイヤー
+Entstehen im Hintergrund neu; die Vorschauen von Fotos auf anderen Laufwerken bleiben.	バックグラウンドで作り直されます。他のドライブの写真のプレビューは残ります。
+Diashow und große Ansicht rechnen sie bei Bedarf neu.	スライドショーと大きな表示が必要に応じて再計算します。
+Fotos auf nicht verbundenen Laufwerken sind danach nicht mehr groß zu sehen.	接続されていないドライブの写真は、その後大きく表示できません。
+Sigma-Fotos öffnen danach einmal langsamer.	Sigma の写真はその後一度だけ開くのが遅くなります。
+In Apple Fotos ändert sich nichts; Originale werden beim Bearbeiten neu geladen.	Apple 写真では何も変わりません。オリジナルは編集時に再読み込みされます。
+Zeigen deine Entwicklung im Raster; neu rechnen unter „Entwickelte Vorschauen“	グリッドで現像結果を表示します。「現像済みプレビュー」で再計算
+Für Duplikat- und Gesichtssuche	重複と顔の検索用
+Verwalten unter Einstellungen → Module	設定 → モジュール で管理
+Für Fehlerberichte	エラーレポート用
+Sicherungen werden hier nie gelöscht	バックアップはここでは削除されません
+Bewertungen, Stichwörter und Bearbeitungen; wird hier nie geleert	評価、キーワード、編集。ここでは空にしません
+{n} geleert: {a} frei geworden	{n} を空にしました：{a} 解放
+Gesperrt, solange aufgeräumt wird	整理中はロックされています
+Gibt {a} frei. {c}	{a} を解放します。{c}
+Gibt {a} frei. Fotos auf nicht verbundenen Laufwerken sind danach nicht mehr groß zu sehen, bis das Laufwerk wieder verbunden ist; dann entstehen die Offline-Kopien im Hintergrund neu. Originale und Bearbeitungen bleiben.	{a} を解放します。接続されていないドライブの写真は、再接続されるまで大きく表示できません。再接続後、オフラインコピーはバックグラウンドで作り直されます。オリジナルと編集は残ります。
+Offline-Kopien löschen	オフラインコピーを削除
+Speicherplatz	ストレージ容量
+{a} · frei {f} von {v}	{a} · 空き {f} / {v}
+{a} · frei {f}	{a} · 空き {f}
+{n} werden geleert … ({s} s)	{n} を空にしています … ({s} 秒)
+Bereinigt den Cache: {a} von {b}	キャッシュを整理中：{a} / {b}
+Räumt auf, weil die Obergrenze überschritten ist: {a} von {b}	上限を超えたため整理中：{a} / {b}
+Vorschauen pausiert: nur noch {f} frei, neue entstehen erst wieder ab {m}. Es wird nichts gelöscht.	プレビューは一時停止中：空きは {f} のみ。{m} 以上で再開します。何も削除しません。
+Foveon-Zwischenspeicher pausiert: nur noch {f} frei.	Foveon キャッシュは一時停止中：空きは {f} のみ。
+Auto ({g} GB)	自動（{g} GB）
+Zählt zur Obergrenze	上限に数える量
+Was neu berechnet werden kann: Vorschauen von Fotos auf diesem Mac, Foveon- und HDR-Zwischenspeicher	再計算できるもの：この Mac の写真のプレビュー、Foveon と HDR のキャッシュ
+Große Vorschauen	大きなプレビュー
+Apple-Fotos-Originale	Apple 写真のオリジナル
+Fingerabdrücke, Gesichter	指紋、顔
+Protokolle	ログ
+Sicherungen der Bibliothek	ライブラリのバックアップ
+Die genaue Foveon-Basis ließ sich nicht darstellen. graineo zeigt die eigene Entwicklung; beim nächsten Öffnen wird es erneut versucht.	正確な Foveon ベースを表示できなかったため、graineo 独自の現像を表示しています。次回開いたときに再試行します。

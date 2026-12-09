@@ -53,6 +53,11 @@ pub struct Options {
     pub gps: bool,
     /// "Limit file size" for the lossy formats ([`crate::size_fit`])
     pub file_size_limit: crate::size_fit::SizeLimit,
+    /// 16-bit images from Sigma's base with Sigma's integer tone and gamma tables (the reference output, at most 4096
+    /// levels per channel on a Merrill) instead of true 16-bit gradations. Only for the bit-identical checks
+    /// (`graineo-dev develop --sigma-tables`); never stored.
+    #[serde(skip)]
+    pub sigma_tables: bool,
 }
 
 /// How much metadata an exported JPEG/TIFF/PNG carries. Never: serial numbers, names of people.
@@ -61,10 +66,10 @@ pub struct Options {
 pub enum Metadata {
     /// Pixels and colour profile only
     None,
-    /// Camera, lens, exposure, focal length, capture date, software, copyright from the import
+    /// Camera, lens, exposure, focal length, capture date, software, creator and copyright
     #[default]
     Shooting,
-    /// Shooting data plus keywords, description, stars and label from the library
+    /// Shooting data plus title, description, keywords, stars and label
     All,
 }
 
@@ -118,6 +123,11 @@ impl Format {
         matches!(self, Format::Jpeg { .. } | Format::Jxl { .. } | Format::Webp { .. } | Format::Tiff16 | Format::Png16)
     }
 
+    /// Finished image with 16 bits per channel (TIFF 16, PNG, JPEG XL 16).
+    pub fn is_16bit(&self) -> bool {
+        matches!(self, Format::Tiff16 | Format::Png16 | Format::Jxl { bits16: true, .. })
+    }
+
     /// WebP with the defaults of the export dialog (lossy, quality 90).
     pub const WEBP_DEFAULT: Format = Format::Webp { quality: 90, lossless: false };
 
@@ -145,20 +155,20 @@ impl Format {
 }
 
 pub fn write_jpeg(img: &Rgb16, path: &Path, quality: u8) -> std::io::Result<()> {
-    // JPEG stores dimensions in 16 bits. A cast would truncate a panorama e.g.
-    // from 65,537 to 1 pixel; reject before opening the target file.
-    let dimension = |n| u16::try_from(n).ok().filter(|&n| n > 0);
-    let (Some(width), Some(height)) = (dimension(img.width), dimension(img.height)) else {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "JPEG unterstützt Bildmaße von 1 bis 65.535 Pixeln; für größere Bilder TIFF wählen"));
-    };
+    let (width, height) = jpeg_dimensions(img.width, img.height)?;
     write_jpeg_bytes(img, path, quality, width, height, srgb_icc().as_deref())
 }
 
 /// Encode in parallel strips ([`crate::jpeg_par`], same pixels as a single-threaded encode) and write the file.
 pub(crate) fn write_jpeg_bytes(img: &Rgb16, path: &Path, quality: u8, width: u16, height: u16, icc: Option<&[u8]>) -> std::io::Result<()> {
+    write_jpeg_rgb8(&img.to_rgb8(), path, quality, width, height, icc)
+}
+
+/// [`write_jpeg_bytes`] from 8-bit RGB (the streaming export collects only these, [`Rgb16::to_rgb8`] per strip).
+pub fn write_jpeg_rgb8(rgb: &[u8], path: &Path, quality: u8, width: u16, height: u16, icc: Option<&[u8]>) -> std::io::Result<()> {
     use std::io::Write;
     let to_io = |e: jpeg_encoder::EncodingError| std::io::Error::other(e.to_string());
-    let bytes = crate::jpeg_par::encode_rgb(&img.to_rgb8(), width, height, quality, icc).map_err(to_io)?;
+    let bytes = crate::jpeg_par::encode_rgb(rgb, width, height, quality, icc).map_err(to_io)?;
     let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
     file.write_all(&bytes)?;
     finish_file(file)
@@ -166,7 +176,7 @@ pub(crate) fn write_jpeg_bytes(img: &Rgb16, path: &Path, quality: u8, width: u16
 
 /// Write out the buffer and report errors (full disk, network drive gone): dropping a `BufWriter` swallows the
 /// error of its last write, and the export would report a truncated JPEG as saved.
-pub(crate) fn finish_file(mut w: std::io::BufWriter<std::fs::File>) -> std::io::Result<()> {
+pub fn finish_file(mut w: std::io::BufWriter<std::fs::File>) -> std::io::Result<()> {
     use std::io::Write;
     w.flush()?;
     w.into_inner().map_err(|e| e.into_error())?.sync_all()
@@ -174,44 +184,51 @@ pub(crate) fn finish_file(mut w: std::io::BufWriter<std::fs::File>) -> std::io::
 
 /// 16-bit TIFF (sRGB, with embedded ICC profile if available).
 pub fn write_tiff16(img: &Rgb16, path: &Path) -> std::io::Result<()> {
+    let bytes: Vec<u8> = img.data.iter().flat_map(|v| v.to_le_bytes()).collect();
+    tiffw::write(std::io::BufWriter::new(std::fs::File::create(path)?), tiff16_tags(img.width, img.height), &bytes)
+}
+
+/// JPEG dimensions (1 … 65,535 pixels), else the error the export shows. JPEG stores dimensions in 16 bits: a cast
+/// would truncate a panorama e.g. from 65,537 to 1 pixel, so this is checked before the target file is opened.
+pub fn jpeg_dimensions(width: usize, height: usize) -> std::io::Result<(u16, u16)> {
+    let dimension = |n| u16::try_from(n).ok().filter(|&n| n > 0);
+    match (dimension(width), dimension(height)) {
+        (Some(w), Some(h)) => Ok((w, h)),
+        _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "JPEG unterstützt Bildmaße von 1 bis 65.535 Pixeln; für größere Bilder TIFF wählen")),
+    }
+}
+
+/// Tags of [`write_tiff16`] (sRGB, one uncompressed strip), shared with the streaming export.
+pub fn tiff16_tags(width: usize, height: usize) -> Vec<(u16, tiffw::Value)> {
+    let mut tags = tiff16_image_tags(width, height, srgb_icc());
+    tags.extend(tiffw::strip_tags(height, tiffw::Samples::U16, tiffw::Compression::None));
+    tags
+}
+
+/// Tags of a 16-bit RGB TIFF without the strip layout ([`tiffw::strip_tags`]): size, samples, ICC profile `icc`.
+pub fn tiff16_image_tags(width: usize, height: usize, icc: Option<Vec<u8>>) -> Vec<(u16, tiffw::Value)> {
     use tiffw::Value::*;
     let mut tags = vec![
-        (256, Long(vec![img.width as u32])),
-        (257, Long(vec![img.height as u32])),
+        (256, Long(vec![width as u32])),
+        (257, Long(vec![height as u32])),
         (258, Short(vec![16, 16, 16])),
-        (259, Short(vec![1])),
         (262, Short(vec![2])),
         (274, Short(vec![1])),
         (277, Short(vec![3])),
-        (278, Long(vec![img.height as u32])),
         (284, Short(vec![1])),
         (305, Ascii(SOFTWARE.into())),
     ];
-    if let Some(icc) = srgb_icc() {
+    if let Some(icc) = icc {
         tags.push((34675, Undefined(icc)));
     }
-    let bytes: Vec<u8> = img.data.iter().flat_map(|v| v.to_le_bytes()).collect();
-    tiffw::write(std::io::BufWriter::new(std::fs::File::create(path)?), tags, &bytes)
+    tags
 }
 
 /// 16-bit TIFF with ICC profile and optional lossless compression (none = [`write_tiff16`] layout).
 pub fn write_tiff16_with(img: &Rgb16, path: &Path, icc: Option<Vec<u8>>, c: tiffw::Compression) -> std::io::Result<()> {
-    use tiffw::Value::*;
     let bytes: Vec<u8> = img.data.iter().flat_map(|v| v.to_le_bytes()).collect();
     let (strips, mut tags) = tiffw::strips(&bytes, img.width, 3, tiffw::Samples::U16, c);
-    tags.extend([
-        (256, Long(vec![img.width as u32])),
-        (257, Long(vec![img.height as u32])),
-        (258, Short(vec![16, 16, 16])),
-        (262, Short(vec![2])),
-        (274, Short(vec![1])),
-        (277, Short(vec![3])),
-        (284, Short(vec![1])),
-        (305, Ascii(SOFTWARE.into())),
-    ]);
-    if let Some(icc) = icc {
-        tags.push((34675, Undefined(icc)));
-    }
+    tags.extend(tiff16_image_tags(img.width, img.height, icc));
     tiffw::write_ifd(std::io::BufWriter::new(std::fs::File::create(path)?), tiffw::Ifd { tags, strips, ..Default::default() })
 }
 
@@ -238,9 +255,14 @@ pub fn write_tiff_float(img: &crate::Linear, path: &Path, icc: Option<Vec<u8>>, 
     tiffw::write_ifd(std::io::BufWriter::new(std::fs::File::create(path)?), tiffw::Ifd { tags, strips, ..Default::default() })
 }
 
+/// ICC profile embedded in a finished image encoded in `space`.
+pub fn output_icc(space: graineo_color::Space) -> Option<Vec<u8>> {
+    if space == graineo_color::Space::Srgb { srgb_icc() } else { space.icc().ok() }
+}
+
 /// Writes a finished 16-bit image in the encoding of `space` (TIFF with compression, PNG, JPEG).
 pub fn write_finished(img: &Rgb16, path: &Path, format: Format, space: graineo_color::Space, opts: &Options) -> std::io::Result<()> {
-    let icc = || if space == graineo_color::Space::Srgb { srgb_icc() } else { space.icc().ok() };
+    let icc = || output_icc(space);
     match format {
         Format::Jpeg { quality } => color::write_jpeg(img, path, quality, space),
         Format::Tiff16 if opts.tiff_compression == tiffw::Compression::None => color::write_tiff16(img, path, space),
@@ -398,6 +420,18 @@ pub fn export_with_opts(session: &mut Session, s: &Settings, format: Format, eng
     }
 }
 
+/// The developed image of a finished-image export at full resolution: true 16-bit gradations for 16-bit formats (also
+/// from Sigma's base, unless `opts.sigma_tables`), Sigma's integer tables for 8-bit formats (as the display).
+/// Crop, rotation and perspective applied (on the card together with the rest when it can, see
+/// [`Session::render_full_cropped`]).
+fn render_finished(session: &mut Session, s: &Settings, format: Format, opts: &Options) -> Rgb16 {
+    if format.is_16bit() && !opts.sigma_tables {
+        session.render_full_fine_cropped(s)
+    } else {
+        session.render_full_cropped(s)
+    }
+}
+
 pub fn export(session: &mut Session, s: &Settings, format: Format, path: &Path) -> std::io::Result<()> {
     export_opts(session, s, format, path, &Options::default())
 }
@@ -453,13 +487,13 @@ pub fn export_opts(session: &mut Session, s: &Settings, format: Format, path: &P
         }
         // Crop/straighten only after development (DNGs stay uncropped)
         Format::Png16 | Format::Jxl { .. } | Format::Webp { .. } | Format::Tiff16 if format != Format::Tiff16 || opts.tiff_compression != tiffw::Compression::None => {
-            let img = finish_output(crate::film::apply_border(crate::geometry::apply(session.render_full(s), s, session.cal.orientation), &s.film), s, graineo_color::Space::Srgb)?;
+            let img = finish_output(crate::film::apply_border(render_finished(session, s, format, opts), &s.film), s, graineo_color::Space::Srgb)?;
             write_finished(&img, path, format, graineo_color::Space::Srgb, opts)
         }
         Format::TiffFloat | Format::Exr { .. } => export_scene(session, s, format, Session::uses_spp(s), path, opts),
         Format::RawLayers => crate::rawlayers::write(&session.path, &session.cal, path, opts.tiff_compression).map(|_| ()),
-        Format::Png16 | Format::Jxl { .. } | Format::Webp { .. } | Format::Tiff16 => write_tiff16(&finish_output(crate::film::apply_border(crate::geometry::apply(session.render_full(s), s, session.cal.orientation), &s.film), s, graineo_color::Space::Srgb)?, path),
-        Format::Jpeg { quality } => write_jpeg(&finish_output(crate::film::apply_border(crate::geometry::apply(session.render_full(s), s, session.cal.orientation), &s.film), s, graineo_color::Space::Srgb)?, path, quality),
+        Format::Png16 | Format::Jxl { .. } | Format::Webp { .. } | Format::Tiff16 => write_tiff16(&finish_output(crate::film::apply_border(render_finished(session, s, format, opts), &s.film), s, graineo_color::Space::Srgb)?, path),
+        Format::Jpeg { quality } => write_jpeg(&finish_output(crate::film::apply_border(session.render_full_cropped(s), &s.film), s, graineo_color::Space::Srgb)?, path, quality),
     }
 }
 

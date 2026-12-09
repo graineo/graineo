@@ -61,7 +61,8 @@ fn layernorm(x: &mut [f32], d: usize, g: &Tensor, b: &Tensor, eps: f32) {
     }
 }
 
-/// Multi-head self-attention without mask (one sequence of length `n`).
+/// Multi-head self-attention without mask (one sequence of length `n`). Scores and context per head as matrix
+/// products (`linalg`), so long sequences (L/14: 257 positions) stay fast.
 fn attention(x: &[f32], n: usize, d: usize, heads: usize, q: (&Tensor, &Tensor), k: (&Tensor, &Tensor), v: (&Tensor, &Tensor), o: (&Tensor, &Tensor)) -> Vec<f32> {
     let qq = linear(x, n, q.0, Some(q.1));
     let kk = linear(x, n, k.0, Some(k.1));
@@ -69,23 +70,25 @@ fn attention(x: &[f32], n: usize, d: usize, heads: usize, q: (&Tensor, &Tensor),
     let hd = d / heads;
     let scale = 1.0 / (hd as f32).sqrt();
     let mut ctx = vec![0f32; n * d];
+    let mut s = vec![0f32; n * n];
+    let mut out = vec![0f32; n * hd];
     for h in 0..heads {
-        for i in 0..n {
-            let qi = &qq[i * d + h * hd..i * d + (h + 1) * hd];
-            let mut s: Vec<f32> = (0..n).map(|j| qi.iter().zip(&kk[j * d + h * hd..j * d + (h + 1) * hd]).map(|(a, b)| a * b).sum::<f32>() * scale).collect();
-            let m = s.iter().cloned().fold(f32::MIN, f32::max);
+        // scores S[n×n] = Q_h · K_hᵀ (rows of the heads read with the leading dimension d)
+        crate::linalg::sgemm(false, true, n, n, hd, &qq[h * hd..], d, &kk[h * hd..], d, &mut s, n);
+        for row in s.chunks_mut(n) {
+            let m = row.iter().fold(f32::MIN, |a, &b| a.max(b * scale));
             let mut sum = 0.0;
-            for v in &mut s {
-                *v = (*v - m).exp();
+            for v in row.iter_mut() {
+                *v = (*v * scale - m).exp();
                 sum += *v;
             }
-            for j in 0..n {
-                let w = s[j] / sum;
-                let vj = &vv[j * d + h * hd..j * d + (h + 1) * hd];
-                for t in 0..hd {
-                    ctx[i * d + h * hd + t] += w * vj[t];
-                }
-            }
+            let inv = 1.0 / sum;
+            row.iter_mut().for_each(|v| *v *= inv);
+        }
+        // context[n×hd] = S · V_h
+        crate::linalg::sgemm(false, false, n, hd, n, &s, n, &vv[h * hd..], d, &mut out, hd);
+        for i in 0..n {
+            ctx[i * d + h * hd..i * d + (h + 1) * hd].copy_from_slice(&out[i * hd..(i + 1) * hd]);
         }
     }
     linear(&ctx, n, o.0, Some(o.1))
@@ -99,25 +102,25 @@ pub struct Tensor {
 /// Read Safetensors (F32 only); `filter`: only names for which it returns `true`.
 pub fn safetensors(p: &Path, filter: &dyn Fn(&str) -> bool) -> Result<HashMap<String, Tensor>, String> {
     let raw_refs = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
-    let n = usize::try_from(u64::from_le_bytes(raw_refs.get(..8).ok_or("Modellkopf zu kurz")?.try_into().map_err(|_| "Modellkopf zu kurz")?)).map_err(|_| "Modellkopf zu groß")?;
+    let n = usize::try_from(u64::from_le_bytes(raw_refs.get(..8).ok_or("model header too short")?.try_into().map_err(|_| "model header too short")?)).map_err(|_| "model header too large")?;
     // Our two encoders only need small JSON headers; do not pass arbitrarily
     // large/destructively nested headers to the JSON parser.
-    if n > 16 * 1024 * 1024 { return Err("Modellkopf zu groß".into()); }
-    let base = 8usize.checked_add(n).ok_or("Modellkopf zu groß")?;
-    let header: serde_json::Value = serde_json::from_slice(raw_refs.get(8..base).ok_or("Modellkopf abgeschnitten")?).map_err(|e| e.to_string())?;
-    let payload = raw_refs.get(base..).ok_or("Modelldaten fehlen")?;
+    if n > 16 * 1024 * 1024 { return Err("model header too large".into()); }
+    let base = 8usize.checked_add(n).ok_or("model header too large")?;
+    let header: serde_json::Value = serde_json::from_slice(raw_refs.get(8..base).ok_or("model header truncated")?).map_err(|e| e.to_string())?;
+    let payload = raw_refs.get(base..).ok_or("model data missing")?;
     let whole = |v: &serde_json::Value| -> Result<usize, String> {
         usize::try_from(v.as_u64().ok_or("Ungültige Modelldimension oder Datenposition")?).map_err(|_| "Modelldimension zu groß".into())
     };
     let mut out = HashMap::new();
-    for (name, v) in header.as_object().ok_or("Modellkopf ist kein Objekt")? {
+    for (name, v) in header.as_object().ok_or("model header is not an object")? {
         if name == "__metadata__" || !filter(name) || v["dtype"] != "F32" {
             continue;
         }
         let form: Vec<usize> = v["shape"].as_array().ok_or("Modellform fehlt")?.iter().map(whole).collect::<Result<_, _>>()?;
         let count = form.iter().try_fold(1usize, |n, &d| n.checked_mul(d)).ok_or("Modellform zu groß")?;
         let bytes = count.checked_mul(4).ok_or("Modelldaten zu groß")?;
-        let o = v["data_offsets"].as_array().filter(|o| o.len() == 2).ok_or("Modell benötigt zwei Datenpositionen")?;
+        let o = v["data_offsets"].as_array().filter(|o| o.len() == 2).ok_or("model needs two data offsets")?;
         let (a, e) = (whole(&o[0])?, whole(&o[1])?);
         let slice = payload.get(a..e).filter(|b| b.len() == bytes).ok_or("Modelldaten passen nicht zur Form oder Dateigröße")?;
         let data: Vec<f32> = slice.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
@@ -171,34 +174,124 @@ fn text_shapes(dense: &Tensor) -> Vec<(String, Vec<usize>)> {
     v
 }
 
-/// Expected tensors of the image encoder (CLIP ViT-B/32, 12 layers, width 768, 50 positions).
-fn image_shapes() -> Vec<(String, Vec<usize>)> {
+/// Shape of a CLIP vision transformer (OpenAI CLIP, Hugging Face names): pre-LN, quick_gelu, class token,
+/// projection without bias. B/32 and L/14 differ only in these numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VitConfig {
+    pub width: usize,
+    pub layers: usize,
+    pub heads: usize,
+    pub patch: usize,
+    /// side of the square input (both: 224)
+    pub side: usize,
+    /// width of the projected (output) vector
+    pub out: usize,
+}
+
+impl VitConfig {
+    fn grid(self) -> usize {
+        self.side / self.patch
+    }
+    /// positions: patches + class token
+    fn positions(self) -> usize {
+        self.grid() * self.grid() + 1
+    }
+}
+
+/// CLIP ViT-B/32 (module `image-encoder`): 12 layers, width 768, 50 positions, vector 512.
+pub const VIT_B32: VitConfig = VitConfig { width: 768, layers: 12, heads: 12, patch: 32, side: 224, out: 512 };
+/// CLIP ViT-L/14 (module `clip-l14`): 24 layers, width 1024, 257 positions, vector 768.
+pub const VIT_L14: VitConfig = VitConfig { width: 1024, layers: 24, heads: 16, patch: 14, side: 224, out: 768 };
+
+/// Expected tensors of a CLIP image encoder.
+fn image_shapes(c: VitConfig) -> Vec<(String, Vec<usize>)> {
+    let d = c.width;
     let mut v = vec![
-        tensor_form("vision_model.embeddings.patch_embedding.weight", &[768, 3, 32, 32]),
-        tensor_form("vision_model.embeddings.class_embedding", &[768]),
-        tensor_form("vision_model.embeddings.position_embedding.weight", &[50, 768]),
-        tensor_form("vision_model.pre_layrnorm.weight", &[768]),
-        tensor_form("vision_model.pre_layrnorm.bias", &[768]),
-        tensor_form("vision_model.post_layernorm.weight", &[768]),
-        tensor_form("vision_model.post_layernorm.bias", &[768]),
-        tensor_form("visual_projection.weight", &[512, 768]),
+        tensor_form("vision_model.embeddings.patch_embedding.weight", &[d, 3, c.patch, c.patch]),
+        tensor_form("vision_model.embeddings.class_embedding", &[d]),
+        tensor_form("vision_model.embeddings.position_embedding.weight", &[c.positions(), d]),
+        tensor_form("vision_model.pre_layrnorm.weight", &[d]),
+        tensor_form("vision_model.pre_layrnorm.bias", &[d]),
+        tensor_form("vision_model.post_layernorm.weight", &[d]),
+        tensor_form("vision_model.post_layernorm.bias", &[d]),
+        tensor_form("visual_projection.weight", &[c.out, d]),
     ];
-    for l in 0..12 {
+    for l in 0..c.layers {
         let p = |s: &str| format!("vision_model.encoder.layers.{l}.{s}");
         for a in ["q_proj", "k_proj", "v_proj", "out_proj"] {
-            v.push(tensor_form(p(&format!("self_attn.{a}.weight")), &[768, 768]));
-            v.push(tensor_form(p(&format!("self_attn.{a}.bias")), &[768]));
+            v.push(tensor_form(p(&format!("self_attn.{a}.weight")), &[d, d]));
+            v.push(tensor_form(p(&format!("self_attn.{a}.bias")), &[d]));
         }
         for n in ["layer_norm1", "layer_norm2"] {
-            v.push(tensor_form(p(&format!("{n}.weight")), &[768]));
-            v.push(tensor_form(p(&format!("{n}.bias")), &[768]));
+            v.push(tensor_form(p(&format!("{n}.weight")), &[d]));
+            v.push(tensor_form(p(&format!("{n}.bias")), &[d]));
         }
-        v.push(tensor_form(p("mlp.fc1.weight"), &[3072, 768]));
-        v.push(tensor_form(p("mlp.fc1.bias"), &[3072]));
-        v.push(tensor_form(p("mlp.fc2.weight"), &[768, 3072]));
-        v.push(tensor_form(p("mlp.fc2.bias"), &[768]));
+        v.push(tensor_form(p("mlp.fc1.weight"), &[4 * d, d]));
+        v.push(tensor_form(p("mlp.fc1.bias"), &[4 * d]));
+        v.push(tensor_form(p("mlp.fc2.weight"), &[d, 4 * d]));
+        v.push(tensor_form(p("mlp.fc2.bias"), &[d]));
     }
     v
+}
+
+/// Is this tensor part of a CLIP image encoder (the rest of a full CLIP file is the text part)?
+pub fn is_image_tensor(name: &str) -> bool {
+    name.starts_with("vision_model.") || name == "visual_projection.weight"
+}
+
+/// Write the tensors of `src` (Safetensors) for which `keep` holds into `out`, bytes unchanged, names sorted.
+/// Used at installation to keep only the image part of a full CLIP file (deterministic: same input, same output).
+pub fn safetensors_subset(src: &Path, out: &Path, keep: &dyn Fn(&str) -> bool) -> Result<(), String> {
+    let raw = std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let n = usize::try_from(u64::from_le_bytes(raw.get(..8).ok_or("model header too short")?.try_into().map_err(|_| "model header too short")?)).map_err(|_| "model header too large")?;
+    if n > 16 * 1024 * 1024 {
+        return Err("model header too large".into());
+    }
+    let base = 8 + n;
+    let header: serde_json::Value = serde_json::from_slice(raw.get(8..base).ok_or("model header truncated")?).map_err(|e| e.to_string())?;
+    let payload = raw.get(base..).ok_or("model data missing")?;
+    let mut names: Vec<&String> = header.as_object().ok_or("model header is not an object")?.keys().filter(|k| *k != "__metadata__" && keep(k)).collect();
+    names.sort();
+    let mut head = serde_json::Map::new();
+    let mut body: Vec<u8> = Vec::new();
+    for name in names {
+        let v = &header[name.as_str()];
+        let o = v["data_offsets"].as_array().filter(|o| o.len() == 2).ok_or("model needs two data offsets")?;
+        let (a, e) = (o[0].as_u64().ok_or("data offset")? as usize, o[1].as_u64().ok_or("data offset")? as usize);
+        let bytes = payload.get(a..e).ok_or("model data does not match the file size")?;
+        let start = body.len();
+        body.extend_from_slice(bytes);
+        head.insert(name.clone(), serde_json::json!({"dtype": v["dtype"], "shape": v["shape"], "data_offsets": [start, body.len()]}));
+    }
+    write_safetensors_raw(out, head, &body)
+}
+
+/// Write f32 tensors (name, shape, little-endian bytes) as Safetensors in the given order.
+pub fn write_safetensors(out: &Path, tensors: &[(String, Vec<usize>, Vec<u8>)]) -> Result<(), String> {
+    let mut head = serde_json::Map::new();
+    let mut body: Vec<u8> = Vec::new();
+    for (name, shape, bytes) in tensors {
+        if bytes.len() != shape.iter().product::<usize>() * 4 {
+            return Err(format!("{name}: size does not match the shape"));
+        }
+        let start = body.len();
+        body.extend_from_slice(bytes);
+        head.insert(name.clone(), serde_json::json!({"dtype": "F32", "shape": shape, "data_offsets": [start, body.len()]}));
+    }
+    write_safetensors_raw(out, head, &body)
+}
+
+fn write_safetensors_raw(out: &Path, head: serde_json::Map<String, serde_json::Value>, body: &[u8]) -> Result<(), String> {
+    let mut h = serde_json::to_vec(&serde_json::Value::Object(head)).map_err(|e| e.to_string())?;
+    // header padded with spaces to a multiple of 8 (as the reference writer does)
+    while h.len() % 8 != 0 {
+        h.push(b' ');
+    }
+    let mut f = Vec::with_capacity(8 + h.len() + body.len());
+    f.extend_from_slice(&(h.len() as u64).to_le_bytes());
+    f.extend_from_slice(&h);
+    f.extend_from_slice(body);
+    std::fs::write(out, f).map_err(|e| e.to_string())
 }
 
 pub(crate) fn normalize(v: &mut [f32]) {
@@ -402,17 +495,27 @@ impl TextEncoder {
 
 pub struct ImageEncoder {
     t: HashMap<String, Tensor>,
+    c: VitConfig,
 }
 
 const MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
 const STD_DEV: [f32; 3] = [0.268_629_54, 0.261_302_58, 0.275_777_1];
 
 impl ImageEncoder {
-    /// From `0_CLIPModel/model.safetensors` (only the image part is loaded).
+    /// CLIP ViT-B/32 from `0_CLIPModel/model.safetensors` (only the image part is loaded).
     pub fn load(dir: &Path) -> Result<ImageEncoder, String> {
-        let t = safetensors(&dir.join("model.safetensors"), &|n| n.starts_with("vision_model.") || n == "visual_projection.weight")?;
-        check_shapes(&t, &image_shapes(), &[])?;
-        Ok(ImageEncoder { t })
+        Self::load_file(&dir.join("model.safetensors"), VIT_B32)
+    }
+
+    /// A CLIP image encoder of shape `c` from a Safetensors file (a full CLIP file or only its image part).
+    pub fn load_file(file: &Path, c: VitConfig) -> Result<ImageEncoder, String> {
+        let t = safetensors(file, &is_image_tensor)?;
+        check_shapes(&t, &image_shapes(c), &[])?;
+        Ok(ImageEncoder { t, c })
+    }
+
+    pub fn config(&self) -> VitConfig {
+        self.c
     }
 
     fn g(&self, n: &str) -> &Tensor {
@@ -421,44 +524,55 @@ impl ImageEncoder {
 
     /// Preprocessing like CLIP: shorter side to 224 (bicubic), center 224×224, normalized.
     pub fn prepare(img: &image::RgbImage) -> Vec<f32> {
+        Self::prepare_side(img, 224)
+    }
+
+    fn prepare_side(img: &image::RgbImage, side: usize) -> Vec<f32> {
+        let s = side as u32;
         let (w, h) = (img.width() as f32, img.height() as f32);
-        let k = 224.0 / w.min(h);
-        let (nw, nh) = (((w * k).round() as u32).max(224), ((h * k).round() as u32).max(224));
+        let k = side as f32 / w.min(h);
+        let (nw, nh) = (((w * k).round() as u32).max(s), ((h * k).round() as u32).max(s));
         let r = image::imageops::resize(img, nw, nh, image::imageops::FilterType::CatmullRom);
-        let (x0, y0) = ((nw - 224) / 2, (nh - 224) / 2);
-        let mut out = vec![0f32; 3 * 224 * 224];
-        for y in 0..224 {
-            for x in 0..224 {
+        let (x0, y0) = ((nw - s) / 2, (nh - s) / 2);
+        let mut out = vec![0f32; 3 * side * side];
+        for y in 0..s {
+            for x in 0..s {
                 let p = r.get_pixel(x0 + x, y0 + y);
                 for c in 0..3 {
-                    out[c * 224 * 224 + (y * 224 + x) as usize] = (p[c] as f32 / 255.0 - MEAN[c]) / STD_DEV[c];
+                    out[c * side * side + (y * s + x) as usize] = (p[c] as f32 / 255.0 - MEAN[c]) / STD_DEV[c];
                 }
             }
         }
         out
     }
 
-    /// Image → normalized 512-dim vector.
+    /// Image → normalized vector (B/32: 512, L/14: 768).
     pub fn embed(&self, img: &image::RgbImage) -> Vec<f32> {
-        let px = Self::prepare(img);
-        let d = 768;
-        let n = 50;
-        // patches 32×32 as matrix [49 × 3072] · weight [768 × 3072]ᵀ
-        let mut patches = vec![0f32; 49 * 3072];
-        for py in 0..7 {
-            for pxx in 0..7 {
-                let i = py * 7 + pxx;
-                for c in 0..3 {
-                    for y in 0..32 {
-                        for x in 0..32 {
-                            patches[i * 3072 + c * 1024 + y * 32 + x] = px[c * 224 * 224 + (py * 32 + y) * 224 + pxx * 32 + x];
-                        }
+        self.embed_prepared(&Self::prepare_side(img, self.c.side))
+    }
+
+    /// Prepared pixels (3 × side × side, normalized like [`Self::prepare`]) → normalized vector.
+    pub fn embed_prepared(&self, px: &[f32]) -> Vec<f32> {
+        let c = self.c;
+        let (d, side, ps, g) = (c.width, c.side, c.patch, c.grid());
+        let n = c.positions();
+        let pk = 3 * ps * ps;
+        // patches as matrix [g² × 3·p²] · weight [d × 3·p²]ᵀ
+        let mut patches = vec![0f32; g * g * pk];
+        for py in 0..g {
+            for pxx in 0..g {
+                let i = py * g + pxx;
+                for ch in 0..3 {
+                    for y in 0..ps {
+                        let src = ch * side * side + (py * ps + y) * side + pxx * ps;
+                        let dst = i * pk + ch * ps * ps + y * ps;
+                        patches[dst..dst + ps].copy_from_slice(&px[src..src + ps]);
                     }
                 }
             }
         }
         let pw = self.g("vision_model.embeddings.patch_embedding.weight");
-        let emb = matmul_bt(&patches, 49, 3072, &pw.data, d);
+        let emb = matmul_bt(&patches, g * g, pk, &pw.data, d);
         let mut x = vec![0f32; n * d];
         x[..d].copy_from_slice(&self.g("vision_model.embeddings.class_embedding").data);
         x[d..].copy_from_slice(&emb);
@@ -467,12 +581,12 @@ impl ImageEncoder {
             *v += p;
         }
         layernorm(&mut x, d, self.g("vision_model.pre_layrnorm.weight"), self.g("vision_model.pre_layrnorm.bias"), 1e-5);
-        for l in 0..12 {
+        for l in 0..c.layers {
             let p = |s: &str| format!("vision_model.encoder.layers.{l}.{s}");
             let w = |s: &str| (self.g(&p(&format!("{s}.weight"))), self.g(&p(&format!("{s}.bias"))));
             let mut h = x.clone();
             layernorm(&mut h, d, self.g(&p("layer_norm1.weight")), self.g(&p("layer_norm1.bias")), 1e-5);
-            let a = attention(&h, n, d, 12, w("self_attn.q_proj"), w("self_attn.k_proj"), w("self_attn.v_proj"), w("self_attn.out_proj"));
+            let a = attention(&h, n, d, c.heads, w("self_attn.q_proj"), w("self_attn.k_proj"), w("self_attn.v_proj"), w("self_attn.out_proj"));
             for (xv, av) in x.iter_mut().zip(&a) {
                 *xv += av;
             }
@@ -734,8 +848,10 @@ mod tests {
         t.insert("transformer.layer.3.ffn.lin1.weight".into(), remove_fn);
         check_shapes(&t, &expected, &minimum).unwrap();
         // image encoder: empty model
-        assert!(check_shapes(&HashMap::new(), &image_shapes(), &[]).is_err());
-        assert_eq!(image_shapes().len(), 8 + 12 * 16);
+        assert!(check_shapes(&HashMap::new(), &image_shapes(VIT_B32), &[]).is_err());
+        assert_eq!(image_shapes(VIT_B32).len(), 8 + 12 * 16);
+        assert_eq!(image_shapes(VIT_L14).len(), 8 + 24 * 16);
+        assert_eq!((VIT_B32.positions(), VIT_L14.positions()), (50, 257));
     }
 
     #[test]

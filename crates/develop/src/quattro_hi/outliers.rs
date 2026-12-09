@@ -244,14 +244,82 @@ fn third_rank(v: &[f32; 24], from_top: bool) -> f32 {
     sign * rank[2]
 }
 
+/// Per-row values of [`top_singles`] for the columns `first .. first + n` of row `y`, formed column-wise so the
+/// compiler can vectorise them (all exact: minimum, maximum and counts do not round):
+/// - `high`, `low`: maximum and minimum of the eight neighbours (valid away from the two outer columns, where the
+///   ring's diagonal neighbours are clamped and the caller takes them itself);
+/// - `larger`, `smaller`: how many of the 25 values of the 5 × 5 window are above and below the centre.
+struct RowStatistics {
+    high: Vec<f32>,
+    low: Vec<f32>,
+    larger: Vec<u32>,
+    smaller: Vec<u32>,
+}
+
+fn row_statistics(source: &[f32], w: usize, y: usize, first: usize, n: usize) -> RowStatistics {
+    let line = |yy: usize, dx: isize| -> &[f32] {
+        let start = (yy * w + first) as isize + dx;
+        &source[start as usize..start as usize + n]
+    };
+    let centre = line(y, 0);
+    let (mut larger, mut smaller) = (vec![0u32; n], vec![0u32; n]);
+    for yy in y - 2..=y + 2 {
+        for dx in -2isize..=2 {
+            for ((v, c), (l, s)) in line(yy, dx).iter().zip(centre).zip(larger.iter_mut().zip(smaller.iter_mut())) {
+                *l += u32::from(*v > *c);
+                *s += u32::from(*v < *c);
+            }
+        }
+    }
+    // column maximum/minimum over the rows above and below, with and without the own row; index i covers column
+    // first − 1 + i, i.e. n + 2 columns
+    let m = n + 2;
+    let cols = |yy: usize| &source[yy * w + first - 1..yy * w + first - 1 + m];
+    let (a, b, c) = (cols(y - 1), cols(y + 1), cols(y));
+    let mut col_hi = vec![0f32; m];
+    let mut col_lo = vec![0f32; m];
+    let mut ab_hi = vec![0f32; m];
+    let mut ab_lo = vec![0f32; m];
+    for i in 0..m {
+        ab_hi[i] = a[i].max(b[i]);
+        ab_lo[i] = a[i].min(b[i]);
+        col_hi[i] = ab_hi[i].max(c[i]);
+        col_lo[i] = ab_lo[i].min(c[i]);
+    }
+    let mut high = vec![0f32; n];
+    let mut low = vec![0f32; n];
+    for i in 0..n {
+        high[i] = col_hi[i].max(col_hi[i + 2]).max(ab_hi[i + 1]);
+        low[i] = col_lo[i].min(col_lo[i + 2]).min(ab_lo[i + 1]);
+    }
+    RowStatistics { high, low, larger, smaller }
+}
+
 /// Single outliers of the top layer: a pixel beyond the largest or smallest of its eight neighbours by more than
 /// its noise deviation takes that value. In dark surroundings the limits tighten to the second (dim) or third
 /// (dark) rank of the 24 pixels of the 5 × 5 window, which also catches small clusters. Decisions are taken on the
 /// input; the outer three rows and columns stay. Returns the number of changed pixels.
-pub fn top_singles(top: &mut [f32], w: usize, h: usize) -> usize {
+pub fn top_singles(top: &mut [f32], w: usize, h: usize, exec: super::gpu::Exec) -> usize {
     if w < 7 || h < 7 {
         return 0;
     }
+    if let Some(n) = super::gpu::top_singles(exec, top, w, h, [DIM, DARK, RANGE, TOP[0], TOP[1], TOP[2]]) {
+        return n;
+    }
+    top_singles_cpu(top, w, h)
+}
+
+/// [`top_singles`] on the card with the top layer kept there, followed by the lattice fill and the spike clamp
+/// ([`super::gpu::top_kept`]); `top` stays as it was. `None`: the processor way ([`top_singles`]).
+pub(super) fn top_singles_kept(top: &[f32], w: usize, h: usize, lattice: Option<super::gpu::LatticeCells>, exec: super::gpu::Exec) -> Option<super::gpu::KeptTop> {
+    if w < 7 || h < 7 {
+        return None;
+    }
+    super::gpu::top_kept(exec, top, w, h, [DIM, DARK, RANGE, TOP[0], TOP[1], TOP[2]], lattice)
+}
+
+/// [`top_singles`] on the processor (the reference).
+fn top_singles_cpu(top: &mut [f32], w: usize, h: usize) -> usize {
     let source = top.to_vec();
     let (first, last) = (3usize, w - 3);
     top.par_chunks_mut(w)
@@ -261,25 +329,25 @@ pub fn top_singles(top: &mut [f32], w: usize, h: usize) -> usize {
                 return 0;
             }
             let p = |x: usize, yy: usize| source[yy * w + x];
+            let n = last - first + 1;
+            let ahead = row_statistics(&source, w, y, first, n);
             let mut changed = 0;
             for x in first..=last {
-                let (left, right) = ((x - 1).max(first), (x + 1).min(last));
                 let centre = p(x, y);
-                let ring = [p(left, y - 1), p(x, y - 1), p(right, y - 1), p(x - 1, y), p(x + 1, y), p(left, y + 1), p(x, y + 1), p(right, y + 1)];
-                let (mut high, mut low) = (ring.iter().copied().fold(f32::MIN, f32::max), ring.iter().copied().fold(f32::MAX, f32::min));
+                let (mut high, mut low) = if x > first && x < last {
+                    (ahead.high[x - first], ahead.low[x - first])
+                } else {
+                    let (left, right) = ((x - 1).max(first), (x + 1).min(last));
+                    let ring = [p(left, y - 1), p(x, y - 1), p(right, y - 1), p(x - 1, y), p(x + 1, y), p(left, y + 1), p(x, y + 1), p(right, y + 1)];
+                    (ring.iter().copied().fold(f32::MIN, f32::max), ring.iter().copied().fold(f32::MAX, f32::min))
+                };
                 let darkest = low.min(centre);
                 if darkest < DIM {
                     // a centre with enough larger and smaller values around it lies inside every rank limit (the
                     // third rank is only exact when its three seed values are not all equal, see `third_rank`)
                     let ranks = if darkest >= DARK { 2 } else { 3 };
                     if centre <= high && centre >= low && !(ranks == 3 && p(x - 2, y - 2) == p(x - 2, y - 1) && p(x - 2, y - 1) == p(x - 2, y)) {
-                        let (mut larger, mut smaller) = (0u32, 0u32);
-                        for yy in y - 2..=y + 2 {
-                            for &v in &source[yy * w + x - 2..=yy * w + x + 2] {
-                                larger += u32::from(v > centre);
-                                smaller += u32::from(v < centre);
-                            }
-                        }
+                        let (larger, smaller) = (ahead.larger[x - first], ahead.smaller[x - first]);
                         if larger >= ranks && smaller >= ranks {
                             continue;
                         }
@@ -329,6 +397,132 @@ pub fn top_singles(top: &mut [f32], w: usize, h: usize) -> usize {
 mod tests {
     use super::*;
 
+    /// The single-outlier step in its first, plain form (reference for the column-wise one).
+    fn top_singles_plain(top: &mut [f32], w: usize, h: usize) -> usize {
+        if w < 7 || h < 7 {
+            return 0;
+        }
+        let source = top.to_vec();
+        let (first, last) = (3usize, w - 3);
+        top.par_chunks_mut(w)
+            .enumerate()
+            .map(|(y, row)| {
+                if y < 3 || y > h - 3 {
+                    return 0;
+                }
+                let p = |x: usize, yy: usize| source[yy * w + x];
+                let mut changed = 0;
+                for x in first..=last {
+                    let (left, right) = ((x - 1).max(first), (x + 1).min(last));
+                    let centre = p(x, y);
+                    let ring = [p(left, y - 1), p(x, y - 1), p(right, y - 1), p(x - 1, y), p(x + 1, y), p(left, y + 1), p(x, y + 1), p(right, y + 1)];
+                    let (mut high, mut low) = (ring.iter().copied().fold(f32::MIN, f32::max), ring.iter().copied().fold(f32::MAX, f32::min));
+                    let darkest = low.min(centre);
+                    if darkest < DIM {
+                        // a centre with enough larger and smaller values around it lies inside every rank limit (the
+                        // third rank is only exact when its three seed values are not all equal, see `third_rank`)
+                        let ranks = if darkest >= DARK { 2 } else { 3 };
+                        if centre <= high && centre >= low && !(ranks == 3 && p(x - 2, y - 2) == p(x - 2, y - 1) && p(x - 2, y - 1) == p(x - 2, y)) {
+                            let (mut larger, mut smaller) = (0u32, 0u32);
+                            for yy in y - 2..=y + 2 {
+                                for &v in &source[yy * w + x - 2..=yy * w + x + 2] {
+                                    larger += u32::from(v > centre);
+                                    smaller += u32::from(v < centre);
+                                }
+                            }
+                            if larger >= ranks && smaller >= ranks {
+                                continue;
+                            }
+                        }
+                        let mut around = [0f32; 24];
+                        let mut n = 0;
+                        for xx in x - 2..=x + 2 {
+                            for yy in y - 2..=y + 2 {
+                                if xx != x || yy != y {
+                                    around[n] = p(xx, yy);
+                                    n += 1;
+                                }
+                            }
+                        }
+                        let (upper, lower) = if darkest >= DARK {
+                            (-smallest(around.iter().map(|v| -v), 1), smallest(around.iter().copied(), 1))
+                        } else {
+                            (third_rank(&around, true), third_rank(&around, false))
+                        };
+                        high = high.min(upper);
+                        low = low.max(lower);
+                    } else {
+                        high = high.min(RANGE);
+                        low = low.max(-RANGE);
+                    }
+                    let bound = if centre > high {
+                        high
+                    } else if centre < low {
+                        low
+                    } else {
+                        continue;
+                    };
+                    let allowed = (((TOP[2] * bound) * centre + TOP[1] * bound).max(0.0) + TOP[0]).sqrt();
+                    let lifted = if allowed < low - centre { low } else { centre };
+                    let out = if allowed < lifted - high { high } else { lifted };
+                    if out != centre {
+                        row[x] = out;
+                        changed += 1;
+                    }
+                }
+                changed
+            })
+            .sum()
+    }
+
+    #[test]
+    fn singles_on_the_card_match() {
+        // noisy dark and bright areas with planted outliers and flat runs (the seeding quirk of the third rank)
+        if !super::super::gpu::available_for_test() {
+            return;
+        }
+        let (w, h) = (301, 157);
+        let mut seed = 12345u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let top: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let base = if x < w / 3 { 100.0 } else if x < 2 * w / 3 { 400.0 } else { 3000.0 };
+                let r = next();
+                let v = if r < 0.01 { base * 8.0 } else if r < 0.02 { -base } else { base + (next() - 0.5) * 60.0 };
+                if y % 17 == 0 { base } else { v.round() }
+            })
+            .collect();
+        let (mut a, mut b) = (top.clone(), top);
+        let n_card = top_singles(&mut a, w, h, super::super::gpu::Exec::GraphicsCard);
+        let n_cpu = top_singles_cpu(&mut b, w, h);
+        assert_eq!(n_card, n_cpu);
+        let worst = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max);
+        assert!(worst == 0.0, "largest difference {worst}");
+    }
+
+    #[test]
+    fn single_outliers_bit_identical_to_the_plain_form() {
+        let (w, h) = (53, 31);
+        for base in [60.0f32, 400.0, 3000.0] {
+            let mut seed = 99u32;
+            let top: Vec<f32> = (0..w * h)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let r = (seed >> 9) as f32 / 16384.0;
+                    // noise with some outliers and repeated values
+                    if r > 500.0 { base * 3.0 } else { base + (r * 0.1).floor() }
+                })
+                .collect();
+            let (mut a, mut b) = (top.clone(), top);
+            assert_eq!(top_singles_cpu(&mut a, w, h), top_singles_plain(&mut b, w, h));
+            assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()), "{base}");
+        }
+    }
+
     fn view() -> ColourView {
         ColourView::new([1.1, 1.0, 1.3], [1.6, -0.4, -0.2, -0.3, 1.5, -0.2, -0.1, -0.4, 1.5], 4.0).unwrap()
     }
@@ -374,16 +568,16 @@ mod tests {
         let (w, h) = (20, 16);
         let mut top: Vec<f32> = (0..w * h).map(|i| 2000.0 + (i % 5) as f32).collect();
         let before = top.clone();
-        assert_eq!(top_singles(&mut top, w, h), 0);
+        assert_eq!(top_singles_cpu(&mut top, w, h), 0);
         top[7 * w + 9] = 3000.0;
         top[9 * w + 12] = 900.0;
-        assert_eq!(top_singles(&mut top, w, h), 2);
+        assert_eq!(top_singles_cpu(&mut top, w, h), 2);
         assert!(top.iter().zip(&before).all(|(a, b)| (a - b).abs() <= 4.0));
         // in the dark a cluster of two bright pixels goes as well (third rank of the 5 × 5 window)
         let mut dark = vec![100f32; w * h];
         dark[7 * w + 9] = 400.0;
         dark[7 * w + 10] = 400.0;
-        assert_eq!(top_singles(&mut dark, w, h), 2);
+        assert_eq!(top_singles_cpu(&mut dark, w, h), 2);
         assert!(dark.iter().all(|&v| v == 100.0));
     }
 

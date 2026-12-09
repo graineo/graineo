@@ -170,7 +170,7 @@ pub(super) struct Enter {
 }
 
 impl SeriesView {
-    fn set(&mut self, stacks: Vec<Stack>) {
+    pub(super) fn set(&mut self, stacks: Vec<Stack>) {
         self.by_image.clear();
         for (k, s) in stacks.iter().enumerate() {
             for &i in &s.images {
@@ -869,6 +869,8 @@ impl LibraryView {
     /// The tile that stands for `image`: itself, or the tile of its collapsed stack when it is hidden behind it
     /// (the active photo inside a collapsed stack lights up that tile, QA 1.5.0-test.5).
     pub fn tile_for(&self, image: i64) -> i64 {
+        // the half of a closed RAW+JPEG pair that is not shown: its pair's tile (library_pair_view.rs)
+        let image = self.pair_tile(image);
         if self.series.marks.contains_key(&image) || self.index.get(&image).is_none() {
             return image;
         }
@@ -1226,7 +1228,10 @@ impl LibraryView {
             for b in self.target() {
                 self.selection.insert(b);
             }
-            self.selection.extend(ask.hidden.iter().copied());
+            // a pair behind the series is selected as the grid shows it (its shown version, an opened one with both
+            // halves): the action then takes the whole pair
+            let tiles = self.pair_tiles(&ask.hidden);
+            self.selection.extend(tiles);
             self.nothing_selected = false;
             self.refilter = true;
             self.apply_filter();
@@ -1280,6 +1285,7 @@ impl LibraryView {
             self.source_ids = None;
             self.loupe = false;
             self.refilter = true;
+            self.want_grid(true);
         }
     }
 

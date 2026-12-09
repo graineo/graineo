@@ -3,7 +3,6 @@
 //! and compared by dot product (exhaustive search, ~10 ms).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use crate::db::Db;
 
@@ -103,6 +102,11 @@ impl Vectors {
         self.file.len()
     }
 
+    /// All (file, vector), zero vectors included.
+    pub fn entries(&self) -> impl Iterator<Item = (i64, &[f32])> + '_ {
+        self.file.iter().enumerate().map(|(j, d)| (*d, &self.values[j * self.dim..(j + 1) * self.dim]))
+    }
+
     pub fn has(&self, file: i64) -> bool {
         self.index.contains_key(&file)
     }
@@ -157,36 +161,7 @@ impl Vectors {
     }
 }
 
-/// Save an own image vector.
-pub fn save(db: &Db, file: i64, v: &[f32]) -> Result<(), String> {
-    let blob: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
-    db.conn
-        .execute("INSERT INTO image_vector(file, model, source, vec) VALUES(?1, 'clip-ViT-B-32', 'own', ?2) ON CONFLICT(file) DO UPDATE SET vec=excluded.vec, source='own'", rusqlite::params![file, blob])
-        .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-/// Existing files without an image vector (for the image encoder in the background).
-pub fn without_vector(db: &Db, max: usize) -> Vec<(i64, PathBuf, String)> {
-    let Ok(mut st) = db.conn.prepare(
-        "SELECT d.id, s.path || o.path || d.name, d.format FROM file d JOIN folder o ON o.id=d.folder JOIN root_folder s ON s.id=o.root
-         WHERE d.status = 0 AND d.format <> 'VIDEO' AND d.id NOT IN (SELECT file FROM image_vector) LIMIT ?1",
-    ) else {
-        return Vec::new();
-    };
-    st.query_map([max as i64], |r| Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?), r.get(2)?))).map(|r| r.flatten().collect()).unwrap_or_default()
-}
-
-/// Path and format of a file (to compute its image vector).
-pub fn source_of(db: &Db, file: i64) -> Option<(PathBuf, String)> {
-    db.conn
-        .query_row(
-            "SELECT s.path || o.path || d.name, d.format FROM file d JOIN folder o ON o.id=d.folder JOIN root_folder s ON s.id=o.root WHERE d.id = ?1",
-            [file],
-            |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?)),
-        )
-        .ok()
-}
+/// Image vectors are computed and saved only by [`crate::image_vectors`].
 
 /// Hybrid semantic ranking: image and AI text vectors with 500 candidates each,
 /// merged by Reciprocal Rank Fusion (k = 60). Returns: (file, score, image similarity, text similarity).

@@ -707,7 +707,7 @@ fn measure_sigma(ctx: &mut Ctx, photo: &mut Photo, fam: Family, path: &Path, gpu
         if gpu {
             let lin = ctx.time(photo, "base_gpu", "exact base, GPU", "GPU", || {
                 let _gate = pools::gate::SPP_BASE.lock();
-                crate::jobs::spp_pool().install(|| develop::spp::working_key(path, &key, true, cancel))
+                crate::jobs::spp_pool().install(|| develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Fast), cancel))
             })?;
             // only the time counts: one base at a time in memory, the processor base below is kept
             drop(lin.map_err(failed)?);
@@ -726,7 +726,7 @@ fn measure_sigma(ctx: &mut Ctx, photo: &mut Photo, fam: Family, path: &Path, gpu
             }
             let lin = ctx.time(photo, "base_cpu", "exact base, processor", "CPU", || {
                 let _gate = pools::gate::SPP_BASE.lock();
-                crate::jobs::spp_pool().install(|| develop::spp::working_key(path, &key, false, cancel))
+                crate::jobs::spp_pool().install(|| develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Reference), cancel))
             })?;
             lin.map_err(failed)?
         };

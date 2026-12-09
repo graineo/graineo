@@ -441,6 +441,37 @@ pub fn panel_float_alpha() -> f32 {
         .unwrap_or(1.0)
 }
 
+/// Least opacity of a floating surface (1.9): over a calm photo the field may thin out to this, never further (the
+/// field must stay a field, and the blur alone does not separate text from fine structure).
+pub const PANEL_FLOAT_MIN_ALPHA: f32 = 0.40;
+
+/// Text colours a floating surface must keep legible, with their WCAG minimum: primary text 4.5:1, secondary text
+/// ([`TEXT_DIM`]) 3:1.
+fn float_texts() -> [(Color32, f64); 4] {
+    [(TEXT(), 4.55), (TEXT_STRONG(), 4.55), (SLIDER_NAME_CHANGED(), 4.55), (TEXT_DIM(), 3.05)]
+}
+
+/// Opacity of a floating surface over a backdrop whose darkest and brightest colours (after the blur) are `dark` and
+/// `light` (1.9): the least opacity, in steps of 1/64 from [`PANEL_FLOAT_MIN_ALPHA`], at which every text of
+/// [`float_texts`] keeps its contrast over both; at worst opaque. Over black and white this is at least
+/// [`panel_float_alpha`]'s rule for primary text; over a calm mid-tone photo it is much thinner.
+pub fn panel_float_alpha_over(dark: Color32, light: Color32) -> f32 {
+    let p = PANEL();
+    let texts = float_texts();
+    let over = |a: f32, b: Color32| {
+        let m = |c: u8, d: u8| (c as f32 * a + d as f32 * (1.0 - a)).round() as u8;
+        Color32::from_rgb(m(p.r(), b.r()), m(p.g(), b.g()), m(p.b(), b.b()))
+    };
+    let ok = |a: f32| [dark, light].iter().all(|&b| {
+        let g = over(a, b);
+        texts.iter().all(|&(t, min)| wcag_ratio(t, g) >= min)
+    });
+    (0..=64)
+        .map(|k| PANEL_FLOAT_MIN_ALPHA + (1.0 - PANEL_FLOAT_MIN_ALPHA) * k as f32 / 64.0)
+        .find(|&a| ok(a))
+        .unwrap_or(1.0)
+}
+
 /// WCAG 2.2 contrast ratio of two opaque colours.
 pub fn wcag_ratio(a: Color32, b: Color32) -> f64 {
     let lum = |c: Color32| {
@@ -748,6 +779,20 @@ pub fn photo_chip_fill(hot: bool) -> Color32 {
     if theme() == Theme::Dark { Color32::from_black_alpha(a) } else { Color32::from_rgba_unmultiplied(u[0], u[1], u[2], a) }
 }
 
+/// Badge of a RAW+JPEG pair on a grid photo (`library_pair_view.rs`): (fill, text). `gold`: the shown version stands
+/// out (gold surface, dark text as on the main button); `behind`: the half behind of an opened pair (dim text on the
+/// floating surface); else the floating surface with bright text like the "HDR" badge. Contrast: contrast_tests
+/// (over a black and a white photo).
+pub fn pair_badge_colors(gold: bool, behind: bool) -> (Color32, Color32) {
+    if gold {
+        (GOLD(), ON_GOLD())
+    } else if behind {
+        (PANEL_FLOAT(), TEXT_DIM())
+    } else {
+        (PANEL_FLOAT(), TEXT_STRONG())
+    }
+}
+
 /// Text of a label chip on the photo ([`photo_chip_fill`]): the main text colour of the image info box
 /// (≥ 4.5:1 over a black and a white photo through the chip, contrast_tests).
 pub fn photo_chip_text() -> Color32 {
@@ -804,6 +849,33 @@ pub fn TEXT() -> Color32 {
 #[inline]
 pub fn TEXT_DIM() -> Color32 {
     if high_contrast() { gray(0xd6) } else { token(0xa6a6a6, 0xd8d8d8, None) }
+}
+/// Stars (rating in cards, filmstrip, info bar, compare; "Sterne ab" in the filter bar and the filmstrip filter
+/// field): one source for every place that draws them (1.9.0). Empty star outline: ≥ 3:1 on every ground a star lies on
+/// (panel, buttons, hovered and selected cards, popups, series tones; contrast_tests), clearly darker than a set star.
+#[allow(non_snake_case)]
+#[inline]
+pub fn STAR_OFF() -> Color32 {
+    if high_contrast() { gray(0xc0) } else { token(0x969696, 0xc8c8c8, Some(0x4c4c4c)) }
+}
+/// A set star (neutral, filled where drawn as a shape) and an active "Sterne ab" cell.
+#[allow(non_snake_case)]
+#[inline]
+pub fn STAR_ON() -> Color32 {
+    TEXT_STRONG()
+}
+/// A star under the pointer (not yet set): brighter than an empty one, still apart from a set one.
+#[allow(non_snake_case)]
+#[inline]
+pub fn STAR_HOVER() -> Color32 {
+    TEXT()
+}
+/// Set rating stars in the photo toolbar and the compare footer (gold): darkened on the light theme, lightened on
+/// Medium, so they keep ≥ 3:1 on the bar (contrast_tests).
+#[allow(non_snake_case)]
+#[inline]
+pub fn STAR_GOLD() -> Color32 {
+    if high_contrast() { token(0xf0d070, 0xf8e090, Some(0x5e4600)) } else { token(0xe8c55a, 0xf0d070, Some(0x735600)) }
 }
 /// Slider names: brighter than TEXT_DIM() so the panels read less grey in grey.
 #[allow(non_snake_case)]
@@ -3812,6 +3884,8 @@ pub enum Icon {
     ArrowCounterClockwise,
     /// Phosphor "dots-nine": film grain (the grain loupe's card in the darkroom toolbar)
     DotsNine,
+    /// Phosphor "list": the menu button of the web build (top bar)
+    List,
 }
 
 impl Icon {
@@ -3902,6 +3976,7 @@ impl Icon {
             Icon::EyeSlash => '\u{e224}',
             Icon::DotsThree => '\u{e1fe}',
             Icon::DotsNine => '\u{e1fc}',
+            Icon::List => '\u{e2f0}',
             Icon::DotsThreeVertical => '\u{e208}',
             Icon::Plus => '\u{e3d4}',
             Icon::Intersect => '\u{e2d2}',
@@ -4376,6 +4451,16 @@ pub fn tile_grid(ui: &mut egui::Ui, id: &str, tiles: &[Tile], selected: Option<u
         }
     }
     out
+}
+
+/// One rating star of `size` points (info panel, import, cards): set = filled [`STAR_ON`], empty = outline
+/// [`STAR_OFF`], under the pointer the outline in [`STAR_HOVER`] (a set star stays filled).
+pub fn paint_rating_star(painter: &egui::Painter, c: egui::Pos2, size: f32, on: bool, hovered: bool) {
+    if on {
+        paint_star_filled(painter, c, size * 0.5, STAR_ON());
+    } else {
+        paint_icon(painter, egui::Rect::from_center_size(c, egui::vec2(size, size)), Icon::Star, if hovered { STAR_HOVER() } else { STAR_OFF() });
+    }
 }
 
 /// Filled five-pointed star (`r` = outer radius) as one triangle fan, so no seams appear between its parts.
@@ -6313,7 +6398,21 @@ mod contrast_tests {
                     checks.push((format!("STACK_PLATE / {n} (hovered, selected, group)"), ratio(STACK_PLATE(), g), 1.5));
                     checks.push((format!("stack_plate_back / {n}"), ratio(stack_plate_back(g), g), 1.3));
                 }
-                checks.push(("DIMMED / PANEL (card stars)".into(), ratio(DIMMED(), PANEL()), 3.0));
+                // stars (1.9.0): empty, set, hovered and gold on every ground they are drawn on: panel and popup
+                // (WINDOW), segment buttons, hovered/selected/active cards, the photo bar, the series tones
+                let mut star_grounds = vec![("PANEL", PANEL()), ("WINDOW", WINDOW()), ("BUTTON_FILL", BUTTON_FILL()), ("GROUP_FILL", GROUP_FILL()), ("HOVER_FILL", HOVER_FILL()), ("ICON_BTN_ON", ICON_BTN_ON()), ("TILE_ACTIVE", TILE_ACTIVE()), ("IMAGE_BG", IMAGE_BG())];
+                star_grounds.push(("SERIES_1", SERIES_TONES()[0]));
+                star_grounds.push(("SERIES_2", SERIES_TONES()[1]));
+                for (gn, g) in &star_grounds {
+                    for (n, c) in [("STAR_OFF", STAR_OFF()), ("STAR_ON", STAR_ON()), ("STAR_HOVER", STAR_HOVER())] {
+                        checks.push((format!("{n} / {gn} (star)"), ratio(c, *g), 3.0));
+                    }
+                }
+                for (gn, g) in [("PANEL", PANEL()), ("WINDOW", WINDOW()), ("BUTTON_FILL", BUTTON_FILL()), ("HOVER_FILL", HOVER_FILL()), ("IMAGE_BG", IMAGE_BG())] {
+                    checks.push((format!("STAR_GOLD / {gn} (star)"), ratio(STAR_GOLD(), g), 3.0));
+                }
+                // empty and set stars stand apart from each other (the shape adds to it: set stars are filled or gold)
+                checks.push(("STAR_ON / STAR_OFF (set vs empty)".into(), ratio(STAR_ON(), STAR_OFF()), 1.3));
                 // filmstrip cells: three steps (active on ICON_BTN_ON with TEXT_STRONG ring, selected on HOVER_FILL with
                 // a thin ring, hovered fainter than selected), each apart from the strip's panel and from each other
                 checks.push(("TEXT_STRONG / ICON_BTN_ON (strip ring)".into(), ratio(TEXT_STRONG(), ICON_BTN_ON()), 3.0));
@@ -6350,6 +6449,23 @@ mod contrast_tests {
                         checks.push((format!("{n} / PANEL_FLOAT+photo"), ratio(c, over(0.0)).min(ratio(c, over(255.0))), 4.5));
                     }
                     assert!(a >= PANEL_FLOAT_ALPHA as f64 - 0.01, "the floating field is never thinner than the design");
+                }
+                {
+                    // 1.9: the opacity measured per backdrop. Over every grey from black to white (and over a pair of
+                    // the extremes) every text keeps its contrast through the field; never below the floor.
+                    let p = PANEL();
+                    for (lo, hi) in (0..=255u8).step_by(5).map(|v| (v, v)).chain([(0, 255), (0, 128), (128, 255), (40, 220)]) {
+                        let (d, l) = (Color32::from_gray(lo), Color32::from_gray(hi));
+                        let a = panel_float_alpha_over(d, l);
+                        assert!(a >= PANEL_FLOAT_MIN_ALPHA - 1e-6 && a <= 1.0);
+                        for b in [d, l] {
+                            let m = |c: u8, x: u8| (c as f32 * a + x as f32 * (1.0 - a)).round() as u8;
+                            let g = Color32::from_rgb(m(p.r(), b.r()), m(p.g(), b.g()), m(p.b(), b.b()));
+                            for (n, c, min) in [("TEXT", TEXT(), 4.5), ("TEXT_STRONG", TEXT_STRONG(), 4.5), ("SLIDER_NAME_CHANGED", SLIDER_NAME_CHANGED(), 4.5), ("TEXT_DIM", TEXT_DIM(), 3.0)] {
+                                checks.push((format!("{n} / float({a:.2}) over {lo}..{hi}"), ratio(c, g), min));
+                            }
+                        }
+                    }
                 }
                 for (n, c, min) in [("TEXT", TEXT(), 4.5), ("TEXT_STRONG", TEXT_STRONG(), 4.5), ("SLIDER_LABEL", SLIDER_LABEL(), 4.5), ("SLIDER_NAME", SLIDER_NAME(), 4.5), ("SLIDER_NAME_CHANGED", SLIDER_NAME_CHANGED(), 4.5), ("CATEGORY_LABEL", CATEGORY_LABEL(), 4.5), ("TEXT_DIM", TEXT_DIM(), 3.0), ("SUBHEAD_LABEL", SUBHEAD_LABEL(), 3.0), ("DIMMED", DIMMED(), 3.0)] {
                     let (gn, w) = grounds.iter().map(|(gn, g)| (*gn, ratio(c, *g))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
@@ -6423,6 +6539,20 @@ mod contrast_tests {
                 }
                 checks.push(("BLUE_TEXT / PANEL".into(), ratio(BLUE_TEXT(), PANEL()), 4.5));
                 checks.push(("ON_GOLD / GOLD".into(), ratio(ON_GOLD(), GOLD()), 4.5));
+                {
+                    // RAW+JPEG badges on a photo (library_pair_view.rs): text against the badge, the floating surface
+                    // composited over a black and a white photo; the gold surface is opaque
+                    let over = |fill: Color32, photo: f64| {
+                        let u = fill.to_srgba_unmultiplied();
+                        let a = u[3] as f64 / 255.0;
+                        let m = |c: u8| (c as f64 * a + photo * (1.0 - a)).round() as u8;
+                        Color32::from_rgb(m(u[0]), m(u[1]), m(u[2]))
+                    };
+                    for (gold, behind, n, min) in [(false, false, "PAIR_BADGE R+J", 4.5), (true, false, "PAIR_BADGE J+R gold", 4.5), (false, true, "PAIR_BADGE behind", 3.0)] {
+                        let (fill, text) = pair_badge_colors(gold, behind);
+                        checks.push((format!("{n} / photo"), ratio(text, over(fill, 0.0)).min(ratio(text, over(fill, 255.0))), min));
+                    }
+                }
                 checks.push(("ON_BLUE / BLUE".into(), ratio(ON_BLUE(), BLUE()), 4.5));
                 // 1.8: active tool of the rail (symbol on the blue surface, the surface on the panel)
                 checks.push(("rail symbol ON_BLUE / BLUE".into(), ratio(ON_BLUE(), BLUE()), 3.0));

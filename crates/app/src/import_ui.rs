@@ -4,14 +4,13 @@
 //! Nothing moves when the operation changes; what does not apply keeps its place empty. A switch at the top chooses
 //! the kind of source (card or camera · folder · Lightroom catalog, which has its own dialog).
 //!
-//! The run can continue in the background ("Im Hintergrund weiter"): the window closes, the status in the title bar
-//! shows the progress, a click there opens it again. At the end the window shows the result. An import interrupted by
-//! a crash or quit is offered again at the next start ([`resume`]).
+//! Every mode ("Hinzufügen", copy, move) becomes an order of the import service ([`status`],
+//! `library::import_service`); "Im Hintergrund weiter" closes the window, the title bar shows the progress and, at the
+//! end, the result. While the window stays open it shows the order's progress and result itself. Journals of 1.8
+//! (format 1) are still offered once at the start ([`resume`]).
 //!
 //! Photos dragged onto the window also open this dialog (the photo's folder as source, the dragged photos checked, the
 //! others in the folder not). Submodule of `library_ui` (accesses its fields).
-
-use std::sync::atomic::Ordering;
 
 use super::*;
 use crate::dialog::{self, Answer, Buttons};
@@ -24,10 +23,15 @@ mod apply;
 pub(crate) mod camera;
 #[path = "import_grid.rs"]
 mod grid;
+#[path = "import_pattern.rs"]
+mod pattern;
 #[path = "import_resume.rs"]
 mod resume;
 #[path = "import_side.rs"]
 mod side;
+#[path = "import_status.rs"]
+mod status;
+pub(crate) use status::ImportStatus;
 #[path = "import_thumbs.rs"]
 mod thumbs;
 #[path = "import_tree_ui.rs"]
@@ -72,20 +76,6 @@ struct Scan {
     camera_files: Option<usize>,
 }
 
-#[derive(Default)]
-struct Run {
-    state_key: ci::State,
-    /// Start of copying (for speed and remaining time)
-    start: Option<std::time::Instant>,
-    outcome: Option<ci::Outcome>,
-    /// the library read right after the import (same thread): the grid is correct as soon as the dialog says "done"
-    loaded: Option<super::Loaded>,
-    /// develop preset applied afterwards: (name, photos)
-    preset: Option<(String, usize)>,
-    /// photos with the preset: their grid previews are rendered again (image, file, path, settings)
-    redevelop: Vec<(i64, i64, PathBuf, develop::Settings)>,
-}
-
 /// The result shown in the window after the run.
 struct Finished {
     verdict: dialog::Verdict,
@@ -125,6 +115,8 @@ pub(super) struct Import {
     /// taken as soon as it is back, until then the dialog says so instead of choosing another place by itself
     target_missing: Option<PathBuf>,
     by_date: bool,
+    /// folder pattern of `by_date` (setting `importFolderPattern`; empty = default)
+    folder_pattern: String,
     backup: Option<PathBuf>,
     collection: Choice,
     new_collection: String,
@@ -139,6 +131,7 @@ pub(super) struct Import {
     stars: u8,
     label: u8,
     copyright: String,
+    creator: String,
     /// "Hinzufügen": folders and whether they are added
     folders: Vec<(PathBuf, usize, bool)>,
     folders_on: HashMap<PathBuf, bool>,
@@ -146,10 +139,8 @@ pub(super) struct Import {
     folder_focus: Option<PathBuf>,
     /// the source lies inside a root folder of the library (otherwise "Hinzufügen" makes it a new one)
     source_in_library: bool,
-    run: Option<Arc<Mutex<Run>>>,
-    cancel: Arc<AtomicBool>,
-    /// the run continues in the background, the window is hidden
-    hidden: bool,
+    /// the order of the import service this window started (its progress and result; every mode)
+    order: Option<String>,
     finished: Option<Finished>,
     /// dragged photos: only these are checked after reading
     preselection: Option<HashSet<PathBuf>>,
@@ -527,43 +518,17 @@ impl Import {
 }
 
 impl LibraryView {
-    /// Open the import window (memory card if one is inserted, otherwise empty). A run in the background: show it.
+    /// Open the import window (memory card if one is inserted, otherwise empty); an open window stays as it is.
     pub fn open_import(&mut self, ctx: &egui::Context) {
-        if let Some(imp) = &mut self.import {
-            imp.hidden = false;
+        if self.import.is_some() {
             return;
         }
         self.import_open_with(ctx, None, None);
     }
 
-    /// Is the import window shown (a run in the background does not count: the app stays usable)?
+    /// Is the import window shown? (An order of the import service runs without it: the app stays usable.)
     pub fn import_open(&self) -> bool {
-        self.import.as_ref().is_some_and(|i| !i.hidden)
-    }
-
-    /// Show the window of an import running in the background (click on the status in the title bar).
-    pub fn import_show(&mut self) {
-        if let Some(imp) = &mut self.import {
-            imp.hidden = false;
-        }
-    }
-
-    /// Short text for the status bar while an import is running.
-    pub fn import_label(&self) -> Option<String> {
-        let imp = self.import.as_ref()?;
-        let l = imp.run.as_ref()?.lock().unwrap();
-        if l.outcome.is_some() || imp.finished.is_some() {
-            return None;
-        }
-        let s = l.state_key;
-        if s.waiting {
-            return Some(if camera::is_camera(imp.source.as_deref()) { crate::tr("Import wartet auf die Kamera") } else { crate::tr("Import wartet auf das Laufwerk") }.to_string());
-        }
-        let mut t = crate::trf!("Import · {a} von {b}", a = dialog::number((s.file + 1).min(s.files)), b = dialog::number(s.files));
-        if let Some(rest) = l.start.and_then(|t0| rest_secs(&s, t0.elapsed().as_secs_f64())) {
-            t += &format!(" · {}", remaining_time(rest));
-        }
-        Some(t)
+        self.import.is_some()
     }
 
     fn import_open_with(&mut self, ctx: &egui::Context, source: Option<PathBuf>, preselection: Option<HashSet<PathBuf>>) {
@@ -604,6 +569,7 @@ impl LibraryView {
             target,
             target_missing,
             by_date: s("importByDate").as_bool().unwrap_or(true),
+            folder_pattern: s("importFolderPattern").as_str().unwrap_or("").to_string(),
             backup: None,
             collection: Choice::Nothing,
             new_collection: String::new(),
@@ -615,13 +581,12 @@ impl LibraryView {
             stars: 0,
             label: 0,
             copyright: s("importCopyright").as_str().unwrap_or("").to_string(),
+            creator: s("importCreator").as_str().unwrap_or("").to_string(),
             folders: Vec::new(),
             folders_on: HashMap::new(),
             folder_focus: None,
             source_in_library: false,
-            run: None,
-            cancel: Arc::new(AtomicBool::new(false)),
-            hidden: false,
+            order: None,
             finished: None,
             preselection,
             mode_automatic: mode_test.is_none(),
@@ -715,12 +680,16 @@ impl LibraryView {
     /// source, exactly these photos are checked, and "Hinzufügen" takes only them. An import running in the background
     /// keeps its window (shown instead).
     pub(super) fn import_selection(&mut self, ctx: &egui::Context, folder: PathBuf, photos: HashSet<PathBuf>) {
-        if self.import.as_ref().is_some_and(|i| i.run.is_some() && i.finished.is_none()) {
-            self.import_show();
+        if self.import_window_busy() {
             return;
         }
         self.import = None;
         self.import_open_with(ctx, Some(folder), Some(photos));
+    }
+
+    /// The window shows the progress of its order (it is not replaced by another source).
+    fn import_window_busy(&self) -> bool {
+        self.import.as_ref().is_some_and(|i| i.order.is_some() && i.finished.is_none())
     }
 
     /// The import window with this folder as the source ("Not in the library" → "Import …" of a row).
@@ -755,9 +724,8 @@ impl LibraryView {
                 return true;
             }
         }
-        // an import running in the background keeps its window
-        if self.import.as_ref().is_some_and(|i| i.run.is_some() && i.finished.is_none()) {
-            self.import_show();
+        // the window of a running order stays
+        if self.import_window_busy() {
             return true;
         }
         let (source, pre, want) = drop_source(&folder, &files);
@@ -835,7 +803,7 @@ impl LibraryView {
         let came: Vec<PathBuf> = v.cards.iter().filter(|c| !imp.cards.contains(c)).cloned().collect();
         crate::log(&format!("import: cards {:?} → {:?}", imp.cards, v.cards));
         imp.cards = v.cards;
-        if imp.run.is_some() || imp.finished.is_some() {
+        if imp.order.is_some() || imp.finished.is_some() {
             return;
         }
         if let Some(root) = imp.source.as_ref().and_then(|q| gone.iter().find(|r| q.starts_with(r))).cloned() {
@@ -863,7 +831,7 @@ impl LibraryView {
     }
 
     /// The window ("Fotos importieren"), every frame; also receives the result of the run.
-    pub(super) fn import_dialog(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    pub(super) fn import_dialog(&mut self, ctx: &egui::Context) {
         if crate::import_bench::frame(ctx) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -875,31 +843,16 @@ impl LibraryView {
         if crate::import_bench::active() {
             crate::import_bench::listed(imp.cand.len(), !imp.scanning);
         }
-        // Run finished?
-        let finished = imp.run.as_ref().and_then(|l| {
-            let mut g = l.lock().unwrap_or_else(|x| x.into_inner());
-            g.outcome.take().map(|e| (e, g.loaded.take(), g.preset.take(), std::mem::take(&mut g.redevelop)))
-        });
-        if let Some(e) = finished {
-            self.import_finished(&mut imp, e, actions);
-        }
         self.import_take_scan(&mut imp);
         self.import_cards(&mut imp, ctx);
         // the camera's list changed after it was read (more files announced, or a photo taken meanwhile): read it again
-        if let (false, None, Some(n), Some(library::import_source::CamState::Ready(m))) = (imp.scanning, &imp.run, imp.camera_files, camera::chosen_state(&imp)) {
+        if let (false, None, Some(n), Some(library::import_source::CamState::Ready(m))) = (imp.scanning, &imp.order, imp.camera_files, camera::chosen_state(&imp)) {
             if m != n {
                 if let Some(q) = imp.source.clone() {
                     crate::log(&format!("import: camera list changed ({n} → {m}), reading again"));
                     self.import_start_scan(&mut imp, q, ctx);
                 }
             }
-        }
-        if imp.hidden {
-            if imp.run.is_some() && imp.finished.is_none() {
-                ctx.request_repaint_after(std::time::Duration::from_millis(500));
-            }
-            self.import = Some(imp);
-            return;
         }
         // Results of the system dialogs
         if let Some(d) = crate::file_dialog::fetch_one("imp-quelle") {
@@ -930,8 +883,11 @@ impl LibraryView {
         if target_gone {
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
         }
-        let running = imp.run.is_some() && imp.finished.is_none();
+        let running = imp.order.is_some() && imp.finished.is_none();
         let done = imp.finished.is_some();
+        // the order of this window in the import service (progress), and whether a new one would wait behind another
+        let order_view = imp.order.as_ref().and_then(|id| self.import_status.view(id).cloned());
+        let queue_behind = !running && !done && self.import_status.busy();
         let in_place = imp.mode == Mode::InPlace;
         let chosen = imp.chosen().count();
         let folders = imp.folders_chosen().len();
@@ -949,6 +905,7 @@ impl LibraryView {
                 Some(n) => crate::trf!("{a} hinzufügen", a = photos(n)),
                 None => crate::trf!("{a} hinzufügen", a = dialog::count(folders, crate::tr("Ordner"), crate::tr("Ordner"))),
             },
+            _ if queue_behind => crate::trf!("{a} einreihen", a = photos(chosen)),
             Mode::CopyFiles => crate::trf!("{a} kopieren", a = photos(chosen)),
             Mode::MoveFiles => crate::trf!("{a} verschieben", a = photos(chosen)),
         };
@@ -963,7 +920,7 @@ impl LibraryView {
         let mut eject = false;
         let mut show_twins = false;
         let buttons = if running {
-            Buttons { cancel: "Abbrechen", primary: Some(("Im Hintergrund weiter", dialog::Style::Normal, true)) }
+            Buttons { cancel: "Abbrechen …", primary: Some(("Im Hintergrund weiter", dialog::Style::Normal, true)) }
         } else if done {
             Buttons { cancel: "Schließen", primary: Some(("Zuletzt importiert zeigen", dialog::Style::Normal, true)) }
         } else {
@@ -999,9 +956,12 @@ impl LibraryView {
                         });
                     });
                     ui.add_space(6.0);
-                    ui.allocate_ui_with_layout(egui::vec2(w, h), egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                    // the columns share the width the dialog body really offers: less than the window width `w` when
+                    // the body shows its scroll bar (low screens), otherwise the right column was cut off
+                    let row_w = ui.available_width().min(w);
+                    ui.allocate_ui_with_layout(egui::vec2(row_w, h), egui::Layout::left_to_right(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        let mid_w = w - LEFT_W - RIGHT_W - 2.0 * 14.0;
+                        let mid_w = row_w - LEFT_W - RIGHT_W - 2.0 * 14.0;
                         column(ui, LEFT_W, h, |ui| {
                             ui.add_enabled_ui(!running && !done, |ui| side::left(ui, imp, &mut pick));
                         });
@@ -1009,8 +969,11 @@ impl LibraryView {
                         column(ui, mid_w, h, |ui| {
                             if let Some(f) = &imp.finished {
                                 (eject, show_twins) = result_view(ui, f);
-                            } else if let Some(l) = &imp.run {
-                                progress_view(ui, l, imp.mode, camera::is_camera(imp.source.as_deref()));
+                            } else if imp.order.is_some() {
+                                match &order_view {
+                                    Some(o) => status::order_progress(ui, o),
+                                    None => dialog::progress(ui, None, crate::tr("Wird abgeschlossen …")),
+                                }
                             } else if in_place {
                                 side::folders(ui, imp);
                             } else if imp.big.is_some() {
@@ -1066,6 +1029,10 @@ impl LibraryView {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.label(egui::RichText::new(crate::tr(r)).color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0xb0, 0x40))));
                             });
+                        } else if queue_behind {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new(crate::tr("Startet nach dem laufenden Import.")).color(lr::TEXT_DIM()));
+                            });
                         }
                     });
                 },
@@ -1077,7 +1044,7 @@ impl LibraryView {
             Some(SourceKind::Lightroom) => {
                 // the Lightroom catalog has its own dialog (reads only, checks first)
                 self.lr_window = true;
-                if imp.run.is_none() {
+                if imp.order.is_none() {
                     return;
                 }
             }
@@ -1163,6 +1130,8 @@ impl LibraryView {
             }
             _ => answer,
         };
+        // Esc during a run continues in the background (never cancels)
+        let answer = if running && answer == Answer::Open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) { Answer::Primary } else { answer };
         let answer = match crate::env::var("GRAINEO_IMPORT_BG").ok().and_then(|v| v.parse::<f64>().ok()) {
             Some(t) if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && answer == Answer::Open && running && ctx.input(|i| i.time) > t => Answer::Primary,
             _ => answer,
@@ -1178,29 +1147,34 @@ impl LibraryView {
             _ => answer,
         };
         match answer {
+            // the service's order: cancelling asks first (what is copied stays)
             Answer::Cancel if running => {
-                imp.cancel.store(true, Ordering::Relaxed);
+                if let Some(id) = imp.order.clone() {
+                    self.import_ask_cancel(&id);
+                }
                 self.import = Some(imp);
             }
             // closed (also after the result): the window and its thumbnails go away
             Answer::Cancel => {}
-            Answer::Primary if running => {
-                imp.hidden = true;
-                self.import = Some(imp);
-            }
+            // the service's order goes on without the window: it closes completely (thumbnails freed); the first time,
+            // graineo asks whether it may send a system notice at the end (E4)
+            Answer::Primary if running => crate::system_notice::ask_once(ctx),
             Answer::Primary if done => {
                 self.set_source(Source::Recent);
             }
             Answer::Primary if can => {
-                self.import_start(&mut imp, ctx);
-                self.import = Some(imp);
+                self.import_start(&mut imp);
+                // queued behind another import: the window's work is done, the list shows the order
+                if !(queue_behind && imp.order.is_some()) {
+                    self.import = Some(imp);
+                }
             }
             _ => self.import = Some(imp),
         }
     }
 
-    /// Start the run in the background.
-    fn import_start(&mut self, imp: &mut Import, ctx: &egui::Context) {
+    /// Hand the chosen photos to the import service as an order.
+    fn import_start(&mut self, imp: &mut Import) {
         let existing_only = imp.only_existing().is_some();
         let mut candidates: Vec<Candidate> = if imp.mode == Mode::InPlace { imp.cand.clone() } else { imp.chosen_files() };
         // copy and move: the photos of the source already in the library (the ones dragged in, else all) are not
@@ -1224,6 +1198,7 @@ impl LibraryView {
             source: imp.source.clone(),
             target: imp.target.clone(),
             by_date: imp.by_date,
+            folder_pattern: imp.folder_pattern.trim().to_string(),
             backup: imp.backup.clone(),
             collection: match imp.collection {
                 Choice::Nothing => CollectionTarget::Nothing,
@@ -1238,7 +1213,7 @@ impl LibraryView {
             stars: imp.stars,
             label: imp.label,
             copyright: imp.copyright.trim().to_string(),
-            journal: true,
+            creator: imp.creator.trim().to_string(),
             fence: imp.mode == Mode::InPlace && imp.kind == SourceKind::Folder && !imp.take_new,
             overwrite_existing: existing_only,
         };
@@ -1253,174 +1228,59 @@ impl LibraryView {
             set("importDest", serde_json::json!(z.to_string_lossy()));
         }
         set("importByDate", serde_json::json!(imp.by_date));
+        set("importFolderPattern", serde_json::json!(imp.folder_pattern.trim()));
         set("importUnderFolder", serde_json::json!(imp.under_imports));
         set("importPreset", serde_json::json!(imp.preset));
         set("importPresetJpeg", serde_json::json!(imp.preset_jpeg));
         set("importCopyright", serde_json::json!(imp.copyright.trim()));
+        set("importCreator", serde_json::json!(imp.creator.trim()));
         set("importCellSize", serde_json::json!(imp.cell_w));
         let files = ci::photos(&candidates.iter().filter(|k| !k.duplicate).cloned().collect::<Vec<_>>()).len();
-        let run = Arc::new(Mutex::new(Run { state_key: ci::State { files, ..Default::default() }, start: Some(std::time::Instant::now()), ..Default::default() }));
-        imp.run = Some(run.clone());
+        // every mode is an order of the import service (it owns the run, the journal and the result; the window may
+        // close at once)
+        let mut extra = serde_json::json!({"mode": imp.mode.key(), "details": imp.has_details()});
+        if apply::chosen(&imp.preset).is_some() {
+            extra["preset"] = serde_json::json!(imp.preset);
+            extra["preset_jpeg"] = serde_json::json!(imp.preset_jpeg);
+        }
+        // a camera: the service reaches it through the list of active sources
+        if let Some(src) = imp.source.as_deref().and_then(library::import_source::parts).and_then(|(id, _)| if camera { imp.cameras.open(&id) } else { None }) {
+            library::import_source::register(src);
+        }
         crate::import_bench::run_started(files);
         imp.big = None;
-        imp.cancel.store(false, Ordering::Relaxed);
-        let (cancel, ctx) = (imp.cancel.clone(), ctx.clone());
-        let ticket = self.load_ticket();
-        let preset = apply::chosen(&imp.preset).map(|p| (p, imp.preset_jpeg));
-        let src = imp.source.as_deref().and_then(library::import_source::parts).and_then(|(id, _)| if camera { imp.cameras.open(&id) } else { None });
-        std::thread::Builder::new()
-            .name("import".into())
-            .spawn(move || {
-                // test aid (only with GRAINEO_DATA_DIR): GRAINEO_IMPORT_FAIL=<text> lets entering into the library fail with
-                // this reason (the result must say so, the window must stay)
-                let fail = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_IMPORT_FAIL").ok());
-                let open = || match &fail {
-                    Some(x) => Err(x.clone()),
-                    None => Db::standard().map_err(|e| e.to_string()),
-                };
-                // originals of a moved photo: network drive → its own trash folder, otherwise the Trash
-                let system = |d: &[PathBuf]| crate::delete::to_trash_files(d);
-                let source_root = opt.source.clone();
-                let dispose = move |d: &[PathBuf]| ci::dispose_originals(d, source_root.as_deref(), &library::network_trash::is_network, &system);
-                let l2 = run.clone();
-                let c2 = ctx.clone();
-                let progress = move |s: ci::State| {
-                    l2.lock().unwrap_or_else(|x| x.into_inner()).state_key = s;
-                    c2.request_repaint();
-                };
-                // a panic must not leave the import window "running" for good (copies and journal are safe: the
-                // import journal resumes or reports at the next start)
-                let e = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &src {
-                    Some(s) => ci::run_import_from(&open, &**s, &candidates, &opt, &cancel, &progress, None),
-                    None => ci::run_import(&open, &candidates, &opt, &dispose, &cancel, &progress),
-                }))
-                .unwrap_or_else(|p| {
-                    crate::log(&format!("import: run panicked: {}", panic_text(&p)));
-                    ci::Outcome { catalog_error: Some(crate::tr("Interner Fehler beim Import – bitte die Bibliothek prüfen").to_string()), ..Default::default() }
-                });
-                // the steps after the run must not lose the result either (the window would wait for good)
-                let after = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    // develop preset (looks, film recipes) on the photos just imported, like pasting settings
-                    let changed = preset.as_ref().map(|(p, jpeg)| apply::apply(p, *jpeg, &e.files, &e.images)).unwrap_or_default();
-                    let applied = preset.as_ref().map(|(p, _)| (p.name.clone(), changed.len()));
-                    let loaded = Db::read_only(&library::db_path()).ok().and_then(|db| ticket.load(&db).ok());
-                    (changed, applied, loaded)
-                }));
-                let mut e = e;
-                let (changed, applied, loaded) = after.unwrap_or_else(|p| {
-                    crate::log(&format!("import: after the run panicked: {}", panic_text(&p)));
-                    e.notes.push("Vorgabe oder Anzeige nach dem Import fehlgeschlagen".into());
-                    (Vec::new(), None, None)
-                });
-                let mut r = run.lock().unwrap_or_else(|x| x.into_inner());
-                r.loaded = loaded;
-                r.preset = applied;
-                r.redevelop = changed;
-                r.outcome = Some(e);
-                drop(r);
-                ctx.request_repaint();
-            })
-            .ok();
-    }
-
-    /// Run finished: re-read the catalog and show the result in the window (traffic light: green done, yellow with notes,
-    /// red with errors; errors in plain text). Hidden in the background: the window comes back with the result.
-    fn import_finished(&mut self, imp: &mut Import, (e, loaded, preset, redevelop): (ci::Outcome, Option<super::Loaded>, Option<(String, usize)>, Vec<(i64, i64, PathBuf, develop::Settings)>), actions: &mut Vec<Action>) {
-        let k = &e.copy_file;
-        let photos = |n: usize| dialog::count(n, crate::tr("Foto"), crate::tr("Fotos"));
-        let summary = finished_line(imp.mode, &e, files_failed(k));
-        let errors = files_failed(k);
-        let mut rows: Vec<String> = Vec::new();
-        if k.cancelled {
-            rows.push(crate::tr("Abgebrochen – schon Kopiertes ist geprüft und eingetragen.").to_string());
+        match self.import_enqueue(library::import_service::Order { options: opt, candidates, extra }) {
+            Ok(id) => imp.order = Some(id),
+            Err(e) => imp.finished = Some(finished_view(imp.mode, imp.source.as_deref(), &ci::Outcome { catalog_error: Some(e), ..Default::default() }, None)),
         }
-        if k.moved > 0 && imp.source.as_deref().is_some_and(is_card) {
-            rows.push(crate::tr("Die Originale liegen im Papierkorb; der Platz auf der Karte wird frei, wenn er geleert ist.").to_string());
-        }
-        let from_camera = camera::is_camera(imp.source.as_deref());
-        if from_camera && k.copied > 0 {
-            rows.push(crate::tr("Auf der Kamera ist alles unverändert geblieben.").to_string());
-        }
-        if let Some((n, m)) = &preset {
-            rows.push(crate::trf!("Vorgabe „{n}“ auf {m} angewendet", n = crate::tr(n), m = photos(*m)));
-        }
-        if let Some(x) = &e.catalog_error {
-            // the reason in the window itself (one line), not only under "Details"
-            let reason: String = x.lines().next().unwrap_or("").chars().take(140).collect();
-            rows.push(crate::trf!("Nicht in die Bibliothek eingetragen: {x}", x = crate::menu::i18n::tr_msg(&reason)));
-        }
-        rows.extend(e.notes.iter().map(|n| crate::menu::i18n::tr_msg(n).into_owned()));
-        // details (fold-out): the files that failed and why, a failed entry
-        let mut details: Vec<String> = k.error.iter().filter(|x| x.as_str() != "abgebrochen").take(50).cloned().collect();
-        if errors > 50 {
-            details.push(crate::trf!("… und {a} weitere Fehler", a = errors - 50));
-        }
-        if let Some(x) = &e.catalog_error {
-            details.push(x.clone());
-        }
-        let verdict = if errors > 0 || e.catalog_error.is_some() {
-            dialog::Verdict::Red
-        } else if !e.notes.is_empty() || k.cancelled {
-            dialog::Verdict::Yellow
-        } else {
-            dialog::Verdict::Green
-        };
-        self.not_in_catalog.trigger_research();
-        match loaded {
-            // read in the import thread: the new photos are there right away
-            Some(l) => {
-                self.adopt_load(l);
-                self.import_previews(k);
-            }
-            None => {
-                let k = k.clone();
-                self.reload_then(move |b, _| b.import_previews(&k));
-            }
-        }
-        // the preset shows in the grid right away: the previews of these photos are rendered again in the background
-        if !redevelop.is_empty() {
-            actions.push(Action::Redevelop(redevelop));
-        }
-        let card = imp.source.clone().filter(|q| is_card(q) && imp.mode != Mode::InPlace);
-        crate::import_bench::run_finished(e.added, errors);
-        // the folder added in place: expanded, selected and in view in FOLDERS (folder model F2), after the reload
-        // (not while a folder is viewed: a selection from "Ansehen" stays in the viewed folder)
-        if imp.mode == Mode::InPlace && e.added > 0 && self.viewed_folder().is_none() {
-            if let Some(src) = imp.source.clone().filter(|q| q.is_dir()) {
-                self.reveal_after_reload(src);
-            }
-        }
-        if e.added > 0 {
-            self.duplicates_stale();
-        }
-        let twins: Vec<i64> = e.twins.new.iter().chain(&e.twins.others).copied().collect();
-        imp.finished = Some(Finished { verdict, summary, rows, details, card, ejected: None, twins, twins_new: e.twins.new.len() });
-        imp.hidden = false;
     }
 
     /// Previews of the photos just imported, right away and before the rest of the background: the thumbnail the import
     /// window already read (staged JPEG of the small level), otherwise from the file on the card while it is still there
     /// (same bytes, checked by the copy; reading the card is faster than the NAS), afterwards from the copy. First the
     /// small ones, then the offline copies of the photos on other drives (the development for RAWs).
-    fn import_previews(&mut self, k: &ci::Report) {
+    fn import_previews(&mut self, targets: &[PathBuf], sources: &[PathBuf], kept: &HashMap<PathBuf, PathBuf>, big: bool) {
         let Some(e) = &self.generator else { return };
-        if k.target_files.is_empty() {
+        if targets.is_empty() {
             return;
         }
         let by_path: HashMap<String, usize> = self.rows.iter().enumerate().map(|(i, z)| (library::nfc(&self.path_of(z).to_string_lossy()), i)).collect();
         let (small, large) = (preview::small(), preview::large());
         let (mut smalls, mut larges) = (Vec::new(), Vec::new());
         let mut staged_n = 0;
+        // the thumbnail of the window: kept for the order when it was queued (G8), else still in the staging folder
+        let staged_of = |source: &Path| kept.get(source).filter(|p| p.is_file()).cloned().or_else(|| thumbs::staged(source));
         // RAW+JPEG: the window read only the JPEG half; the same photo serves the RAW's small preview too
         let mut staged_pair: HashMap<(PathBuf, String), PathBuf> = HashMap::new();
-        for source in &k.source_files {
-            if let Some(p) = thumbs::staged(source) {
+        for source in sources {
+            if let Some(p) = staged_of(source) {
                 staged_pair.insert(ci::pair_key(source), p);
             }
         }
-        for (target, source) in k.target_files.iter().zip(&k.source_files) {
+        for (target, source) in targets.iter().zip(sources) {
             let Some(&i) = by_path.get(&library::nfc(&target.to_string_lossy())) else { continue };
             let mut job = self.task(&self.rows[i], small);
+            // the file on the card while it is there (moving: the copy once the original is in the Trash)
             if source.is_file() {
                 job.path = source.clone();
             }
@@ -1428,17 +1288,24 @@ impl LibraryView {
                 larges.push(Job { level: large, ..job.clone() });
             }
             // the thumbnail of the window: already upright, a JPEG of exactly this level
-            if let Some(p) = thumbs::staged(source).or_else(|| staged_pair.get(&ci::pair_key(source)).cloned()) {
+            if let Some(p) = staged_of(source).or_else(|| staged_pair.get(&ci::pair_key(source)).cloned()) {
                 job.path = p;
                 job.format = "JPG".into();
                 job.orientation = None;
+                self.stand_in_previews.insert(job.file);
                 staged_n += 1;
             }
             smalls.push(job);
         }
-        crate::log(&format!("import: {} small previews ({staged_n} from the import window) and {} offline copies queued", smalls.len(), larges.len()));
-        smalls.extend(larges);
-        e.soon(smalls);
+        crate::log(&format!("import: {} small previews ({staged_n} from the import window) and {} offline copies queued{}", smalls.len(), larges.len(), if big { ", large ones in the background" } else { "" }));
+        if big {
+            // a big import: 60 000 developments must not stand before every other preview (G14)
+            e.soon(smalls);
+            e.background(larges);
+        } else {
+            smalls.extend(larges);
+            e.soon(smalls);
+        }
     }
 
     /// Test hooks for screenshots (only with GRAINEO_DATA_DIR): GRAINEO_IMPORT_VIEW=large opens the large view of the
@@ -1512,9 +1379,9 @@ impl LibraryView {
     }
 
     /// Window tests: the import button, as a click on it does.
-    pub(crate) fn import_test_start(&mut self, ctx: &egui::Context) {
+    pub(crate) fn import_test_start(&mut self, _ctx: &egui::Context) {
         let Some(mut imp) = self.import.take() else { return };
-        self.import_start(&mut imp, ctx);
+        self.import_start(&mut imp);
         self.import = Some(imp);
     }
 
@@ -1733,61 +1600,6 @@ pub(super) fn files_text(files: &[(String, usize)]) -> String {
 }
 
 /// Seconds still needed (by bytes), once there is a speed to go by.
-fn rest_secs(s: &ci::State, secs: f64) -> Option<f64> {
-    let speed = if secs > 2.0 { s.bytes as f64 / secs } else { 0.0 };
-    (speed > 0.0).then(|| s.bytes_total.saturating_sub(s.bytes) as f64 / speed)
-}
-
-/// Progress of the run in the middle column.
-fn progress_view(ui: &mut egui::Ui, l: &Arc<Mutex<Run>>, mode: Mode, camera: bool) {
-    let (st, start) = {
-        let g = l.lock().unwrap_or_else(|x| x.into_inner());
-        (g.state_key, g.start)
-    };
-    heading(ui, "Import läuft");
-    ui.add_space(6.0);
-    if mode == Mode::InPlace {
-        dialog::progress(ui, None, crate::tr("Die Ordner werden hinzugefügt …"));
-        // many thousands of photos take minutes: the time shows that it is still going
-        if let Some(t) = start.filter(|t| t.elapsed().as_secs() >= 5) {
-            ui.label(egui::RichText::new(crate::trf!("läuft seit {a}", a = remaining_time(t.elapsed().as_secs_f64()))).color(lr::TEXT_DIM()));
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
-        }
-        return;
-    }
-    if st.waiting {
-        let t = if camera {
-            crate::tr("Die Kamera ist nicht verbunden (Kabel, ausgeschaltet, Ruhezustand) oder das Ziel ist nicht erreichbar – wartet, bis beides wieder da ist …")
-        } else {
-            crate::tr("Ziel oder Quelle ist nicht erreichbar – wartet, bis das Laufwerk wieder da ist …")
-        };
-        dialog::progress(ui, None, t);
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-        return;
-    }
-    if st.bytes_total > 0 && st.bytes >= st.bytes_total && st.file + 1 >= st.files {
-        dialog::progress(ui, None, crate::tr("Alles kopiert und geprüft – wird in die Bibliothek eingetragen …"));
-        return;
-    }
-    // Bar by bytes (large RAWs count more than small JPEGs), plus speed and remaining time
-    let fraction = if st.bytes_total > 0 { st.bytes as f32 / st.bytes_total as f32 } else { st.file as f32 / st.files.max(1) as f32 };
-    let secs = start.map_or(0.0, |t| t.elapsed().as_secs_f64());
-    let t = crate::trf!("Foto {a} von {b} · {c} von {d}", a = dialog::number((st.file + 1).min(st.files)), b = dialog::number(st.files), c = dialog::size(st.bytes), d = dialog::size(st.bytes_total));
-    dialog::progress(ui, Some(fraction), &t);
-    if let Some(rest) = rest_secs(&st, secs) {
-        ui.label(egui::RichText::new(crate::trf!("{a}/s · noch etwa {b}", a = dialog::size((st.bytes as f64 / secs) as u64), b = remaining_time(rest))).color(lr::TEXT_DIM()));
-    }
-    let mut c = crate::trf!("✓ geprüft {a} · Fehler {b}", a = dialog::number(st.verified), b = dialog::number(st.errors));
-    if st.second > 0 {
-        c += &crate::trf!(" · zweite Kopie {a}", a = dialog::number(st.second));
-    }
-    if mode == Mode::MoveFiles {
-        c += &crate::trf!(" · Originale im Papierkorb: {a} (nur geprüfte)", a = dialog::number(st.trashed));
-    }
-    ui.label(egui::RichText::new(c).color(lr::TEXT()));
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-}
-
 /// Result in the middle column. Returns: "eject card" clicked, "Zeigen" of the photos already elsewhere clicked.
 fn result_view(ui: &mut egui::Ui, f: &Finished) -> (bool, bool) {
     heading(ui, "Import abgeschlossen");
@@ -2020,6 +1832,57 @@ pub(super) fn finished_line(mode: Mode, e: &ci::Outcome, failed: usize) -> Strin
     s
 }
 
+/// The result for the window (and the result window of the title bar): traffic light, one line, notes, errors.
+fn finished_view(mode: Mode, source: Option<&Path>, e: &ci::Outcome, preset: Option<(String, usize)>) -> Finished {
+    let k = &e.copy_file;
+    let photos = |n: usize| dialog::count(n, crate::tr("Foto"), crate::tr("Fotos"));
+    let errors = files_failed(k);
+    let summary = finished_line(mode, e, errors);
+    let mut rows: Vec<String> = Vec::new();
+    if k.cancelled {
+        rows.push(crate::tr("Abgebrochen – schon Kopiertes ist geprüft und eingetragen.").to_string());
+    }
+    if k.moved > 0 && source.is_some_and(is_card) {
+        rows.push(crate::tr("Die Originale liegen im Papierkorb; der Platz auf der Karte wird frei, wenn er geleert ist.").to_string());
+    }
+    let from_camera = camera::is_camera(source);
+    if from_camera && k.copied > 0 {
+        rows.push(crate::tr("Auf der Kamera ist alles unverändert geblieben.").to_string());
+    }
+    if let Some((n, m)) = &preset {
+        rows.push(crate::trf!("Vorgabe „{n}“ auf {m} angewendet", n = crate::tr(n), m = photos(*m)));
+    }
+    if let Some(x) = &e.catalog_error {
+        // the reason in the window itself (one line), not only under "Details"
+        let reason: String = x.lines().next().unwrap_or("").chars().take(140).collect();
+        rows.push(crate::trf!("Nicht in die Bibliothek eingetragen: {x}", x = crate::menu::i18n::tr_msg(&reason)));
+    }
+    rows.extend(e.notes.iter().map(|n| crate::menu::i18n::tr_msg(n).into_owned()));
+    // details (fold-out): the files that failed and why, a failed entry
+    let mut details: Vec<String> = k.error.iter().filter(|x| x.as_str() != "abgebrochen").take(50).cloned().collect();
+    if errors > 50 {
+        details.push(crate::trf!("… und {a} weitere Fehler", a = errors - 50));
+    }
+    if let Some(x) = &e.catalog_error {
+        details.push(x.clone());
+    }
+    let verdict = if errors > 0 || e.catalog_error.is_some() {
+        dialog::Verdict::Red
+    } else if !e.notes.is_empty() || k.cancelled {
+        dialog::Verdict::Yellow
+    } else {
+        dialog::Verdict::Green
+    };
+    let card = source.filter(|q| is_card(q) && mode != Mode::InPlace).map(Path::to_path_buf);
+    let twins: Vec<i64> = e.twins.new.iter().chain(&e.twins.others).copied().collect();
+    Finished { verdict, summary, rows, details, card, ejected: None, twins, twins_new: e.twins.new.len() }
+}
+
+/// Photos an import brought into the library (for the one-line message).
+fn finished_photos(e: &ci::Outcome) -> usize {
+    added_photos(e).max(e.added)
+}
+
 /// Photos an import added, as the library counts them: the distinct photos of the files taken in (a RAW+JPEG pair is
 /// one photo); the number of files where the photos are not known.
 fn added_photos(e: &ci::Outcome) -> usize {
@@ -2030,9 +1893,4 @@ fn added_photos(e: &ci::Outcome) -> usize {
     v.sort_unstable();
     v.dedup();
     v.len()
-}
-
-/// The message of a caught panic (for the log).
-fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
-    p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "?".into())
 }

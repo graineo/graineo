@@ -18,10 +18,10 @@ crate-type = ["rlib"]
 all-features = true
 
 [features]
-gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck", "x3f-base/gpu"]
 # graineo addition: SPP tile noise reduction on the GPU (wgpu/WGSL).
-spp-gpu = ["gpu"]
-serde = ["dep:serde"]
+spp-gpu = ["gpu", "x3f-spp-denoise/gpu"]
+serde = ["dep:serde", "x3f-base/serde"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wgpu = { version = "30", optional = true, default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
@@ -39,6 +39,10 @@ libc = "0.2"
 # hot loops in src/process.rs. The per-pixel work is row-independent — see
 # the analysis at the head of process.rs.
 rayon = "1.10"
+# graineo: shared control, errors and denoise options (split out of this crate)
+x3f-base.workspace = true
+# graineo: SPP tile noise reduction (split out of this crate)
+x3f-spp-denoise = { path = "../x3f-spp-denoise" }
 # graineo: parallel TRUE decoding (resynchronising split, see crates/x3f-entropy)
 x3f-entropy = { path = "../x3f-entropy" }
 # Run-time choice of the instruction set (AVX2+FMA on x86_64) for a few hot loops; MIT OR Apache-2.0.

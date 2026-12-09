@@ -1026,7 +1026,6 @@ zurück ins Raster (wenn kein Werkzeug offen ist)	retour à la grille (si aucun 
 Info-Einblendung im Bild ein/aus	Afficher/masquer les infos sur l'image
 vorheriges / nächstes Foto (⌥: Zoom behalten)	image précédente / suivante (⌥ : conserver le zoom)
 Einpassen ↔ 100 % (auch Leertaste)	Ajuster ↔ 100 % (aussi barre d'espace)
-Einpassen ↔ 100 %	Ajuster ↔ 100 %
 Vorher ↔ Nachher	Avant ↔ Après
 Referenz: Kamera-JPEG	Référence : JPEG de l'appareil
 Farbe ↔ Schwarzweiß	Couleur ↔ Noir et blanc
@@ -4576,7 +4575,7 @@ Morgen (5–11 Uhr)	Matin (5 h–11 h)
 Tagsüber (11–17 Uhr)	Journée (11 h–17 h)
 Abend (17–22 Uhr)	Soir (17 h–22 h)
  · sucht …	 · recherche…
-Freie Wörter suchen in Dateiname, Ordner, Stichwörtern, Personen, KI-Beschreibung, Bildtext und Sammlungen, auch Wortteile und Wortformen.\n\n### Vorschläge\nBeim Tippen zeigt die Liste passende Personen, Orte, Stichwörter, Sammlungen, Ordner, Kameras und Objektive mit ihrer Art. „:“ oder der Anfang eines Feldnamens zeigt die Felder; Tab oder ↩ übernimmt, z. B. camera:"" mit dem Cursor zwischen den Anführungszeichen, danach folgen die Werte. ↓/↑ wählen, Esc schließt die Liste.\n\n### Suchsyntax\na | b – eines · -wort – ohne · "…" – genau so\naperture:<=2.8 focal:20-35 iso:>=1600 shutter:<=1/60\nyear:2020 month:7 day:15 weekday:sa time:abend date:>2020-05\nrating:>=3 label:red flag:picked ai:good has:person no:keyword\n\nOrte sind Stichwörter unter einem Oberbegriff „Orte“ (oder „Places“).	Les mots libres cherchent dans le nom de fichier, le dossier, les mots-clés, les personnes, la description IA, la légende et les collections, y compris les fragments et formes fléchies.\n\n### Suggestions\nPendant la saisie, la liste montre les personnes, lieux, mots-clés, collections, dossiers, appareils et objectifs correspondants avec leur type. « : » ou le début d’un nom de champ affiche les champs ; Tab ou ↩ en insère un, p. ex. camera:"" avec le curseur entre les guillemets, puis viennent les valeurs. ↓/↑ pour choisir, Échap ferme la liste.\n\n### Syntaxe de recherche\na | b – l’un ou l’autre · -mot – sans · "…" – exactement\naperture:<=2.8 focal:20-35 iso:>=1600 shutter:<=1/60\nyear:2020 month:7 day:15 weekday:sam time:soir date:>2020-05\nrating:>=3 label:red flag:picked ai:good has:person no:keyword\n\nLes lieux sont des mots-clés sous un terme parent « Orte » (ou « Places »).
+Freie Wörter suchen in Dateiname, Ordner, Stichwörtern, Personen, KI-Beschreibung, Bildtext und Sammlungen, auch Wortteile und Wortformen.\n\n### Vorschläge\nBeim Tippen zeigt die Liste passende Personen, Orte, Stichwörter, Sammlungen, Ordner, Kameras und Objektive mit ihrer Art. „:“ oder der Anfang eines Feldnamens zeigt die Felder; Tab oder ↩ übernimmt, z. B. camera:"" mit dem Cursor zwischen den Anführungszeichen, danach folgen die Werte. ↓/↑ wählen, Esc schließt die Liste.\n\n### Suchsyntax\na | b – eines · -wort – ohne · "…" – genau so\naperture:<=2.8 focal:20-35 iso:>=1600 shutter:<=1/60\nyear:2020 month:7 day:15 weekday:sa time:abend date:>2020-05\nrating:>=3 label:red flag:picked ai:good has:person no:keyword\naesthetic:>=75 aesthetic.general:>=75 aesthetic.any:>=80 aesthetic.all:>=60\n\nOrte sind Stichwörter unter einem Oberbegriff „Orte“ (oder „Places“).	Les mots libres cherchent dans le nom de fichier, le dossier, les mots-clés, les personnes, la description IA, la légende et les collections, y compris les fragments et formes fléchies.\n\n### Suggestions\nPendant la saisie, la liste montre les personnes, lieux, mots-clés, collections, dossiers, appareils et objectifs correspondants avec leur type. « : » ou le début d’un nom de champ affiche les champs ; Tab ou ↩ en insère un, p. ex. camera:"" avec le curseur entre les guillemets, puis viennent les valeurs. ↓/↑ pour choisir, Échap ferme la liste.\n\n### Syntaxe de recherche\na | b – l’un ou l’autre · -mot – sans · "…" – exactement\naperture:<=2.8 focal:20-35 iso:>=1600 shutter:<=1/60\nyear:2020 month:7 day:15 weekday:sam time:soir date:>2020-05\nrating:>=3 label:red flag:picked ai:good has:person no:keyword\naesthetic:>=75 aesthetic.general:>=75 aesthetic.any:>=80 aesthetic.all:>=60\n\nLes lieux sont des mots-clés sous un terme parent « Orte » (ou « Places »).
 Tag (11–17 Uhr)	Journée (11 h–17 h)
 Hoch	Portrait
 Quer	Paysage
@@ -5084,8 +5083,8 @@ Läuft im Hintergrund mit Fortschritt und lässt sich abbrechen; ⌘Z nimmt alle
 Alles	Tout
 Aufnahmedaten	Données de prise de vue
 Keine Metadaten: nur Bild und Farbprofil	Aucune métadonnée : image et profil couleur uniquement
-Aufnahmedaten: Kamera, Objektiv, Blende, Zeit, ISO, Datum, Urheber	Données de prise de vue : appareil, objectif, ouverture, vitesse, ISO, date, auteur
-Alles: zusätzlich Stichwörter, Beschreibung, Sterne, Etikett	Tout : en plus mots-clés, description, étoiles, étiquette
+Aufnahmedaten: Kamera, Objektiv, Blende, Zeit, ISO, Datum, Urheber, Copyright	Données de prise de vue : appareil, objectif, ouverture, vitesse, ISO, date, auteur, copyright
+Alles: zusätzlich Titel, Beschreibung, Stichwörter, Sterne, Etikett	Tout : en plus titre, description, mots-clés, étoiles, étiquette
 Standort (GPS) mitschreiben	Inclure la position (GPS)
 Nur wenn das Original einen Standort hat	Seulement si l'original a une position
 Filter werden geladen …	Chargement des filtres…
@@ -7106,7 +7105,7 @@ Grafikkarte nicht mehr verfügbar – graineo rechnet bis zum Neustart auf dem P
 Farbe oder Schwarzweiß.	Couleur ou noir et blanc.
 **Schwarzweiß** entwickelt das Foto in Graustufen. Bei Sigma-Fotos mischt graineo dafür die Sensorschichten direkt (Abschnitt „S/W-Mischung“). Zurück auf **Farbe** stellt das farbige Bild wieder her.	**Noir et blanc** développe la photo en niveaux de gris. Pour les photos Sigma, graineo mélange directement les couches du capteur (section « Mixage N&B »). Revenir à **Couleur** rétablit l'image en couleur.
 Welches Licht im Foto als neutral gilt.	Quelle lumière est considérée comme neutre dans la photo.
-**Wie Aufnahme** übernimmt die Einstellung der Kamera, **Automatisch** schätzt sie aus dem Bild, die Vorgaben (Tageslicht, Schatten, Bewölkt …) passen zu typischem Licht. Mit der Pipette eine Stelle anklicken, die weiß oder grau sein soll. Temperatur und Tönung darunter stimmen fein nach. Mit **W** ändern Mausrad oder senkrechtes Ziehen am Bild die Temperatur, nach einem zweiten W die Tönung (⇧ fein); das dritte W oder Esc beendet. Ein Klick setzt weiter neutral, der Modus bleibt danach an.	**Comme à la prise de vue** reprend le réglage de l'appareil, **Automatique** l'estime d'après l'image, les préréglages (Lumière du jour, Ombre, Nuageux …) conviennent aux lumières typiques. Avec la pipette, cliquez sur un endroit qui doit être blanc ou gris. Température et Teinte, en dessous, affinent le réglage. Avec **W**, la molette ou un glissement vertical sur la photo modifie la température, après un deuxième W la teinte (⇧ fin) ; le troisième W ou Échap termine. Un clic définit toujours le neutre, et le mode reste actif ensuite.
+**Wie Aufnahme** übernimmt die Einstellung der Kamera, **Automatisch** schätzt sie aus dem Bild, die Vorgaben (Tageslicht, Schatten, Bewölkt …) passen zu typischem Licht. Mit der Pipette eine Stelle anklicken, die weiß oder grau sein soll. Temperatur und Tönung darunter stimmen fein nach. Mit **W** ändern Mausrad oder senkrechtes Ziehen am Bild die Temperatur, nach einem zweiten W die Tönung (⇧ fein); das dritte W oder Esc beendet. Ein Klick setzt weiter neutral, der Modus bleibt danach an. **⇧-Klick** nimmt eine weitere Probe dazu, **−** und **+** ändern die Größe der Messfläche.	**Comme à la prise de vue** reprend le réglage de l'appareil, **Automatique** l'estime d'après l'image, les préréglages (Lumière du jour, Ombre, Nuageux …) conviennent aux lumières typiques. Avec la pipette, cliquez sur un endroit qui doit être blanc ou gris. Température et Teinte, en dessous, affinent le réglage. Avec **W**, la molette ou un glissement vertical sur la photo modifie la température, après un deuxième W la teinte (⇧ fin) ; le troisième W ou Échap termine. Un clic définit toujours le neutre, et le mode reste actif ensuite. **⇧-clic** ajoute un autre échantillon, **−** et **+** changent la taille de la zone mesurée.
 Profile werden gelesen …	Lecture des profils …
 Keine Adobe-Profile installiert	Aucun profil Adobe installé
 Profil (eigenes, lensfun oder Adobe) für dieses Foto, die Auswahl oder alle Fotos dieses Objektivs wählen	Choisir un profil (personnalisé, lensfun ou Adobe) pour cette photo, la sélection ou toutes les photos de cet objectif
@@ -7778,8 +7777,8 @@ Unterordner mit Fotos: {n}	Sous-dossiers avec photos : {n}
 {t} · 1 Foto geändert	{t} · 1 photo modifiée
 Farben am Bild einstellen	Régler les couleurs sur la photo
 Neutral – keine Farbe	Neutre – pas de couleur
-Weißabgleich · Temperatur: Klick neutral · Rad/Ziehen ändert, ⇧ fein · W: Tönung · ⇧-Klick weitere Probe · −/+ Größe · Esc beendet	Balance des blancs · température : clic neutre · molette/glisser modifie, ⇧ fin · W : teinte · ⇧-clic autre échantillon · −/+ taille · Échap termine
-Weißabgleich · Tönung: Klick neutral · Rad/Ziehen ändert, ⇧ fein · W: aus · ⇧-Klick weitere Probe · −/+ Größe · Esc beendet	Balance des blancs · teinte : clic neutre · molette/glisser modifie, ⇧ fin · W : désactivé · ⇧-clic autre échantillon · −/+ taille · Échap termine
+Temperatur · Klick: neutral · Rad: ändern · W: Tönung	Température · clic : neutre · molette : modifier · W : teinte
+Tönung · Klick: neutral · Rad: ändern · Esc beendet	Teinte · clic : neutre · molette : modifier · Échap termine
 Farben am Bild einstellen (Farbmischer: Mausrad oder Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Farbton → Sättigung → Luminanz → aus)	Régler les couleurs sur la photo (mélangeur de couleurs : la molette ou un glissement modifie la plage sous le pointeur, ⇧ fin ; C à nouveau : teinte → saturation → luminance → désactivé)
 Weißabgleich am Bild (Klick: neutral setzen; Mausrad oder Ziehen ändert, ⇧ fein; nochmal W: Temperatur → Tönung → aus)	Balance des blancs sur la photo (clic : neutre ; la molette ou un glissement modifie, ⇧ fin ; W à nouveau : température → teinte → désactivé)
 {n} ungesichtet	{n} à trier
@@ -7990,9 +7989,389 @@ Grenze {a} nicht erreicht: {b} bei {c} px, Qualität {d}	Limite {a} non atteinte
 {a} · Qualität {b}	{a} · qualité {b}
  · auf {a} px verkleinert	 · réduite à {a} px
 Vorschauen pausiert: weniger als {a} GB frei	Aperçus en pause : moins de {a} Go libres
+Import angehalten: Ziel voll	Import interrompu : destination pleine
+Import angehalten: Bibliothek gesperrt	Import interrompu : bibliothèque verrouillée
+Import angehalten	Import interrompu
+Import abbrechen?	Annuler l’import ?
+Kopiertes bleibt in der Bibliothek, der Rest wird nicht importiert.	Ce qui est copié reste dans la bibliothèque, le reste n’est pas importé.
+Import verwerfen?	Abandonner l’import ?
+Schon Kopiertes bleibt in der Bibliothek, der Rest wird nicht importiert.	Ce qui est déjà copié reste dans la bibliothèque, le reste n’est pas importé.
+Weiter importieren	Continuer l’import
+Import fertig	Import terminé
+IMPORT	IMPORT
+Geht dort weiter, wo der Import stehen blieb	Reprend là où l’import s’est arrêté
+Verwerfen …	Abandonner …
+Schon Kopiertes bleibt in der Bibliothek	Ce qui est déjà copié reste dans la bibliothèque
+Hält nach dem aktuellen Foto an	S’arrête après la photo en cours
+Abbrechen …	Annuler …
+Kopiertes bleibt in der Bibliothek	Ce qui est copié reste dans la bibliothèque
+WARTET	EN ATTENTE
+Aus der Warteschlange nehmen	Retirer de la file d’attente
+Ergebnis zeigen	Afficher le résultat
+Import wartet auf die Karte	Import en attente de la carte
+Import wartet: andere Karte eingelegt	Import en attente : autre carte insérée
+Import wartet auf das Ziel	Import en attente de la destination
+Import wartet auf „Verschieben nach …“	Import en attente de « Déplacer vers … »
+Import unterbrochen · {a} von {b}	Import interrompu · {a} sur {b}
+Import angehalten · {a} von {b}	Import en pause · {a} sur {b}
+Import wartet	Import en attente
+noch etwa {a}	encore environ {a}
+Import fertig · {a} · {b} Fehler	Import terminé · {a} · {b} erreurs
+Import abgebrochen · {a}	Import annulé · {a}
+Import fertig · {a}	Import terminé · {a}
+{a} von {b} Fotos	{a} photos sur {b}
+Fotos erscheinen laufend in der Bibliothek.	Les photos apparaissent au fur et à mesure dans la bibliothèque.
+{a} einreihen	Mettre {a} en file
+Wird abgeschlossen …	Finalisation …
+Startet nach dem laufenden Import.	Démarre après l’import en cours.
+{a} von {b} Fotos sind kopiert und eingetragen.	{a} photos sur {b} sont copiées et enregistrées.
+Beim nächsten Start geht der Import weiter.	L’import reprend au prochain démarrage.
+Mitteilungen	Notifications
+Mitteilung, wenn ein Import fertig ist	Notifier à la fin d’un import
+Nur wenn graineo nicht im Vordergrund ist.	Seulement quand graineo n’est pas au premier plan.
+Import nicht bereit	Import pas prêt
+Hinzufügen · {a}	Ajout · {a}
+Keine Fotos importiert	Aucune photo importée
+Angaben übernommen · {a}	Informations appliquées · {a}
+0 neu · {a} schon da	0 nouvelle · {a} déjà présentes
 Filter: {a}	Filtre : {a}
 · Filter: {a}	· Filtre : {a}
 1 Foto ausgeblendet · {a}	1 photo masquée · {a}
 {n} Fotos ausgeblendet · {a}	{n} photos masquées · {a}
 Filter aufheben	Effacer les filtres
 Alle Filter aufheben	Effacer tous les filtres
+Bei Paaren	Pour les paires
+Gezeigte Fassung	Version affichée
+Beide	Les deux
+Je Paar die Fassung, die das Raster zeigt	Pour chaque paire, la version affichée dans la grille
+Je Paar das RAW	Pour chaque paire, le RAW
+Je Paar das Kamera-JPEG	Pour chaque paire, le JPEG de l’appareil
+RAW und Kamera-JPEG	RAW et JPEG de l’appareil
+RAW+JPEG, das RAW gilt – Klick zeigt beide	RAW+JPEG, le RAW compte – un clic affiche les deux
+RAW+JPEG, das JPEG gilt – Klick zeigt beide	RAW+JPEG, le JPEG compte – un clic affiche les deux
+Diese Fassung gilt – Klick klappt das Paar zu	Cette version compte – un clic referme la paire
+Das JPEG zeigen	Afficher le JPEG
+Das RAW zeigen	Afficher le RAW
+JPEG gezeigt	JPEG affiché
+RAW gezeigt	RAW affiché
+JPEG gezeigt ({n} Paare)	JPEG affiché ({n} paires)
+RAW gezeigt ({n} Paare)	RAW affiché ({n} paires)
+Gezeigte Fassung nicht gespeichert: {e}	Version affichée non enregistrée : {e}
+Kein RAW+JPEG-Paar ausgewählt	Aucune paire RAW+JPEG sélectionnée
+Diese Fassung zeigen	Afficher cette version
+Beide Fassungen zeigen	Afficher les deux versions
+{n} Paare ausgewählt, verschieden	{n} paires sélectionnées, différentes
+{n} Paare ausgewählt	{n} paires sélectionnées
+Referenz: RAW – ⇧R zum Umschalten	Référence : RAW – ⇧R pour basculer
+RAW+JPEG: andere Fassung zeigen (Auswahl: alle Paare)	RAW+JPEG : afficher l’autre version (sélection : toutes les paires)
+Paar	Paire
+Andere Fassung zeigen	Afficher l’autre version
+2 Dateien: RAW und Kamera-JPEG	2 fichiers : RAW et JPEG de l’appareil
+{n} RAW+JPEG-Paare: je RAW und Kamera-JPEG ({m} Dateien)	{n} paires RAW+JPEG : RAW et JPEG de l’appareil pour chacune ({m} fichiers)
+Nur das Kamera-JPEG – das RAW bleibt	Seulement le JPEG de l’appareil – le RAW reste
+{n} Kamera-JPEGs allein – ihre RAWs bleiben	{n} JPEG de l’appareil seuls – leurs RAW restent
+Nur das RAW – das Kamera-JPEG bleibt	Seulement le RAW – le JPEG de l’appareil reste
+{n} RAWs allein – ihre Kamera-JPEGs bleiben	{n} RAW seuls – leurs JPEG de l’appareil restent
+{a} ({d}) · {b} → Papierkorb	{a} ({d}) · {b} → Corbeille
+{n} RAW+JPEG-Paare	{n} paires RAW+JPEG
+nur das Kamera-JPEG, das RAW bleibt	seulement le JPEG de l’appareil, le RAW reste
+{n} Kamera-JPEGs ohne ihre RAWs	{n} JPEG de l’appareil sans leurs RAW
+nur das RAW, das Kamera-JPEG bleibt	seulement le RAW, le JPEG de l’appareil reste
+{n} RAWs ohne ihre Kamera-JPEGs	{n} RAW sans leurs JPEG de l’appareil
+Sortieren und filtern	Trier et filtrer
+Filter: Etikett	Filtre : étiquette
+Filter: Sterne ab (Klick: weiter, Rechtsklick: Auswahl)	Filtre : étoiles minimum (clic : suivant, clic droit : choisir)
+Filtern	Filtrer
+Sterne ab	Étoiles dès
+Mehr in der Bibliothek	Plus dans la bibliothèque
+Alle Filter in der Bibliothek zeigen	Afficher tous les filtres dans la bibliothèque
+Jetzt fertig rechnen (mehr Kerne, Lüfter möglich)	Terminer maintenant (plus de cœurs, ventilateurs possibles)
+Jetzt fertig rechnen	Terminer maintenant
+ · läuft seit {t}	 · en cours depuis {t}
+Suchindex ergänzen …	Mise à jour de l’index de recherche …
+Ruhig: Massenarbeit pausiert (Akku)	Silencieux : travaux de masse en pause (batterie)
+Suchindex	Index de recherche
+Aufnahmedaten, Texte und Orte lesen: {a} von {b}	Lecture des données de prise de vue, textes et lieux : {a} sur {b}
+Suchvektoren	Vecteurs de recherche
+Läuft schon mit voller Geschwindigkeit	Tourne déjà à pleine vitesse
+ · wartet auf {w}	 · en attente de {w}
+Gesichter: wartet auf {w}	Visages : en attente de {w}
+Netzteil	secteur
+Auswahl · {n} Fotos	Sélection · {n} photos
+Ästhetik {a} von 100 (roh {b}) · {c}	Esthétique {a} sur 100 (brut {b}) · {c}
+Noch zu wenige bewertete Fotos ({a} von {b})	Pas encore assez de photos notées ({a} sur {b})
+Noch nicht gelernt	Pas encore appris
+Der persönliche Bewerter lernt aus deinen Fotos mit 3 Sternen oder mehr und markierten Fotos (mindestens 50 in 5 Ordnern). Einstellungen → Bibliothek → Ästhetik	Le notateur personnel apprend de vos photos à 3 étoiles ou plus et des photos marquées (au moins 50 dans 5 dossiers). Réglages → Bibliothèque → Esthétique
+Alle Fotos des Bereichs, nach Wert sortiert	Toutes les photos de la portée, triées par valeur
+Die 20 Fotos mit dem höchsten Wert	Les 20 photos à la valeur la plus haute
+Die 50 Fotos mit dem höchsten Wert	Les 50 photos à la valeur la plus haute
+Top 20	Top 20
+Top 50	Top 50
+je Serie	par série
+Nur das Foto mit dem höchsten Wert je Serie	Seulement la photo à la valeur la plus haute par série
+bewertet {a} / {b}	notées {a} / {b}
+bewertet …	notation …
+Bewerten abbrechen (berechnete Werte bleiben)	Arrêter la notation (les valeurs calculées restent)
+Beste Fotos	Meilleures photos
+{a} schon bewertet, {b} werden neu eingelesen, ca. {c}	{a} déjà notées, {b} seront lues, env. {c}
+Bewerter: {a}	Notateur : {a}
+Bewerten	Noter
+Fotos des Bereichs nach Ästhetik sortiert (Auswahl, sonst die Ansicht); Fotos, Ordner oder Sammlungen hier ablegen	Photos de la portée triées par esthétique (sélection, sinon la vue) ; déposez ici photos, dossiers ou collections
+Hier ablegen: beste Fotos finden	Déposer ici : trouver les meilleures photos
+Beste Fotos finden (Auswahl, sonst die Ansicht)	Trouver les meilleures photos (sélection, sinon la vue)
+Beste Fotos in dieser Sammlung …	Meilleures photos de cette collection …
+Beste Fotos in diesem Ordner …	Meilleures photos de ce dossier …
+Beste Fotos der Auswahl …	Meilleures photos de la sélection …
+Beste Fotos · {a}	Meilleures photos · {a}
+Ästhetik	Esthétique
+Bewerter	Notateur
+Bibliothek im Hintergrund bewerten	Noter la bibliothèque en arrière-plan
+Persönlicher Bewerter	Notateur personnel
+Braucht mindestens {a} gute Fotos (3 Sterne oder mehr, oder markiert) in {b} Ordnern	Il faut au moins {a} bonnes photos (3 étoiles ou plus, ou marquées) dans {b} dossiers
+lernt …	apprentissage …
+gelernt aus {a} Fotos · {b} · {c}	appris de {a} photos · {b} · {c}
+Treffsicherheit (AUC, nach Ordnern geprüft): {a}. Sortierhilfe: bringt Kandidaten nach oben, innerhalb einer Serie oft unsicher.	Précision (AUC, vérifiée par dossier) : {a}. Aide au tri : fait remonter les candidates, souvent incertaine au sein d’une série.
+noch nicht gelernt · {a} von {b} guten Fotos	pas encore appris · {a} sur {b} bonnes photos
+Rang 0–100, z. B. >=80	rang 0–100, p. ex. >=80
+Persönlich	Personnel
+Persönlich (lernt aus deinen Sternen)	Personnel (apprend de vos étoiles)
+lernt noch	apprend encore
+Vorschau fehlgeschlagen	Échec de l’aperçu
+Die Datei ist beschädigt oder abgeschnitten und lässt sich nicht lesen	Le fichier est endommagé ou tronqué et ne peut pas être lu
+Mit voller Geschwindigkeit fertig rechnen (Lüfter möglich)	Terminer à pleine vitesse (les ventilateurs peuvent tourner)
+Modul nicht geladen	Module non chargé
+Bewertet Fotos nach allgemeinem Geschmack (improved-aesthetic), ohne eigene Sterne.	Évalue les photos selon le goût général (improved-aesthetic), sans vos propres étoiles.
+{a} von {b} Fotos eingelesen · Rest in „Beste Fotos“	{a} photos lues sur {b} · le reste dans « Meilleures photos »
+improved-aesthetic braucht für jedes Foto einen eigenen Bildvektor (CLIP ViT-L/14, etwa 0,4 s je Foto). Er wird leise im Hintergrund berechnet, solange dieser Bewerter gewählt ist.	improved-aesthetic a besoin d’un vecteur d’image propre pour chaque photo (CLIP ViT-L/14, environ 0,4 s par photo). Il est calculé discrètement en arrière-plan tant que cet évaluateur est choisi.
+improved-aesthetic (allgemeiner Geschmack)	improved-aesthetic (goût général)
+improved	improved
+Ästhetik (CLIP ViT-L/14 + improved-aesthetic)	Esthétique (CLIP ViT-L/14 + improved-aesthetic)
+Ästhetik: bewertet Fotos nach allgemeinem Geschmack (improved-aesthetic)	Esthétique : évalue les photos selon le goût général (improved-aesthetic)
+TOPIQ	TOPIQ
+TOPIQ-IAA (nicht kommerziell)	TOPIQ-IAA (non commercial)
+Ästhetik TOPIQ-IAA (nicht kommerziell)	Esthétique TOPIQ-IAA (non commercial)
+Ästhetik: bewertet Fotos nach den Pixeln der Vorschau (TOPIQ-IAA, nur nicht-kommerziell)	Esthétique : note les photos d’après les pixels de l’aperçu (TOPIQ-IAA, usage non commercial uniquement)
+Das Modell darf mit Namensnennung genutzt werden, aber nicht für kommerzielle Zwecke; Bewertungen von Auftrags- oder Berufsfotos sind kommerziell.	Le modèle peut être utilisé avec attribution, mais pas à des fins commerciales ; noter des photos de commande ou professionnelles est un usage commercial.
+{a} schon bewertet, {b} werden neu bewertet, ca. {c}	{a} déjà notées, {b} seront notées, env. {c}
+Bewertet Fotos nach den Pixeln der Vorschau (TOPIQ-IAA, gelernt an AVA-Bewertungen).	Note les photos d’après les pixels de l’aperçu (TOPIQ-IAA, appris sur les notes AVA).
+{a} von {b} Fotos bewertet	{a} sur {b} photos notées
+{a} von {b} Fotos bewertet · Rest in „Beste Fotos“	{a} sur {b} photos notées · le reste dans « Meilleures photos »
+TOPIQ-IAA rechnet für jedes Foto ein eigenes Netz auf den Pixeln der Vorschau (etwa 0,7 s je Foto). Das geschieht leise im Hintergrund, solange dieser Bewerter gewählt ist. Nur für nicht-kommerzielle Nutzung.	TOPIQ-IAA calcule son propre réseau sur les pixels de l’aperçu de chaque photo (environ 0,7 s par photo). Cela se fait discrètement en arrière-plan tant que ce système de notation est choisi. Usage non commercial uniquement.
+Kameraprofile	Profils d’appareil
+Kameraprofile (DCP)	Profils d’appareil (DCP)
+Eigene Kameraprofile	Profils d’appareil personnels
+Erscheinen in der Profilwahl der Fotos dieser Kamera, zusammen mit installierten Adobe- und RawTherapee-Profilen (nur gelesen)	Apparaissent dans le choix de profil des photos de cet appareil, avec les profils Adobe et RawTherapee installés (lecture seule)
+Ordner der eigenen Kameraprofile zeigen	Afficher le dossier des profils d’appareil personnels
+Kameraprofil hinzufügen …	Ajouter un profil d’appareil …
+Kameraprofil hinzufügen	Ajouter un profil d’appareil
+DCP-Dateien wählen; sie werden geprüft und in den eigenen Ordner kopiert	Choisir des fichiers DCP ; ils sont vérifiés et copiés dans le dossier personnel
+Kameraprofil (DCP)	Profil d’appareil (DCP)
+Nur die eigene Kopie; im Papierkorb wiederherstellbar	Seulement la copie personnelle ; récupérable dans la corbeille
+„{a}“ für {b} hinzugefügt	« {a} » ajouté pour {b}
+{n} Kameraprofile hinzugefügt	{n} profils d’appareil ajoutés
+„{a}“ ist schon vorhanden	« {a} » existe déjà
+{n} schon vorhanden	{n} déjà présents
+„{a}“ ist kein lesbares Kameraprofil	« {a} » n’est pas un profil d’appareil lisible
+{n} Dateien sind keine lesbaren Kameraprofile	{n} fichiers ne sont pas des profils d’appareil lisibles
+Kameraprofil · {a}	Profil d’appareil · {a}
+Kameraprofil nicht gefunden – Matrizen der Datei	Profil d’appareil introuvable – matrices du fichier
+Profilordner	Dossier des profils
+Sigma-Fotos auf dem Prozessor bitgleich rechnen statt schnell auf der Grafikkarte	Calculer les photos Sigma sur le processeur, identiques au bit près, plutôt que rapidement sur la carte graphique
+Grafikkarte wird vorbereitet …	Préparation de la carte graphique …
+Speicher knapp – warte …	Mémoire faible – attente …
+Warte auf andere Berechnung …	Attente d’un autre calcul …
+Datei wird gelesen …	Lecture du fichier …
+Warte auf genaue Basis …	Attente de la base exacte …
+Warte auf Vorschau …	Attente de l’aperçu …
+Warte auf genaue Ansicht …	Attente de la vue exacte …
+Erste Nutzung der Grafikkarte: Gerät und Shader werden eingerichtet ({p}, seit {n} s). Das geschieht einmal je Programmstart.	Première utilisation de la carte graphique : configuration du périphérique et des shaders ({p}, depuis {n} s). Cela n’arrive qu’une fois par lancement.
+Das System meldet Speicherdruck: Vorausarbeit ruht, die Berechnung des Fotos läuft langsamer.	Le système signale une pression mémoire : le travail anticipé est suspendu, la photo se calcule plus lentement.
+Die Berechnung für dieses Foto wartet am Tor „{g}“, das gerade belegt ist: {h} (seit {n} s).	Le calcul de cette photo attend à la porte « {g} », occupée : {h} (depuis {n} s).
+andere Berechnung	un autre calcul
+Läuft: {k} (seit {n} s).	En cours : {k} (depuis {n} s).
+Uneinig	Désaccord
+Wo die Bewerter am weitesten auseinanderliegen (Fotos mit mindestens zwei Werten)	Là où les évaluateurs divergent le plus (photos avec au moins deux valeurs)
+Spannweite {n}	écart {n}
+{c}: Rang {a} von 100 (roh {b})	{c} : rang {a} sur 100 (brut {b})
+{c}: kein Wert	{c} : aucune valeur
+Schärfen 50	Netteté 50
+Rücktaste	Retour arrière
+Enter	Entrée
+Zoom umschalten: Einpassen ↔ zuletzt benutzte Stufe (auch Leertaste)	Basculer le zoom : ajuster ↔ dernier niveau utilisé (aussi Espace)
+Zoom umschalten	Basculer le zoom
+Einpassen ↔ zuletzt benutzte Zoomstufe an dieser Stelle (ohne aktives Werkzeug)	Ajuster ↔ dernier niveau de zoom utilisé à cet endroit (sans outil actif)
+Fokusfeld der Kamera ein/aus (Z/Klick: zoomt an diese Stelle)	Zone de mise au point de l’appareil activée/désactivée (Z/clic : zoome à cet endroit)
+Klick oder {k}: an diese Stelle zoomen	Clic ou {k} : zoomer à cet endroit
+Zoom umschalten: Einpassen ↔ zuletzt benutzte Stufe (an Fokuspunkt, Gesicht oder schärfster Stelle)	Basculer le zoom : ajuster ↔ dernier niveau utilisé (sur le point de mise au point, un visage ou la zone la plus nette)
+nach Aufnahmedatum	par date de prise de vue
+Jahr, zweistellig	Année, deux chiffres
+Monat, englisches Kürzel	Mois, abréviation anglaise
+{w} – z. B. {e}	{w} – p. ex. {e}
+Vorlage {p}	Modèle {p}
+Kein Platzhalter: {w}	Pas un paramètre : {w}
+Zurück auf {p}	Revenir à {p}
+Ordnermuster: „/“ trennt Unterordner	Modèle de dossier : « / » sépare les sous-dossiers
+Bildschirmprofil	Profil d’écran
+Farben werden in das Profil des Bildschirms umgerechnet. Ohne Profil gilt sRGB.	Les couleurs sont converties dans le profil de l’écran. Sans profil, sRGB s’applique.
+sRGB (kein Profil gefunden)	sRGB (aucun profil trouvé)
+System: {name}	Système : {name}
+ICC-Datei wählen …	Choisir un fichier ICC …
+Bildschirmprofil wählen	Choisir le profil d’écran
+Profil des Systems verwenden	Utiliser le profil du système
+Wird gerade berechnet	En cours de calcul
+Das Foto ist nicht mehr geöffnet	La photo n’est plus ouverte
+Zum Bewerten im Menü ⋯ des offenen Ordners „Bewertungen als XMP“ einschalten	Pour noter, activez « Notes en XMP » dans le menu ⋯ du dossier ouvert
+Menü	Menu
+Von Karte, Kamera oder aus einem Ordner. Die Fotos bleiben, werden kopiert oder verschoben.	Depuis une carte, un appareil ou un dossier. Les photos restent, sont copiées ou déplacées.
+Fotos, Sterne, Sammlungen und Bearbeitungen übernehmen. Der Katalog wird nur gelesen.	Reprend photos, étoiles, collections et retouches. Le catalogue est seulement lu.
+Fotos durchblättern, ohne Import. Verändert nichts.	Parcourir des photos sans importer. Ne modifie rien.
+Älteste zuerst	Plus anciennes d’abord
+Dateiname A → Z	Nom de fichier A → Z
+Dateiname Z → A	Nom de fichier Z → A
+A → Z	A → Z
+Z → A	Z → A
+Meiste Sterne zuerst	Plus d’étoiles d’abord
+Wenigste Sterne zuerst	Moins d’étoiles d’abord
+Eigene Reihenfolge	Ordre personnalisé
+Eigene Reihenfolge, umgekehrt	Ordre personnalisé, inversé
+{now} · Klick kehrt um	{now} · cliquer pour inverser
+{now} · Klick: {other}	{now} · clic : {other}
+Markierte zeigen	Afficher les retenues
+Unmarkierte zeigen	Afficher les non marquées
+Abgelehnte zeigen	Afficher les rejetées
+Nach Markierung (P, X, U) weiter	Avancer après marquage (P, X, U)
+Nach Sternen weiter	Avancer après les étoiles
+Nach Farbetikett weiter	Avancer après l’étiquette de couleur
+Nach Markieren weiter · Rechtsklick: je Art	Avancer après marquage · clic droit : par type
+{t} · ⇧-Klick: alle vier	{t} · ⇧-clic : les quatre
+{a} · gleich wie Aktuell	{a} · identique à l’actuel
+Zweites Sicherungsziel nicht erreichbar ({d}) – wird nachgeholt	Second emplacement de sauvegarde inaccessible ({d}) – sera rattrapé
+Bibliothek nicht erreichbar, nicht gespeichert: {e}	Bibliothèque inaccessible, non enregistré : {e}
+ · Ohne Grafikkarte gerechnet – {reason}	 · Calculé sans carte graphique – {reason}
+ · {n} von {total} ohne Grafikkarte gerechnet – {reason}	 · {n} sur {total} calculées sans carte graphique – {reason}
+Referenzmodus	mode de référence
+Darstellung ohne Grafikkarte	affichage sans carte graphique
+kein sicherer Grafiktreiber	aucun pilote graphique sûr
+Grafikkarte ausgefallen, bis zum Neustart	carte graphique en panne, jusqu'au redémarrage
+„Grafikkarte verwenden“ ist aus	« Utiliser la carte graphique » est désactivé
+keine nutzbare Grafikkarte	aucune carte graphique utilisable
+Grafikkarte über 20 s belegt	carte graphique occupée plus de 20 s
+zu wenig Grafikspeicher für dieses Foto	mémoire graphique insuffisante pour cette photo
+Fehler der Grafikkarte	erreur de la carte graphique
+kein Kartenweg für dieses Format	pas de calcul sur carte graphique pour ce format
+Ästhetik {a} von 100 · {c}	Esthétique {a} sur 100 · {c}
+Der persönliche Bewerter lernt aus deinen Fotos mit 3 Sternen oder mehr und markierten Fotos. Einstellungen → Bibliothek → Ästhetik	L’évaluateur personnel apprend de vos photos à 3 étoiles ou plus et des photos retenues. Réglages → Bibliothèque → Esthétique
+{k} verwenden	Utiliser {k}
+Persönlich lernt …	Personnel apprend …
+Modul für {k} nicht geladen	Module pour {k} non chargé
+{k} berechnen	Calculer {k}
+Uneinig braucht Werte von mindestens zwei Bewertern	Divergence nécessite les valeurs d’au moins deux évaluateurs
+Diese Fotos haben noch keine Werte	Ces photos n’ont pas encore de valeurs
+Keine Serien unter diesen Fotos	Aucune série parmi ces photos
+Rang 0–100 nach {k}	Rang 0–100 selon {k}
+Höchste Ästhetik zuerst	Meilleure esthétique d’abord
+Niedrigste Ästhetik zuerst	Esthétique la plus faible d’abord
+Persönlich, sobald gelernt, sonst Allgemein · jetzt: {k}	Personnel une fois appris, sinon Général · actuellement : {k}
+Persönlich, sobald gelernt, sonst Allgemein	Personnel une fois appris, sinon Général
+TOPIQ verwenden	Utiliser TOPIQ
+Ästhetik Persönlich	Esthétique Personnel
+Rang 0–100 nach Persönlich, z. B. >=75	rang 0–100 selon Personnel, p. ex. >=75
+Ästhetik Allgemein	Esthétique Général
+Rang 0–100 nach Allgemein, z. B. >=75	rang 0–100 selon Général, p. ex. >=75
+Ästhetik TOPIQ	Esthétique TOPIQ
+Rang 0–100 nach TOPIQ, z. B. >=75	rang 0–100 selon TOPIQ, p. ex. >=75
+Ästhetik, mindestens einer	Esthétique, au moins un
+höchster Rang der Bewerter, z. B. >=80	rang le plus élevé des évaluateurs, p. ex. >=80
+Ästhetik, alle	Esthétique, tous
+niedrigster Rang, alle Bewerter mit Werten, z. B. >=60	rang le plus bas, tous les évaluateurs avec valeurs, p. ex. >=60
+nach	selon
+mindestens einer	au moins un
+Allgemein (improved-aesthetic, gelernt an Bewertungen vieler Menschen)	Général (improved-aesthetic, appris des notes de nombreuses personnes)
+Persönlich braucht {a} Fotos mit ≥ 3★ in {b} Ordnern (jetzt {c} in {d})	Personnel nécessite {a} photos ≥ 3★ dans {b} dossiers (actuellement {c} dans {d})
+alle in der Bibliothek	toutes dans la photothèque
+{n} neu	{n} nouvelles
++ Aufnehmen	+ Ajouter
++ {n} aufnehmen	+ Ajouter {n}
+Nur Fotos zeigen, die nicht in der Bibliothek sind	Afficher uniquement les photos absentes de la photothèque
+Überschrift	Titre
+Beschreibung	Description
+Urheber	Créateur
+Nutzungsbedingungen	Conditions d’utilisation
+Credit	Crédit
+Anweisungen	Instructions
+Stadt	Ville
+Bundesland	État/Région
+Land	Pays
+Messmethode	Mesure
+Brennweite KB	Focale équiv. 24×36
+Seriennr. Objektiv	N° de série objectif
+Datei & Aufnahme	Fichier et prise de vue
+Urheber & Rechte	Auteur et droits
+Kamera & Objektiv	Appareil et objectif
+Kompakt	Compact
+Zeitautomatik	Priorité ouverture
+Blendenautomatik	Priorité vitesse
+Kreativprogramm	Programme créatif
+Actionprogramm	Programme action
+Durchschnitt	Moyenne
+Mittenbetont	Pondérée centrale
+Spot	Spot
+Mehrfeld-Spot	Multi-spot
+Mehrfeld	Matricielle
+Selektiv	Partielle
+ausgelöst	déclenché
+nicht ausgelöst	non déclenché
+Nur mit Wert	Seulement avec valeur
+Satz zurücksetzen	Réinitialiser le jeu
+Felder anpassen …	Personnaliser les champs …
+Leere Felder zeigen	Afficher les champs vides
+Metadatenfelder	Champs de métadonnées
+Feld suchen …	Rechercher un champ …
+Kein Feld gefunden	Aucun champ trouvé
+Angezeigt	Affichés
+Zurück zum Satz „{p}“	Revenir au jeu « {p} »
+Fenster schließen	Fermer la fenêtre
+z. B. Vorname Name	p. ex. Prénom Nom
+Aus der Datei gelesen; eine Änderung gilt in graineo und im Export	Lu dans le fichier ; une modification vaut dans graineo et à l’export
+{f} gesetzt	{f} défini
+{f} für {n} Fotos gesetzt	{f} défini pour {n} photos
+Zum Bearbeiten zur Bibliothek hinzufügen oder im Menü ⋯ des offenen Ordners „Bewertungen als XMP“ einschalten	Pour modifier, ajouter à la bibliothèque ou activer « Notes en XMP » dans le menu ⋯ du dossier ouvert
+Nutzung	Conditions d’utilisation
+Begrenzt den Platz, den neu berechenbare Daten auf diesem Mac belegen dürfen.	Limite l’espace que les données recalculables peuvent occuper sur ce Mac.
+• **Auto** (Standard) – 10 % des Laufwerks, mindestens 5 GB, höchstens 50 GB.\n• **10 bis 100 GB** – eine feste Grenze.\n• **Unbegrenzt** – es wird nie etwas automatisch entfernt.\n\nZur Grenze zählt, was neu berechnet werden kann: Vorschauen von Fotos auf diesem Mac (auch die großen der Diashow), Foveon- und HDR-Zwischenspeicher. Ist es mehr, entfernt graineo im Hintergrund, sobald der Mac nichts anderes tut, das Älteste zuerst, bis etwa 90 % der Grenze erreicht sind; die zuletzt benutzten Vorschauen bleiben.\n\nNie automatisch entfernt werden Offline-Kopien und Vorschauen von Fotos auf anderen Laufwerken, entwickelte Vorschauen, Fingerabdrücke und Gesichter. Originale, Bearbeitungen, die Bibliothek und ihre Sicherungen liegen nicht im Cache und sind nie betroffen.\n\n### Hinweis\nEntfernte Vorschauen entstehen bei Bedarf neu. Das kostet beim Blättern Rechenzeit, besonders bei Sigma Quattro und Fotos auf dem NAS.	• **Auto** (par défaut) – 10 % du disque, au moins 5 Go, au plus 50 Go.\n• **10 à 100 Go** – une limite fixe.\n• **Illimité** – rien n’est jamais supprimé automatiquement.\n\nCe qui peut être recalculé compte pour la limite : aperçus des photos de ce Mac (y compris les grands du diaporama), caches Foveon et HDR. Au-delà, graineo supprime en arrière-plan, quand le Mac est inactif, le plus ancien d’abord, jusqu’à environ 90 % de la limite ; les aperçus utilisés récemment restent.\n\nJamais supprimés automatiquement : copies hors ligne et aperçus des photos sur d’autres disques, aperçus développés, empreintes et visages. Originaux, modifications, la bibliothèque et ses sauvegardes ne sont pas dans le cache et ne sont jamais touchés.\n\n### Remarque\nLes aperçus supprimés sont recréés au besoin. Cela coûte du temps de calcul en parcourant, surtout avec Sigma Quattro et les photos sur le NAS.
+Was graineo auf diesem Rechner speichert, je Art.	Ce que graineo stocke sur cet ordinateur, par type.
+• **Kleine und große Vorschauen, Foveon- und HDR-Zwischenspeicher** – lassen sich jederzeit leeren; sie entstehen bei Bedarf neu (das kostet Rechenzeit).\n• **Offline-Kopien** – zeigen Fotos auf getrennten Laufwerken; Leeren nur nach Rückfrage.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **Entwickelte Vorschauen, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter 20 GB freiem Platz entstehen keine neuen Vorschauen mehr (es wird nichts gelöscht).	• **Petits et grands aperçus, caches Foveon et HDR** – peuvent être vidés à tout moment ; ils sont recréés au besoin (cela coûte du temps de calcul).\n• **Copies hors ligne** – montrent les photos des disques déconnectés ; vidées seulement après confirmation.\n• **Originaux Apple Photos** – copies de travail depuis iCloud, 2 Go au plus.\n• **Aperçus développés, modules, journaux, sauvegardes, bibliothèque** – ne sont pas vidés ici.\n\nLa barre montre la part du total ; l’icône de dossier montre l’emplacement. Sous 20 Go d’espace libre, aucun nouvel aperçu n’est créé (rien n’est supprimé).
+Foveon: Schichten	Foveon : couches
+Entstehen im Hintergrund neu; die Vorschauen von Fotos auf anderen Laufwerken bleiben.	Recréés en arrière-plan ; les aperçus des photos sur d’autres disques restent.
+Diashow und große Ansicht rechnen sie bei Bedarf neu.	Le diaporama et la grande vue les recalculent au besoin.
+Fotos auf nicht verbundenen Laufwerken sind danach nicht mehr groß zu sehen.	Les photos des disques déconnectés ne peuvent plus être vues en grand ensuite.
+Sigma-Fotos öffnen danach einmal langsamer.	Les photos Sigma s’ouvrent ensuite une fois plus lentement.
+In Apple Fotos ändert sich nichts; Originale werden beim Bearbeiten neu geladen.	Rien ne change dans Apple Photos ; les originaux sont rechargés à la modification.
+Zeigen deine Entwicklung im Raster; neu rechnen unter „Entwickelte Vorschauen“	Montrent votre développement dans la grille ; recalculer sous « Aperçus développés »
+Für Duplikat- und Gesichtssuche	Pour la recherche de doublons et de visages
+Verwalten unter Einstellungen → Module	Gérer dans Réglages → Modules
+Für Fehlerberichte	Pour les rapports d’erreur
+Sicherungen werden hier nie gelöscht	Les sauvegardes ne sont jamais supprimées ici
+Bewertungen, Stichwörter und Bearbeitungen; wird hier nie geleert	Notes, mots-clés et modifications ; jamais vidée ici
+{n} geleert: {a} frei geworden	{n} vidés : {a} libérés
+Gesperrt, solange aufgeräumt wird	Verrouillé pendant le nettoyage
+Gibt {a} frei. {c}	Libère {a}. {c}
+Gibt {a} frei. Fotos auf nicht verbundenen Laufwerken sind danach nicht mehr groß zu sehen, bis das Laufwerk wieder verbunden ist; dann entstehen die Offline-Kopien im Hintergrund neu. Originale und Bearbeitungen bleiben.	Libère {a}. Les photos des disques déconnectés ne peuvent plus être vues en grand jusqu’à ce que le disque soit reconnecté ; les copies hors ligne sont alors recréées en arrière-plan. Originaux et modifications restent.
+Offline-Kopien löschen	Supprimer les copies hors ligne
+Speicherplatz	Espace disque
+{a} · frei {f} von {v}	{a} · {f} libres sur {v}
+{a} · frei {f}	{a} · {f} libres
+{n} werden geleert … ({s} s)	{n} en cours de vidage … ({s} s)
+Bereinigt den Cache: {a} von {b}	Nettoyage du cache : {a} sur {b}
+Räumt auf, weil die Obergrenze überschritten ist: {a} von {b}	Nettoyage car la limite est dépassée : {a} sur {b}
+Vorschauen pausiert: nur noch {f} frei, neue entstehen erst wieder ab {m}. Es wird nichts gelöscht.	Aperçus en pause : seulement {f} libres, de nouveaux sont créés à partir de {m}. Rien n’est supprimé.
+Foveon-Zwischenspeicher pausiert: nur noch {f} frei.	Cache Foveon en pause : seulement {f} libres.
+Auto ({g} GB)	Auto ({g} Go)
+Zählt zur Obergrenze	Compte pour la limite
+Was neu berechnet werden kann: Vorschauen von Fotos auf diesem Mac, Foveon- und HDR-Zwischenspeicher	Ce qui peut être recalculé : aperçus des photos de ce Mac, caches Foveon et HDR
+Große Vorschauen	Grands aperçus
+Apple-Fotos-Originale	Originaux Apple Photos
+Fingerabdrücke, Gesichter	Empreintes, visages
+Protokolle	Journaux
+Sicherungen der Bibliothek	Sauvegardes de la bibliothèque
+Die genaue Foveon-Basis ließ sich nicht darstellen. graineo zeigt die eigene Entwicklung; beim nächsten Öffnen wird es erneut versucht.	La base Foveon exacte n’a pas pu être affichée. graineo affiche son propre développement ; une nouvelle tentative aura lieu à la prochaine ouverture.

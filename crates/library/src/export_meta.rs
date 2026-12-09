@@ -287,12 +287,29 @@ pub fn write(target: &Path, original: &Path, fields: &ExportFields) -> Result<St
     // TIFF: ImageIO puts the capture date only into XMP/Photoshop data, not into the EXIF block: add it there
     #[cfg(target_os = "macos")]
     if has_extension(target, &["tif", "tiff"]) {
+        // … and it writes the pixel size as SHORT, which libtiff refuses ("Wrong data type 3 for PixelXDimension")
         let shot = crate::imageio::original_shot(original).unwrap_or_default().or(f.shot.clone());
-        if let Some(date) = shot.date {
-            let data = std::fs::read(target).map_err(|e| e.to_string())?;
-            if let Some(out) = tiff_exif_dates(&data, &date)? {
-                replace_file(target, &out)?;
-            }
+        let data = std::fs::read(target).map_err(|e| e.to_string())?;
+        if let Some(out) = tiff_exif_fix(&data, shot.date.as_deref())? {
+            replace_file(target, &out)?;
+        }
+        // … and no Artist/Copyright into IFD0: added there
+        let data = std::fs::read(target).map_err(|e| e.to_string())?;
+        let description = f.description.as_ref().filter(|_| f.personal);
+        let texts: Vec<(u16, String)> = [(0x013B, &f.creator), (0x8298, &f.copyright), (0x010E, &description.cloned())].into_iter().filter_map(|(t, v)| Some((t, v.as_deref()?.trim().to_string()))).filter(|(_, v)| !v.is_empty()).collect();
+        // … and drops dc:description from the XMP packet of a TIFF
+        let xmp: Vec<(&str, &str)> = description.map(|d| ("dc:description", d.as_str())).into_iter().collect();
+        if let Some(out) = tiff_ifd0_edit(&data, &texts, &xmp)? {
+            replace_file(target, &out)?;
+        }
+    }
+    // JPEG: ImageIO keeps EXIF Artist out of the EXIF block (only XMP dc:creator): added there
+    #[cfg(target_os = "macos")]
+    if has_extension(target, &["jpg", "jpeg"]) {
+        let texts: Vec<(u16, String)> = [(0x013B, &f.creator), (0x8298, &f.copyright)].into_iter().filter_map(|(t, v)| Some((t, v.as_deref()?.trim().to_string()))).filter(|(_, v)| !v.is_empty()).collect();
+        let data = std::fs::read(target).map_err(|e| e.to_string())?;
+        if let Some(out) = jpeg_exif_texts(&data, &texts)? {
+            replace_file(target, &out)?;
         }
     }
     // PNG: depending on the metadata, ImageIO writes only XMP or only the EXIF chunk; add what is missing
@@ -437,6 +454,7 @@ fn fraction((n, d): (u32, u32)) -> String {
     format!("{n}/{d}")
 }
 
+#[derive(Clone)]
 enum Val {
     Ascii(String),
     Short(u16),
@@ -530,6 +548,9 @@ fn ifd0_and_exif(f: &OwnFields) -> (Vec<(u16, Val)>, Vec<(u16, Val)>) {
     }
     if let Some(c) = f.fields.copyright.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         ifd0.push((0x8298, Val::Ascii(c.to_string())));
+    }
+    if let Some(c) = f.fields.creator.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        ifd0.push((0x013B, Val::Ascii(c.to_string())));
     }
     if let Some(s) = &f.fields.shot {
         if let Some(v) = &s.make {
@@ -664,8 +685,9 @@ fn shortened(s: &str, max: usize) -> String {
 /// XMP packet with copyright and (optionally) the personal fields. None: nothing to write.
 fn xmp_packet(f: &OwnFields) -> Option<String> {
     let copyright = f.fields.copyright.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    let creator = f.fields.creator.as_deref().map(str::trim).filter(|c| !c.is_empty());
     let personal = f.fields.personal.then_some(&f.fields);
-    if copyright.is_none() && personal.is_none() {
+    if copyright.is_none() && creator.is_none() && personal.is_none() {
         return None;
     }
     let mut attrs = format!(" xmp:CreatorTool=\"{}\"", xml(&software()));
@@ -699,6 +721,9 @@ fn xmp_packet(f: &OwnFields) -> Option<String> {
     }
     if let Some(c) = copyright {
         body.push_str(&alt("dc:rights", c));
+    }
+    if let Some(c) = creator {
+        body.push_str(&format!("<dc:creator><rdf:Seq><rdf:li>{}</rdf:li></rdf:Seq></dc:creator>", xml(c)));
     }
     Some(format!(
         "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\"{attrs}>{body}</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
@@ -1128,11 +1153,11 @@ fn jpeg_app1(data: &[u8]) -> (Option<Vec<u8>>, Option<String>) {
     (exif, xmp)
 }
 
-/// TIFF with an EXIF IFD: DateTimeOriginal and DateTimeDigitized added (a copy of the EXIF IFD is appended,
-/// the pointer in IFD0 changed in place; everything else stays where it is). None: nothing to do (no EXIF IFD,
-/// date already there).
+/// TIFF with an EXIF IFD: DateTimeOriginal and DateTimeDigitized added (if `date` and missing) and
+/// PixelX/YDimension stored as LONG as EXIF asks (a copy of the EXIF IFD is appended, the pointer in IFD0 changed
+/// in place; everything else stays where it is). None: nothing to do (no EXIF IFD, nothing missing or wrong).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn tiff_exif_dates(data: &[u8], date: &str) -> Result<Option<Vec<u8>>, String> {
+fn tiff_exif_fix(data: &[u8], date: Option<&str>) -> Result<Option<Vec<u8>>, String> {
     let le = match data.get(..4) {
         Some(b"II*\0") => true,
         Some(b"MM\0*") => false,
@@ -1150,19 +1175,26 @@ fn tiff_exif_dates(data: &[u8], date: &str) -> Result<Option<Vec<u8>>, String> {
     let Some(&(pointer_at, ..)) = ifd0.iter().find(|(_, t, ..)| *t == 0x8769) else { return Ok(None) };
     let exif_at = r32(pointer_at + 8).ok_or("damaged TIFF")? as usize;
     let exif = entries(exif_at).ok_or("damaged TIFF")?;
-    if exif.iter().any(|(_, t, ..)| *t == 0x9003) {
+    let date = date.filter(|_| !exif.iter().any(|(_, t, ..)| *t == 0x9003));
+    let short_size = |tag: u16, typ: u16, count: u32| matches!(tag, 0xA002 | 0xA003) && typ == 3 && count == 1;
+    if date.is_none() && !exif.iter().any(|&(_, tag, typ, count)| short_size(tag, typ, count)) {
         return Ok(None);
     }
     let mut new: Vec<(u16, Val)> = exif
         .iter()
         .map(|&(p, tag, typ, count)| {
+            if short_size(tag, typ, count) {
+                return (tag, Val::Long(r16(p + 8).unwrap_or(0) as u32));
+            }
             let mut b = [0u8; 4];
             b.copy_from_slice(&data[p + 8..p + 12]);
             (tag, Val::Keep(typ, count, b))
         })
         .collect();
-    new.push((0x9003, Val::Ascii(date.to_string())));
-    new.push((0x9004, Val::Ascii(date.to_string())));
+    if let Some(date) = date {
+        new.push((0x9003, Val::Ascii(date.to_string())));
+        new.push((0x9004, Val::Ascii(date.to_string())));
+    }
     let mut out = data.to_vec();
     if out.len() % 2 == 1 {
         out.push(0);
@@ -1171,6 +1203,100 @@ fn tiff_exif_dates(data: &[u8], date: &str) -> Result<Option<Vec<u8>>, String> {
     let next = r32(exif_at + 2 + 12 * exif.len()).unwrap_or(0);
     out.extend_from_slice(&e.ifd(new, new_at, next));
     out[pointer_at + 8..pointer_at + 12].copy_from_slice(&e.u32(new_at));
+    Ok(Some(out))
+}
+
+/// JPEG: the text tags added to IFD0 of the first APP1 EXIF segment ([`tiff_ifd0_texts`]); `None`: nothing to add
+/// or no EXIF segment.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn jpeg_exif_texts(data: &[u8], texts: &[(u16, String)]) -> Result<Option<Vec<u8>>, String> {
+    if texts.is_empty() || data.get(..2) != Some(&[0xFF, 0xD8]) {
+        return Ok(None);
+    }
+    let mut pos = 2usize;
+    while pos + 4 <= data.len() && data[pos] == 0xFF {
+        let marker = data[pos + 1];
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        let len = u16::from_be_bytes([data[pos + 2], data[pos + 3]]) as usize;
+        let Some(seg) = data.get(pos + 4..pos + 2 + len) else { break };
+        if marker == 0xE1 && seg.starts_with(b"Exif\0\0") {
+            let Some(tiff) = tiff_ifd0_texts(&seg[6..], texts)? else { return Ok(None) };
+            let new_len = tiff.len() + 6 + 2;
+            if new_len > 0xFFFF {
+                return Ok(None);
+            }
+            let mut out = data[..pos].to_vec();
+            out.extend_from_slice(&[0xFF, 0xE1]);
+            out.extend_from_slice(&(new_len as u16).to_be_bytes());
+            out.extend_from_slice(b"Exif\0\0");
+            out.extend_from_slice(&tiff);
+            out.extend_from_slice(&data[pos + 2 + len..]);
+            return Ok(Some(out));
+        }
+        pos += 2 + len;
+    }
+    Ok(None)
+}
+
+/// TIFF: text tags (`texts`, ASCII) added to IFD0 where it has none of them: a new IFD0 with the old entries is
+/// appended, the header points to it. `None`: nothing to add.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn tiff_ifd0_texts(data: &[u8], texts: &[(u16, String)]) -> Result<Option<Vec<u8>>, String> {
+    tiff_ifd0_edit(data, texts, &[])
+}
+
+/// [`tiff_ifd0_texts`], and texts set in the XMP packet of IFD0 (tag 700) where it lacks them.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn tiff_ifd0_edit(data: &[u8], texts: &[(u16, String)], xmp_texts: &[(&str, &str)]) -> Result<Option<Vec<u8>>, String> {
+    let le = match data.get(..4) {
+        Some(b"II*\0") => true,
+        Some(b"MM\0*") => false,
+        _ => return Err("not a TIFF".into()),
+    };
+    let e = Enc { le };
+    let r16 = |o: usize| data.get(o..o + 2).map(|b| if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) });
+    let r32 = |o: usize| data.get(o..o + 4).map(|b| if le { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) });
+    let at0 = r32(4).ok_or("damaged TIFF")? as usize;
+    let n = r16(at0).ok_or("damaged TIFF")? as usize;
+    let old: Vec<(u16, u16, u32, [u8; 4])> = (0..n)
+        .map(|k| {
+            let p = at0 + 2 + 12 * k;
+            let mut b = [0u8; 4];
+            b.copy_from_slice(data.get(p + 8..p + 12)?);
+            Some((r16(p)?, r16(p + 2)?, r32(p + 4)?, b))
+        })
+        .collect::<Option<_>>()
+        .ok_or("damaged TIFF")?;
+    let add: Vec<&(u16, String)> = texts.iter().filter(|(t, _)| !old.iter().any(|o| o.0 == *t)).collect();
+    // the XMP packet: texts it lacks are set in it
+    let packet = old.iter().find(|o| o.0 == 0x02BC).and_then(|&(_, typ, c, b)| {
+        let at = if c <= 4 { return None } else { (if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) as usize };
+        let _ = typ;
+        std::str::from_utf8(data.get(at..at + c as usize)?).ok().map(str::to_string)
+    });
+    let missing: Vec<(&str, Option<&str>)> = xmp_texts.iter().filter(|(n, _)| packet.as_deref().is_some_and(|p| crate::xmp::named_text(p, n).is_none())).map(|(n, v)| (*n, Some(*v))).collect();
+    let new_packet = match (&packet, missing.is_empty()) {
+        (Some(p), false) => crate::xmp::set_texts_in(p, &missing),
+        _ => None,
+    };
+    if add.is_empty() && new_packet.is_none() {
+        return Ok(None);
+    }
+    let mut new: Vec<(u16, Val)> = old.iter().filter(|o| new_packet.is_none() || o.0 != 0x02BC).map(|&(t, typ, c, b)| (t, Val::Keep(typ, c, b))).collect();
+    if let Some(p) = new_packet {
+        new.push((0x02BC, Val::Bytes(p.into_bytes())));
+    }
+    new.extend(add.into_iter().map(|(t, v)| (*t, Val::Ascii(v.clone()))));
+    let mut out = data.to_vec();
+    if out.len() % 2 == 1 {
+        out.push(0);
+    }
+    let new_at = out.len() as u32;
+    let next = r32(at0 + 2 + 12 * n).unwrap_or(0);
+    out.extend_from_slice(&e.ifd(new, new_at, next));
+    out[4..8].copy_from_slice(&e.u32(new_at));
     Ok(Some(out))
 }
 
@@ -1519,7 +1645,7 @@ mod tests {
         let mut t = b"MM\0*".to_vec();
         t.extend_from_slice(&e.u32(14));
         t.extend_from_slice(&pixels);
-        t.extend_from_slice(&e.ifd(entries, 14, 0));
+        t.extend_from_slice(&e.ifd(entries.clone(), 14, 0));
         let f = OwnFields { fields: ExportFields { shot: Some(shot()), copyright: Some("C".into()), ..Default::default() }, width: 2, height: 1 };
         let out = tiff_with(&t, &f, xmp_packet(&f).as_deref()).unwrap();
         let tags = read_tags(&out);
@@ -1533,12 +1659,38 @@ mod tests {
         let no_date = OwnFields { fields: ExportFields { shot: Some(Shot { date: None, ..shot() }), ..Default::default() }, width: 2, height: 1 };
         let t2 = tiff_with(&t, &no_date, None).unwrap();
         assert_eq!(tag(&read_tags(&t2), 0x9003), None);
-        let t3 = tiff_exif_dates(&t2, "2014:07:16 14:02:02").unwrap().unwrap();
+        let t3 = tiff_exif_fix(&t2, Some("2014:07:16 14:02:02")).unwrap().unwrap();
         let tags = read_tags(&t3);
         assert_eq!(tag(&tags, 0x9003).as_deref(), Some("2014:07:16 14:02:02"));
         assert_eq!(tag(&tags, 0xA434).as_deref(), Some("SIGMA 30mm f/2.8"));
         assert_eq!(&t3[8..14], &pixels);
-        assert!(tiff_exif_dates(&t3, "2014:07:16 14:02:02").unwrap().is_none());
+        assert!(tiff_exif_fix(&t3, Some("2014:07:16 14:02:02")).unwrap().is_none());
+        assert!(tiff_exif_fix(&t3, None).unwrap().is_none());
+
+        // ImageIO writes PixelX/YDimension as SHORT: rewritten as LONG with the same value, the date not needed
+        let mut s = b"MM\0*".to_vec();
+        s.extend_from_slice(&e.u32(14));
+        s.extend_from_slice(&pixels);
+        let exif_at = s.len() as u32;
+        s.extend_from_slice(&e.ifd(vec![(0xA002, Val::Short(2)), (0xA003, Val::Short(1))], exif_at, 0));
+        let ifd0_at = s.len() as u32;
+        let mut ifd0 = entries.clone();
+        ifd0.push((0x8769, Val::Long(exif_at)));
+        s.extend_from_slice(&e.ifd(ifd0, ifd0_at, 0));
+        s[4..8].copy_from_slice(&e.u32(ifd0_at));
+        let types = |d: &[u8]| -> Vec<(u16, u16)> {
+            let r16 = |o: usize| u16::from_be_bytes([d[o], d[o + 1]]);
+            let r32 = |o: usize| u32::from_be_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]) as usize;
+            let ifd = |at: usize| (0..r16(at) as usize).map(move |k| at + 2 + 12 * k);
+            let ptr = ifd(r32(4)).find(|&p| r16(p) == 0x8769).unwrap();
+            ifd(r32(ptr + 8)).map(|p| (r16(p), r16(p + 2))).collect()
+        };
+        assert_eq!(types(&s), vec![(0xA002, 3), (0xA003, 3)]);
+        let fixed = tiff_exif_fix(&s, None).unwrap().unwrap();
+        assert_eq!(types(&fixed), vec![(0xA002, 4), (0xA003, 4)]);
+        let tags = read_tags(&fixed);
+        assert_eq!((tag(&tags, 0xA002).as_deref(), tag(&tags, 0xA003).as_deref()), (Some("2"), Some("1")));
+        assert!(tiff_exif_fix(&fixed, None).unwrap().is_none());
     }
 
     /// A JPEG XL file of `w` × `h` (lossless, 8 bit) from the encoder of the export.

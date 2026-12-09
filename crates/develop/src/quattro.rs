@@ -21,7 +21,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use rayon::prelude::*;
 use x3f::{PropList, RawImage, X3fFile};
@@ -56,6 +56,8 @@ pub struct Prepared {
     /// Classic at a reduced resolution with non-square pixels (SD9/SD10 "MED"): the stored size before the
     /// resampling to the output size ([`classic_output_size`]); `raw`, `cal` and `classic` have the output size
     pub stored_size: Option<[usize; 2]>,
+    /// where the development after the preparation computes (the way of the base key)
+    pub exec: crate::quattro_hi::gpu::Exec,
 }
 
 /// Are the noise sliders (luminance, colour) adjustable for this photo? Quattro only: from capture ISO 400 on the full
@@ -198,29 +200,18 @@ pub fn is_prepared_cached(path: &Path) -> bool {
     p
 }
 
-type Done = Result<Arc<Prepared>, String>;
-
-/// One cached preprocessing: computed once and shared – opening and "SPP base" run in parallel in the app.
-type Slot = pools::Shared<Done>;
-
-/// Most recently preprocessed files (opening and "SPP base" run in parallel in the app and
-/// should run the preprocessing only once), full or quick ([`prepared_quick`]).
-fn cache() -> &'static Mutex<Vec<((PathBuf, bool), Arc<Slot>)>> {
-    static CACHE: OnceLock<Mutex<Vec<((PathBuf, bool), Arc<Slot>)>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-/// Is the preprocessing of a file running right now (full or quick)? For measurements.
+/// Is the preprocessing of a file running right now (front, quick or full)? For measurements.
 pub fn is_preparing(path: &Path) -> bool {
-    let file = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    cache().lock().unwrap().iter().any(|((p, ..), slot)| *p == file && slot.is_running())
+    crate::quattro_cache::is_preparing(&canonical(path))
 }
 
 /// Drop the cached preprocessing of a file (measuring tools: time the preprocessing again).
 pub fn forget(path: &Path) {
-    let file = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    cache().lock().unwrap().retain(|((p, _), _)| *p != file);
-    scene_cache().lock().unwrap().retain(|(p, _)| *p != file);
+    crate::quattro_cache::forget(&canonical(path));
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// State of the own highlight rebuild ([`crate::highlight_rebuild`]) for a photo.
@@ -288,11 +279,8 @@ fn remember_highlights(file: &Path, p: &Prepared) {
 /// waits); [`is_preparing`] tells whether it is being computed.
 pub fn highlight_state(path: &Path) -> Option<HighlightState> {
     let file = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let slot = cache().lock().unwrap().iter().find(|((p, quick), s)| *p == file && !*quick && s.is_done()).map(|(_, s)| s.clone());
-    if let Some(slot) = slot {
-        if let Ok(p) = slot.get_or_compute(|| Err(String::new())) {
-            return Some(HighlightState::of(&p));
-        }
+    if let Some(p) = crate::quattro_cache::finished_full(&file) {
+        return Some(HighlightState::of(&p));
     }
     let tag = crate::highlight_rebuild::tag();
     if let Some(st) = highlight_memo().lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(q, t, _)| *q == file && *t == tag).map(|e| e.2) {
@@ -384,7 +372,7 @@ fn shared_rebuild(file: &Path, xs: &mut [Vec<f32>; 3], w: usize, h: usize, sat: 
 
 /// Drop every cached preprocessing (a switch that changes the preparation, e.g. the highlight rebuild, was turned).
 pub fn forget_all() {
-    cache().lock().unwrap().clear();
+    crate::quattro_cache::clear();
     rebuild_memo().lock().unwrap_or_else(|e| e.into_inner()).clear();
     crate::highlight_post::forget_all();
 }
@@ -399,53 +387,44 @@ pub fn forget_all() {
 /// background: if an offline copy (background pool, intent idle) computes the file, a caller in front waits at most
 /// [`pools::BACKGROUND_GRACE`] and then computes it itself (the first result to finish is kept). The preprocessing
 /// works in parallel in the caller's pool; no lock is held while computing.
-pub fn prepared(path: &Path) -> Result<Arc<Prepared>, String> {
-    prepared_full(path, false)
+pub fn prepared(path: &Path, engine: crate::spp::SppEngine) -> Result<Arc<Prepared>, String> {
+    prepared_kind(path, false, crate::quattro_hi::gpu::Exec::for_engine(engine))
 }
 
 /// Quick preparation for the first picture: like [`prepared`], but without the first noise reduction stage
 /// (the layers as x3fuse-core prepares them for the stage, i.e. without its colour noise reduction where the stage
-/// applies). x3fuse-core runs only once for both: the full preparation takes over its result
-/// ([`shared_scene`]). Where the stage does not apply, both are the same cache entry.
+/// applies). Both build on one front ([`Front`]: x3fuse-core and the layers in the camera space are computed once).
+/// Where the stage does not apply, both are the same preparation.
 pub fn prepared_quick(path: &Path) -> Result<Arc<Prepared>, String> {
-    prepared_full(path, true)
+    // the quick preparation has no graphics-card part (the way of computing does not matter)
+    prepared_kind(path, true, crate::quattro_hi::gpu::Exec::Processor)
 }
 
-fn prepared_full(path: &Path, quick: bool) -> Result<Arc<Prepared>, String> {
+fn prepared_kind(path: &Path, quick: bool, exec: crate::quattro_hi::gpu::Exec) -> Result<Arc<Prepared>, String> {
+    use crate::quattro_cache::Kind;
     crate::session::install_decode_purpose();
-    let file = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    // where the first stage does not apply (capture ISO, Classic), the quick and the full preparation are the same:
-    // one cache entry for both (the quick opening and the Sigma base then share it)
-    let quick = quick && stage1_applies(&file);
-    let key = (file.clone(), quick);
-    let slot = {
-        let mut c = cache().lock().unwrap();
-        if let Some(i) = c.iter().position(|(p, _)| *p == key) {
-            let e = c.remove(i);
-            let slot = e.1.clone();
-            c.push(e);
-            slot
-        } else {
-            let slot = Arc::new(Slot::default());
-            c.push((key.clone(), slot.clone()));
-            // Keep at most three images (current, preloaded, previous).
-            while c.len() > 3 {
-                c.remove(0);
-            }
-            slot
-        }
+    let file = canonical(path);
+    // where the first stage does not apply (capture ISO, Classic), the quick and the full preparation are the same
+    // (the quick opening and the Sigma base then share it)
+    let kind = match (stage1_applies(&file), quick) {
+        (false, _) => Kind::Only,
+        (true, true) => Kind::Quick,
+        (true, false) => Kind::Full(exec),
     };
-    let r = slot.get_or_compute(|| {
-        let r = prepare(&file, quick).map(Arc::new);
-        if let (false, Ok(p)) = (quick, &r) {
-            remember_highlights(&file, p);
+    loop {
+        let r = crate::quattro_cache::get(&file, kind, || {
+            let r = prepare(&file, kind).map(Arc::new);
+            if let (false, Ok(p)) = (kind == Kind::Quick, &r) {
+                remember_highlights(&file, p);
+            }
+            r
+        });
+        // another caller computed it and left its photo (the cache dropped that result): this caller still wants it
+        match r {
+            Err(e) if e == pools::abandon::ABANDONED && !pools::abandon::abandoned() => continue,
+            r => return r,
         }
-        r
-    });
-    if r.is_err() {
-        cache().lock().unwrap().retain(|(p, _)| *p != key);
     }
-    r
 }
 
 /// Does the first noise reduction stage of the colour grid run for this file (Quattro below the
@@ -498,40 +477,13 @@ fn high_path(capture_iso: f64) -> bool {
     (STAGE1_MAX_ISO..top).contains(&capture_iso) && crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_HIGHPATH").map_or(true, |v| v != "0")
 }
 
-type SceneDone = Result<Arc<x3f_core::SceneLinearImage>, String>;
-
-/// x3fuse-core's result for the first noise reduction stage, shared by the quick and the full preparation of a file
-/// (the most recent file only; the full preparation removes its entry once it has taken it over).
-fn scene_cache() -> &'static Mutex<Vec<(PathBuf, Arc<pools::Shared<SceneDone>>)>> {
-    static CACHE: OnceLock<Mutex<Vec<(PathBuf, Arc<pools::Shared<SceneDone>>)>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-/// x3fuse-core's preparation of `path`, computed once for the quick and the full preparation ([`prepared_quick`]);
-/// `take`: remove the shared entry afterwards (the full preparation).
-fn shared_scene(path: &Path, take: bool, compute: impl FnOnce() -> SceneDone) -> SceneDone {
-    let key = path.to_path_buf();
-    let slot = {
-        let mut c = scene_cache().lock().unwrap();
-        if let Some((_, s)) = c.iter().find(|(k, _)| *k == key) {
-            s.clone()
-        } else {
-            let s = Arc::new(pools::Shared::default());
-            c.push((key.clone(), s.clone()));
-            while c.len() > 1 {
-                c.remove(0);
-            }
-            s
-        }
+fn prepare(path: &Path, kind: crate::quattro_cache::Kind) -> Result<Prepared, String> {
+    use crate::quattro_cache::Kind;
+    let quick = kind == Kind::Quick;
+    let exec = match kind {
+        Kind::Full(e) => e,
+        _ => crate::quattro_hi::gpu::Exec::Processor,
     };
-    let r = slot.get_or_compute(compute);
-    if take || r.is_err() {
-        scene_cache().lock().unwrap().retain(|(k, s)| !(*k == key && Arc::ptr_eq(s, &slot)));
-    }
-    r
-}
-
-fn prepare(path: &Path, quick: bool) -> Result<Prepared, String> {
     let t = std::time::Instant::now();
     let file = X3fFile::open(path).map_err(|e| e.to_string())?;
     let camf = file.camf().map_err(|e| e.to_string())?;
@@ -601,103 +553,42 @@ fn prepare(path: &Path, quick: bool) -> Result<Prepared, String> {
     }
     // brightness smoothing on the preparation (capture ISO 400 to below 6400): after the first picture, like the stage
     let mid_luma = !file.is_classic() && !stage1 && mid_luma_applies(&camf);
-    let run = || x3f_core::prepare_scene_linear(path, &opts, &AtomicBool::new(false), |_| {}).map(Arc::new).map_err(|e| e.to_string());
-    let scene = if stage1 || mid_luma { shared_scene(path, !quick, run)? } else { run()? };
+    let props = file.properties().map_err(|e| e.to_string())?;
+    let s1_camera = stage1_params(&camf, &props, sd_quattro_h);
+    // from capture ISO 400 on the first stage starts from the stored sensor values: read from x3fuse-core's decode
+    // (`Front::raw_grid`), not decoded a second time
+    let wants_raw = stage1 && (capture_iso0 as f32) as f64 >= STAGE1_MAX_ISO && raw_grid_enabled() && grid_merge.is_none() && !x3f::x3i::is_x3i(path);
+    let compute_front = || -> Result<Front, String> {
+        let mut raw_grid = None;
+        let on_raw = |r: &x3f_core::Reader| {
+            if wants_raw {
+                raw_grid = Some(crate::quattro_grid::from_reader(r, s1_camera.offset, s1_camera.raw_unit, false));
+            }
+        };
+        let scene = x3f_core::prepare_scene_linear_with_raw(path, &opts, &AtomicBool::new(false), |_| {}, on_raw).map_err(|e| e.to_string())?;
+        Front::new(path, &file, &camf, &props, scene, raw_grid, t.elapsed(), FrontPlan { grid_merge: grid_merge.as_ref(), low, hi, spp_neutralize, sd_quattro_h })
+    };
+    // quick and full share the front where they differ (first stage, brightness smoothing); it holds the layers
+    // before anything that differs between them
+    let shared = stage1 || mid_luma;
+    let (front, mut xs) = if shared {
+        let f = crate::quattro_cache::front(path, || compute_front().map(Arc::new))?;
+        let xs = f.xs.clone();
+        (f, xs)
+    } else {
+        let mut f = compute_front()?;
+        let xs = std::mem::take(&mut f.xs);
+        (Arc::new(f), xs)
+    };
+    // the photo was left meanwhile (the Sigma base of the app): stop between the steps (`pools::abandon`)
+    pools::abandon::check()?;
     // the quick preparation shows the layers before the first stage
     let stage1 = stage1 && !quick;
-    let t_scene = t.elapsed();
-    // x3fuse-core's scene-linear X3I merge (not the grid merge)
+    let Front { ref scene, t_scene, scene_max, ref replacement, merge_level, store, base_gain, bracket_probe, amount, defer_sharpen, .. } = *front;
+    let scene: &x3f_core::SceneLinearImage = scene;
+    let replacement = replacement.clone();
     let x3i = x3f::x3i::is_x3i(path) && grid_merge.is_none();
-    // brightest scene value without isolated outliers (hot pixels, noise peaks of the merge): the 99.99th percentile
-    // of the largest channel of every 7th pixel
-    let scene_max = if x3i {
-        let mut v: Vec<f32> = scene.data.chunks_exact(3).step_by(7).map(|p| p[0].max(p[1]).max(p[2])).collect();
-        v.sort_by(|a, b| a.total_cmp(b));
-        v.get(((v.len() as f64 * 0.9999) as usize).min(v.len().saturating_sub(1))).copied().unwrap_or(1.0)
-    } else {
-        0.0
-    };
-    let mut scene_data = scene.data.clone();
-    let props = file.properties().map_err(|e| e.to_string())?;
-    // test bench: merged sensor values of a bracket in place of this frame's (`crate::sfd`)
-    let replacement = grid_merge.clone().or_else(|| crate::sfd::replacement(path)).filter(|r| {
-        let fits = r.tw == scene.width as usize && r.th == scene.height as usize;
-        if !fits {
-            eprintln!("replacement {}x{} does not fit the prepared {}x{}", r.tw, r.th, scene.width, scene.height);
-        }
-        fits
-    });
-    // A merged bracket holds values far below one exposure's (the merge is in units of its shortest exposure, scaled
-    // down once more). Two factors bring it to the range the following steps are made for:
-    // - `merge_level`: merged units → units of the base exposure. The first noise reduction stage runs at this level
-    //   (its noise model is that of a single exposure; on the unscaled values it took all of the image for dark and
-    //   noisy and smoothed the grid-scale brightness away).
-    // - `store`: factor of the stored layers (16-bit codes), as large as the brightest merged value allows, at most
-    //   `merge_level` (unscaled, half of the image lay within 13 to 26 code steps). The calibration gains carry the
-    //   rest (`merge_level / store`).
-    let merge_level = replacement.as_ref().and_then(|r| r.base_gain).filter(|g| g.is_finite() && *g > 0.0).unwrap_or(1.0);
-    let mut store = 1.0f32;
-    if let Some(r) = &replacement {
-        let unit = stage1_params(&camf, &props, sd_quattro_h).unit;
-        let rgb = crate::matrix::Mat3(scene.white_balance.camera_to_rgb).to_f32();
-        if merge_level > 1.0 {
-            let grid_max = r.grid.par_iter().map(|p| (p[0] / unit[0]).max(p[1] / unit[1]).max(p[2] / unit[2])).reduce(|| 0f32, f32::max);
-            let max = r.top.par_iter().map(|v| v / unit[2]).reduce(|| 0f32, f32::max).max(grid_max);
-            let fit = ((65535.0 - ENC_BLACK) / ENC_SCALE) as f32 * MERGE_STORE_HEADROOM / max.max(1e-6);
-            store = merge_level.min(fit).max(1.0);
-        }
-        let wbg = Calibration::read_quattro(&file, &camf, &props, &scene, [scene.width as usize, scene.height as usize]).map(|c| c.wb_gain).unwrap_or([1.0; 3]);
-        let neutral: [f32; 3] = std::array::from_fn(|c| (wbg[2] / wbg[c]) as f32);
-        if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
-            eprintln!("merged bracket: level {merge_level:.3}, stored × {store:.3}, grey per top unit {neutral:?}");
-        }
-        scene_data = replaced_scene(r, unit.map(|u| u / store), &rgb, neutral);
-    }
-    // merged bracket: developed like its base exposure (calibration gains times the factor from the stored values to
-    // the base exposure's), or with the bracket tone (`crate::sfd::bracket_tone_start`)
-    let base_gain = replacement.as_ref().and_then(|r| r.base_gain).filter(|_| !crate::sfd::bracket_tone_start()).map(|g| g / store);
-    // merged bracket with the bracket tone: its level from the merged values (scene units per count follow with the calibration)
-    let bracket_probe = (grid_merge.is_some() && replacement.is_some() && base_gain.is_none()).then(|| {
-        let t = crate::sfd::BracketTone::analyse(&scene_data, scene.width as usize, scene.height as usize, crate::sfd::SCENE_PER_PREPARED / store as f64, crate::sfd::BRACKET_WHITE, 0.0);
-        if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
-            let mut v: Vec<f32> = scene_data.chunks_exact(3).step_by(97).map(|p| (p[0] + p[1] + p[2]) / 3.0).collect();
-            v.sort_by(|a, b| a.total_cmp(b));
-            eprintln!("bracket tone probe {t:?}, channel mean p50 {} p90 {}", v[v.len() / 2], v[v.len() * 9 / 10]);
-        }
-        t
-    });
-    let iso = props.get("ISO").and_then(|v| v.parse::<f64>().ok()).unwrap_or(100.0);
-    let amount = crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_SHARPEN").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| capture_sharpen_amount(iso))
-        * if low { LOW_SHARPEN_FACTOR } else { 1.0 };
-    // dp Quattro and sd Quattro below ISO 800: half the base sharpening here, the plain colour stage sharpens its
-    // counts with the other half (`pending_sharpen`)
-    let defer_sharpen = spp_neutralize && lce_applies(iso);
-    let now = if defer_sharpen { amount * DEFERRED_SHARPEN } else { amount };
-    // high-ISO path: the base sharpening acts on the repaired and smoothed top layer below
-    if now > 0.0 && !hi {
-        capture_sharpen(&mut scene_data, scene.width as usize, scene.height as usize, now as f32);
-    }
-    let cam_to_rgb = crate::matrix::Mat3(scene.white_balance.camera_to_rgb);
-    let inv = cam_to_rgb.inverse().ok_or("Kameramatrix nicht invertierbar")?.to_f32();
     let (w, h) = (scene.width as usize, scene.height as usize);
-    let n = w * h;
-    // Back to the normalised camera space (planar like RawImage).
-    let mut xs: [Vec<f32>; 3] = std::array::from_fn(|_| vec![0f32; n]);
-    {
-        let [p0, p1, p2] = &mut xs;
-        p0.par_chunks_mut(w)
-            .zip(p1.par_chunks_mut(w))
-            .zip(p2.par_chunks_mut(w))
-            .zip(scene_data.par_chunks(w * 3))
-            .for_each(|(((r0, r1), r2), src)| {
-                for (x, s) in src.chunks_exact(3).enumerate() {
-                    let m = &inv;
-                    r0[x] = m[0] * s[0] + m[1] * s[1] + m[2] * s[2];
-                    r1[x] = m[3] * s[0] + m[4] * s[1] + m[5] * s[2];
-                    r2[x] = m[6] * s[0] + m[7] * s[1] + m[8] * s[2];
-                }
-            });
-    }
     let encode = |xs: &[Vec<f32>; 3]| -> [Vec<u16>; 3] {
         let (b, k) = (ENC_BLACK as f32, ENC_SCALE as f32);
         std::array::from_fn(|c| xs[c].par_iter().map(|&v| (b + v * k).round().clamp(0.0, 65535.0) as u16).collect())
@@ -809,7 +700,7 @@ fn prepare(path: &Path, quick: bool) -> Result<Prepared, String> {
         let t1 = std::time::Instant::now();
         let s1 = stage1_params(&camf, &props, sd_quattro_h);
         let capture_iso = (crate::calib::quattro_iso_gain(&camf) * camf.matrix("SensorISO").ok().and_then(|m| m.as_f64().first().copied()).unwrap_or(100.0)) as f32;
-        let params = crate::quattro_nr::Params { gains: s1.gains, capture_iso, binned: false, bin: 1, var_scale: if hi { crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_S1_VAR").ok().and_then(|v| v.parse().ok()).unwrap_or(HIGH_STAGE1_VAR) } else { 1.0 }, step: crate::quattro_nr::DEFAULT_STEP, white: s1.white };
+        let params = crate::quattro_nr::Params { gains: s1.gains, capture_iso, binned: false, bin: 1, var_scale: if hi { crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_S1_VAR").ok().and_then(|v| v.parse().ok()).unwrap_or(HIGH_STAGE1_VAR) } else { 1.0 }, step: crate::quattro_nr::DEFAULT_STEP, white: s1.white, exec };
         let (gw, gh, mut grid) = crate::quattro_nr::grid_from_layers([&xs[0], &xs[1], &xs[2]], w, h);
         let t_grid = t1.elapsed();
         for p in grid.iter_mut() {
@@ -826,12 +717,14 @@ fn prepare(path: &Path, quick: bool) -> Result<Prepared, String> {
             crate::quattro_hi::lattice::Lattice::from_camera(&values("HighlightPixelsInfo"), &values("ActiveImageArea"))
         };
         // from capture ISO 400 on: the grid from the stored sensor values (matches Sigma's output)
+        // the chain's top layer when its single outliers ran on the card and it stayed there (`speckles`)
+        let mut top_on_card: Option<crate::quattro_hi::TopOnCard> = None;
         let mut raw = if let Some(r) = replacement.as_ref().filter(|r| r.gw == gw && r.gh == gh) {
             // merged bracket: its grid as it is (defects were handled per frame), in the stored scale
             Some(crate::quattro_grid::RawGrid { grid: r.grid.par_iter().map(|p| p.map(|v| v * store)).collect(), gw, gh, top: r.top.par_iter().map(|v| v * store).collect(), tw: w, th: h })
         } else {
             let raw = (capture_iso as f64 >= STAGE1_MAX_ISO && raw_grid_enabled())
-                .then(|| crate::quattro_grid::read(path, s1.offset, s1.raw_unit))
+                .then(|| front.take_raw_grid().unwrap_or_else(|| crate::quattro_grid::read(path, s1.offset, s1.raw_unit)))
                 .and_then(|r| r.map_err(|e| eprintln!("Quattro grid from the sensor values: {e}")).ok())
                 .filter(|r| r.gw == gw && r.gh == gh && r.tw == w && r.th == h);
             let chain = stage1 && full_chain_enabled() && !x3f::x3i::is_x3i(path) && (hi || binned_out);
@@ -847,21 +740,28 @@ fn prepare(path: &Path, quick: bool) -> Result<Prepared, String> {
                     clock.lap("prepare: highlight cells");
                 }
                 if chain {
-                    speckles(&mut r, outlier_colour_view(&camf).as_ref(), long_exposure(&camf));
+                    // the chain's inputs follow from these values: the top layer may stay on the card from here on
+                    // (not below the high-ISO path: the binned output reads the top layer on the processor)
+                    let keep = hi && r.tw == 2 * r.gw && r.th == 2 * r.gh && r.gw % 4 == 0 && r.gh % 4 == 0;
+                    top_on_card = speckles(&mut r, outlier_colour_view(&camf).as_ref(), long_exposure(&camf), exec, keep.then_some(lattice.as_ref()));
                     clock.lap("prepare: outliers");
                 } else if hi {
-                    speckles(&mut r, outlier_colour_view(&camf).as_ref(), long_exposure(&camf) || binned_out);
+                    speckles(&mut r, outlier_colour_view(&camf).as_ref(), long_exposure(&camf) || binned_out, exec, None);
                 }
                 r
             })
         };
+        pools::abandon::check()?;
         // high-ISO chain: its inputs from the repaired stored values
         if (hi || binned_out) && full_chain_enabled() && replacement.is_none() && !x3f::x3i::is_x3i(path) {
-            if let Some(r) = raw.as_ref().filter(|r| r.tw == 2 * r.gw && r.th == 2 * r.gh && r.gw % 4 == 0 && r.gh % 4 == 0) {
+            if let Some(r) = raw.as_mut().filter(|r| r.tw == 2 * r.gw && r.th == 2 * r.gh && r.gw % 4 == 0 && r.gh % 4 == 0) {
                 let v = |n: &str| camf.matrix(n).ok().and_then(|m| m.as_f64().first().copied());
                 let score = ((0.0866434 * v("SensorTemperature").unwrap_or(25.0)).exp() * v("CaptureShutter").unwrap_or(0.0) / 1000.0) as f32;
                 let lattice = lattice.as_ref().filter(|_| crate::quattro_hi::lattice_replacement() != crate::quattro_hi::lattice::Replacement::Off);
-                let inputs = crate::quattro_hi::Inputs::assemble(&r.grid, &r.top, r.gw, r.gh, lattice, s1.gains.map(f64::from), capture_iso as f64, score, s1.unit);
+                let inputs = match top_on_card.take() {
+                    Some(top) => crate::quattro_hi::Inputs::assemble_kept(&r.grid, top, std::mem::take(&mut r.top), r.gw, r.gh, lattice, s1.gains.map(f64::from), capture_iso as f64, score, s1.unit, exec),
+                    None => crate::quattro_hi::Inputs::assemble(&r.grid, &r.top, r.gw, r.gh, lattice, s1.gains.map(f64::from), capture_iso as f64, score, s1.unit, exec),
+                };
                 clock.lap("prepare: first stage");
                 if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
                     eprintln!("Quattro high-ISO chain: grid {}×{}, long exposure {:?}", r.gw, r.gh, inputs.stage.night);
@@ -907,6 +807,7 @@ fn prepare(path: &Path, quick: bool) -> Result<Prepared, String> {
         let skip_old = full_source.is_some();
         let hi_top = raw.as_mut().filter(|_| hi && !skip_old).map(|r| std::mem::take(&mut r.top));
         // the grid before the first stage for the colour slider (normalised units)
+        pools::abandon::check()?;
         let mut slider_grid: Option<Vec<crate::quattro_nr::Px>> =
             raw.as_ref().filter(|_| hi).map(|r| r.grid.par_iter().map(|p| std::array::from_fn(|c| p[c] / s1.unit[c])).collect());
         drop(raw);
@@ -930,6 +831,7 @@ fn prepare(path: &Path, quick: bool) -> Result<Prepared, String> {
                 grid.par_iter_mut().for_each(|p| *p = p.map(|v| v / level));
             }
         }
+        pools::abandon::check()?;
         let back = |g: &mut Vec<crate::quattro_nr::Px>| {
             for p in g.iter_mut() {
                 for c in 0..3 {
@@ -1139,7 +1041,169 @@ fn prepare(path: &Path, quick: bool) -> Result<Prepared, String> {
     }
     // the sliders need the grid colour of the first stage
     let sliders = sliders.filter(|_| grid_colour.is_some());
-    Ok(Prepared { raw: Arc::new(raw), cal: Arc::new(cal), props, classic, unbinned_noise, grid: grid_colour.map(Arc::new), sliders, full: full_source, stored_size })
+    pools::abandon::check()?;
+    Ok(Prepared { raw: Arc::new(raw), cal: Arc::new(cal), props, classic, unbinned_noise, grid: grid_colour.map(Arc::new), sliders, full: full_source, stored_size, exec })
+}
+
+/// What [`Front::new`] needs to know of the file beyond its camera data (decided in [`prepare`]).
+struct FrontPlan<'a> {
+    /// X3I: the frames merged on the sensor grid
+    grid_merge: Option<&'a Arc<crate::sfd::Replacement>>,
+    /// image quality LOW
+    low: bool,
+    /// the high-ISO path (its base sharpening acts later, on the repaired top layer)
+    hi: bool,
+    spp_neutralize: bool,
+    sd_quattro_h: bool,
+}
+
+/// The part of the preparation the quick and the full preparation have in common (kept between them by
+/// [`crate::quattro_cache`]): x3fuse-core's preparation, its base sharpening and the layers back in the normalised
+/// camera space, plus what was read from the same decode.
+pub(crate) struct Front {
+    /// x3fuse-core's result without its pixels (they became [`Front::xs`]): size, matrices, colour mode calibration
+    scene: x3f_core::SceneLinearImage,
+    /// time up to x3fuse-core's result (log)
+    t_scene: std::time::Duration,
+    /// X3I merged by x3fuse-core: brightest scene value without isolated outliers
+    scene_max: f32,
+    /// merged sensor values of a bracket in place of this frame's (see [`Front::new`])
+    replacement: Option<Arc<crate::sfd::Replacement>>,
+    merge_level: f32,
+    store: f32,
+    base_gain: Option<f32>,
+    bracket_probe: Option<crate::sfd::BracketTone>,
+    /// base sharpening of the capture ISO and whether half of it is left to the colour stage
+    amount: f64,
+    defer_sharpen: bool,
+    /// the layers in the normalised camera space (planar, the size of the scene)
+    pub(crate) xs: [Vec<f32>; 3],
+    /// the stored sensor values from x3fuse-core's decode (from capture ISO 400 on, for the full preparation): taken
+    /// once ([`Front::take_raw_grid`])
+    raw_grid: Mutex<Option<Result<crate::quattro_grid::RawGrid, String>>>,
+}
+
+impl Front {
+    #[allow(clippy::too_many_arguments)]
+    fn new(path: &Path, file: &X3fFile, camf: &x3f::Camf, props: &PropList, mut scene: x3f_core::SceneLinearImage, raw_grid: Option<Result<crate::quattro_grid::RawGrid, String>>, t_scene: std::time::Duration, plan: FrontPlan<'_>) -> Result<Front, String> {
+        let FrontPlan { grid_merge, low, hi, spp_neutralize, sd_quattro_h } = plan;
+        // x3fuse-core's scene-linear X3I merge (not the grid merge)
+        let x3i = x3f::x3i::is_x3i(path) && grid_merge.is_none();
+        // brightest scene value without isolated outliers (hot pixels, noise peaks of the merge): the 99.99th percentile
+        // of the largest channel of every 7th pixel
+        let scene_max = if x3i {
+            let mut v: Vec<f32> = scene.data.chunks_exact(3).step_by(7).map(|p| p[0].max(p[1]).max(p[2])).collect();
+            v.sort_by(|a, b| a.total_cmp(b));
+            v.get(((v.len() as f64 * 0.9999) as usize).min(v.len().saturating_sub(1))).copied().unwrap_or(1.0)
+        } else {
+            0.0
+        };
+        let mut scene_data = std::mem::take(&mut scene.data);
+        // test bench: merged sensor values of a bracket in place of this frame's (`crate::sfd`)
+        let replacement = grid_merge.cloned().or_else(|| crate::sfd::replacement(path)).filter(|r| {
+            let fits = r.tw == scene.width as usize && r.th == scene.height as usize;
+            if !fits {
+                eprintln!("replacement {}x{} does not fit the prepared {}x{}", r.tw, r.th, scene.width, scene.height);
+            }
+            fits
+        });
+        // A merged bracket holds values far below one exposure's (the merge is in units of its shortest exposure, scaled
+        // down once more). Two factors bring it to the range the following steps are made for:
+        // - `merge_level`: merged units → units of the base exposure. The first noise reduction stage runs at this level
+        //   (its noise model is that of a single exposure; on the unscaled values it took all of the image for dark and
+        //   noisy and smoothed the grid-scale brightness away).
+        // - `store`: factor of the stored layers (16-bit codes), as large as the brightest merged value allows, at most
+        //   `merge_level` (unscaled, half of the image lay within 13 to 26 code steps). The calibration gains carry the
+        //   rest (`merge_level / store`).
+        let merge_level = replacement.as_ref().and_then(|r| r.base_gain).filter(|g| g.is_finite() && *g > 0.0).unwrap_or(1.0);
+        let mut store = 1.0f32;
+        if let Some(r) = &replacement {
+            let unit = stage1_params(&camf, &props, sd_quattro_h).unit;
+            let rgb = crate::matrix::Mat3(scene.white_balance.camera_to_rgb).to_f32();
+            if merge_level > 1.0 {
+                let grid_max = r.grid.par_iter().map(|p| (p[0] / unit[0]).max(p[1] / unit[1]).max(p[2] / unit[2])).reduce(|| 0f32, f32::max);
+                let max = r.top.par_iter().map(|v| v / unit[2]).reduce(|| 0f32, f32::max).max(grid_max);
+                let fit = ((65535.0 - ENC_BLACK) / ENC_SCALE) as f32 * MERGE_STORE_HEADROOM / max.max(1e-6);
+                store = merge_level.min(fit).max(1.0);
+            }
+            let wbg = Calibration::read_quattro(&file, &camf, &props, &scene, [scene.width as usize, scene.height as usize]).map(|c| c.wb_gain).unwrap_or([1.0; 3]);
+            let neutral: [f32; 3] = std::array::from_fn(|c| (wbg[2] / wbg[c]) as f32);
+            if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
+                eprintln!("merged bracket: level {merge_level:.3}, stored × {store:.3}, grey per top unit {neutral:?}");
+            }
+            scene_data = replaced_scene(r, unit.map(|u| u / store), &rgb, neutral);
+        }
+        // merged bracket: developed like its base exposure (calibration gains times the factor from the stored values to
+        // the base exposure's), or with the bracket tone (`crate::sfd::bracket_tone_start`)
+        let base_gain = replacement.as_ref().and_then(|r| r.base_gain).filter(|_| !crate::sfd::bracket_tone_start()).map(|g| g / store);
+        // merged bracket with the bracket tone: its level from the merged values (scene units per count follow with the calibration)
+        let bracket_probe = (grid_merge.is_some() && replacement.is_some() && base_gain.is_none()).then(|| {
+            let t = crate::sfd::BracketTone::analyse(&scene_data, scene.width as usize, scene.height as usize, crate::sfd::SCENE_PER_PREPARED / store as f64, crate::sfd::BRACKET_WHITE, 0.0);
+            if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
+                let mut v: Vec<f32> = scene_data.chunks_exact(3).step_by(97).map(|p| (p[0] + p[1] + p[2]) / 3.0).collect();
+                v.sort_by(|a, b| a.total_cmp(b));
+                eprintln!("bracket tone probe {t:?}, channel mean p50 {} p90 {}", v[v.len() / 2], v[v.len() * 9 / 10]);
+            }
+            t
+        });
+        let iso = props.get("ISO").and_then(|v| v.parse::<f64>().ok()).unwrap_or(100.0);
+        let amount = crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_SHARPEN").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| capture_sharpen_amount(iso))
+            * if low { LOW_SHARPEN_FACTOR } else { 1.0 };
+        // dp Quattro and sd Quattro below ISO 800: half the base sharpening here, the plain colour stage sharpens its
+        // counts with the other half (`pending_sharpen`)
+        let defer_sharpen = spp_neutralize && lce_applies(iso);
+        let now = if defer_sharpen { amount * DEFERRED_SHARPEN } else { amount };
+        // high-ISO path: the base sharpening acts on the repaired and smoothed top layer below
+        if now > 0.0 && !hi {
+            capture_sharpen(&mut scene_data, scene.width as usize, scene.height as usize, now as f32);
+        }
+        let cam_to_rgb = crate::matrix::Mat3(scene.white_balance.camera_to_rgb);
+        let inv = cam_to_rgb.inverse().ok_or("Kameramatrix nicht invertierbar")?.to_f32();
+        let (w, h) = (scene.width as usize, scene.height as usize);
+        let n = w * h;
+        // Back to the normalised camera space (planar like RawImage).
+        let mut xs: [Vec<f32>; 3] = std::array::from_fn(|_| vec![0f32; n]);
+        {
+            let [p0, p1, p2] = &mut xs;
+            p0.par_chunks_mut(w)
+                .zip(p1.par_chunks_mut(w))
+                .zip(p2.par_chunks_mut(w))
+                .zip(scene_data.par_chunks(w * 3))
+                .for_each(|(((r0, r1), r2), src)| {
+                    for (x, s) in src.chunks_exact(3).enumerate() {
+                        let m = &inv;
+                        r0[x] = m[0] * s[0] + m[1] * s[1] + m[2] * s[2];
+                        r1[x] = m[3] * s[0] + m[4] * s[1] + m[5] * s[2];
+                        r2[x] = m[6] * s[0] + m[7] * s[1] + m[8] * s[2];
+                    }
+                });
+        }
+        Ok(Front { scene, t_scene, scene_max, replacement, merge_level, store, base_gain, bracket_probe, amount, defer_sharpen, xs, raw_grid: Mutex::new(raw_grid) })
+    }
+
+    /// The stored sensor values read from the front's decode, once (`None`: not read, or already taken).
+    fn take_raw_grid(&self) -> Option<Result<crate::quattro_grid::RawGrid, String>> {
+        self.raw_grid.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Memory held (for the cache's budget).
+    pub(crate) fn bytes(&self) -> usize {
+        let raw = self.raw_grid.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|r| r.as_ref().ok()).map_or(0, |r| r.grid.len() * 12 + r.top.len() * 4);
+        self.xs.iter().map(|p| p.len() * 4).sum::<usize>() + raw
+    }
+}
+
+impl Prepared {
+    /// Memory held (for the cache's budget; shared parts counted with each holder).
+    pub(crate) fn bytes(&self) -> usize {
+        let raw = |r: &RawImage| r.planes.iter().map(|p| p.len() * 2).sum::<usize>();
+        raw(&self.raw)
+            + self.classic.as_ref().map_or(0, |l| l.data.len() * 4)
+            + self.unbinned_noise.as_ref().map_or(0, |s| raw(&s.raw))
+            + self.grid.as_ref().map_or(0, |g| g.data.len() * 12)
+            + self.sliders.as_ref().map_or(0, |s| s.grid.len() * 12 + s.top.len() * 2)
+            + self.full.as_ref().map_or(0, |f| f.bytes())
+    }
 }
 
 /// Output size of a Classic capture at a reduced resolution whose stored pixels are not square (SD9/SD10 "MED": every
@@ -1245,16 +1309,22 @@ pub fn resample(src: &[f32], w: usize, h: usize, k: usize, ow: usize, oh: usize)
 
 /// Outlier repair of the stored values on the high-ISO path ([`crate::quattro_speckle`]): top layer, then the
 /// bottom and middle layer of the grid; the grid's top channel is formed again from the repaired top layer
-/// (`GRAINEO_QUATTRO_SPECKLE=0`: off, measurements).
-fn speckles(r: &mut crate::quattro_grid::RawGrid, view: Option<&crate::quattro_hi::outliers::ColourView>, long: bool) {
+/// (`GRAINEO_QUATTRO_SPECKLE=0`: off, measurements). `keep`: the chain's top layer may stay on the card (with the
+/// highlight-pixel lattice of the camera); then the result is that layer and `r.top` holds the layer before its
+/// single outliers.
+fn speckles(r: &mut crate::quattro_grid::RawGrid, view: Option<&crate::quattro_hi::outliers::ColourView>, long: bool, exec: crate::quattro_hi::gpu::Exec, keep: Option<Option<&crate::quattro_hi::lattice::Lattice>>) -> Option<crate::quattro_hi::TopOnCard> {
     if crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_SPECKLE").is_ok_and(|v| v == "0") {
-        return;
+        return None;
     }
     // long exposures (night sky: stars are single bright points) keep the previous repair
     if !long {
         let (tw, gw, gh) = (r.tw, r.gw, r.gh);
-        let (cells, pairs, singles) = crate::quattro_hi::repair_outliers(&mut r.grid, &mut r.top, gw, gh, view);
+        let ((cells, pairs, singles), kept) = match keep {
+            Some(lattice) => crate::quattro_hi::repair_outliers_kept(&mut r.grid, &mut r.top, gw, gh, view, lattice, exec),
+            None => (crate::quattro_hi::repair_outliers(&mut r.grid, &mut r.top, gw, gh, view, exec), None),
+        };
         let t = &r.top;
+        let means = kept.as_ref().map(|k| k.cell_means());
         // the grid's top value follows the repaired layer only where the repair moved the cell mean by more than
         // `REGRID_K` noise deviations of a 2 × 2 mean (real outliers); the many small clamps of ordinary noise
         // values would otherwise shift the colour of the grid
@@ -1266,8 +1336,13 @@ fn speckles(r: &mut crate::quattro_grid::RawGrid, view: Option<&crate::quattro_h
             .map(|(y, row)| {
                 let mut c = 0;
                 for (x, p) in row.iter_mut().enumerate() {
-                    let i = 2 * y * tw + 2 * x;
-                    let m = 0.25 * (t[i] + t[i + 1] + t[i + tw] + t[i + tw + 1]);
+                    let m = match means {
+                        Some(m) => m[y * gw + x],
+                        None => {
+                            let i = 2 * y * tw + 2 * x;
+                            0.25 * (t[i] + t[i + 1] + t[i + tw] + t[i + tw + 1])
+                        }
+                    };
                     let sd = 0.5 * (n[0] + n[1] * m.abs() + n[2] * m * m).sqrt();
                     if (m - p[2]).abs() > REGRID_K * sd {
                         p[2] = m;
@@ -1278,9 +1353,9 @@ fn speckles(r: &mut crate::quattro_grid::RawGrid, view: Option<&crate::quattro_h
             })
             .sum();
         if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
-            eprintln!("Quattro outliers: grid {cells}, top pairs {pairs}, top singles {singles} ({:.0} ppm), grid top values updated {updated}", (pairs + singles) as f64 * 1e6 / (tw * r.th) as f64);
+            eprintln!("Quattro outliers: grid {cells}, top pairs {pairs}, top singles {singles} ({:.0} ppm), grid top values updated {updated}{}", (pairs + singles) as f64 * 1e6 / (tw * r.th) as f64, if kept.is_some() { ", top layer kept on the card" } else { "" });
         }
-        return;
+        return kept;
     }
 
     let th = crate::quattro_speckle::THRESHOLDS;
@@ -1297,6 +1372,7 @@ fn speckles(r: &mut crate::quattro_grid::RawGrid, view: Option<&crate::quattro_h
     if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
         eprintln!("Quattro speckles: top {nt} ({:.0} ppm), grid {ng}", nt as f64 * 1e6 / (tw * th_) as f64);
     }
+    None
 }
 
 /// Brings the top value of grid value `a` to `top` and changes the other layers in proportion, so the colour stays:
@@ -2036,8 +2112,10 @@ pub fn counts_hl(p: &Prepared, mode: Option<&str>, binning: crate::Binning, hl: 
         return counts_from_linear(p, lin, mode, binning);
     }
     if let Some(f) = p.full.as_deref() {
-        let mut lin = full_counts(&p.cal, f, mode, (2, 2), 0, binning_factor(&p.cal, binning));
-        full_rebuilt_colour(p, &mut lin, mode, hl);
+        let (mut lin, resident) = full_counts(&p.cal, f, mode, (2, 2), 0, binning_factor(&p.cal, binning));
+        if !full_rebuilt_colour(p, &mut lin, mode, hl) {
+            adopt_resident(&lin, resident);
+        }
         return lin;
     }
     let cal = &p.cal;
@@ -2078,8 +2156,15 @@ pub fn counts_hl(p: &Prepared, mode: Option<&str>, binning: crate::Binning, hl: 
     let pl = &raw.planes;
     let colour_stage = cal.model.is_quattro() && cal.sensor_iso > 0.0 && crate::quattro_hi::developer_switch("GRAINEO_RAWBLEND").map_or(true, |v| v != "0");
     if let Some(grid) = p.grid.as_deref().filter(|g| n <= 1 && colour_stage && g.width * 2 <= w && g.height * 2 <= h) {
-        let data = grid_counts(cal, mode, grid, w, h, hl, |i| (pl[2][i] as f32 - black[2]) * g[2]);
-        return Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail: None };
+        let t0 = std::time::Instant::now();
+        let card = Some(CardTop { exec: p.exec, top: &pl[2], black: black[2] });
+        let (data, resident) = grid_counts(cal, mode, grid, w, h, hl, card, |i| (pl[2][i] as f32 - black[2]) * g[2]);
+        if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
+            eprintln!("Quattro colour grid → counts ({}): {:.2?}", if resident.is_some() { "card" } else { "processor" }, t0.elapsed());
+        }
+        let lin = Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail: None };
+        adopt_resident(&lin, resident);
+        return lin;
     }
     binned_counts(cal, mode, w, h, n, |i| std::array::from_fn(|c| (pl[c][i] as f32 - black[c]) * g[c]))
 }
@@ -2088,18 +2173,19 @@ pub fn counts_hl(p: &Prepared, mode: Option<&str>, binning: crate::Binning, hl: 
 /// which the rebuild ([`crate::highlight_rebuild`], on the prepared layers) does not reach. In the rebuilt areas the
 /// colour comes from the colour grid of the preparation, which holds the rebuild (with the highlight sliders, as on
 /// the grid path); brightness and detail stay the chain's (one factor per pixel: the grid's colour scaled to the
-/// chain's luminance), blended in by the weight of the rebuilt areas. Same size only (not binned).
-fn full_rebuilt_colour(p: &Prepared, lin: &mut Linear, mode: Option<&str>, hl: crate::HighlightSliders) {
-    let Some(grid) = p.grid.as_deref().filter(|g| g.highlight.is_some()) else { return };
+/// chain's luminance), blended in by the weight of the rebuilt areas. Same size only (not binned). `true` when it
+/// changed the counts.
+fn full_rebuilt_colour(p: &Prepared, lin: &mut Linear, mode: Option<&str>, hl: crate::HighlightSliders) -> bool {
+    let Some(grid) = p.grid.as_deref().filter(|g| g.highlight.is_some()) else { return false };
     let (w, h) = (p.raw.columns, p.raw.rows);
-    let Some(cw) = grid.highlight.as_deref().filter(|c| c.len() == grid.width * grid.height) else { return };
+    let Some(cw) = grid.highlight.as_deref().filter(|c| c.len() == grid.width * grid.height) else { return false };
     if lin.width != w || lin.height != h || lin.data.len() != w * h * 3 || grid.width * 2 > w || grid.height * 2 > h {
-        return;
+        return false;
     }
     let cal = &p.cal;
     let g2 = (cal.count_scale * cal.wb_gain[2]) as f32;
     let (black, pl) = (cal.black[2] as f32, &p.raw.planes[2]);
-    let rebuilt = grid_counts(cal, mode, grid, w, h, hl, |i| (pl[i] as f32 - black) * g2);
+    let (rebuilt, _) = grid_counts(cal, mode, grid, w, h, hl, None, |i| (pl[i] as f32 - black) * g2);
     let wt = crate::quattro_nr::enlarge(cw, grid.width, grid.height, w, h);
     let luma = |p: &[f32]| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
     lin.data.par_chunks_mut(3).zip(rebuilt.par_chunks(3)).zip(wt.par_iter()).for_each(|((px, r), &t)| {
@@ -2112,6 +2198,15 @@ fn full_rebuilt_colour(p: &Prepared, lin: &mut Linear, mode: Option<&str>, hl: c
             }
         }
     });
+    true
+}
+
+/// Hands the buffer the high-ISO chain left its counts in (exactly `lin.data`) to the Sigma output stage, which then
+/// renders them without an upload. Only for counts nothing changed after the chain.
+fn adopt_resident(lin: &Linear, resident: Option<wgpu::Buffer>) {
+    if let Some(buffer) = resident {
+        crate::sigma_out_gpu::adopt(&lin.data, buffer);
+    }
 }
 
 /// Working image like [`counts`], with the noise sliders away from the middle position (high-ISO path only, `None`
@@ -2130,8 +2225,14 @@ pub fn counts_with_sliders(p: &Prepared, mode: Option<&str>, binning: crate::Bin
 /// [`counts_with_sliders`] with the highlight sliders (they act in the full chain through [`full_rebuilt_colour`]).
 pub fn counts_with_sliders_hl(p: &Prepared, mode: Option<&str>, binning: crate::Binning, nr: (i8, i8), detail: i8, hl: crate::HighlightSliders) -> Option<Linear> {
     if let Some(f) = p.full.as_deref() {
-        let mut lin = full_counts(&p.cal, f, mode, nr, detail, binning_factor(&p.cal, binning));
-        full_rebuilt_colour(p, &mut lin, mode, hl);
+        let (mut lin, resident) = full_counts(&p.cal, f, mode, nr, detail, binning_factor(&p.cal, binning));
+        // the chain stopped because its photo was left (`pools::abandon`): nothing to finish
+        if pools::abandon::abandoned() {
+            return None;
+        }
+        if !full_rebuilt_colour(p, &mut lin, mode, hl) {
+            adopt_resident(&lin, resident);
+        }
         return Some(lin);
     }
     // the detail step acts in the full chain only: the other ways keep their middle result
@@ -2201,14 +2302,15 @@ pub fn counts_with_sliders_hl(p: &Prepared, mode: Option<&str>, binning: crate::
         sliders: None,
         full: None,
         stored_size: p.stored_size,
+        exec: p.exec,
     };
     Some(counts(&q, mode, binning))
 }
 
 /// Working image of the high-ISO chain ([`crate::quattro_hi`]) for colour mode `mode` and the slider steps `nr`
 /// (luminance, colour; −1 = off, 2 = middle) and the detail step `detail` (−3 … 3, 0 = middle), converted to the
-/// counts of [`counts`].
-fn full_counts(cal: &Calibration, f: &crate::quattro_hi::Inputs, mode: Option<&str>, nr: (i8, i8), detail: i8, bin: usize) -> Linear {
+/// counts of [`counts`], with the buffer on the card that holds exactly these counts (see [`adopt_resident`]).
+fn full_counts(cal: &Calibration, f: &crate::quattro_hi::Inputs, mode: Option<&str>, nr: (i8, i8), detail: i8, bin: usize) -> (Linear, Option<wgpu::Buffer>) {
     let t0 = std::time::Instant::now();
     let (luma, chroma) = (nr.0.clamp(-1, 4), nr.1.clamp(-1, 4));
     // white balance of the counts in units of the chain, normalised to the middle layer
@@ -2222,16 +2324,16 @@ fn full_counts(cal: &Calibration, f: &crate::quattro_hi::Inputs, mode: Option<&s
         fine: cal.mode(mode).axes.as_deref().filter(|_| crate::quattro_hi::developer_switch("GRAINEO_MULTIAXIS").map_or(true, |v| v != "0")),
         portrait: cal.mode(mode).name == "Portrait",
     };
-    let out = f.develop(&look, luma, chroma, detail, bin);
-    // output values → counts: counts = cam_to_srgb · v with v = b / s (b white-balanced values of the chain)
+    // output values → counts: counts = cam_to_srgb · v with v = b / s (b white-balanced values of the chain); the
+    // chain multiplies at its end (on the card, where the result then stays for the output stage)
     let s = f64::from(f.unit[1]) / (cal.count_scale * cal.wb_gain[1] * ENC_SCALE);
     let k = (100.0 / (cal.sensor_iso * s)) as f32;
-    let mut data = out.rgb;
-    data.par_iter_mut().for_each(|v| *v *= k);
+    let out = f.develop(&look, luma, chroma, detail, bin, k);
+    let data = out.rgb;
     if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
         eprintln!("Quattro high-ISO chain: steps luma {luma} colour {chroma}, gains {gains:?}, count factor {k:.4}, {:.2?}", t0.elapsed());
     }
-    Linear { mono: false, haze: None, toneq: None, width: out.width, height: out.height, data, detail: None }
+    (Linear { mono: false, haze: None, toneq: None, width: out.width, height: out.height, data, detail: None }, out.resident)
 }
 
 /// Shares by which a slider step below the middle moves back towards the state before the noise reduction (steps
@@ -2398,7 +2500,10 @@ fn finish_own(cal: &Calibration, data: &mut [f32], w: usize, h: usize) {
 /// detail of the top layer comes back), enlarged 2× and the fine detail of the top
 /// layer added to the brightness only (BT.601 Y): ΔY = ΔT · Y/T of the enlarged grid (T floor
 /// [`DETAIL_T_FLOOR`]), so the top-layer noise does not become colour noise.
-fn grid_counts(cal: &Calibration, mode: Option<&str>, grid: &GridColour, w: usize, h: usize, hl: crate::HighlightSliders, t_full: impl Fn(usize) -> f32 + Sync) -> Vec<f32> {
+/// `card`: the stored top layer for the graphics-card job ([`crate::quattro_grid_gpu`]); the result then comes with the
+/// buffer on the card that holds exactly it.
+#[allow(clippy::too_many_arguments)]
+fn grid_counts(cal: &Calibration, mode: Option<&str>, grid: &GridColour, w: usize, h: usize, hl: crate::HighlightSliders, card: Option<CardTop>, t_full: impl Fn(usize) -> f32 + Sync) -> (Vec<f32>, Option<wgpu::Buffer>) {
     let (gw, gh) = (grid.width, grid.height);
     let g: [f32; 3] = std::array::from_fn(|c| (cal.count_scale * cal.wb_gain[c] * ENC_SCALE) as f32);
     let grid_v = |i: usize| std::array::from_fn(|c| grid.data[i][c] * g[c]);
@@ -2416,11 +2521,23 @@ fn grid_counts(cal: &Calibration, mode: Option<&str>, grid: &GridColour, w: usiz
     });
     // counts → units of the detail floor: counts above black / (SensorISO/100)
     let k = (100.0 / cal.sensor_iso) as f32;
+    let floor = crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_TFLOOR").ok().and_then(|v| v.parse().ok()).unwrap_or(DETAIL_T_FLOOR) / k;
+    let add = crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_DETAILY").is_ok_and(|v| v == "add");
+    let grid_sharpen = cal.pending_sharpen > 0.0 && crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_GRIDSHARP").is_ok_and(|v| v == "1");
+    if let Some(c) = card.filter(|c| c.exec.uses_card() && crate::quattro_grid_gpu::enabled() && detail_k.is_none() && !grid_sharpen) {
+        let top_cells: Vec<f32> = grid.data.iter().map(|p| p[2] * g[2]).collect();
+        let contrast = lce_applies(cal.iso_gain * cal.sensor_iso)
+            .then(|| ((ENC_SCALE * cal.count_scale * cal.sensor_iso / 100.0) as f32, &crate::quattro_color::CONTRAST_GAINS[..], crate::quattro_color::CONTRAST_SOFT));
+        let job = crate::quattro_grid_gpu::GridJob { cells: &cg, top_cells: &top_cells, gw, gh, top: c.top, black: c.black, gain: (cal.count_scale * cal.wb_gain[2]) as f32, w, h, limited: grid.limited, floor, add, contrast };
+        if let Some((data, buffer)) = crate::quattro_grid_gpu::run(&job) {
+            return (data, Some(buffer));
+        }
+    }
+    // the processor (only here: the card job enlarges on the card itself, and these four full-size planes were computed
+    // and thrown away in front of it)
     let enlarge = if grid.limited { crate::quattro_nr::enlarge_limited } else { crate::quattro_nr::enlarge };
     let up: [Vec<f32>; 3] = std::array::from_fn(|c| enlarge(&cg.chunks_exact(3).map(|p| p[c]).collect::<Vec<_>>(), gw, gh, w, h));
     let t_up = enlarge(&grid.data.iter().map(|p| p[2] * g[2]).collect::<Vec<_>>(), gw, gh, w, h);
-    let floor = crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_TFLOOR").ok().and_then(|v| v.parse().ok()).unwrap_or(DETAIL_T_FLOOR) / k;
-    let add = crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_DETAILY").is_ok_and(|v| v == "add");
     let mut data = vec![0f32; w * h * 3];
     data.par_chunks_mut(3).enumerate().for_each(|(i, px)| {
         let o = [up[0][i], up[1][i], up[2][i]];
@@ -2439,11 +2556,19 @@ fn grid_counts(cal: &Calibration, mode: Option<&str>, grid: &GridColour, w: usiz
             }
         }
     });
-    if cal.pending_sharpen > 0.0 && crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_GRIDSHARP").is_ok_and(|v| v == "1") {
+    if grid_sharpen {
         capture_sharpen(&mut data, w, h, cal.pending_sharpen);
     }
     finish_own(cal, &mut data, w, h);
-    data
+    (data, None)
+}
+
+/// The stored top layer for the graphics-card job of [`grid_counts`].
+#[derive(Clone, Copy)]
+struct CardTop<'a> {
+    exec: crate::quattro_hi::gpu::Exec,
+    top: &'a [u16],
+    black: f32,
 }
 
 /// Slider "Lichter-Farbe" on the colour cells `cg` (RGB per cell, `gw × gh`) with the rebuilt-area weight `cw`:
@@ -2971,7 +3096,7 @@ mod reduced_resolution_tests {
             if !path.is_file() {
                 continue;
             }
-            let p = prepare(&path, false).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let p = prepare(&path, crate::quattro_cache::Kind::Only).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!([p.raw.columns, p.raw.rows], size, "{name}");
             let c = p.classic.as_ref().expect("Classic chain");
             assert_eq!([c.width, c.height], size, "{name}");

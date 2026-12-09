@@ -5,7 +5,7 @@ const XT: [[u8; 6]; 6] = [[1, 2, 1, 1, 0, 1], [0, 1, 0, 2, 1, 2], [1, 2, 1, 1, 0
 
 #[test]
 fn markesteijn_gpu_matches_cpu_on_small_image() {
-    if rawdev::gpu::gpu().is_none() {
+    if rawdev::gpu::gpu_for_test().is_none() {
         eprintln!("skipped: no GPU");
         return;
     }

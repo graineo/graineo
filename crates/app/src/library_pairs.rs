@@ -353,6 +353,7 @@ impl LibraryView {
             crate::people_ui::close();
             self.pairs.open = true;
             self.loupe = false;
+            self.want_grid(true);
             // look again when opening (new imports)
             if self.pairs.scan.lock().unwrap().at.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(5)) {
                 self.pairs_scan(&ctx);

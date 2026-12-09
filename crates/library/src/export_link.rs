@@ -63,7 +63,7 @@ pub fn take_in(db: &Db, exported: &Path, image: i64) -> R<Option<i64>> {
         Some(id) => id,
         None => {
             tx.execute(
-                &format!("INSERT INTO file(id, folder, name, format, size, mtime, status) VALUES({}, ?1, ?2, ?3, ?4, ?5, 0)", crate::merge::NEW_FILE_ID),
+                "INSERT INTO file(folder, name, format, size, mtime, status) VALUES(?1, ?2, ?3, ?4, ?5, 0)",
                 params![folder, name, format, size, mtime],
             )
             .map_err(f)?;
@@ -77,7 +77,7 @@ pub fn take_in(db: &Db, exported: &Path, image: i64) -> R<Option<i64>> {
     let exp: i64 = match tx.query_row("SELECT id FROM image WHERE file = ?1 AND copy IS NULL", [file], |r| r.get(0)).optional().map_err(f)? {
         Some(i) => i,
         None => {
-            tx.execute(&format!("INSERT INTO image(id, file) VALUES({}, ?1)", crate::merge::NEW_IMAGE_ID), [file]).map_err(f)?;
+            tx.execute("INSERT INTO image(file) VALUES(?1)", [file]).map_err(f)?;
             tx.last_insert_rowid()
         }
     };

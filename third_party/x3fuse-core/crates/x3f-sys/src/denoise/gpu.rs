@@ -38,6 +38,29 @@ fn gpu_error(error: impl std::fmt::Display) -> Error {
 
 impl Gpu {
     fn new(allow_subgroups: bool) -> std::result::Result<Self, String> {
+        // graineo: the host's device when it shares one (`x3f_base::shared_device`): one device for the whole
+        // development, no second device with its own shader compilation and memory
+        if let Some(host) = x3f_base::shared_device::shared_device() {
+            let subgroups = allow_subgroups && host.device.features().contains(wgpu::Features::SUBGROUP);
+            let shared = |subgroups| {
+                let scope = host.device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let gpu = Self::on_device(host.device.clone(), host.queue.clone(), subgroups, Arc::new(Mutex::new(None)));
+                match pollster::block_on(scope.pop()) {
+                    Some(error) => Err(error.to_string()),
+                    None => gpu,
+                }
+            };
+            let gpu = match shared(subgroups) {
+                Err(_) if subgroups => shared(false),
+                result => result,
+            }?;
+            super::log(crate::x3f_verbosity_t_DEBUG, &format!("NLM GPU: host device {}", host.name));
+            return Ok(gpu);
+        }
+        // graineo: a host that installed its device but has none now (no card, card switched off): no own device
+        if x3f_base::shared_device::installed() {
+            return Err(x3f_base::shared_device::NO_HOST_DEVICE.into());
+        }
         let instance = wgpu::Instance::new({
             let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
             desc.backends = wgpu::Backends::METAL | wgpu::Backends::VULKAN | wgpu::Backends::DX12;
@@ -94,11 +117,29 @@ impl Gpu {
         device.set_device_lost_callback(move |reason, message| {
             // graineo: a lost device (driver reset, watchdog) is reported to the application
             if reason != wgpu::DeviceLostReason::Destroyed {
-                crate::process::GPU_DEVICE_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
+                x3f_base::GPU_DEVICE_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             *lost.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(format!("device lost ({reason:?}): {message}"));
         });
+        let gpu = Self::on_device(device, queue, subgroups, failure)?;
+        let info = adapter.get_info();
+        super::log(
+            crate::x3f_verbosity_t_DEBUG,
+            &format!("NLM GPU: {} ({:?})", info.name, info.backend),
+        );
+        Ok(gpu)
+    }
+
+    /// graineo: compiles the pipelines and buffers on `device`. `failure`: the error slot (filled by the own
+    /// device's callbacks; on the host's device setup is checked in a validation scope, the host keeps its
+    /// callbacks).
+    fn on_device(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        subgroups: bool,
+        failure: Arc<Mutex<Option<String>>>,
+    ) -> std::result::Result<Self, String> {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("x3f NLM"),
             source: wgpu::ShaderSource::Wgsl(
@@ -229,11 +270,6 @@ impl Gpu {
             bm3d: std::sync::OnceLock::new(),
         };
         gpu.check().map_err(|e| e.to_string())?;
-        let info = adapter.get_info();
-        super::log(
-            crate::x3f_verbosity_t_DEBUG,
-            &format!("NLM GPU: {} ({:?})", info.name, info.backend),
-        );
         Ok(gpu)
     }
 
@@ -260,6 +296,8 @@ impl Gpu {
     ) -> Result<()> {
         self.check()?;
         control.check()?;
+        // graineo: on the host's device its callbacks see the errors; a moved error count fails the tile
+        let errors_before = x3f_base::gpu_error_count::count();
         let width = dimensions[2] as usize;
         let height = dimensions[3] as usize;
         let bytes = (width * height * 8) as u64;
@@ -323,6 +361,9 @@ impl Gpu {
                 }
             }
             self.check()?;
+            if x3f_base::gpu_error_count::count() != errors_before {
+                return Err(gpu_error("GPU work discarded (host error count moved)"));
+            }
             let mapped = slice.get_mapped_range().map_err(gpu_error)?;
             let pixels: &[[u32; 2]] = bytemuck::cast_slice(&mapped);
             for row in 0..height {
@@ -389,6 +430,8 @@ fn with_gpu<T>(
 ) -> Result<T> {
     // ponytail: one GPU call at a time bounds scratch memory; add a resource
     // pool only if measured batch throughput warrants concurrent dispatch.
+    // graineo: the host's turn for the card first, then this context's lock (`x3f_base::gpu_host`)
+    let _turn = x3f_base::gpu_host::turn("Sigma NLM/BM3D noise reduction").map_err(|()| gpu_error("the host did not give the card"))?;
     let mut guard = loop {
         control.check()?;
         match shared.try_lock() {
@@ -399,6 +442,10 @@ fn with_gpu<T>(
     };
     // Initialize under the same cancellable lock as dispatch. Other callers
     // can cancel while a driver is creating the first device/pipeline.
+    // graineo: not kept when refused only because the host had no device right now
+    if matches!(&*guard, Some(Err(e)) if e == x3f_base::shared_device::NO_HOST_DEVICE) {
+        *guard = None;
+    }
     let gpu = guard
         .get_or_insert_with(|| Gpu::new(true))
         .as_ref()

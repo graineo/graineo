@@ -254,6 +254,7 @@ def main():
     # logo at the top left and wordmark (start window)
     rsvg(os.path.join(BRAND, "mark.svg"), os.path.join(ASSETS, "logo-64.png"), 64)
     rsvg(os.path.join(BRAND, "wordmark-dark.svg"), os.path.join(ASSETS, "wordmark.png"), 960)
+    rsvg(os.path.join(BRAND, "wordmark-light.svg"), os.path.join(ASSETS, "wordmark-light.png"), 960)
     shutil.rmtree(tmp)
     vx, vy, vw, vh = box
     # position of the baseline in the wordmark (for brand.rs: to align the subtitle)

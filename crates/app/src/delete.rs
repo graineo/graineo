@@ -46,6 +46,10 @@ pub struct Plan {
     pub apple: Vec<(i64, String)>,
     /// of `disk`: photos of a viewed folder (no library entry, only the files go to the Trash)
     pub viewed: usize,
+    /// what happens to RAW+JPEG pairs among the photos (`PairScope::note`), in brackets after the file count
+    pub pair_note: Option<String>,
+    /// whole pairs among them: their two files are one photo in the title
+    pub pair_whole: usize,
     /// merged photos (HDR) that stay and have one of the photos to delete as a source
     pub merged_using: usize,
     /// of those: merged photos whose full resolution is not in the cache (without the sources only their preview stays)
@@ -163,13 +167,14 @@ fn camera_jpeg(p: &Path) -> Option<PathBuf> {
     ["JPG", "jpg", "JPEG", "jpeg"].iter().map(|x| p.with_extension(x)).find(|j| j != p && j.exists())
 }
 
-/// Plan in the background (file sizes, locations reachable?) – can take a while with a sleeping NAS.
-pub fn plan(k: Vec<Candidate>) -> Plan {
+/// Plan in the background (file sizes, locations reachable?) – can take a while with a sleeping NAS. `keep`: files
+/// that stay although they are the camera JPEG of a RAW to delete (the other half of an opened pair, `PairScope::keep`).
+pub fn plan(k: Vec<Candidate>, keep: &[PathBuf]) -> Plan {
     let db = library::db::Db::standard().ok();
     let mut p = Plan::default();
     let mut cache = DirCache::default();
     // JPEGs that are in the selection themselves are deleted as photos, not as the "camera JPEG" of a RAW
-    let selected: std::collections::HashSet<PathBuf> = k.iter().map(|c| c.path.clone()).collect();
+    let selected: std::collections::HashSet<PathBuf> = k.iter().map(|c| c.path.clone()).chain(keep.iter().cloned()).collect();
     let mut going: Vec<i64> = Vec::new();
     for c in k {
         let name = c.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -430,6 +435,12 @@ static STATE: Mutex<Option<Arc<Mutex<State>>>> = Mutex::new(None);
 static PROGRESS: (std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicUsize) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
 
 /// "Fotos löschen · 12 von 40" for the status in the title bar.
+/// Window tests: the plan of the open question (`None` while it is still being determined).
+#[cfg(test)]
+pub(crate) fn planned() -> Option<Plan> {
+    state().lock().unwrap().plan.clone()
+}
+
 pub fn status_text() -> String {
     use std::sync::atomic::Ordering::Relaxed;
     let (done, total) = (PROGRESS.0.load(Relaxed), PROGRESS.1.load(Relaxed));
@@ -456,22 +467,19 @@ impl App {
         // on open: capture candidates, plan in the background
         if self.delete_info.is_none() {
             self.delete_info = Some((0, 0, 0));
-            // Selection (Del) or – without selection – all rejected photos
-            let chosen: Option<std::collections::HashSet<i64>> = self.delete_selection.as_ref().map(|v| v.iter().copied().collect());
-            let k: Vec<Candidate> = self
-                .entries
-                .iter()
-                .filter(|e| match &chosen {
-                    Some(g) => g.contains(&e.image),
-                    None => e.meta.flag == crate::sidecar::Flag::Reject,
-                })
-                .map(|e| Candidate { image: e.image, file: e.file, path: e.path.clone(), state: e.state, copy: e.copy.is_some() })
-                .collect();
+            // Selection (Del) or – without selection – all rejected photos; RAW+JPEG pairs as the grid shows them
+            let ids: Vec<i64> = match &self.delete_selection {
+                Some(v) => v.clone(),
+                None => self.entries.iter().filter(|e| e.meta.flag == crate::sidecar::Flag::Reject).map(|e| e.image).collect(),
+            };
+            let scope = self.lib.pair_scope(&ids, crate::library_ui::PairAction::Delete);
+            let (k, keep) = self.delete_candidates(&scope);
+            let (pair_note, pair_whole) = (scope.note(), scope.whole);
             *z.lock().unwrap() = State::default();
             let z2 = z.clone();
             let c = ctx.clone();
             std::thread::spawn(move || {
-                let p = plan(k);
+                let p = Plan { pair_note, pair_whole, ..plan(k, &keep) };
                 z2.lock().unwrap().plan = Some(p);
                 c.request_repaint();
             });
@@ -549,12 +557,14 @@ impl App {
         let only_apple = !p.apple.is_empty() && n == p.apple.len();
         let selection_mode = self.delete_selection.is_some();
         let only_copies = n > 0 && n == p.copies.len() && p.skipped.is_empty();
+        // a whole RAW+JPEG pair is one photo (its two files are named below)
+        let pictures = (n + p.skipped.len()).saturating_sub(p.pair_whole).max(usize::from(n > 0));
         let title = match (n == 0 && p.skipped.is_empty(), selection_mode) {
             _ if only_copies => crate::trf!("{a} löschen?", a = dialog::count(n, crate::tr("virtuelle Kopie"), crate::tr("virtuelle Kopien"))),
             (true, true) => crate::tr("Nichts zu löschen").to_string(),
             (true, false) => crate::tr("Keine abgelehnten Fotos").to_string(),
-            (false, true) => crate::trf!("{a} löschen?", a = dialog::count(n + p.skipped.len(), crate::tr("Foto"), crate::tr("Fotos"))),
-            (false, false) => crate::trf!("{a} löschen?", a = dialog::count(n + p.skipped.len(), crate::tr("abgelehntes Foto"), crate::tr("abgelehnte Fotos"))),
+            (false, true) => crate::trf!("{a} löschen?", a = dialog::count(pictures, crate::tr("Foto"), crate::tr("Fotos"))),
+            (false, false) => crate::trf!("{a} löschen?", a = dialog::count(pictures, crate::tr("abgelehntes Foto"), crate::tr("abgelehnte Fotos"))),
         };
         let (mut with_jpegs, mut missing) = (self.delete_jpegs, self.delete_missing);
         let running_snapshot = running;
@@ -601,9 +611,9 @@ impl App {
                 } else if !p.copies.is_empty() || !p.apple.is_empty() || (missing && !p.missing.is_empty()) {
                     dialog::text(ui, crate::tr("Bearbeitungen, Bewertungen, Stichwörter und Sammlungen werden endgültig gelöscht."));
                 }
-                // two numbers, one row each (fixed places)
+                // the files on disk in one row; with pairs the files are counted and the note in brackets says why
                 if !p.disk.is_empty() {
-                    dialog::chip(ui, &crate::trf!("{a} auf der Platte · {b} → Papierkorb", a = dialog::count(p.disk.len(), crate::tr("Foto"), crate::tr("Fotos")), b = dialog::size(p.bytes)));
+                    dialog::chip(ui, &disk_line(&p));
                 }
                 if !p.missing.is_empty() {
                     dialog::chip(ui, &crate::trf!("{a}, deren Datei fehlt → nur aus der Bibliothek", a = dialog::count(p.missing.len(), crate::tr("Eintrag"), crate::tr("Einträge"))));
@@ -718,7 +728,23 @@ impl App {
         }
     }
 
-    /// The photos a delete (or ⌫ in a collection) applies to: the selection, otherwise the active photo.
+    /// Candidates of a delete for these photos (`scope.images`; the hidden half of a closed pair is no entry of the list,
+    /// the library knows it) and the files that stay (`scope.keep`).
+    fn delete_candidates(&self, scope: &crate::library_ui::PairScope) -> (Vec<Candidate>, Vec<PathBuf>) {
+        let k = scope
+            .images
+            .iter()
+            .filter_map(|&b| match self.entries.iter().find(|e| e.image == b) {
+                Some(e) => Some(Candidate { image: e.image, file: e.file, path: e.path.clone(), state: e.state, copy: e.copy.is_some() }),
+                None => self.lib.source_of(b).map(|s| Candidate { image: s.image, file: s.file, path: s.path, state: s.state, copy: s.copy.is_some() }),
+            })
+            .collect();
+        let keep = scope.keep.iter().filter_map(|&b| self.lib.source_of(b)).map(|s| s.path).collect();
+        (k, keep)
+    }
+
+    /// The photos a delete (or ⌫ in a collection) applies to: the selection, otherwise the active photo (as shown; the
+    /// RAW+JPEG pairs among them are resolved by `LibraryView::pair_scope`).
     pub(crate) fn delete_targets(&self) -> Vec<i64> {
         let mut ids: Vec<i64> = self.selection().iter().filter_map(|&i| self.entries.get(i)).map(|e| e.image).collect();
         if ids.is_empty() {
@@ -759,7 +785,7 @@ mod tests {
         let file = dir.join("Test.photoslibrary/originals/A/ABC-123.heic");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, b"heic").unwrap();
-        let p = plan(vec![Candidate { image: 7, file: 1, path: file.clone(), state: 0, copy: false }]);
+        let p = plan(vec![Candidate { image: 7, file: 1, path: file.clone(), state: 0, copy: false }], &[]);
         assert_eq!(p.apple, vec![(7, "ABC-123".to_string())]);
         assert!(p.disk.is_empty() && p.missing.is_empty() && p.skipped.is_empty());
         assert!(file.exists());
@@ -774,7 +800,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("v.png");
         std::fs::write(&file, b"png").unwrap();
-        let p = plan(vec![Candidate { image: -7, file: -7, path: file.clone(), state: 0, copy: false }]);
+        let p = plan(vec![Candidate { image: -7, file: -7, path: file.clone(), state: 0, copy: false }], &[]);
         assert_eq!((p.disk.len(), p.viewed, p.skipped.len()), (1, 1, 0));
         assert!(file.exists());
         std::fs::remove_dir_all(dir).unwrap();
@@ -859,9 +885,17 @@ mod tests {
             std::fs::write(dir.join(n), b"x").unwrap();
         }
         let cand = |i: i64, n: &str| Candidate { image: i, file: i, path: dir.join(n), state: 0, copy: false };
-        let p = plan(vec![cand(1, "f.CR2"), cand(2, "f.JPG"), cand(3, "g.CR2")]);
+        let p = plan(vec![cand(1, "f.CR2"), cand(2, "f.JPG"), cand(3, "g.CR2")], &[]);
         assert_eq!(p.disk.len(), 3);
         assert_eq!(p.jpegs, vec![dir.join("g.JPG")]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// The row of the delete question for the files on disk, e.g. "2 Dateien (RAW und Kamera-JPEG) · 51 MB → Papierkorb".
+pub(crate) fn disk_line(p: &Plan) -> String {
+    match &p.pair_note {
+        None => crate::trf!("{a} auf der Platte · {b} → Papierkorb", a = dialog::count(p.disk.len(), crate::tr("Foto"), crate::tr("Fotos")), b = dialog::size(p.bytes)),
+        Some(note) => crate::trf!("{a} ({d}) · {b} → Papierkorb", a = dialog::count(p.disk.len(), crate::tr("Datei"), crate::tr("Dateien")), d = note, b = dialog::size(p.bytes)),
     }
 }

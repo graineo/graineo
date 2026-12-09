@@ -537,6 +537,8 @@ impl Estimator {
         loop {
             let before = x;
             let xyz = mul_mv(m, &x);
+            // y/y kept as a division on purpose: same result (incl. NaN for y = 0) as before, results stay bit-identical
+            #[allow(clippy::eq_op)]
             let white = [(xyz[0] / xyz[1]) * 100.0, (xyz[1] / xyz[1]) * 100.0, (xyz[2] / xyz[1]) * 100.0];
             x = self.estimate(&white, 30.0);
             if round > 4 {
@@ -837,7 +839,7 @@ fn auto_setting(image: &[[i16; 3]], w: usize, h: usize, root: &[i16], expo: &[i1
     // remaining deviations after the exposure, on the 8-bit cube-root scale
     let dev: [f64; 7] = std::array::from_fn(|j| TARGETS[j] - f64::from(root[(round_i(actual_lin[j] * e) as u32 & 0xffff) as usize]) * 0.0625);
     let preset = slider(0.0);
-    let exposure = slider(e.ln() / 0.6931471805599453 + scalar(&G_EXPOSURE, &dev));
+    let exposure = slider(e.ln() / std::f64::consts::LN_2 + scalar(&G_EXPOSURE, &dev));
     let contrast = slider(preset * 0.5 + scalar(&G_CONTRAST, &dev) * 0.005);
     let shadows = slider(scalar(&G_SHADOWS, &dev) * 0.004);
     let hl = scalar(&G_HIGHLIGHTS, &dev) * 0.003;

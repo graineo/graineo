@@ -1,0 +1,26 @@
+[package]
+name = "x3f-base"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared foundation of the x3f crates: per-conversion control, errors, denoise options and host hooks. graineo addition (split out of x3f-sys)."
+
+[features]
+# host hooks that talk to wgpu (adapter choice)
+gpu = ["dep:wgpu", "dep:pollster"]
+serde = ["dep:serde"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "30", optional = true, default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
+pollster = { version = "0.4", optional = true }
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+
+[lints.rust]
+dead_code = "allow"
+
+[lints.clippy]
+all = "allow"

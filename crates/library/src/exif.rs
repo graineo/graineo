@@ -26,6 +26,25 @@ pub struct Capture {
 }
 
 pub fn read(path: &Path, format: &str) -> Option<Capture> {
+    #[cfg(target_os = "macos")]
+    if format != "X3F" && format != "X3I" {
+        return read_from(crate::imageio::properties(path), path, format);
+    }
+    read_own(path, format)
+}
+
+/// [`read`] from properties already taken from the file header (`crate::header_pass`: one look per file). X3F and
+/// formats without ImageIO use their own readers.
+pub fn read_from(properties: Option<crate::imageio::Properties>, path: &Path, format: &str) -> Option<Capture> {
+    #[cfg(target_os = "macos")]
+    if format != "X3F" && format != "X3I" {
+        return Some(capture_of(complete_from_header(properties, path, format)?, path, format));
+    }
+    let _ = properties;
+    read_own(path, format)
+}
+
+fn read_own(path: &Path, format: &str) -> Option<Capture> {
     if format == "X3F" || format == "X3I" {
         // the small preview carries no EXIF data, the large one does: the large one first (saves one access on the NAS)
         let size = x3f::read_image_size(path);
@@ -46,10 +65,7 @@ pub fn read(path: &Path, format: &str) -> Option<Capture> {
             orientation: e.orientation.map(u32::from).filter(|o| (1..=8).contains(o)),
         });
     }
-    // macOS: ImageIO; elsewhere the own header reader (same fields, see `exif_header`)
-    #[cfg(target_os = "macos")]
-    let e = complete_from_header(crate::imageio::properties(path), path, format)?;
-    #[cfg(not(target_os = "macos"))]
+    // macOS: ImageIO (see `read`); elsewhere the own header reader (same fields, see `exif_header`)
     let e = crate::exif_header::properties(path).or_else(|| crate::is_raw(format).then(|| rawler_properties(path)).flatten())?;
     Some(capture_of(e, path, format))
 }
@@ -331,6 +347,37 @@ fn read_with_size(path: &Path, format: &str) -> Option<Capture> {
     a
 }
 
+/// Files that could not be opened at an earlier run (network drive asleep) are tried again once per program start.
+pub(crate) fn retry_unreadable_once(db: &Db) {
+    static RETRY: std::sync::Once = std::sync::Once::new();
+    RETRY.call_once(|| {
+        let _ = db.conn.execute("UPDATE file SET exif = 0 WHERE exif = ?1", [UNREADABLE]);
+    });
+}
+
+/// Files whose shooting data are still to be read (SQL condition on `file d`).
+pub(crate) const OPEN_CONDITION: &str = "(d.exif = 0 OR (d.exif IN (1, 2) AND d.format = 'X3F' AND (d.camera IS NULL OR d.width IS NULL)))";
+
+/// Store what was read from one file (`readable`: the file could be opened at all).
+pub(crate) fn store(c: &rusqlite::Connection, id: i64, x3f: bool, a: Option<Capture>, readable: bool) -> rusqlite::Result<()> {
+    if a.is_none() && !readable {
+        // not readable right now (network drive, file being copied): not "done with empty data" – before 0.108
+        // capture date, camera and lens stayed empty for good
+        c.execute("UPDATE file SET exif = ?2 WHERE id = ?1", params![id, UNREADABLE])?;
+        return Ok(());
+    }
+    let a = a.unwrap_or_default();
+    // X3F: 2 = second attempt made (up to 0.39 only the small preview without EXIF data was read),
+    // 3 = image size read as well (up to 0.82 X3F had no width/height)
+    c.execute(
+        "UPDATE file SET exif=?9, lens=coalesce(lens,?2), aperture=coalesce(aperture,?3), focal_length=coalesce(focal_length,?4), iso=coalesce(iso,?5),
+         time=coalesce(time,?6), camera=coalesce(camera,?7), capture_time=coalesce(capture_time,?8), width=coalesce(width,?10), height=coalesce(height,?11),
+         orientation=coalesce(orientation,?12) WHERE id=?1",
+        params![id, a.lens, a.aperture, a.focal, a.iso, a.time, a.camera, a.capture, if x3f { 3 } else { 1 }, a.width, a.height, a.orientation],
+    )?;
+    Ok(())
+}
+
 /// Fill in missing shooting data (at most `max` files). Returns: processed.
 pub fn backfill(db: &Db, max: usize, cancel: &AtomicBool) -> Result<usize, String> {
     backfill_with(db, max, cancel, &|_| {})
@@ -344,18 +391,14 @@ pub fn backfill_with(db: &Db, max: usize, cancel: &AtomicBool, progress: &dyn Fn
     if cancel.load(Ordering::Relaxed) {
         return Ok(0);
     }
-    // files that could not be opened at an earlier run (network drive asleep) are tried again once per program start
-    static RETRY: std::sync::Once = std::sync::Once::new();
-    RETRY.call_once(|| {
-        let _ = db.conn.execute("UPDATE file SET exif = 0 WHERE exif = ?1", [UNREADABLE]);
-    });
+    retry_unreadable_once(db);
     let open_set: Vec<(i64, String, String)> = {
         let mut st = db
             .conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT d.id, s.path || o.path || d.name, d.format FROM file d JOIN folder o ON o.id=d.folder JOIN root_folder s ON s.id=o.root
-                 WHERE (d.exif = 0 OR (d.exif IN (1, 2) AND d.format = 'X3F' AND (d.camera IS NULL OR d.width IS NULL))) AND d.status = 0 AND d.format <> 'VIDEO' LIMIT ?1",
-            )
+                 WHERE {OPEN_CONDITION} AND d.status = 0 AND d.format <> 'VIDEO' LIMIT ?1"
+            ))
             .map_err(f)?;
         let r = st.query_map([max as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(f)?.collect::<rusqlite::Result<_>>().map_err(f)?;
         r
@@ -372,23 +415,7 @@ pub fn backfill_with(db: &Db, max: usize, cancel: &AtomicBool, progress: &dyn Fn
         });
         let tx = db.conn.unchecked_transaction().map_err(f)?;
         for (id, x3f, a, readable) in read_result {
-            if a.is_none() && !readable {
-                // not readable right now (network drive, file being copied): not "done with empty data" – before 0.108
-                // capture date, camera and lens stayed empty for good
-                tx.execute("UPDATE file SET exif = ?2 WHERE id = ?1", params![id, UNREADABLE]).map_err(f)?;
-                n += 1;
-                continue;
-            }
-            let a = a.unwrap_or_default();
-            // X3F: 2 = second attempt made (up to 0.39 only the small preview without EXIF data was read),
-            // 3 = image size read as well (up to 0.82 X3F had no width/height)
-            tx.execute(
-                "UPDATE file SET exif=?9, lens=coalesce(lens,?2), aperture=coalesce(aperture,?3), focal_length=coalesce(focal_length,?4), iso=coalesce(iso,?5),
-                 time=coalesce(time,?6), camera=coalesce(camera,?7), capture_time=coalesce(capture_time,?8), width=coalesce(width,?10), height=coalesce(height,?11),
-                 orientation=coalesce(orientation,?12) WHERE id=?1",
-                params![id, a.lens, a.aperture, a.focal, a.iso, a.time, a.camera, a.capture, if x3f { 3 } else { 1 }, a.width, a.height, a.orientation],
-            )
-            .map_err(f)?;
+            store(&tx, id, x3f, a, readable).map_err(f)?;
             n += 1;
         }
         tx.commit().map_err(f)?;

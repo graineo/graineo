@@ -9,7 +9,7 @@
 //! optionally read through the sRGB curve (`…Encoding` = 1). The ProfileToneCurve is not applied (our own tone curve
 //! stays), as are DefaultBlackRender and the embed policy.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::color::{self, Calibration, M3};
 
@@ -152,7 +152,7 @@ fn matrix3(v: &[f64]) -> Option<M3> {
 fn table(dims: &[f64], data: &[f64], srgb: bool) -> Option<HsvTable> {
     let (h, s, v) = (*dims.first()? as usize, *dims.get(1)? as usize, *dims.get(2).unwrap_or(&1.0) as usize);
     // a saturation axis needs two nodes; zero nodes on any axis is no table
-    if h == 0 || s < 2 || v == 0 || h * s * v * 3 != data.len() || h > 4096 || s > 4096 || v > 4096 {
+    if h == 0 || s < 2 || v == 0 || h > 4096 || s > 4096 || v > 4096 || h.checked_mul(s).and_then(|n| n.checked_mul(v)).and_then(|n| n.checked_mul(3)) != Some(data.len()) {
         return None;
     }
     if data.iter().any(|x| !x.is_finite()) {
@@ -164,8 +164,9 @@ fn table(dims: &[f64], data: &[f64], srgb: bool) -> Option<HsvTable> {
 
 impl Profile {
     /// Reads a DCP file. None: not a profile, or without colour matrix.
+    /// Only regular files up to [`MAX_FILE_BYTES`] are read (no devices, pipes or endless streams).
     pub fn load(path: &Path) -> Option<Profile> {
-        Self::parse(&std::fs::read(path).ok()?)
+        Self::parse(&read_bounded(path)?)
     }
 
     pub fn parse(b: &[u8]) -> Option<Profile> {
@@ -219,48 +220,301 @@ impl Profile {
     }
 }
 
-/// Folders where camera profiles are installed (read only).
-pub fn profile_folders() -> Vec<std::path::PathBuf> {
-    let mut v = Vec::new();
-    if cfg!(target_os = "macos") {
-        v.push("/Library/Application Support/Adobe/CameraRaw/CameraProfiles".into());
-        if let Some(h) = std::env::var_os("HOME") {
-            v.push(std::path::Path::new(&h).join("Library/Application Support/Adobe/CameraRaw/CameraProfiles"));
+/// Largest camera profile file read (real DCPs are well below 2 MB).
+pub const MAX_FILE_BYTES: u64 = 8 << 20;
+
+/// Reads a regular file of at most [`MAX_FILE_BYTES`]; None for anything else.
+fn read_bounded(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).ok()?;
+    let meta = f.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    let mut b = Vec::with_capacity(meta.len() as usize);
+    f.take(MAX_FILE_BYTES + 1).read_to_end(&mut b).ok()?;
+    (b.len() as u64 <= MAX_FILE_BYTES).then_some(b)
+}
+
+/// The value stored in the settings (`cameraProfile`) for an installed profile: its file name only. It is resolved
+/// against the profile folders on use ([`resolve`]), so settings from foreign sidecars or presets never name a path.
+pub fn reference(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// A stored reference as a plain `.dcp` file name, or None when it is not acceptable. Older settings stored the full
+/// path: such a path is understood only when it lies inside one of the known profile `folders` (then its file
+/// name counts); any other path (foreign, relative, UNC, with `..`) is rejected.
+fn reference_name(stored: &str, folders: &[PathBuf]) -> Option<String> {
+    let stored = stored.trim();
+    let name = if stored.contains(['/', '\\']) {
+        let p = Path::new(stored);
+        let plain = p.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::RootDir | std::path::Component::Prefix(_)));
+        if !p.is_absolute() || !plain || stored.starts_with("\\\\") || stored.starts_with("//") || !folders.iter().any(|d| p.starts_with(d)) {
+            return None;
         }
-    } else if cfg!(windows) {
-        for k in ["ProgramData", "APPDATA"] {
-            if let Some(p) = std::env::var_os(k) {
-                v.push(std::path::Path::new(&p).join("Adobe/CameraRaw/CameraProfiles"));
-            }
+        reference(p)
+    } else {
+        stored.to_string()
+    };
+    let ok = !name.is_empty() && !name.contains(['/', '\\', ':', '\0']) && name != ".." && is_dcp(Path::new(&name));
+    ok.then_some(name)
+}
+
+/// The installed profile a stored reference names (see [`reference`]): searched by file name in the profile folders,
+/// own folder first. None: not a valid reference or no such profile installed.
+pub fn resolve(stored: &str) -> Option<PathBuf> {
+    let folders: Vec<PathBuf> = profile_folders().into_iter().map(|(d, _)| d).collect();
+    resolve_in(stored, &folders)
+}
+
+fn resolve_in(stored: &str, folders: &[PathBuf]) -> Option<PathBuf> {
+    let name = reference_name(stored, folders)?;
+    folders.iter().flat_map(|d| dcp_files(d)).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == name))
+}
+
+/// Name of graineo's own folder of camera profiles inside its data folder (copies the user added).
+pub const OWN_FOLDER: &str = "camera-profiles";
+
+/// graineo's own folder of camera profiles: `<app data>/graineo/camera-profiles` (macOS `~/Library/Application
+/// Support`, Windows `%APPDATA%`, Linux `~/.local/share`); test runs: `GRAINEO_DATA_DIR/camera-profiles`, a cargo test
+/// program its own temp folder. May not exist yet.
+pub fn own_dir() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("GRAINEO_DATA_DIR").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(d).join(OWN_FOLDER));
+    }
+    if let Some(d) = sysdirs::test_program_dir() {
+        return Some(d.join(OWN_FOLDER));
+    }
+    sysdirs::app_data_dir().map(|d| d.join(sysdirs::APP).join(OWN_FOLDER))
+}
+
+/// Where a folder of profiles comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// graineo's own folder ([`own_dir`]): any file name
+    Own,
+    /// Adobe's folders (DNG Converter, Camera Raw), read only
+    Adobe,
+    /// RawTherapee's `dcpprofiles` (Linux), read only
+    RawTherapee,
+}
+
+/// Folders searched for camera profiles (recursively), own folder first. Foreign folders are only read.
+pub fn profile_folders() -> Vec<(PathBuf, Source)> {
+    let mut v: Vec<(PathBuf, Source)> = own_dir().into_iter().map(|d| (d, Source::Own)).collect();
+    if cfg!(any(target_os = "macos", windows)) {
+        for base in [sysdirs::system_data_dir(), sysdirs::app_data_dir()].into_iter().flatten() {
+            v.push((base.join("Adobe/CameraRaw/CameraProfiles"), Source::Adobe));
+        }
+    }
+    if cfg!(target_os = "linux") {
+        // RawTherapee: the bundled profiles of the installation and the user's own (`<config>/RawTherapee/dcpprofiles`)
+        for d in ["/usr/share/rawtherapee/dcpprofiles", "/usr/local/share/rawtherapee/dcpprofiles"] {
+            v.push((PathBuf::from(d), Source::RawTherapee));
+        }
+        let config = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| sysdirs::home().map(|h| h.join(".config")));
+        // RawTherapee scans `<data>/dcpprofiles` and `<rtdir>/dcpprofiles` (rtdir = `$XDG_CONFIG_HOME/RawTherapee`),
+        // recursively; the Flatpak keeps its config under `~/.var/app/com.rawtherapee.RawTherapee/config`
+        if let Some(c) = config {
+            v.push((c.join("RawTherapee/dcpprofiles"), Source::RawTherapee));
+        }
+        if let Some(h) = sysdirs::home() {
+            v.push((h.join(".var/app/com.rawtherapee.RawTherapee/config/RawTherapee/dcpprofiles"), Source::RawTherapee));
         }
     }
     v
 }
 
-/// Installed profiles for a camera (`UniqueCameraModel` as in the profile, e.g. "Canon EOS R6"): (name, path), sorted.
-/// Only reads the file headers it needs.
-pub fn installed_for(camera: &str) -> Vec<(String, std::path::PathBuf)> {
+fn is_dcp(p: &Path) -> bool {
+    p.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("dcp"))
+}
+
+/// All `.dcp` files below `dir` (recursively, sorted).
+fn dcp_files(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let mut stack = profile_folders();
+    let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
-            } else if p.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("dcp")) {
-                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                if !stem.to_lowercase().starts_with(&camera.to_lowercase()) {
-                    continue;
-                }
-                if let Some(pr) = Profile::load(&p).filter(|pr| pr.camera.eq_ignore_ascii_case(camera)) {
-                    out.push((pr.name, p));
-                }
+            } else if is_dcp(&p) {
+                out.push(p);
             }
         }
     }
     out.sort();
     out
+}
+
+/// Display name of a profile: its ProfileName, else the file name (RawTherapee's profiles often carry none).
+fn display_name(pr: &Profile, path: &Path) -> String {
+    if pr.name.trim().is_empty() {
+        path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string()
+    } else {
+        pr.name.clone()
+    }
+}
+
+/// Installed profiles for a camera (`UniqueCameraModel` as in the profile, e.g. "Canon EOS R6"): (name, path), sorted.
+/// Adobe and RawTherapee name their files after the camera, so only those files are read; own copies are all read.
+pub fn installed_for(camera: &str) -> Vec<(String, PathBuf)> {
+    let lower = camera.to_lowercase();
+    let mut out = Vec::new();
+    for (dir, source) in profile_folders() {
+        for p in dcp_files(&dir) {
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if source != Source::Own && !stem.to_lowercase().starts_with(&lower) {
+                continue;
+            }
+            if let Some(pr) = Profile::load(&p).filter(|pr| pr.camera.trim().eq_ignore_ascii_case(camera.trim())) {
+                out.push((display_name(&pr, &p), p));
+            }
+        }
+    }
+    out.sort();
+    out.dedup_by(|a, b| a.0 == b.0 && std::fs::read(&a.1).ok() == std::fs::read(&b.1).ok());
+    out
+}
+
+/// Profiles for a photo from its EXIF maker and model: tries "maker model" (Adobe's form, e.g. "Canon EOS R6"), then
+/// the model alone (e.g. "X-T3" when the profile says so), then the maker in title case ("FUJIFILM" → "Fujifilm X-T3").
+pub fn for_camera(maker: &str, model: &str) -> Vec<(String, PathBuf)> {
+    let maker = maker.trim();
+    let model = model.trim();
+    let title: String = maker.chars().enumerate().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect();
+    let mut tries = Vec::new();
+    if !maker.is_empty() && !model.to_lowercase().starts_with(&maker.to_lowercase()) {
+        tries.push(format!("{maker} {model}"));
+        tries.push(format!("{title} {model}"));
+    }
+    tries.push(model.to_string());
+    tries.dedup();
+    tries.iter().map(|c| installed_for(c)).find(|v| !v.is_empty()).unwrap_or_default()
+}
+
+/// [`for_camera`] kept per camera until [`refresh`] (the profile browser asks every frame).
+pub fn for_camera_cached(maker: &str, model: &str) -> Vec<(String, PathBuf)> {
+    let key = format!("{maker}\u{1f}{model}");
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.entry(key).or_insert_with(|| for_camera(maker, model)).clone()
+}
+
+/// Forgets the cached lists (after the own folder changed).
+pub fn refresh() {
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+static CACHE: std::sync::Mutex<std::collections::BTreeMap<String, Vec<(String, PathBuf)>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// A profile in graineo's own folder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnProfile {
+    pub path: PathBuf,
+    pub name: String,
+    /// UniqueCameraModel
+    pub camera: String,
+}
+
+/// The readable profiles in graineo's own folder, sorted by camera and name.
+pub fn own_profiles() -> Vec<OwnProfile> {
+    let Some(dir) = own_dir() else { return Vec::new() };
+    let mut v: Vec<OwnProfile> = dcp_files(&dir)
+        .into_iter()
+        .filter_map(|p| Profile::load(&p).map(|pr| OwnProfile { name: display_name(&pr, &p), camera: pr.camera, path: p }))
+        .collect();
+    v.sort_by(|a, b| (a.camera.to_lowercase(), a.name.to_lowercase()).cmp(&(b.camera.to_lowercase(), b.name.to_lowercase())));
+    v
+}
+
+/// Result of adding a file to the own folder.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Added {
+    /// copied: the new profile
+    New(OwnProfile),
+    /// the same bytes are already in the own folder: that profile
+    Duplicate(OwnProfile),
+}
+
+/// Copies a camera profile into graineo's own folder after checking that it reads as a DCP with a camera model.
+/// The source is only read. A file with the same content already there is reported, not copied again; a different
+/// file of the same name gets a free name (" 2", " 3" …). Err: why the file is not usable.
+pub fn add_own(src: &Path) -> Result<Added, String> {
+    let bytes = std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let pr = Profile::parse(&bytes).ok_or_else(|| "not a readable camera profile (DCP)".to_string())?;
+    if pr.camera.trim().is_empty() {
+        return Err("camera profile without camera model".into());
+    }
+    let dir = own_dir().ok_or("no data folder")?;
+    if let Some(same) = own_profiles().into_iter().find(|o| std::fs::read(&o.path).ok().as_deref() == Some(bytes.as_slice())) {
+        return Ok(Added::Duplicate(same));
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stem = src.file_stem().and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty()).unwrap_or("profile");
+    let mut target = dir.join(format!("{stem}.dcp"));
+    let mut n = 2;
+    while target.exists() {
+        target = dir.join(format!("{stem} {n}.dcp"));
+        n += 1;
+    }
+    let tmp = target.with_extension("dcp.part");
+    std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, &target)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    refresh();
+    Ok(Added::New(OwnProfile { name: display_name(&pr, &target), camera: pr.camera, path: target }))
+}
+
+/// Is `path` inside graineo's own folder (only those copies may be removed by the app)?
+pub fn is_own(path: &Path) -> bool {
+    own_dir().is_some_and(|d| path.starts_with(&d))
+}
+
+/// A minimal, synthetic DCP (identity ColorMatrix1 under D65, a flat HueSatMap shifting every hue by `hue_shift`
+/// degrees): for tests and the QA command `graineo-dev dcp-make`; never derived from a real profile.
+pub fn synthetic(camera: &str, name: &str, hue_shift: f32) -> Vec<u8> {
+    let srat = |v: &[i32]| v.iter().flat_map(|x| [x.to_le_bytes(), 10000i32.to_le_bytes()].concat()).collect::<Vec<u8>>();
+    let ascii = |t: &str| {
+        let mut b = t.as_bytes().to_vec();
+        b.push(0);
+        b
+    };
+    let cam = ascii(camera);
+    let pname = ascii(name);
+    let entries: Vec<(u16, u16, u32, Vec<u8>)> = vec![
+        (UNIQUE_CAMERA_MODEL, 2, cam.len() as u32, cam),
+        (COLOR_MATRIX1, 10, 9, srat(&[10000, 0, 0, 0, 10000, 0, 0, 0, 10000])),
+        (ILLUMINANT1, 3, 1, 21u16.to_le_bytes().to_vec()),
+        (PROFILE_NAME, 2, pname.len() as u32, pname),
+        (HSM_DIMS, 4, 3, [2u32, 2, 1].iter().flat_map(|v| v.to_le_bytes()).collect()),
+        (HSM_DATA1, 11, 12, [[hue_shift, 1.0, 1.0]; 4].iter().flatten().flat_map(|v| v.to_le_bytes()).collect()),
+    ];
+    let mut b = b"IIRC".to_vec();
+    b.extend(8u32.to_le_bytes());
+    let n = entries.len();
+    b.extend((n as u16).to_le_bytes());
+    let mut data_off = 8 + 2 + 12 * n + 4;
+    let mut tail: Vec<u8> = Vec::new();
+    for (tag, typ, count, bytes) in &entries {
+        b.extend(tag.to_le_bytes());
+        b.extend(typ.to_le_bytes());
+        b.extend(count.to_le_bytes());
+        if bytes.len() <= 4 {
+            let mut v = bytes.clone();
+            v.resize(4, 0);
+            b.extend(v);
+        } else {
+            b.extend((data_off as u32).to_le_bytes());
+            data_off += bytes.len();
+            tail.extend(bytes);
+        }
+    }
+    b.extend(0u32.to_le_bytes());
+    b.extend(tail);
+    b
 }
 
 /// Linear ProPhoto RGB (D50) ↔ XYZ D50.
@@ -406,6 +660,46 @@ impl Stage {
 mod tests {
     use super::*;
 
+    #[test]
+    fn references_resolve_only_inside_profile_folders() {
+        let base = std::env::temp_dir().join(format!("graineo-dcp-ref-{}", std::process::id()));
+        let own = base.join("own");
+        let adobe = base.join("adobe/Canon EOS R6");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&adobe).unwrap();
+        let outside = base.join("outside.dcp");
+        std::fs::write(&outside, synthetic("Cam", "x", 0.0)).unwrap();
+        let a = adobe.join("Canon EOS R6 Adobe Standard.dcp");
+        std::fs::write(&a, synthetic("Canon EOS R6", "Adobe Standard", 0.0)).unwrap();
+        let folders = vec![own.clone(), base.join("adobe")];
+        assert_eq!(reference(&a), "Canon EOS R6 Adobe Standard.dcp");
+        // the stored file name and an old full path inside a profile folder both resolve
+        assert_eq!(resolve_in("Canon EOS R6 Adobe Standard.dcp", &folders), Some(a.clone()));
+        assert_eq!(resolve_in(&a.to_string_lossy(), &folders), Some(a.clone()));
+        // foreign, relative, traversing, UNC and device paths are rejected
+        for bad in [
+            outside.to_string_lossy().into_owned(),
+            format!("{}/../outside.dcp", own.display()),
+            "../outside.dcp".into(),
+            "\\\\attacker.example\\share\\x.dcp".into(),
+            "//attacker.example/share/x.dcp".into(),
+            "C:\\x.dcp".into(),
+            "/dev/zero".into(),
+            "outside".into(),
+            "".into(),
+        ] {
+            assert_eq!(resolve_in(&bad, &folders), None, "{bad}");
+        }
+        // only regular files, only up to the size limit
+        assert!(Profile::load(Path::new("/dev/zero")).is_none());
+        let big = base.join("big.dcp");
+        std::fs::write(&big, vec![0u8; MAX_FILE_BYTES as usize + 1]).unwrap();
+        assert!(read_bounded(&big).is_none());
+        assert!(read_bounded(&base).is_none());
+        assert!(Profile::load(&a).is_some());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     fn identity(h: usize, s: usize, v: usize) -> HsvTable {
         HsvTable { hues: h, sats: s, vals: v, data: vec![[0.0, 1.0, 1.0]; h * s * v], srgb_values: true }
     }
@@ -488,5 +782,39 @@ mod tests {
         assert_eq!(p.hue_sat.len(), 1);
         assert_eq!(p.hue_sat[0].data[0], [5.0, 1.0, 1.0]);
         assert!(p.look.is_none());
+    }
+
+    #[test]
+    fn synthetic_profile_reads_back() {
+        let p = Profile::parse(&synthetic("Test Cam X1", "Test Warm", 5.0)).expect("parse");
+        assert_eq!(p.camera, "Test Cam X1");
+        assert_eq!(p.name, "Test Warm");
+        assert_eq!(p.hue_sat[0].data[0], [5.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn own_folder_add_list_duplicate() {
+        // cargo test programs get their own temp data folder (sysdirs::test_program_dir); use a unique camera
+        let cam = format!("Synthetic Cam {}", std::process::id());
+        let dir = std::env::temp_dir().join(format!("graineo-dcp-src-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("My Profile.dcp");
+        std::fs::write(&src, synthetic(&cam, "Mine", 3.0)).unwrap();
+        let Added::New(a) = add_own(&src).unwrap() else { panic!("expected new") };
+        assert!(is_own(&a.path));
+        assert_eq!(a.camera, cam);
+        assert!(matches!(add_own(&src).unwrap(), Added::Duplicate(_)));
+        // same name, other content: a free name
+        std::fs::write(&src, synthetic(&cam, "Mine 2", 4.0)).unwrap();
+        let Added::New(b) = add_own(&src).unwrap() else { panic!("expected new") };
+        assert_ne!(a.path, b.path);
+        assert_eq!(installed_for(&cam).len(), 2);
+        assert!(own_profiles().iter().any(|o| o.name == "Mine"));
+        let bad = dir.join("bad.dcp");
+        std::fs::write(&bad, b"nope").unwrap();
+        assert!(add_own(&bad).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&a.path);
+        let _ = std::fs::remove_file(&b.path);
     }
 }

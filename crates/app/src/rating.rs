@@ -147,6 +147,14 @@ pub enum Change {
     Label(u8),
 }
 
+/// A flag change that takes the flag off when every target already has it (`all(n)`: do all targets have flag n?).
+pub(crate) fn toggled(a: Change, all: impl FnOnce(i8) -> bool) -> Change {
+    match a {
+        Change::Flag(n) if n != 0 && all(n) => Change::Flag(0),
+        a => a,
+    }
+}
+
 pub(crate) fn change(k: egui::Key) -> Option<Change> {
     use egui::Key::*;
     Some(match k {
@@ -282,6 +290,9 @@ impl App {
     /// flagging" is on (clicks in the toolbar and the menu never do).
     pub(crate) fn rate_with(&mut self, a: Change, advance: bool, auto: bool) {
         let target = self.rating_target();
+        // P and X switch: on photos that all carry this flag already they take it off again (issue #8), as the
+        // buttons of the toolbar and the colour labels do
+        let a = toggled(a, |n| self.lib.all_flagged(&target, n));
         let (s, m, e) = match a {
             Change::Stars(n) => (Some(n), None, None),
             Change::Flag(n) => (None, Some(n), None),
@@ -298,7 +309,7 @@ impl App {
         if let Some(t) = feedback(a, &new) {
             self.status = t;
         }
-        match crate::auto_advance::after_rating(crate::auto_advance::enabled() && auto, advance, target.len()) {
+        match crate::auto_advance::after_rating(crate::auto_advance::enabled_for(crate::auto_advance::Kind::of(a)) && auto, advance, target.len()) {
             Some(crate::auto_advance::Move::Auto) => self.auto_advance(a),
             Some(crate::auto_advance::Move::Step) => {
                 if self.in_grid() {
@@ -472,5 +483,20 @@ impl App {
             })
             .count();
         crate::log(&format!("ablehnen-test: {n} expected, {storage} rejected in memory, {persistent} persistent (database/sidecar) – {}", if storage == n && persistent == n { "OK" } else { crate::tr("FEHLER") }));
+    }
+}
+
+#[cfg(test)]
+mod toggle_tests {
+    use super::*;
+
+    #[test]
+    fn p_and_x_take_their_own_flag_off_again() {
+        assert_eq!(toggled(Change::Flag(1), |n| n == 1), Change::Flag(0));
+        assert_eq!(toggled(Change::Flag(-1), |n| n == -1), Change::Flag(0));
+        // not all carry it (or another flag): set it
+        assert_eq!(toggled(Change::Flag(1), |_| false), Change::Flag(1));
+        assert_eq!(toggled(Change::Flag(0), |_| true), Change::Flag(0));
+        assert_eq!(toggled(Change::Stars(3), |_| true), Change::Stars(3));
     }
 }

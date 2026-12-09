@@ -38,6 +38,9 @@ pub struct Template {
     /// resampling filter key (`develop::resize::ResizeFilter::key`); `None`: the template leaves the choice as it is
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resize: Option<String>,
+    /// "Limit file size" (`exportOptions.fileSizeLimit`); `None` (templates before 1.9): applied as off
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_size_limit: Option<develop::size_fit::SizeLimit>,
     /// export folder; `None` (also every template of earlier versions): the template keeps the current folder
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
@@ -45,7 +48,7 @@ pub struct Template {
 
 impl Template {
     pub fn new(name: &str, naming: Naming) -> Template {
-        Template { format: FORMAT.into(), version: VERSION, name: name.trim().to_string(), naming, file_format: None, original: false, color_space: None, limit_size: None, size: None, resize: None, dir: None }
+        Template { format: FORMAT.into(), version: VERSION, name: name.trim().to_string(), naming, file_format: None, original: false, color_space: None, limit_size: None, size: None, resize: None, file_size_limit: None, dir: None }
     }
 
     pub fn from_json(text: &str) -> Result<Template, String> {
@@ -154,6 +157,21 @@ mod tests {
     }
 
     #[test]
+    fn file_size_limit_and_webp_round_trip() {
+        use develop::size_fit::{SizeLimit, SizeUnit};
+        let d = tmp();
+        let mut t = Template::new("Forum", Naming::default());
+        t.file_format = Some(develop::export::Format::Webp { quality: 77, lossless: false });
+        t.file_size_limit = Some(SizeLimit { on: true, amount: 500.0, unit: SizeUnit::Kb });
+        let p = save(&d, &t).unwrap();
+        assert!(std::fs::read_to_string(&p).unwrap().contains("\"fileSizeLimit\""));
+        assert_eq!(load_all(&d), vec![(p, t)]);
+        // a template of 1.8 (no field) still loads
+        let old = Template::from_json(&format!(r#"{{"format":"{FORMAT}","version":1,"name":"alt"}}"#)).unwrap();
+        assert_eq!(old.file_size_limit, None);
+    }
+
+    #[test]
     fn save_load_replace_and_broken_files() {
         let d = tmp();
         assert!(load_all(&d).is_empty());
@@ -170,6 +188,7 @@ mod tests {
         assert_eq!(load_all(&d), vec![(p.clone(), t.clone())]);
         assert_eq!(load_all(&d)[0].1.output_size(), Some(develop::export::OutputSize::LongEdge(2048)));
         assert_eq!(existing(&d, "web KLEIN"), Some(p.clone()));
+        assert_eq!(load_all(&d)[0].1.file_size_limit, None, "a template without the field loads");
         // broken files, foreign formats and newer versions are skipped
         std::fs::write(d.join("export-templates/kaputt.json"), "{ nicht json").unwrap();
         std::fs::write(d.join("export-templates/fremd.json"), r#"{"format":"x","version":1,"name":"x"}"#).unwrap();

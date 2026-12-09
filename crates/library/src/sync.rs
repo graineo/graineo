@@ -146,6 +146,9 @@ pub fn db_values(db: &Db, file: i64) -> R<Option<(i64, Values)>> {
             clear_regions: db.conn.query_row("SELECT faces_scanned FROM image WHERE id=?1", [o.id], |r| r.get::<_, i64>(0)).map(|v| v == 1).unwrap_or(false),
             time_correction: time_correction_of(db, file),
             copyright: db.copyright_of(o.id),
+            title: crate::text_fields::get(&db.conn, o.id, crate::meta_fields::FieldId::Title),
+            description: crate::text_fields::get(&db.conn, o.id, crate::meta_fields::FieldId::Description),
+            creator: crate::text_fields::get(&db.conn, o.id, crate::meta_fields::FieldId::Creator),
         },
     )))
 }
@@ -305,7 +308,7 @@ pub fn reconcile_file_read(db: &Db, file: i64, path: &Path, format: &str, raw: b
     for k in &in_file {
         if first_read && !in_db.iter().any(|x| x.name == k.name) {
             db.conn
-                .execute(&format!("INSERT INTO image(id, file, copy, stars, flag, label, rating_time) VALUES({},?1,?2,?3,?4,?5,?6)", crate::merge::NEW_IMAGE_ID), params![file, k.name, k.stars, k.flag, k.label, mtime])
+                .execute("INSERT INTO image(file, copy, stars, flag, label, rating_time) VALUES(?1,?2,?3,?4,?5,?6)", params![file, k.name, k.stars, k.flag, k.label, mtime])
                 .map_err(f)?;
             let id = db.conn.last_insert_rowid();
             set_keywords(db, id, &k.keywords, mtime.unwrap_or(0), false)?;
@@ -364,7 +367,7 @@ pub fn create_copy(db: &Db, image: i64, name: Option<&str>) -> R<i64> {
     let t = crate::now();
     crate::location::note_before_change(db, &[file]);
     db.conn
-        .execute(&format!("INSERT INTO image(id, file, copy, stars, flag, label, rating_time, changed, run) VALUES({},?1,?2,?3,?4,?5,?6,?6,?7)", crate::merge::NEW_IMAGE_ID), params![file, name, stars, mark, et, t, run])
+        .execute("INSERT INTO image(file, copy, stars, flag, label, rating_time, changed, run) VALUES(?1,?2,?3,?4,?5,?6,?6,?7)", params![file, name, stars, mark, et, t, run])
         .map_err(f)?;
     let id = db.conn.last_insert_rowid();
     // right after the original in each of its collections (a manual order keeps the pair together)
@@ -377,6 +380,12 @@ pub fn create_copy(db: &Db, image: i64, name: Option<&str>) -> R<i64> {
         .map_err(f)?;
     let ids = crate::keywords::ids_of(&db.conn, image)?;
     crate::keywords::set_ids(db, id, &ids, t, true)?;
+    // the copy starts with the original's title, description, creator and copyright
+    for field in crate::text_fields::EDITABLE {
+        if let Some(v) = crate::text_fields::get(&db.conn, image, field) {
+            crate::text_fields::put_quiet(&db.conn, id, field, Some(&v))?;
+        }
+    }
     write_sidecar(db, file)?;
     Ok(id)
 }

@@ -1,24 +1,31 @@
 //! Upper limit of the app cache (`~/Library/Caches/graineo`): which files may be trimmed, in which order, and the
 //! hard guard that keeps trimming inside the cache folder.
 //!
-//! What counts and what is touched (only with a limit chosen, setting `previewCacheLimitGB`; default: unlimited):
+//! What counts and what is touched (setting `previewCacheLimitGB`; default since 1.9: automatic, 10 % of the volume,
+//! 5 … 50 GB; "unlimited" stays for whoever chose it). Only what can be trimmed counts towards the limit (measured in
+//! `storage_usage`): previews of photos on this Mac, stored Sigma bases and computed merges.
 //! - **Trimmed** (can be made again from the originals at any time, nothing else is lost): the stored bases of the
 //!   Sigma development (`spp`, tier 0, oldest first), then the small previews and left-over large previews of photos
 //!   on this Mac (tier 1, least recently used first; the most recently used ones stay).
 //! - **Never trimmed:** offline copies and every preview of photos on other drives or not reachable (without
 //!   them the photo would have no view once the drive is gone), developed previews (they show the development;
 //!   without them the grid would show the camera preview until the photo is developed again), fingerprints,
-//!   faces, film looks, everything else. These still count towards the total.
+//!   faces, film looks, everything else. They do not count towards the limit (otherwise a large set of offline
+//!   copies would make the automatic limit remove every preview of the photos on this Mac).
 //! - Nothing outside the cache folder: every file is checked against the canonical cache root before it is
 //!   removed ([`Roots::allows`]); links are never followed and never removed.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// Setting key (GB, `0` or absent = unlimited).
+/// Setting key: GB, `0` = unlimited (chosen on purpose), absent or `"auto"` = automatic ([`auto_gb`]).
 pub const SETTING: &str = "previewCacheLimitGB";
-/// Choices in the settings (`0` = unlimited).
+/// Fixed choices in the settings besides "automatic" (`0` = unlimited).
 pub const CHOICES_GB: [u64; 5] = [0, 10, 20, 50, 100];
+/// Automatic limit: this share of the volume, between [`AUTO_MIN_GB`] and [`AUTO_MAX_GB`].
+pub const AUTO_PERCENT: u64 = 10;
+pub const AUTO_MIN_GB: u64 = 5;
+pub const AUTO_MAX_GB: u64 = 50;
 /// Trimming goes down to this share of the limit.
 pub const TARGET_PERCENT: u64 = 90;
 /// The most recently used entries of the preview store are never trimmed.
@@ -26,17 +33,68 @@ pub const KEEP_RECENT: usize = 2000;
 /// Stored bases younger than this are never trimmed (the photo may be open).
 pub const KEEP_YOUNG_SECS: u64 = 2 * 3600;
 
-/// Chosen limit in bytes (decimal GB, as the Finder counts); `None` = unlimited or an unknown value.
-pub fn limit_bytes() -> Option<u64> {
-    let gb = crate::settings::value(SETTING).as_u64()?;
-    CHOICES_GB.contains(&gb).then_some(gb).filter(|g| *g > 0).map(|g| g * crate::preview::GB)
+/// The chosen limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// never chosen (or "automatic" chosen): [`auto_gb`] of the volume
+    Auto,
+    /// "unlimited" chosen on purpose
+    Unlimited,
+    /// a fixed size in GB
+    Gb(u64),
 }
 
-/// Choose the limit in GB (`0` = unlimited).
-pub fn set_limit_gb(gb: u64) {
-    if CHOICES_GB.contains(&gb) {
-        crate::settings::set(SETTING, serde_json::json!(gb));
+/// Reads the setting value. Absent (never touched, also every installation before 1.9) = automatic; a value written
+/// by an earlier version stays what it was: `0` was only ever written when "unlimited" was clicked.
+pub fn parse(v: &serde_json::Value) -> Limit {
+    match v.as_u64() {
+        Some(0) => Limit::Unlimited,
+        Some(g) if CHOICES_GB.contains(&g) => Limit::Gb(g),
+        _ => Limit::Auto,
     }
+}
+
+/// Setting value of a choice.
+pub fn value_of(l: Limit) -> serde_json::Value {
+    match l {
+        Limit::Auto => serde_json::json!("auto"),
+        Limit::Unlimited => serde_json::json!(0),
+        Limit::Gb(g) => serde_json::json!(g),
+    }
+}
+
+/// Automatic limit in GB for a volume of `volume` bytes: 10 % of it, at least 5 GB, at most 50 GB (unknown size:
+/// the minimum).
+pub fn auto_gb(volume: Option<u64>) -> u64 {
+    let ten = volume.map_or(0, |v| v / 100 * AUTO_PERCENT / crate::preview::GB);
+    ten.clamp(AUTO_MIN_GB, AUTO_MAX_GB)
+}
+
+/// The current choice.
+pub fn chosen() -> Limit {
+    parse(&crate::settings::value(SETTING))
+}
+
+/// Choose the limit (a fixed size outside [`CHOICES_GB`] is ignored).
+pub fn choose(l: Limit) {
+    if matches!(l, Limit::Gb(g) if !CHOICES_GB.contains(&g) || g == 0) {
+        return;
+    }
+    crate::settings::set(SETTING, value_of(l));
+}
+
+/// Bytes of a choice (decimal GB, as the Finder counts); `None` = unlimited. `volume`: size of the cache's volume.
+pub fn bytes_of(l: Limit, volume: Option<u64>) -> Option<u64> {
+    match l {
+        Limit::Unlimited => None,
+        Limit::Gb(g) => Some(g * crate::preview::GB),
+        Limit::Auto => Some(auto_gb(volume) * crate::preview::GB),
+    }
+}
+
+/// The limit in force, in bytes; `None` = unlimited.
+pub fn limit_bytes() -> Option<u64> {
+    bytes_of(chosen(), crate::volume_size(&crate::cache_folder()))
 }
 
 /// Kind of a candidate (also the order: lower tier first).
@@ -338,6 +396,29 @@ mod tests {
         assert!(std::fs::symlink_metadata(cache.join("link.sppc")).is_ok());
         assert!(!cache.join("in.sppc").exists());
         let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&outside));
+    }
+
+    #[test]
+    fn automatic_limit_follows_the_volume_and_old_choices_stay() {
+        let gb = crate::preview::GB;
+        assert_eq!(auto_gb(None), AUTO_MIN_GB);
+        assert_eq!(auto_gb(Some(30 * gb)), 5);
+        assert_eq!(auto_gb(Some(128 * gb)), 12);
+        assert_eq!(auto_gb(Some(256 * gb)), 25);
+        assert_eq!(auto_gb(Some(512 * gb)), 50);
+        assert_eq!(auto_gb(Some(4000 * gb)), 50);
+        // never touched = automatic; "unlimited" chosen on purpose (0) stays; a fixed size stays
+        assert_eq!(parse(&serde_json::Value::Null), Limit::Auto);
+        assert_eq!(parse(&serde_json::json!("auto")), Limit::Auto);
+        assert_eq!(parse(&serde_json::json!(0)), Limit::Unlimited);
+        assert_eq!(parse(&serde_json::json!(20)), Limit::Gb(20));
+        assert_eq!(parse(&serde_json::json!(33)), Limit::Auto);
+        for l in [Limit::Auto, Limit::Unlimited, Limit::Gb(50)] {
+            assert_eq!(parse(&value_of(l)), l);
+        }
+        assert_eq!(bytes_of(Limit::Unlimited, Some(512 * gb)), None);
+        assert_eq!(bytes_of(Limit::Auto, Some(256 * gb)), Some(25 * gb));
+        assert_eq!(bytes_of(Limit::Gb(10), None), Some(10 * gb));
     }
 
     #[test]

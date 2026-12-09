@@ -22,9 +22,9 @@ fn ids_of_merged_photos_taken_over_by_a_rebuild_are_never_given_again() {
     let (file, image): (i64, i64) = new.conn.query_row("SELECT m.file, b.id FROM merge m JOIN image b ON b.file = m.file", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     // "HDR entfernen", then the sync finds a new photo
     let snap = take_out(&new, &[file]).unwrap();
-    new.conn.execute(&format!("INSERT INTO file(id, folder, name, format) VALUES({NEW_FILE_ID}, 1, 'IMG_9.CR2', 'CR2')"), []).unwrap();
+    new.conn.execute("INSERT INTO file(folder, name, format) VALUES(1, 'IMG_9.CR2', 'CR2')", []).unwrap();
     let photo = new.conn.last_insert_rowid();
-    new.conn.execute(&format!("INSERT INTO image(id, file) VALUES({NEW_IMAGE_ID}, ?1)"), [photo]).unwrap();
+    new.conn.execute("INSERT INTO image(file) VALUES(?1)", [photo]).unwrap();
     let photo_image = new.conn.last_insert_rowid();
     let back = bring_back(&new, &snap);
     drop((old, new));

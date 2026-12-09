@@ -3,8 +3,12 @@
 
 use std::path::Path;
 
+pub mod awake;
 pub mod explorer_menu;
 pub mod info;
+pub mod volume;
+
+pub use awake::KeepAwake;
 
 /// Free space (bytes available to the user) on the volume of the existing path `p`.
 #[cfg(unix)]
@@ -25,6 +29,27 @@ pub fn free_bytes(p: &Path) -> Option<u64> {
     // SAFETY: null-terminated UTF-16 path, output into a valid variable
     let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(w.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
     (ok != 0).then_some(free)
+}
+
+/// Size of the volume (bytes) of the existing path `p`.
+#[cfg(unix)]
+pub fn total_bytes(p: &Path) -> Option<u64> {
+    let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).ok()?;
+    let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: valid, null-terminated path and sufficiently large buffer
+    if unsafe { libc::statfs(c.as_ptr(), &mut s) } != 0 {
+        return None;
+    }
+    Some(s.f_blocks as u64 * s.f_bsize as u64)
+}
+
+#[cfg(windows)]
+pub fn total_bytes(p: &Path) -> Option<u64> {
+    let w = wide(p);
+    let mut total: u64 = 0;
+    // SAFETY: null-terminated UTF-16 path, output into a valid variable
+    let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(w.as_ptr(), std::ptr::null_mut(), &mut total, std::ptr::null_mut()) };
+    (ok != 0).then_some(total)
 }
 
 /// Is the path on a local drive (not on the network)?
@@ -240,7 +265,8 @@ pub fn pointer(target: &Path, link: &Path) -> std::io::Result<()> {
 }
 
 
-/// Move this thread to the very back (macOS: QOS_CLASS_BACKGROUND, efficiency cores; Windows: lowest priority).
+/// Move this thread to the very back (macOS: QOS_CLASS_BACKGROUND, efficiency cores; Windows: background mode and
+/// EcoQoS; Linux: nice 10 and idle disk priority).
 pub fn background_priority() {
     set_priority(Priority::Background);
 }
@@ -299,20 +325,71 @@ pub fn set_priority(p: Priority) {
         }
     }
     #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
-        let level = match p {
-            Priority::UserInitiated => THREAD_PRIORITY_NORMAL,
-            Priority::Utility => THREAD_PRIORITY_BELOW_NORMAL,
-            Priority::Background => THREAD_PRIORITY_LOWEST,
+    windows_priority(p);
+    #[cfg(target_os = "linux")]
+    linux_priority(p);
+}
+
+/// Windows (decision E11, 1.9.0): thread priority; `Background` additionally enters the background mode of the thread
+/// (`THREAD_MODE_BACKGROUND_BEGIN`: low disk and memory priority, the counterpart of the macOS background QoS) and
+/// asks for EcoQoS (power throttling: efficiency cores / low clock where the system has them). Leaving `Background`
+/// ends both again.
+#[cfg(windows)]
+fn windows_priority(p: Priority) {
+    use std::cell::Cell;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadInformation, SetThreadPriority, ThreadPowerThrottling, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
+    };
+    thread_local! {
+        static IN_BACKGROUND: Cell<bool> = const { Cell::new(false) };
+    }
+    let background = p == Priority::Background;
+    if IN_BACKGROUND.with(Cell::get) == background && background {
+        return;
+    }
+    // SAFETY: pseudo handle of the own thread; the state struct lives during the call
+    unsafe {
+        let me = GetCurrentThread();
+        if IN_BACKGROUND.with(Cell::get) && !background {
+            SetThreadPriority(me, THREAD_MODE_BACKGROUND_END);
+        }
+        let state = THREAD_POWER_THROTTLING_STATE {
+            Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: if background { THREAD_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
         };
-        // SAFETY: pseudo handle of the own thread
-        unsafe {
-            SetThreadPriority(GetCurrentThread(), level);
+        SetThreadInformation(me, ThreadPowerThrottling, &state as *const _ as *const core::ffi::c_void, std::mem::size_of::<THREAD_POWER_THROTTLING_STATE>() as u32);
+        if background {
+            // also sets the lowest scheduling priority
+            SetThreadPriority(me, THREAD_MODE_BACKGROUND_BEGIN);
+        } else {
+            SetThreadPriority(me, if p == Priority::Utility { THREAD_PRIORITY_BELOW_NORMAL } else { THREAD_PRIORITY_NORMAL });
         }
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let _ = p;
+    IN_BACKGROUND.with(|c| c.set(background));
+}
+
+/// Linux (decision E11, 1.9.0): nice value of the thread (`setpriority` with the thread id: 0 / 5 / 10) and its disk
+/// priority (`ioprio_set`: best effort / best effort low / idle). Without the right to raise priorities
+/// (`RLIMIT_NICE`) a thread lowered once stays lowered; that only errs on the quiet side.
+#[cfg(target_os = "linux")]
+fn linux_priority(p: Priority) {
+    const IOPRIO_CLASS_SHIFT: i32 = 13;
+    const IOPRIO_CLASS_BE: i32 = 2;
+    const IOPRIO_CLASS_IDLE: i32 = 3;
+    const IOPRIO_WHO_PROCESS: i32 = 1;
+    let (nice, io) = match p {
+        Priority::UserInitiated => (0, (IOPRIO_CLASS_BE << IOPRIO_CLASS_SHIFT) | 4),
+        Priority::Utility => (5, (IOPRIO_CLASS_BE << IOPRIO_CLASS_SHIFT) | 6),
+        Priority::Background => (10, IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT),
+    };
+    // SAFETY: plain system calls on the own thread id
+    unsafe {
+        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+        libc::setpriority(libc::PRIO_PROCESS, tid, nice);
+        libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, tid as libc::c_int, io);
+    }
 }
 
 /// Number of efficiency cores (macOS on Apple silicon; 0 where there are none or it is unknown).
@@ -573,45 +650,6 @@ mod tests {
         assert!(on_system_drive(Path::new(r"\\?\C:\Fotos\x.cr3"), "C:"));
         assert!(!on_system_drive(Path::new(r"\\?\E:\Fotos\x.cr3"), "C:"));
         assert!(on_system_drive(Path::new(r"D:\Fotos"), "D:"));
-    }
-}
-
-/// Keeps the computer awake while it lives (no idle sleep of the system or the disks), e.g. during a move over many
-/// hours. macOS: `caffeinate` bound to this process (it also ends if the app crashes). Elsewhere: nothing (yet).
-pub struct KeepAwake(Option<std::process::Child>);
-
-impl KeepAwake {
-    pub fn new() -> KeepAwake {
-        #[cfg(target_os = "macos")]
-        {
-            use std::process::{Command, Stdio};
-            let pid = std::process::id().to_string();
-            KeepAwake(Command::new("/usr/bin/caffeinate").args(["-i", "-m", "-w", &pid]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok())
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            KeepAwake(None)
-        }
-    }
-
-    /// Is the computer kept awake?
-    pub fn active(&self) -> bool {
-        self.0.is_some()
-    }
-}
-
-impl Default for KeepAwake {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Drop for KeepAwake {
-    fn drop(&mut self) {
-        if let Some(c) = self.0.as_mut() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
     }
 }
 

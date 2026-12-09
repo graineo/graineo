@@ -692,8 +692,11 @@ fn steady_row(table: &[[f32; 3]], lut: &[f32; ucs::LUT_ELEM], white: f32, lk: f3
         }
         let tn = back_steady(table, lut, white, lk, new.0[x], new.1[x], new.2[x]);
         let to = back_steady(table, lut, white, lk, old.0[x], old.1[x], old.2[x]);
+        // never below 0, nor below an input that already is (extended values of the wide-gamut look): no correction
+        // keeps such a value as it is instead of clipping it
         for c in 0..3 {
-            out_row[x * 3 + c] = (out_row[x * 3 + c] + tn[c] - to[c]).max(0.0);
+            let v = out_row[x * 3 + c];
+            out_row[x * 3 + c] = (v + tn[c] - to[c]).max(v.min(0.0));
         }
     }
 }
