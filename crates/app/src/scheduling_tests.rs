@@ -112,7 +112,7 @@ fn region_during_full_sigma() {
     let session = Arc::new(Mutex::new(Session::open(&path).unwrap()));
     session.lock().unwrap().ensure_spp(&film).unwrap();
     let current = Arc::new(AtomicUsize::new(0));
-    let region_job = || Job::RenderRegion { index: 0, session: Some(session.clone()), foreign: None, settings: film.clone(), region: [1200, 800, 900, 600], factor: 1, generation: 0, current: current.clone(), edit: EditStamp::none() };
+    let region_job = || Job::RenderRegion { index: 0, session: Some(session.clone()), foreign: None, settings: film.clone(), region: [1200, 800, 900, 600], factor: 1, generation: 0, current: current.clone(), edit: EditStamp::none(), part: None };
     let time = |job: Job| {
         let t = Instant::now();
         let ok = Mutex::new(false);

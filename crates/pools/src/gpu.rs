@@ -11,9 +11,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 /// 0 = not read yet, 1 = allowed, 2 = processor only
 static STATE: AtomicU8 = AtomicU8::new(0);
 
-/// A GPU device was lost (driver reset, sleep, Windows timeout detection): every GPU path stays on the processor
-/// until the app restarts.
-static LOST: AtomicBool = AtomicBool::new(false);
 /// GPU errors caught so far (validation, out of memory) – a job that saw one discards its result.
 static ERRORS: AtomicU64 = AtomicU64::new(0);
 
@@ -43,14 +40,15 @@ pub fn no_safe_adapter() -> bool {
     NO_SAFE_ADAPTER.load(Ordering::Relaxed)
 }
 
-/// Was a GPU device lost this session (see [`gpu_lost`])?
+/// Has the session given up the card (repeated losses on every adapter it may use, [`crate::gpu_health`])? A single
+/// loss does not do that any more: the next job opens a new device.
 pub fn lost() -> bool {
-    LOST.load(Ordering::Relaxed)
+    crate::gpu_health::gave_up()
 }
 
 /// May the GPU be used?
 pub fn gpu_allowed() -> bool {
-    if LOST.load(Ordering::Relaxed) || SOFTWARE.load(Ordering::Relaxed) || NO_SAFE_ADAPTER.load(Ordering::Relaxed) {
+    if SOFTWARE.load(Ordering::Relaxed) || NO_SAFE_ADAPTER.load(Ordering::Relaxed) || lost() {
         return false;
     }
     match STATE.load(Ordering::Relaxed) {
@@ -75,24 +73,26 @@ pub fn set_gpu_allowed(on: bool) {
 pub fn gpu_error(source: &str, message: &str) {
     let n = ERRORS.fetch_add(1, Ordering::Relaxed) + 1;
     crate::compute_path::note_fallback(crate::compute_path::Reason::GpuError);
-    if is_out_of_memory(message) {
-        note_out_of_memory();
-    }
-    if n <= 20 || n % 1000 == 0 {
-        eprintln!("GPU error #{n} ({source}), the processor computes: {message}");
-    }
+    // the log line, and an out-of-memory error lowers the budget of the memory book
+    crate::gpu_health::note_error(source, message, n);
 }
 
-/// The app has shown the lost device to the user (see [`take_gpu_lost_notice`]).
+/// Counts a GPU error without a message of its own (a loss or a timeout written by [`crate::gpu_health`]): jobs
+/// running now discard their results.
+pub(crate) fn count_error() {
+    ERRORS.fetch_add(1, Ordering::AcqRel);
+}
+
+/// The app has shown the lost card to the user (see [`take_gpu_lost_notice`]).
 static LOST_SHOWN: AtomicBool = AtomicBool::new(false);
 
-/// `true` exactly once after a GPU device was lost, so the app can tell the user that it now computes on the
-/// processor (slower, same results).
+/// `true` exactly once after the session gave up the card ([`lost`]), so the app can tell the user that it now
+/// computes on the processor (slower, same results). A loss the next device recovers from is not shown.
 pub fn take_gpu_lost_notice() -> bool {
-    LOST.load(Ordering::Relaxed) && !LOST_SHOWN.swap(true, Ordering::Relaxed)
+    lost() && !LOST_SHOWN.swap(true, Ordering::Relaxed)
 }
 
-/// Number of GPU errors caught so far: errors reported by wgpu ([`gpu_error`], [`gpu_lost`]) and GPU work the driver
+/// Number of GPU errors caught so far: errors reported by wgpu ([`gpu_error`], losses and timeouts in [`crate::gpu_health`]) and GPU work the driver
 /// discarded without any wgpu error (failed Metal command buffers, see [`absorb_failed_command_buffers`]). Every GPU
 /// job compares it before and after its work and discards its result when it moved; the processor computes instead.
 pub fn gpu_errors() -> u64 {
@@ -109,7 +109,7 @@ static FAILED_OOM_SEEN: AtomicU64 = AtomicU64::new(0);
 /// maps the buffers with their old contents and reports nothing. Counted by the patched wgpu-hal (Metal,
 /// third_party/wgpu-hal/MODIFICATIONS.md) before the submission counts as done, so a job that waited for its work
 /// sees the count already moved. Vulkan and Direct3D 12 have no such state: a failed submission there is a lost
-/// device or an error that wgpu reports ([`gpu_lost`], [`gpu_error`]).
+/// device or an error that wgpu reports ([`crate::gpu_health`], [`gpu_error`]).
 fn failed_command_buffers() -> (u64, u64) {
     #[cfg(target_os = "macos")]
     return wgpu_hal::metal::command_buffer_failures();
@@ -125,16 +125,12 @@ fn absorb_failed_command_buffers() {
         return;
     }
     let n = ERRORS.fetch_add(failed - before, Ordering::AcqRel) + (failed - before);
-    if oom > FAILED_OOM_SEEN.fetch_max(oom, Ordering::AcqRel) {
-        note_out_of_memory();
-    }
-    if n <= 20 || n % 1000 == 0 {
-        #[cfg(target_os = "macos")]
-        let message = wgpu_hal::metal::last_command_buffer_failure();
-        #[cfg(not(target_os = "macos"))]
-        let message = String::new();
-        eprintln!("GPU error #{n} (GPU work discarded by the driver, {} command buffer(s)), the processor computes: {message}", failed - before);
-    }
+    #[cfg(target_os = "macos")]
+    let message = wgpu_hal::metal::last_command_buffer_failure();
+    #[cfg(not(target_os = "macos"))]
+    let message = String::new();
+    let message = if oom > FAILED_OOM_SEEN.fetch_max(oom, Ordering::AcqRel) { format!("out of memory: {message}") } else { message };
+    crate::gpu_health::note_error(&format!("GPU work discarded by the driver, {} command buffer(s)", failed - before), &message, n);
 }
 
 /// Test hook: while on, all GPU computing work is dropped unrun and counted as failed, exactly as when the driver
@@ -145,15 +141,6 @@ pub fn set_discard_gpu_work(on: bool) {
     wgpu_hal::metal::set_discard_compute_submissions(on);
     #[cfg(not(target_os = "macos"))]
     let _ = on;
-}
-
-/// Device-lost callback of a GPU device: from now on everything computes on the processor.
-pub fn gpu_lost(source: &str, message: &str) {
-    if !LOST.swap(true, Ordering::Relaxed) {
-        eprintln!("GPU device lost ({source}), computing on the processor from now on: {message}");
-    }
-    crate::gpu_buffers::release_idle_buffers();
-    ERRORS.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Share of the physical memory one GPU job may take at most. GPU buffers count towards the process on Apple
@@ -208,45 +195,33 @@ fn read_physical_memory() -> Option<u64> {
 /// May a GPU job on an image of `pixels` pixels run, memory-wise? Its estimated need ([`GPU_BYTES_PER_PIXEL`])
 /// must stay below [`GPU_MEMORY_SHARE`] of the physical memory; otherwise the processor computes. Unknown memory: yes.
 pub fn gpu_fits_memory(pixels: usize) -> bool {
-    test_lost_device();
+    test_faults();
     LAST_JOB_PIXELS.store(pixels as u64, Ordering::Relaxed);
-    let ok = fits(pixels, physical_memory()) && below_ceiling(pixels as u64, CEILING.load(Ordering::Relaxed));
+    let need = (pixels as u64).saturating_mul(GPU_BYTES_PER_PIXEL);
+    // the share of the machine's memory, and the card's budget (the memory book: what the card gives the process,
+    // lowered by out-of-memory errors) – a job above it computes on the processor, this one only
+    let ok = fits(pixels, physical_memory()) && need <= crate::gpu_ledger::process_book().budget();
     if !ok {
         crate::compute_path::note_fallback(crate::compute_path::Reason::Memory);
     }
     if ok {
         // budget beforehand: idle pooled buffers make way before the job allocates, not after an out-of-memory error
-        crate::gpu_buffers::make_room((pixels as u64).saturating_mul(GPU_BYTES_PER_PIXEL));
+        crate::gpu_buffers::make_room(need);
     }
     ok
 }
 
-/// Largest job (pixels) the graphics card may still take this session; lowered when a job ran out of GPU memory
-/// (small graphics cards, e.g. 2 GB on a GTX 1050: wgpu reports no memory size, so the budget is learned). Jobs of
-/// at least this size compute on the processor.
-static CEILING: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Size of the last job asked for in [`gpu_fits_memory`] (the one that most likely ran out of memory).
 static LAST_JOB_PIXELS: AtomicU64 = AtomicU64::new(0);
 
-fn below_ceiling(pixels: u64, ceiling: u64) -> bool {
-    pixels < ceiling
+/// Pixels of the last job asked for in [`gpu_fits_memory`] (log lines of card events).
+pub fn last_job_pixels() -> u64 {
+    LAST_JOB_PIXELS.load(Ordering::Relaxed)
 }
 
-/// Does a wgpu error message say that the GPU ran out of memory?
-fn is_out_of_memory(message: &str) -> bool {
-    let m = message.to_ascii_lowercase();
-    m.contains("out of memory") || m.contains("outofmemory")
-}
-
-/// A GPU job ran out of memory: from now on jobs of its size and larger compute on the processor (at least 1 MP
-/// stays allowed, the previews).
-fn note_out_of_memory() {
-    crate::gpu_buffers::release_idle_buffers();
-    let last = LAST_JOB_PIXELS.load(Ordering::Relaxed);
-    let ceiling = last.max(1 << 20);
-    if CEILING.fetch_min(ceiling, Ordering::Relaxed) > ceiling {
-        eprintln!("GPU out of memory: jobs of {ceiling} pixels and more compute on the processor from now on");
-    }
+/// Estimated card bytes of that job (at least 1 MP: the previews), the size an out-of-memory error is learnt from.
+pub fn last_job_bytes() -> u64 {
+    last_job_pixels().max(1 << 20).saturating_mul(GPU_BYTES_PER_PIXEL)
 }
 
 /// A shader module of graineo's own WGSL without wgpu's loop counters (`force_loop_bounding: false`); bounds checks
@@ -288,12 +263,47 @@ pub fn buffer_init(device: &wgpu::Device, label: Option<&str>, contents: &[u8], 
     buffer
 }
 
-/// Test hook `GRAINEO_GPU_FAIL` (only with `GRAINEO_DATA_DIR`): `alloc` – every filled GPU buffer fails as if the
-/// card ran out of memory; `lost@<s>` – the computing devices count as lost s seconds after the first GPU job;
-/// `discard` – all GPU computing work is silently dropped by the (patched) Metal backend ([`set_discard_gpu_work`]).
-fn test_hook() -> Option<String> {
-    std::env::var_os("GRAINEO_DATA_DIR")?;
-    std::env::var("GRAINEO_GPU_FAIL").ok()
+/// Test hook `GRAINEO_GPU_FAIL` (only with `GRAINEO_DATA_DIR`, or in a cargo test program), comma-separated:
+/// - `alloc` – every filled GPU buffer fails as if the card ran out of memory;
+/// - `lost@<s>` – the compute device is lost s seconds after the first GPU job (destroyed, as a driver reset leaves it;
+///   the next job opens a new one); `lost-every@<s>` – every s seconds (the session moves on: other adapter, processor);
+/// - `oom-lost@<s>` – as `lost@`, with wgpu's out-of-memory message (the device wgpu gives up after an out-of-memory
+///   error inside its own work);
+/// - `oom-once` – the next job asked for reports an out-of-memory error (budget lowered, that job on the processor);
+/// - `timeout-once` – the next wait for the card runs out ([`crate::gpu_queue`]);
+/// - `validation-once` – the next job asked for reports a validation error;
+/// - `other` – behaves as if the computer had a second adapter ([`crate::gpu_health`]);
+/// - `discard` – all GPU computing work is silently dropped by the (patched) Metal backend ([`set_discard_gpu_work`]).
+pub(crate) fn test_hook() -> Option<String> {
+    // read once (asked by every job): set before the first GPU job
+    static HOOK: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    HOOK.get_or_init(|| {
+        if std::env::var_os("GRAINEO_DATA_DIR").is_none() && sysdirs::test_program_dir().is_none() {
+            return None;
+        }
+        std::env::var("GRAINEO_GPU_FAIL").ok()
+    })
+    .clone()
+}
+
+/// A part of [`test_hook`]: `name` alone, or `name@<seconds>`.
+fn test_part(name: &str) -> Option<Option<f64>> {
+    let v = test_hook()?;
+    v.split(',').map(str::trim).find_map(|p| if p == name { Some(None) } else { p.strip_prefix(name)?.strip_prefix('@')?.parse().ok().map(Some) })
+}
+
+/// A one-shot part of [`test_hook`] (`oom-once`, `timeout-once`, `validation-once`): `true` the first time it is asked.
+pub(crate) fn test_once(name: &'static str) -> bool {
+    static TAKEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    if test_part(name).is_none() {
+        return false;
+    }
+    let mut t = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+    if t.contains(&name) {
+        return false;
+    }
+    t.push(name);
+    true
 }
 
 fn test_alloc_failure() -> bool {
@@ -311,14 +321,35 @@ fn test_discard_hook() {
     });
 }
 
-fn test_lost_device() {
-    static AT: std::sync::OnceLock<Option<std::time::Instant>> = std::sync::OnceLock::new();
-    let at = AT.get_or_init(|| {
-        let s: f64 = test_hook()?.split(',').find_map(|p| p.trim().strip_prefix("lost@")?.parse().ok())?;
-        Some(std::time::Instant::now() + std::time::Duration::from_secs_f64(s))
-    });
-    if at.is_some_and(|t| std::time::Instant::now() >= t) {
-        gpu_lost("test (GRAINEO_GPU_FAIL=lost)", "simulated lost device");
+/// The timed and one-shot faults of [`test_hook`], asked when a job asks for room ([`gpu_fits_memory`]) and when it
+/// takes the card's turn ([`crate::card::turn`]).
+pub(crate) fn test_faults() {
+    use std::time::{Duration, Instant};
+    static NEXT: std::sync::Mutex<Option<Option<Instant>>> = std::sync::Mutex::new(None);
+    let due = {
+        let mut n = NEXT.lock().unwrap_or_else(|e| e.into_inner());
+        let next = n.get_or_insert_with(|| {
+            let s = test_part("lost").or(test_part("lost-every")).or(test_part("oom-lost")).flatten()?;
+            Some(Instant::now() + Duration::from_secs_f64(s))
+        });
+        match *next {
+            Some(t) if Instant::now() >= t => {
+                // `lost-every`: again after the same time; the others once
+                *next = test_part("lost-every").flatten().map(|s| Instant::now() + Duration::from_secs_f64(s));
+                true
+            }
+            _ => false,
+        }
+    };
+    if due {
+        let message = if test_part("oom-lost").is_some() { "Out of memory (simulated, GRAINEO_GPU_FAIL=oom-lost)" } else { "Device is lost (simulated, GRAINEO_GPU_FAIL=lost)" };
+        crate::gpu_device::simulate_loss(message);
+    }
+    if test_once("oom-once") {
+        gpu_error("test (GRAINEO_GPU_FAIL=oom-once)", "Out of memory (simulated)");
+    }
+    if test_once("validation-once") {
+        gpu_error("test (GRAINEO_GPU_FAIL=validation-once)", "Validation Error (simulated)");
     }
 }
 
@@ -354,7 +385,7 @@ static AUTO_CHOICE: std::sync::OnceLock<AdapterChoice> = std::sync::OnceLock::ne
 
 /// The card every computing device takes this session: the one chosen in the settings, else the one the automatic
 /// rule took at the start (`None`: wgpu's high-performance choice).
-fn session_choice() -> Option<&'static AdapterChoice> {
+pub(crate) fn session_choice() -> Option<&'static AdapterChoice> {
     adapter_choice().or(AUTO_CHOICE.get())
 }
 
@@ -421,6 +452,14 @@ pub async fn request_adapter(instance: &wgpu::Instance, backends: wgpu::Backends
     if no_safe_adapter() {
         return Err(wgpu::RequestAdapterError::EnvNotSet);
     }
+    // repeated losses moved the session to the other adapter (hybrid notebooks: the integrated graphics)
+    if let Some(avoid) = crate::gpu_health::avoided() {
+        let list = instance.enumerate_adapters(backends).await;
+        let infos: Vec<wgpu::AdapterInfo> = list.iter().map(|a| a.get_info()).collect();
+        if let Some(i) = other_adapter(&infos, &(avoid.name, avoid.vendor, avoid.device)) {
+            return Ok(list.into_iter().nth(i).expect("index of the list"));
+        }
+    }
     if session_choice().is_some() {
         let mut list = instance.enumerate_adapters(backends).await;
         let keys: Vec<(String, u32, u32)> = list.iter().map(|a| a.get_info()).map(|i| (i.name, i.vendor, i.device)).collect();
@@ -438,9 +477,40 @@ pub async fn request_adapter(instance: &wgpu::Instance, backends: wgpu::Backends
         .await
 }
 
+/// The adapter to move to after repeated losses on `avoid` (name, vendor, device): another one that is not a software
+/// renderer, the integrated graphics first (on a hybrid notebook the other card is the integrated one), then any.
+/// `None`: there is no other. Pure (table test).
+pub fn other_adapter(adapters: &[wgpu::AdapterInfo], avoid: &(String, u32, u32)) -> Option<usize> {
+    let other = |a: &wgpu::AdapterInfo| a.device_type != wgpu::DeviceType::Cpu && (a.name.as_str(), a.vendor, a.device) != (avoid.0.as_str(), avoid.1, avoid.2);
+    adapters
+        .iter()
+        .position(|a| other(a) && a.device_type == wgpu::DeviceType::IntegratedGpu)
+        .or_else(|| adapters.iter().position(other))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{pick_adapter, AdapterChoice};
+
+    fn info(name: &str, vendor: u32, kind: wgpu::DeviceType) -> wgpu::AdapterInfo {
+        wgpu::AdapterInfo { name: name.into(), vendor, device: 1, ..wgpu::AdapterInfo::new(kind, wgpu::Backend::Vulkan) }
+    }
+
+    /// After repeated losses on the GTX 1050 of a hybrid notebook the session moves to the Intel graphics; never to a
+    /// software renderer, and not at all with one card.
+    #[test]
+    fn moves_to_the_other_adapter() {
+        use wgpu::DeviceType::*;
+        let nv = info("NVIDIA GeForce GTX 1050", 0x10de, DiscreteGpu);
+        let intel = info("Intel(R) UHD Graphics 620", 0x8086, IntegratedGpu);
+        let warp = info("Microsoft Basic Render Driver", 0x1414, Cpu);
+        let avoid = ("NVIDIA GeForce GTX 1050".to_string(), 0x10de, 1);
+        assert_eq!(super::other_adapter(&[nv.clone(), warp.clone(), intel.clone()], &avoid), Some(2));
+        assert_eq!(super::other_adapter(&[nv.clone(), warp], &avoid), None);
+        assert_eq!(super::other_adapter(&[nv.clone()], &avoid), None);
+        let amd = info("AMD Radeon RX 580", 0x1002, DiscreteGpu);
+        assert_eq!(super::other_adapter(&[nv, amd], &avoid), Some(1), "another discrete card when there is no integrated one");
+    }
 
     #[test]
     fn switch_follows_the_setting() {
@@ -451,24 +521,13 @@ mod tests {
     }
 
     /// A caught GPU error is counted (jobs compare before/after and fall back to the processor) and does not
-    /// switch the GPU off; only a lost device does (not tested here: it would switch it off for the whole test run).
+    /// switch the GPU off.
     #[test]
     fn caught_errors_are_counted() {
         let before = super::gpu_errors();
         super::gpu_error("test", "validation error");
         assert!(super::gpu_errors() > before);
-        assert!(!super::LOST.load(std::sync::atomic::Ordering::Relaxed));
-    }
-
-    /// A job that ran out of GPU memory lowers the ceiling to its size: it and larger ones go to the processor.
-    #[test]
-    fn out_of_memory_lowers_the_ceiling() {
-        assert!(super::is_out_of_memory("Out of Memory"));
-        assert!(super::is_out_of_memory("Device::create_buffer: OutOfMemory"));
-        assert!(!super::is_out_of_memory("Validation Error"));
-        assert!(super::below_ceiling(4_000_000, u64::MAX));
-        assert!(!super::below_ceiling(24_000_000, 24_000_000));
-        assert!(super::below_ceiling(12_000_000, 24_000_000));
+        assert!(!super::lost());
     }
 
     /// A 102-MP image (GFX 100) needs ≈ 4,5 GB on the GPU: on a 16-GB Mac the processor computes, on 32 GB the GPU;

@@ -35,7 +35,6 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::json;
 
 use crate::db::{orientation_from_lightroom, Db};
-use crate::label;
 
 /// Commit what is written so far and start the next block: other writers waiting for the library get a short
 /// window (prepared statements stay valid across the commit).
@@ -1304,7 +1303,7 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
             let Some(&did) = file_id.get(&i.file) else { continue };
             // a label text of a custom label set: the catalog does not say which color it stands for, so no color is
             // guessed; the text stays (`label_lr`, shown in Info) and becomes searchable (`lr_text`)
-            let (label, unknown_label) = match label::from_lightroom(&i.label_text) {
+            let (label, unknown_label) = match crate::label_names::active().from_catalog(&i.label_text) {
                 Some(e) => (e, None),
                 None => {
                     *b.unknown_labels.entry(i.label_text.clone()).or_default() += 1;

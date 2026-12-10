@@ -130,6 +130,11 @@ pub struct SppRequest<'a> {
     /// Test overrides of noise parameters (`key=value,…`, see `render::apply_test_overrides`); only for the developer
     /// tools (rarely active paths, sensitivity tests), never in the application: the caches do not know them
     pub test_overrides: Option<&'a str>,
+    /// graineo: only this part of the working image (x, y, width, height of the active area) must be exact: the
+    /// processor tile noise reduction computes only the tiles it needs, every other value of the result is unspecified
+    /// (the card computes the whole image). `None`: the whole image. The part equals the same part of the whole result
+    /// bit for bit.
+    pub only: Option<[usize; 4]>,
 }
 
 /// graineo addition (not part of x3fuse-core): the SPP working image of a Merrill photo before the tone curve and
@@ -164,6 +169,7 @@ pub unsafe fn spp_base(x3f: *mut x3f_t, request: SppRequest<'_>, control: Contro
             request.tiles,
             request.highlight,
             request.test_overrides,
+            request.only,
         )
     }
 }

@@ -25,14 +25,14 @@ impl App {
         let path = self.sensor_raw_active().then(|| self.current.as_ref().map(|c| self.entries[c.index].path.clone())).flatten();
         if path.is_none() && self.sensor_raw.has_stage() {
             let max = self.one_to_one.max(1.0) * crate::zoom::maximum_factor(false, self.darkroom.active);
-            if self.zoom > max { self.set_zoom(max); }
+            if self.zoom > max { self.set_zoom(max, crate::detail_plan::ZoomWay::Key); }
         }
         // A whole-image texture retained from Develop would defeat crop-only inspection at high zoom.
         if path.is_some() && self.zoom > self.one_to_one.max(1.0) * 4.0 {
             if let Some(c) = self.current.as_mut() {
                 let [w,h] = c.loaded.full_size;
                 if c.detail.as_ref().is_some_and(|(_, r, _)| r[0] == 0 && r[1] == 0 && r[2] >= w && r[3] >= h) {
-                    c.detail = None;
+                    c.clear_detail();
                 }
             }
         }

@@ -1,24 +1,32 @@
 //! Operating mode for slower computers (Settings → Develop → Performance): "Automatisch" (default), "Genau",
 //! "Sparsam".
 //!
-//! A mode changes only **when** and **in which order** work is done, never the result: how long the app waits on a
-//! photo before it computes Sigma's exact base, whether it computes the next photo ahead, how soon the full resolution
-//! of other RAWs is prepared, how many opened photos stay in memory. The exact view always follows when the user stays
-//! with a photo, at once when zooming, on noise sliders and for every export; the fitted view shows the spinner with
-//! its tooltip ("wird verfeinert …") until then. Every photo is computed once per settings state as before.
+//! This module says **which class of computer** the app computes for and **why** – nothing else; what that means for
+//! the photo on screen decides the one planner (`detail_plan`):
+//! - "Genau" (strong): the fitted view of a Sigma photo comes from its exact base, other formats prepare their full
+//!   resolution after a short dwell, a resting fitted view prepares the whole image at full resolution, so that zooming
+//!   computes nothing; the next photo is computed ahead.
+//! - "Sparsam" (weak): the fitted view shows the preview (Sigma: the own pipeline with its noise reduction; nothing
+//!   on the photo says so – only the computing indicator set to "Immer" and the log); full resolution only when it is needed – zooming in, base sliders, export. Nothing is computed ahead at
+//!   full resolution, fewer opened photos stay in memory.
+//! 100 % views and every export are always exact, in both classes.
 //!
-//! "Automatisch" picks "Genau" or "Sparsam":
+//! "Automatisch" picks "Genau" or "Sparsam" from lasting properties of the computer only:
 //! - from the app's own measured job times (Sigma base, full resolution of other RAWs) as a factor against the
 //!   reference computer ([`Tuning::reference`]), median and hysteresis, the first GPU job of a session, cache hits and
 //!   jobs under heavy load from other programs left out ([`next_tier`]);
-//! - before the first measurements from the hardware (performance cores, processor kind) as a start value;
-//! - temporarily "Sparsam" on battery, in Low Power Mode, when the computer is hot or memory is short; the measured
-//!   state stays as it was.
+//! - before the first measurements from the hardware (performance cores, processor kind) as a start value.
+//!
+//! Temporary states – on battery, Low Power Mode, heat, memory critical – are a **saving state** of their own
+//! ([`saving`], decision of the owner 10.12.2026): they never change what the photo on screen shows (a strong computer
+//! on battery still shows the exact image), only the work in the background – nothing computed ahead, no whole image
+//! while resting, fewer photos kept in memory (`detail_plan::plan_for`). Memory pressure "Warn" only stops the work
+//! ahead ([`memory_short`]).
 //!
 //! All numbers live in [`Tuning`] (provisional until the reports of slower computers arrive); the setting
 //! `performanceTuning` (JSON, same field names) overrides single values without a new build. The measured state is
 //! kept in the setting `performanceProfile` (hardware, compute-path version, the last factors) – only on this
-//! computer, nothing is sent anywhere.
+//! computer, nothing is sent anywhere. Test switch: `GRAINEO_PERF_MODE=exact|saving` (only with `GRAINEO_DATA_DIR`).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -88,23 +96,6 @@ impl Tier {
     }
 }
 
-/// What a tier means for the planning of the app.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Plan {
-    /// Sigma: start the exact base together with opening the photo (otherwise after it appeared)
-    pub early_base: bool,
-    /// Sigma: dwell after the photo appeared before its exact base starts (s); cut short by zoom and noise sliders
-    pub base_dwell: f64,
-    /// Sigma: compute the base of the next photo ahead
-    pub base_ahead: bool,
-    /// other RAWs: dwell before the full resolution is prepared ahead (s); zooming prepares it at once
-    pub full_dwell: f64,
-    /// opened photos kept in memory besides the one on screen
-    pub cache_limit: usize,
-    /// preload the photo behind as well (otherwise only the next one in the direction of travel)
-    pub neighbours_behind: bool,
-}
-
 /// Why the app computes the way it does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cause {
@@ -114,7 +105,7 @@ pub enum Cause {
     Hardware { factor: f64 },
     /// measured: median factor of the last jobs
     Measured { factor: f64, samples: usize },
-    /// temporary (only "Automatisch")
+    /// temporary saving state ([`saving`]): only the background work saves, never the view
     Battery,
     LowPower,
     Thermal,
@@ -128,10 +119,10 @@ impl Cause {
             Cause::Chosen => crate::tr("von Hand gewählt").to_string(),
             Cause::Hardware { factor } => crate::trf!("Startwert nach der Hardware (Rechenfaktor ≈ {f}); noch keine Messung", f = factor_text(factor)),
             Cause::Measured { factor, samples } => crate::trf!("gemessen: Rechenfaktor {f} aus {n} Rechnungen", f = factor_text(factor), n = samples),
-            Cause::Battery => crate::tr("vorübergehend: Akkubetrieb").to_string(),
-            Cause::LowPower => crate::tr("vorübergehend: Stromsparmodus").to_string(),
-            Cause::Thermal => crate::tr("vorübergehend: Rechner ist heiß").to_string(),
-            Cause::Memory => crate::tr("vorübergehend: Arbeitsspeicher knapp").to_string(),
+            Cause::Battery => crate::tr("Akkubetrieb: spart nur im Hintergrund").to_string(),
+            Cause::LowPower => crate::tr("Stromsparmodus: spart nur im Hintergrund").to_string(),
+            Cause::Thermal => crate::tr("Rechner ist heiß: spart nur im Hintergrund").to_string(),
+            Cause::Memory => crate::tr("Arbeitsspeicher knapp: spart nur im Hintergrund").to_string(),
         }
     }
 
@@ -141,10 +132,10 @@ impl Cause {
             Cause::Chosen => "chosen by the user".into(),
             Cause::Hardware { factor } => format!("start value from the hardware (factor ≈ {factor:.1}), no measurement yet"),
             Cause::Measured { factor, samples } => format!("measured: factor {factor:.2} from {samples} jobs"),
-            Cause::Battery => "temporary: on battery".into(),
-            Cause::LowPower => "temporary: low power mode".into(),
-            Cause::Thermal => "temporary: computer is hot".into(),
-            Cause::Memory => "temporary: memory is short".into(),
+            Cause::Battery => "on battery: saving in the background only".into(),
+            Cause::LowPower => "low power mode: saving in the background only".into(),
+            Cause::Thermal => "computer is hot: saving in the background only".into(),
+            Cause::Memory => "memory is short: saving in the background only".into(),
         }
     }
 }
@@ -186,6 +177,20 @@ pub struct Tuning {
     pub saving_cache: usize,
     /// computers with at most this much memory keep only `saving_cache` photos in memory, in every tier
     pub small_memory_gb: f64,
+    /// strong computers: the fitted view rested this long (s) → the whole image at full resolution is prepared
+    pub idle_whole_rest: f64,
+    /// the loading spinner (and the line with its reason) appears only when the photo on screen waits this long (s);
+    /// "Rechenanzeige: Immer" (⌃⌥I) shows it after 0.3 s
+    pub spinner_after: f64,
+    /// weak computers: the fitted view of a Merrill / Quattro photo stays on the own preview until the exact base is
+    /// asked for (zoom, base sliders, export); `false` = the base follows after `saving_base_dwell` (decision of the
+    /// user 09.12.2026: on, comparison images in the report of the planner; the one place to switch a format off)
+    pub weak_preview_merrill: bool,
+    pub weak_preview_quattro: bool,
+    /// weak computers without saving state (on mains power, not Low Power Mode, not hot, memory not critical): zoomed
+    /// in and no input for this long (s), the rest of the photo is computed in the background (`detail_plan::whole_after_crop`; decision of
+    /// the owner 10.12.2026)
+    pub weak_mains_rest: f64,
 }
 
 impl Default for Tuning {
@@ -212,6 +217,11 @@ impl Default for Tuning {
             exact_cache: 4,
             saving_cache: 2,
             small_memory_gb: 8.5,
+            idle_whole_rest: 1.5,
+            spinner_after: 2.0,
+            weak_preview_merrill: true,
+            weak_preview_quattro: true,
+            weak_mains_rest: 3.0,
         }
     }
 }
@@ -283,7 +293,7 @@ struct State {
     tuning: Tuning,
     profile: Profile,
     hardware_factor: f64,
-    /// temporary cause from the system state (only applied with "Automatisch")
+    /// saving state from the system state (background work only, in every mode; [`saving`])
     temporary: Option<Cause>,
     /// GPU jobs seen per kind of work in this session (the first one sets up shaders and pipelines)
     gpu_seen: [bool; 4],
@@ -322,7 +332,7 @@ fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.get_or_init(|| Mutex::new(load())).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Effective tier for [`plan`] (0 = not decided yet, 1 = exact, 2 = saving) – read every frame without a lock.
+/// Effective tier for [`class`] (0 = not decided yet, 1 = exact, 2 = saving) – read every frame without a lock.
 static TIER: AtomicU8 = AtomicU8::new(0);
 /// Small memory (cache limit), decided once.
 static SMALL_MEMORY: AtomicU8 = AtomicU8::new(0);
@@ -330,6 +340,25 @@ static SMALL_MEMORY: AtomicU8 = AtomicU8::new(0);
 static CHANGED: AtomicBool = AtomicBool::new(false);
 /// Power state as last seen by the watcher: 1 = Low Power Mode, 2 = on battery (without Low Power Mode), 0 = mains.
 static POWER: AtomicU8 = AtomicU8::new(0);
+/// Saving state ([`saving`]): 0 = none, else 1 + index in [`SAVING_CAUSES`].
+static SAVING: AtomicU8 = AtomicU8::new(0);
+const SAVING_CAUSES: [Cause; 4] = [Cause::Battery, Cause::LowPower, Cause::Thermal, Cause::Memory];
+/// Memory pressure seen within the last minute (any level): the planner computes nothing ahead.
+static MEMORY_SHORT: AtomicBool = AtomicBool::new(false);
+
+/// The temporary saving state (on battery, Low Power Mode, hot, memory critical; held a minute after it was last seen),
+/// cheap: one atomic read. It saves only in the background (`detail_plan::plan_for`), never in what the view shows.
+pub fn saving() -> Option<Cause> {
+    match SAVING.load(Ordering::Relaxed) {
+        0 => None,
+        n => SAVING_CAUSES.get(n as usize - 1).copied(),
+    }
+}
+
+/// Memory was short within the last minute ("Warn" or "Critical"; cheap: one atomic read).
+pub fn memory_short() -> bool {
+    MEMORY_SHORT.load(Ordering::Relaxed)
+}
 
 /// How the computer is powered right now (for quiet background jobs that pause or slow down to save energy).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -413,12 +442,8 @@ fn effective(s: &State) -> (Tier, Cause) {
     match s.choice.unwrap_or(Choice::Auto) {
         Choice::Exact => (Tier::Exact, Cause::Chosen),
         Choice::Saving => (Tier::Saving, Cause::Chosen),
-        Choice::Auto => {
-            if let Some(c) = s.temporary {
-                return (Tier::Saving, c);
-            }
-            measured(&s.profile, s.hardware_factor, &s.tuning)
-        }
+        // temporary states are no cause of the class ([`saving`])
+        Choice::Auto => measured(&s.profile, s.hardware_factor, &s.tuning),
     }
 }
 
@@ -477,32 +502,38 @@ pub fn init() {
     let _ = std::thread::Builder::new().name("system-state".into()).spawn(watch_system);
 }
 
-/// What the planning should do now (cheap: one atomic read).
-pub fn plan() -> Plan {
-    let tier = match TIER.load(Ordering::Relaxed) {
+/// The computer class of a tier (pure, tests): "Genau" computes for a strong computer, "Sparsam" for a weak one.
+pub fn class_of(tier: Tier) -> crate::detail_plan::Class {
+    match tier {
+        Tier::Exact => crate::detail_plan::Class::Strong,
+        Tier::Saving => crate::detail_plan::Class::Weak,
+    }
+}
+
+/// The computer class the planner decides for (cheap: one atomic read).
+pub fn class() -> crate::detail_plan::Class {
+    class_of(match TIER.load(Ordering::Relaxed) {
         2 => Tier::Saving,
         1 => Tier::Exact,
         _ => effective(&state()).0,
-    };
-    plan_for(tier, SMALL_MEMORY.load(Ordering::Relaxed) == 2, &tuning())
+    })
 }
 
-fn tuning() -> Tuning {
+/// Tests: compute as this tier until the next call (the measured state is not touched).
+#[cfg(test)]
+pub(crate) fn force_tier_for_test(tier: Tier) {
+    TIER.store(if tier == Tier::Saving { 2 } else { 1 }, Ordering::Relaxed);
+}
+
+/// A computer with little memory (decided once at the start).
+pub fn small_memory() -> bool {
+    SMALL_MEMORY.load(Ordering::Relaxed) == 2
+}
+
+/// The numbers in effect (defaults with the overrides of `performanceTuning`).
+pub fn tuning() -> Tuning {
     static T: OnceLock<Tuning> = OnceLock::new();
     T.get_or_init(|| state().tuning.clone()).clone()
-}
-
-/// The plan of a tier (pure, tests).
-pub fn plan_for(tier: Tier, small_memory: bool, t: &Tuning) -> Plan {
-    let saving = tier == Tier::Saving;
-    Plan {
-        early_base: !saving,
-        base_dwell: if saving { t.saving_base_dwell } else { t.exact_base_dwell },
-        base_ahead: !saving,
-        full_dwell: if saving { t.saving_full_dwell } else { t.exact_full_dwell },
-        cache_limit: if saving || small_memory { t.saving_cache } else { t.exact_cache },
-        neighbours_behind: !saving,
-    }
 }
 
 /// Tier the app computes in now, as a word for logs ("exact", "saving").
@@ -519,6 +550,8 @@ pub struct Status {
     pub choice: Choice,
     pub tier: Tier,
     pub cause: Cause,
+    /// the temporary saving state (background work only)
+    pub saving: Option<Cause>,
     pub hardware_factor: f64,
     /// measured factors kept (oldest first)
     pub factors: Vec<f64>,
@@ -527,7 +560,7 @@ pub struct Status {
 pub fn status() -> Status {
     let s = state();
     let (tier, cause) = effective(&s);
-    Status { choice: s.choice.unwrap_or(Choice::Auto), tier, cause, hardware_factor: s.hardware_factor, factors: s.profile.factors.clone() }
+    Status { choice: s.choice.unwrap_or(Choice::Auto), tier, cause, saving: s.temporary, hardware_factor: s.hardware_factor, factors: s.profile.factors.clone() }
 }
 
 pub fn choice() -> Choice {
@@ -665,13 +698,16 @@ pub fn record(work: Work, megapixels: f64, seconds: f64, gpu: bool, skip: Option
     update(&mut s, true);
 }
 
-/// Temporary cause from the system state (pure, tests): Low Power Mode, heat, short memory, battery – in this order.
+/// Temporary cause from the system state (pure, tests): Low Power Mode, heat, critical memory, battery – in this
+/// order. Memory pressure "Warn" (frequent on a 16-GB Mac) is no cause: it only saves memory ([`memory_short`]: nothing
+/// ahead, fewer photos kept), the photo on screen keeps the class it has – its base comes at once, a cache hit too
+/// (check of 09.12.2026, B1: every Sigma photo waited 2 s under "Warn").
 pub fn temporary_cause(on_battery: bool, low_power: bool, thermal: Option<&str>, pressure: library::platform::Pressure) -> Option<Cause> {
     if low_power {
         Some(Cause::LowPower)
     } else if matches!(thermal, Some("serious" | "critical")) {
         Some(Cause::Thermal)
-    } else if pressure != library::platform::Pressure::Normal {
+    } else if pressure == library::platform::Pressure::Critical {
         Some(Cause::Memory)
     } else if on_battery {
         Some(Cause::Battery)
@@ -705,6 +741,7 @@ fn watch_system() {
     // seconds; the mode must not flip back and forth, each flip would be announced)
     let hold = std::time::Duration::from_secs(60);
     let mut last_seen: Option<(Cause, std::time::Instant)> = None;
+    let mut last_short: Option<std::time::Instant> = None;
     loop {
         if n % 6 == 0 {
             let (p, low, thermal) = library::platform::info::power_state();
@@ -718,13 +755,22 @@ fn watch_system() {
         let thermal = if fake.contains("thermal") { Some("serious") } else { power.2.as_deref() };
         let pressure = if fake.contains("pressure") { library::platform::Pressure::Warn } else { pressure };
         let now = std::time::Instant::now();
+        if pressure != library::platform::Pressure::Normal {
+            last_short = Some(now);
+        }
+        let short = last_short.is_some_and(|t| now.duration_since(t) < hold);
+        if MEMORY_SHORT.swap(short, Ordering::Relaxed) != short {
+            crate::log(&format!("memory {}: nothing computed ahead{}", if short { "short" } else { "normal again" }, if short { " (the photo on screen as before)" } else { "" }));
+        }
         let seen = temporary_cause(battery, low, thermal, pressure);
         let cause = held(seen, &mut last_seen, now, hold);
         {
             let mut s = state();
             if s.temporary != cause {
+                // the saving state changes only the background work: log only, no line in the title bar
                 s.temporary = cause;
-                update(&mut s, true);
+                SAVING.store(cause.and_then(|c| SAVING_CAUSES.iter().position(|k| *k == c)).map_or(0, |i| i as u8 + 1), Ordering::Relaxed);
+                crate::log(&format!("saving state: {}", cause.map_or_else(|| "none (background work as usual)".to_string(), Cause::english)));
             }
         }
         std::thread::sleep(std::time::Duration::from_secs(5));
@@ -832,7 +878,9 @@ mod tests {
         assert_eq!(temporary_cause(true, false, Some("nominal"), Pressure::Normal), Some(Cause::Battery));
         assert_eq!(temporary_cause(true, true, Some("nominal"), Pressure::Normal), Some(Cause::LowPower));
         assert_eq!(temporary_cause(false, false, Some("serious"), Pressure::Normal), Some(Cause::Thermal));
-        assert_eq!(temporary_cause(false, false, Some("fair"), Pressure::Warn), Some(Cause::Memory));
+        assert_eq!(temporary_cause(false, false, Some("fair"), Pressure::Critical), Some(Cause::Memory));
+        // "Warn" (frequent on 16 GB) changes no class: it only saves memory (`memory_short`, `detail_plan::plan_for`)
+        assert_eq!(temporary_cause(false, false, Some("fair"), Pressure::Warn), None);
     }
 
     #[test]
@@ -852,7 +900,8 @@ mod tests {
     fn choice_wins_over_measurement_and_system_state() {
         let mut s = State { tuning: t(), hardware_factor: 1.0, ..Default::default() };
         s.temporary = Some(Cause::Battery);
-        assert_eq!(effective(&s), (Tier::Saving, Cause::Battery));
+        // the saving state is no cause of the tier
+        assert_eq!(effective(&s), (Tier::Exact, Cause::Hardware { factor: 1.0 }));
         s.choice = Some(Choice::Exact);
         assert_eq!(effective(&s), (Tier::Exact, Cause::Chosen));
         s.choice = Some(Choice::Saving);
@@ -860,16 +909,32 @@ mod tests {
         assert_eq!(effective(&s), (Tier::Saving, Cause::Chosen));
     }
 
+    /// The class the planner gets: from the measurement, the hardware or the choice – "Genau" is strong, "Sparsam" weak;
+    /// a temporary state (battery, Low Power Mode, heat, memory critical) changes it never (decision of 10.12.2026).
     #[test]
-    fn plans_differ_only_in_timing_and_memory() {
-        let t = t();
-        let e = plan_for(Tier::Exact, false, &t);
-        let s = plan_for(Tier::Saving, false, &t);
-        assert!(e.early_base && e.base_ahead && e.neighbours_behind && e.cache_limit == 4);
-        assert!(!s.early_base && !s.base_ahead && !s.neighbours_behind && s.cache_limit == 2);
-        assert!(s.base_dwell > e.base_dwell && s.full_dwell > e.full_dwell);
-        // small memory: fewer photos kept, also when exact
-        assert_eq!(plan_for(Tier::Exact, true, &t).cache_limit, 2);
+    fn class_follows_the_tier_and_its_cause() {
+        use crate::detail_plan::Class;
+        let mut s = State { tuning: t(), hardware_factor: 1.0, ..Default::default() };
+        assert_eq!(class_of(effective(&s).0), Class::Strong, "reference computer, no measurement");
+        s.hardware_factor = 3.0;
+        assert_eq!(class_of(effective(&s).0), Class::Weak, "slow hardware start value");
+        s.hardware_factor = 1.0;
+        for c in SAVING_CAUSES {
+            s.temporary = Some(c);
+            assert_eq!(class_of(effective(&s).0), Class::Strong, "strong computer stays strong: {c:?}");
+            s.hardware_factor = 3.0;
+            assert_eq!(class_of(effective(&s).0), Class::Weak, "weak computer stays weak: {c:?}");
+            s.hardware_factor = 1.0;
+        }
+        s.choice = Some(Choice::Exact);
+        assert_eq!(class_of(effective(&s).0), Class::Strong);
+        s.choice = Some(Choice::Saving);
+        s.temporary = None;
+        assert_eq!(class_of(effective(&s).0), Class::Weak);
+        // measured slow
+        s.choice = None;
+        s.profile.tier = Some(Tier::Saving);
+        assert_eq!(class_of(effective(&s).0), Class::Weak);
     }
 
     #[test]

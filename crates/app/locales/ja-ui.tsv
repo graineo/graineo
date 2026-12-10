@@ -3458,7 +3458,7 @@ Farbkalibrierung	色キャリブレーション
 Kamera-Matrizen (Kalpanika), abgeglichen mit Kamera-JPEGs	カメラマトリクス（Kalpanika）、カメラ JPEG に合わせて調整
 Defektpixel-Liste	欠陥ピクセルリスト
 Sensorfläche	センサー面積
-Firmware	ファームウェア
+Firmware	ファーム
 Seriennummer	シリアル番号
 Original nur in iCloud	オリジナルは iCloud のみ
 lässt sich nicht entwickeln	現像できません
@@ -4804,7 +4804,6 @@ Film berechnen	フィルム計算中
 Bild entwickeln	画像現像中
 Ausschnitt in 100 % rechnen	100 %表示部分を計算中
 Foveon-Entwicklung wartet auf andere Berechnung	Foveon現像は他の計算を待機中
-Rechenschritt am Kreisel immer zeigen (an/aus, auch ⌃⌥I)	スピナーに計算ステップを常に表示（オン/オフ、⌃⌥Iも可）
 Apple-Gruppe	Appleグループ
 Zuordnung aus Apple-Gruppe lösen	Appleグループからの割り当てを解除
 Die {n} Gesichter wieder lösen, die graineo aus Apple-Gruppen {a} zugeordnet hat. Sie tragen dann keinen Namen und werden zu Vorschlägen; die Gruppen werden nicht wieder von selbst zugeordnet.	graineoがAppleグループから{a}に割り当てた{n}件の顔を解除します。名前がなくなり、候補になります。グループが自動で再び割り当てられることはありません。
@@ -5983,13 +5982,12 @@ Neu messen	再測定
 von Hand gewählt	手動で選択
 Startwert nach der Hardware (Rechenfaktor ≈ {f}); noch keine Messung	ハードウェアからの初期値（計算係数 ≈ {f}）。まだ測定なし
 gemessen: Rechenfaktor {f} aus {n} Rechnungen	測定済み：{n} 回の計算から計算係数 {f}
-vorübergehend: Akkubetrieb	一時的：バッテリー駆動
-vorübergehend: Stromsparmodus	一時的：低電力モード
-vorübergehend: Rechner ist heiß	一時的：コンピュータが高温
-vorübergehend: Arbeitsspeicher knapp	一時的：メモリ不足
+Akkubetrieb: spart nur im Hintergrund	バッテリー駆動：バックグラウンドでのみ節約
+Stromsparmodus: spart nur im Hintergrund	低電力モード：バックグラウンドでのみ節約
+Rechner ist heiß: spart nur im Hintergrund	コンピュータが高温：バックグラウンドでのみ節約
+Arbeitsspeicher knapp: spart nur im Hintergrund	メモリ不足：バックグラウンドでのみ節約
 Betriebsart jetzt {t} ({c}) – Einstellungen → Entwickeln → Leistung	動作モード：{t}（{c}）– 設定 → 現像 → パフォーマンス
 {t}: genaue Ansicht in {n} s, beim Zoomen sofort ({c})	{t}：{n} 秒後に正確な表示、ズーム時はすぐ（{c}）
-Sparsam wartet auf einem Foto etwas länger, bevor die genaue Ansicht gerechnet wird, rechnet nichts im Voraus und hält weniger Fotos im Speicher. Das Ergebnis bleibt gleich: Zoom, Rauschregler und Export rechnen sofort genau. Automatisch wählt nach den gemessenen Rechenzeiten dieses Rechners und rechnet bei Akku, Stromsparmodus, Wärme oder knappem Speicher vorübergehend sparsam	省エネでは正確な表示を計算する前に写真上で少し長く待ち、先読み計算をせず、メモリに保持する写真を減らします。結果は同じです：ズーム、ノイズスライダー、書き出しはすぐに正確に計算します。自動はこのコンピュータで測定した計算時間から選び、バッテリー駆動、低電力モード、高温、メモリ不足のときは一時的に省エネで計算します
 auf 0 Sterne (außer 4–5)	星0にする（4〜5を除く）
 {a} gibt es schon und bleibt unverändert	{a} は既にあり、変更されません
 Vorlage „{a}“ gibt es schon.	テンプレート「{a}」は既にあります。
@@ -6329,7 +6327,7 @@ Bearbeitung aus neuerer Version – geschützt	新しいバージョンの編集
 Bearbeitung aus einer neueren Version	新しいバージョンで作成された編集
 Diese Bearbeitung stammt aus einer neueren Version von graineo und wird nicht überschrieben. Diese Version kann sie nicht lesen und zeigt die Startwerte; Änderungen an diesem Foto werden nicht gespeichert, Sterne und Markierungen schon. Mit der neueren Version lässt sich die Bearbeitung wieder öffnen.	この編集は graineo の新しいバージョンで作成されたため、上書きされません。このバージョンでは読み込めないため初期値を表示しています。この写真への変更は保存されませんが、星とフラグは保存されます。新しいバージョンで開くと編集が戻ります。
 Der Ordner ist nur geöffnet, nicht in der Bibliothek. Die Fotos selbst verändert graineo nie.	このフォルダは開いているだけで、ライブラリには入っていません。graineo が写真そのものを変更することはありません。
-### Was gespeichert wird\n• **Entwickeln** – jede Änderung an den Reglern (auch virtuelle Kopien) wird als Begleitdatei NAME.xmp neben dem Foto gespeichert\n• **Bewerten** (Sterne, Markierung, Etikett) – gesperrt, solange „Bewertungen als XMP“ aus ist; eingeschaltet landen sie ebenfalls als XMP neben den Fotos\n\n### Was hier geht\n• Ansehen, Entwickeln, Exportieren\n• Filtern nach Sternen, Markierung und Etikett (Werte aus vorhandenen XMP)\n• Suchen nach Dateinamen\n\n### Erst nach dem Hinzufügen\nSpaltenfilter (Kamera, Objektiv, Datum …), Suche nach Inhalt, Stichwörtern und Orten, Sammlungen, Personen, Duplikate und Serien. Beim Hinzufügen übernimmt die Bibliothek Bewertungen und Entwicklungen aus den XMP.\n\n### Ordnerbaum\nLinks im Block „Offener Ordner“ zeigt ein Klick auf einen Ordner seine Fotos. Im Menü ⋯ am Ordner: „Unterordner einbeziehen“ (aus: nur die Fotos direkt darin), „Bewertungen als XMP“ und **Ordner neu einlesen**; neu eingelesen wird leise auch, wenn du zu graineo zurückkehrst.\n\n### Verlassen\n**✕** am Ordner oder per Rechtsklick auf den Ordner. Solange er offen ist, ist die Bibliothek links gesperrt. **Zur Bibliothek hinzufügen …** öffnet den Import mit diesem Ordner.\n\n### Nur einige Fotos aufnehmen\nFotos auswählen (⌘- oder ⇧-Klick), dann **Auswahl zur Bibliothek hinzufügen …** im Kontextmenü oder unten im Block: nur diese Fotos kommen in die Bibliothek, der Rest des Ordners bleibt draußen, auch bei späteren Abgleichen und für neue Dateien darin. Weitere Fotos fügst du später genauso hinzu. Aufgenommene Fotos bleiben hier an ihrem Platz, tragen die Marke der Bibliothek und haben Bewertungen und Entwicklung aus der Bibliothek; **Nicht in der Bibliothek** zeigt nur den Rest.	### 保存されるもの\n• **現像** – スライダーの変更（仮想コピーも含む）はすべて、写真の横のサイドカー NAME.xmp に保存されます\n• **評価**（星、フラグ、ラベル）– 「評価を XMP に」がオフの間はロックされます。オンにすると評価も XMP として写真の横に書き込まれます\n\n### ここでできること\n• 表示、現像、書き出し\n• 星、フラグ、ラベルでの絞り込み（既存の XMP の値）\n• ファイル名での検索\n\n### 追加した後でのみ\n列フィルタ（カメラ、レンズ、日付 …）、内容・キーワード・場所での検索、コレクション、人物、重複、シリーズ。追加すると、ライブラリが XMP から評価と現像設定を引き継ぎます。\n\n### フォルダツリー\n左の「開いているフォルダ」ブロックでフォルダをクリックすると、その写真を表示します。フォルダの ⋯ メニュー：「サブフォルダを含める」（オフ：直下の写真のみ）、「評価を XMP に」、**フォルダを再読み込み**。graineo に戻ったときも静かに再読み込みします。\n\n### 終了するには\nフォルダの **✕**、またはフォルダを右クリック。開いている間、左のライブラリはロックされます。**ライブラリに追加…** はこのフォルダで読み込みを開きます。\n\n### 一部の写真だけを追加\n写真を選択し（⌘ または ⇧ クリック）、コンテキストメニューまたはブロック下部の **選択した写真をライブラリに追加…** を選びます。選んだ写真だけがライブラリに入り、フォルダの残りは後の同期でも、新しいファイルも含めて追加されません。後から同じ方法で写真を追加できます。追加した写真はここで同じ位置に残り、ライブラリのマークが付き、評価と現像はライブラリのものになります。**ライブラリにありません** は残りだけを表示します。
+### Was gespeichert wird\n• **Entwickeln** – jede Änderung an den Reglern (auch virtuelle Kopien) wird als Begleitdatei NAME.xmp neben dem Foto gespeichert\n• **Bewerten und Metadaten** (Sterne, Markierung, Etikett, Stichwörter, Titel, Beschreibung, Urheber, Ort …) – ebenfalls immer in die Begleitdatei NAME.xmp, auch mit „Metadaten einfügen“\n\n### Was hier geht\n• Ansehen, Entwickeln, Exportieren\n• Filtern nach Sternen, Markierung und Etikett (Werte aus vorhandenen XMP)\n• Suchen nach Dateinamen\n\n### Erst nach dem Hinzufügen\nSpaltenfilter (Kamera, Objektiv, Datum …), Suche nach Inhalt, Stichwörtern und Orten, Sammlungen, Personen, Duplikate und Serien. Beim Hinzufügen übernimmt die Bibliothek Bewertungen und Entwicklungen aus den XMP.\n\n### Ordnerbaum\nLinks im Block „Offener Ordner“ zeigt ein Klick auf einen Ordner seine Fotos. Im Menü ⋯ am Ordner: „Unterordner einbeziehen“ (aus: nur die Fotos direkt darin) und **Ordner neu einlesen**; neu eingelesen wird leise auch, wenn du zu graineo zurückkehrst.\n\n### Verlassen\n**✕** am Ordner oder per Rechtsklick auf den Ordner. Solange er offen ist, ist die Bibliothek links gesperrt. **Zur Bibliothek hinzufügen …** öffnet den Import mit diesem Ordner.\n\n### Nur einige Fotos aufnehmen\nFotos auswählen (⌘- oder ⇧-Klick), dann **Auswahl zur Bibliothek hinzufügen …** im Kontextmenü oder unten im Block: nur diese Fotos kommen in die Bibliothek, der Rest des Ordners bleibt draußen, auch bei späteren Abgleichen und für neue Dateien darin. Weitere Fotos fügst du später genauso hinzu. Aufgenommene Fotos bleiben hier an ihrem Platz, tragen die Marke der Bibliothek und haben Bewertungen und Entwicklung aus der Bibliothek; **Nicht in der Bibliothek** zeigt nur den Rest.	### 保存されるもの\n• **現像** – スライダーの変更（仮想コピーも含む）はすべて、写真の横のサイドカー NAME.xmp に保存されます\n• **評価とメタデータ**（星、フラグ、ラベル、キーワード、タイトル、説明、作成者、場所 …）– 常にサイドカー NAME.xmp に書き込みます（「メタデータをペースト」も同様）\n\n### ここでできること\n• 表示、現像、書き出し\n• 星、フラグ、ラベルでの絞り込み（既存の XMP の値）\n• ファイル名での検索\n\n### 追加した後でのみ\n列フィルタ（カメラ、レンズ、日付 …）、内容・キーワード・場所での検索、コレクション、人物、重複、シリーズ。追加すると、ライブラリが XMP から評価と現像設定を引き継ぎます。\n\n### フォルダツリー\n左の「開いているフォルダ」ブロックでフォルダをクリックすると、その写真を表示します。フォルダの ⋯ メニュー：「サブフォルダを含める」（オフ：直下の写真のみ）、**フォルダを再読み込み**。graineo に戻ったときも静かに再読み込みします。\n\n### 終了するには\nフォルダの **✕**、またはフォルダを右クリック。開いている間、左のライブラリはロックされます。**ライブラリに追加…** はこのフォルダで読み込みを開きます。\n\n### 一部の写真だけを追加\n写真を選択し（⌘ または ⇧ クリック）、コンテキストメニューまたはブロック下部の **選択した写真をライブラリに追加…** を選びます。選んだ写真だけがライブラリに入り、フォルダの残りは後の同期でも、新しいファイルも含めて追加されません。後から同じ方法で写真を追加できます。追加した写真はここで同じ位置に残り、ライブラリのマークが付き、評価と現像はライブラリのものになります。**ライブラリにありません** は残りだけを表示します。
 Ordner nicht mehr ansehen – zurück zu „Alle Fotos“	フォルダの表示をやめて「すべての写真」に戻る
 Öffnet den Import mit diesem Ordner	このフォルダで読み込みを開きます
 Bewertungen als XMP	評価を XMP に
@@ -7406,7 +7404,6 @@ Ohne Grafikkarte	グラフィックカードなし
 Ohne Grafikkarte: nach wiederholten Problemen mit dem Grafiktreiber gewechselt	グラフィックカードなし：グラフィックドライバーの問題が繰り返されたため切り替えました
 Kein Software-Renderer gefunden: Das Fenster zeichnet weiter mit der Grafikkarte.	ソフトウェアレンダラーが見つかりません：ウィンドウは引き続きグラフィックカードで描画します。
 Gesperrt, solange graineo ohne Grafikkarte läuft (Grafikschnittstelle)	graineo がグラフィックカードなしで動作している間はロック（グラフィックスAPI）
-Wirkt beim nächsten Start. Ohne Grafikkarte zeichnet und rechnet graineo nur auf dem Prozessor: langsamer, aber unabhängig vom Grafiktreiber	次回起動時から有効。グラフィックカードなしでは、graineo は描画と計算をプロセッサーだけで行います：遅くなりますが、グラフィックドライバーに左右されません
 Keine (Software)	なし（ソフトウェア）
 2× hochrechnen	2倍に拡大
 Doppelte Breite und Höhe: Lanczos in linearem Licht ohne Überschwinger, die Ausgabeschärfung danach; höchstens 200 MP	幅と高さを2倍に：リニア光でオーバーシュートのないLanczos、その後に出力シャープ。最大200 MP
@@ -8375,3 +8372,107 @@ Fingerabdrücke, Gesichter	指紋、顔
 Protokolle	ログ
 Sicherungen der Bibliothek	ライブラリのバックアップ
 Die genaue Foveon-Basis ließ sich nicht darstellen. graineo zeigt die eigene Entwicklung; beim nächsten Öffnen wird es erneut versucht.	正確な Foveon ベースを表示できなかったため、graineo 独自の現像を表示しています。次回開いたときに再試行します。
+Etikett {a}	ラベル {a}
+Etiketten benennen …	ラベルに名前を付ける…
+Farbetiketten	カラーラベル
+Namen	名前
+Arbeitsablauf	ワークフロー
+Andere Programme zeigen Fotos mit eigenen Namen ohne Farbe.	他のアプリでは独自の名前の写真は色なしで表示されます。
+Etikettensatz Arbeitsablauf: Auswahl	Etikettensatz Arbeitsablauf: 選択
+Etikettensatz Arbeitsablauf: Zweite Wahl	Etikettensatz Arbeitsablauf: 第二候補
+Etikettensatz Arbeitsablauf: Freigegeben	Etikettensatz Arbeitsablauf: 承認済み
+Etikettensatz Arbeitsablauf: Prüfen	Etikettensatz Arbeitsablauf: 要確認
+Etikettensatz Arbeitsablauf: Zu erledigen	Etikettensatz Arbeitsablauf: 要対応
+Kontakt des Urhebers	作成者の連絡先
+Verfasser der Beschreibung	説明の記述者
+Position des Urhebers	作成者の役職
+Auftragskennung	ジョブID
+Erstellungsdatum	作成日
+Genre	ジャンル
+Szenencodes	シーンコード
+Themencodes	サブジェクトコード
+Adresse	住所
+Ort (Kontakt)	市区町村（連絡先）
+Bundesland (Kontakt)	都道府県（連絡先）
+Postleitzahl	郵便番号
+Land (Kontakt)	国（連絡先）
+Telefon	電話
+E-Mail	メール
+Website	ウェブサイト
+Ortsteil	地区
+Ländercode	国コード
+IPTC	IPTC
+Weiteres Feld …	その他の項目…
+Textfeld …	テキスト項目…
+Nach Feld	項目で
+A → Z, leere zuletzt	A → Z（空欄は最後）
+Z → A, leere zuletzt	Z → A（空欄は最後）
+Die Bibliothek liest noch die Angaben der Fotos ein – die Sortierung wird vervollständigt.	ライブラリが写真の情報を読み込み中です – 並び順は順次補完されます。
+Verfasser	記述者
+Tätigkeit	役職
+Auftrag	ジョブ
+Erstellt	作成日
+Szenen	シーン
+Themen	主題
+Region	地域
+Weißabgl.	WB
+KB-Brennweite	35mm換算
+Seriennr.	シリアル
+Objektiv-Nr.	レンズ番号
+Kontakt-Ort	連絡先市
+Kontakt-Reg.	連絡先地域
+Kontakt-Land	連絡先国
+Sparsam schont schwache Rechner: Eingepasst zeigt graineo die Vorschau; die volle Auflösung anderer Formate entsteht erst beim Hineinzoomen, die genaue Ansicht von Sigma-Fotos nach kurzer Wartezeit (beim Zoomen und an den Rauschreglern sofort). Nichts wird im Voraus gerechnet, weniger Fotos bleiben im Speicher. Genau bereitet in Ruhepausen auch die volle Auflösung vor, damit Hineinzoomen sofort scharf ist. Zoom auf 100 % und Export sind in beiden immer genau. Automatisch wählt nach den gemessenen Rechenzeiten dieses Rechners. Akku, Stromsparmodus, Wärme oder knapper Speicher ändern nie die Ansicht, sie sparen nur im Hintergrund: nichts im Voraus, weniger Fotos im Speicher	節約は遅いコンピュータを守ります。全体表示ではプレビューを表示し、他の形式のフル解像度はズームしたときにだけ計算、Sigma写真の正確な表示は少し待ってから（ズームやノイズスライダーではすぐに）計算します。先読み計算はせず、メモリに保持する写真も減らします。正確は休止中にフル解像度も用意するので、ズームしてもすぐにシャープです。100 %ズームと書き出しはどちらでも常に正確です。自動はこのコンピュータで計測した計算時間から選びます。バッテリー、低電力モード、高温、メモリ不足は表示を変えず、バックグラウンドでのみ節約します（先読みなし、メモリに保持する写真を減らす）
+Rechenanzeige	計算インジケーター
+Bei längerem Warten	待ち時間が長いとき
+Kreisel und Rechenschritt am Foto. Bei längerem Warten: erst nach {n} s, dann mit dem Grund. Kurze Arbeit bleibt still	写真上のスピナーと計算ステップ。待ち時間が長いとき：{n} 秒後にのみ、理由とともに表示。短い処理は表示しません
+Rechenanzeige: immer ↔ nur bei längerem Warten (Kreisel und Rechenschritt, auch ⌃⌥I)	計算インジケーター：常に ↔ 待ち時間が長いときのみ（スピナーと計算ステップ、⌃⌥Iも可）
+Metadaten kopieren …	メタデータをコピー…
+Metadaten einfügen	メタデータをペースト
+Titel und Beschreibung	タイトルと説明
+Urheber und Rechte	作成者と権利
+Bewertung und Etikett	評価とラベル
+Stichwörter kopieren	キーワードをコピー
+Stichwörter kopieren (ersetzen)	キーワードをコピー（置き換え）
+ersetzen	置き換え
+ergänzen	追加
+Wert	値
+Werte	値
+leer	空
+Keine anderen Fotos ausgewählt.	ほかの写真が選択されていません。
+Metadaten in {a} eingefügt	{a}にメタデータをペースト
+Metadaten eingefügt – nichts geändert	メタデータをペースト – 変更なし
+Metadaten kopieren · {n} von {N} Gruppen	メタデータをコピー · {N}グループ中{n}
+Diese Gruppen überträgt „Metadaten einfügen“ ({k}) auf andere Fotos.	「メタデータをペースト」（{k}）でこれらのグループをほかの写真に適用します。
+Leere Felder werden übersprungen: das Ziel behält dann seinen Wert.	空の項目はスキップされ、コピー先の値はそのまま残ります。
+erst Metadaten kopieren	先にメタデータをコピー
+Kopiert: {a}	コピー済み: {a}
+Nicht kopiert: {e}	コピーできません: {e}
+Metadaten kopieren (Stichwörter, Texte, Ort, Bewertung …; Auswahl im Dialog)	メタデータをコピー（キーワード、テキスト、場所、評価 …; ダイアログで選択）
+Metadaten einfügen (auf alle ausgewählten Fotos)	メタデータをペースト（選択したすべての写真に）
+Breite und Höhe	幅と高さ
+Abmessungen	寸法
+Fester Rahmen: Breite ist Breite, Höhe ist Höhe (Hochformat in 3840 × 2160 → 1440 × 2160); kleinere Fotos werden nicht vergrößert.	固定枠：幅は幅、高さは高さ（縦位置を 3840 × 2160 に → 1440 × 2160）。小さい写真は拡大しません。
+Der Rahmen dreht mit: die größere Zahl gilt für die lange Seite; kleinere Fotos werden nicht vergrößert.	枠は写真に合わせて回転します：大きい数値が長辺に適用されます。小さい写真は拡大しません。
+Eigenes Format …	カスタム比率 …
+Format entfernen	比率を削除
+Kurve zeigen	カーブを表示
+Messstelle des Schärfewerts in allen Feldern	シャープネスの測定位置を全フィールドに表示
+Schärfe: {a} % des schärfsten Fotos der Auswahl, gemessen im schärfsten Feld eines 8 × 8-Rasters der Vorschau (gestrichelt; alle zeigen: {k})	シャープネス：選択内で最もシャープな写真の {a} %。プレビューの 8 × 8 グリッドで最もシャープなセルで測定（破線、すべて表示：{k}）
+Wirkt beim nächsten Start, mit Rückfrage und Rückkehr nach 15 s ohne Antwort. Ohne Grafikkarte zeichnet und rechnet graineo nur auf dem Prozessor: langsamer, aber unabhängig vom Grafiktreiber. ⇧ beim Start halten setzt auf Automatisch zurück	次回の起動時に有効になり、確認が表示されます。15 秒以内に応答がなければ元に戻ります。グラフィックカードなしでは、graineo は描画と計算をプロセッサのみで行います（遅くなりますが、グラフィックドライバに依存しません）。起動時に ⇧ を押し続けると「自動」に戻ります
+Grafikschnittstelle: {api}	グラフィックインターフェース: {api}
+Ist das Bild in Ordnung?	画像は正しく表示されていますか？
+Behalten	保持
+Zurück zu {api}	{api} に戻す
+Ohne Antwort kehrt graineo in {s} s zur vorigen Einstellung zurück.	応答がない場合、graineo は {s} 秒後に以前の設定に戻ります。
+Grafikschnittstelle auf Automatisch zurückgesetzt (⇧ beim Start)	グラフィックインターフェースを「自動」に戻しました（起動時の ⇧）
+keine Grafikkarte mehr nutzbar, bis zum Neustart	再起動までグラフィックカードを使用できません
+Grafikkarte kurz ausgefallen, danach neu gestartet	グラフィックカードが一時的に停止し、再起動しました
+Grafikkarte wiederholt ausgefallen – graineo rechnet bis zum Neustart auf dem Prozessor (langsamer)	グラフィックカードが繰り返し停止しました – 再起動まで graineo はプロセッサーで計算します（低速）
+Automatisch übertragen: an – jede Änderung gilt für alle {n} ausgewählten Fotos	自動同期: オン – すべての変更が選択した {n} 枚の写真に適用されます
+Automatisch auf {n} übertragen	{n} 枚に自動同期
+Auf {n} übertragen	{n} 枚に同期中
+Jede Änderung am offenen Foto gilt auch für die übrigen ausgewählten Fotos (nur die geänderten Werte; Freistellen, Masken und Retusche nicht). ⌘Z nimmt sie auf allen zurück.	開いている写真への変更は、選択した他の写真にも適用されます（変更した値のみ。切り抜き、マスク、レタッチは除く）。⌘Z ですべて元に戻します。
+Auf {n} Fotos übertragen; {a} übersprungen: Original nicht erreichbar	{n} 枚に同期しました。{a} 枚をスキップ: オリジナルにアクセスできません
+Auf {n} Fotos übertragen (⌘Z nimmt es zurück)	{n} 枚に同期しました（⌘Z で元に戻す）
+Automatisch übertragen ein/aus (Entwickeln, mehrere Fotos ausgewählt)	自動同期のオン/オフ（現像、複数の写真を選択時）

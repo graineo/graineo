@@ -263,6 +263,8 @@ struct Context {
     /// graineo: the newest results handed to the host (`Cropped::card`), reused in turn: a new buffer of that size
     /// costs more than the whole crop (≈ 70 ms on an M1 Pro). The host keeps only the newest (see `Cropped::card`);
     /// the one reused is three results old, so a result handed over while another computation ran is safe too.
+    /// Only while the host reads the result on the card (`x3f_base::gpu_host::keep_result`, a measuring switch in
+    /// graineo); the host books the one it keeps.
     cards: Mutex<(usize, Vec<wgpu::Buffer>)>,
     layout0: wgpu::BindGroupLayout,
     layout1: wgpu::BindGroupLayout,
@@ -283,6 +285,8 @@ struct Context {
     generation: u64,
     /// graineo: the kernels of the preparation on the card (`prepare`), built with the warm-up or on first use
     prepare: Option<std::result::Result<prepare::Kernels, String>>,
+    /// graineo: start of the newest job (see [`cached`])
+    used: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -354,6 +358,12 @@ impl Context {
     /// right now is not kept (the next job asks again).
     fn get(guard: &mut Option<std::result::Result<Context, String>>) -> &mut std::result::Result<Context, String> {
         if matches!(guard, Some(Err(e)) if e == x3f_base::shared_device::NO_HOST_DEVICE) {
+            *guard = None;
+        }
+        // graineo: the host replaced its device after a loss: build again on the new one
+        static BUILT_ON: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let generation = x3f_base::shared_device::generation();
+        if BUILT_ON.swap(generation, std::sync::atomic::Ordering::AcqRel) != generation {
             *guard = None;
         }
         guard.get_or_insert_with(Context::new)
@@ -572,12 +582,36 @@ impl Context {
             job_errors: x3f_base::gpu_error_count::count(),
             generation: GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             prepare: None,
+            used: Instant::now(),
         })
     }
 
     /// graineo: start of a job; GPU errors counted by the host from now on fail it (see `check`).
     fn begin_job(&mut self) {
         self.job_errors = x3f_base::gpu_error_count::count();
+        self.used = Instant::now();
+    }
+
+    /// graineo: card memory of the cached buffers (work buffers, prefilter, readbacks; not the results handed out,
+    /// which the host books).
+    fn cached_bytes(&self) -> u64 {
+        let work = self.buffers.as_ref().map_or(0, |(_, b)| {
+            [&b.params, &b.tabs, &b.image, &b.store, &b.sharp, &b.work, &b.smooth, &b.filt, &b.tmp, &b.mono, &b.mono2, &b.aux, &b.edge, &b.nf, &b.kbuf, &b.raw].iter().map(|b| b.size()).sum::<u64>()
+                + b.readback.get().map_or(0, |r| r.size())
+        });
+        let pre = self.pre_buffers.as_ref().map_or(0, |(_, b)| [&b.down, &b.filt, &b.tmp, &b.aux, &b.edge, &b.nf].iter().map(|b| b.size()).sum::<u64>());
+        let read = self.crop_read.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |(_, r, s, _)| r.size() + s.size());
+        let prepared = prepare::READBACK.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |(b, _)| b.size());
+        work + pre + read + prepared
+    }
+
+    /// graineo: drops every cached buffer (the next job makes them again).
+    fn drop_cached(&mut self) {
+        self.buffers = None;
+        self.pre_buffers = None;
+        *self.crop_read.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.cards.lock().unwrap_or_else(|e| e.into_inner()).1.clear();
+        *prepare::READBACK.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn check(&self) -> Result<()> {
@@ -863,17 +897,43 @@ pub fn adapter() -> std::result::Result<String, String> {
     name
 }
 
-/// Frees the cached work buffers (≈ 0.9 GB at 4928×3264);
+/// Frees the cached work buffers (≈ 0.9 GB at 4928×3264), waiting for a running job;
 /// device and compiled shaders are kept.
 pub fn release() {
     let mut guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(Ok(ctx)) = guard.as_mut() {
-        ctx.buffers = None;
-        ctx.pre_buffers = None;
-        *ctx.crop_read.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        ctx.cards.lock().unwrap_or_else(|e| e.into_inner()).1.clear();
+    match guard.as_mut() {
+        Some(Ok(ctx)) => ctx.drop_cached(),
+        _ => *prepare::READBACK.lock().unwrap_or_else(|e| e.into_inner()) = None,
     }
-    *prepare::READBACK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// graineo addition: the cached buffers as the host's memory owner sees them: their bytes on the card and the start of
+/// the newest job that used them. `None` when nothing is cached or a job runs right now (they are busy).
+pub fn cached() -> Option<(u64, Instant)> {
+    let guard = GPU.try_lock().ok()?;
+    let Some(Ok(ctx)) = guard.as_ref() else { return None };
+    let bytes = ctx.cached_bytes();
+    (bytes > 0).then_some((bytes, ctx.used))
+}
+
+/// graineo addition: frees the cached buffers unless a job runs right now (the host's memory owner, which must never
+/// wait for a job: it may be called while one books its buffers); the bytes freed.
+pub fn release_if_idle() -> u64 {
+    let Ok(mut guard) = GPU.try_lock() else { return 0 };
+    let Some(Ok(ctx)) = guard.as_mut() else { return 0 };
+    let bytes = ctx.cached_bytes();
+    ctx.drop_cached();
+    bytes
+}
+
+/// graineo addition: results of the noise reduction left on the card for the host right now (tests: 0 while the
+/// host does not read them there).
+pub fn results_on_card() -> usize {
+    let guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.as_ref() {
+        Some(Ok(ctx)) => ctx.cards.lock().unwrap_or_else(|e| e.into_inner()).1.len(),
+        _ => 0,
+    }
 }
 
 /// GPU version of `process::spp::denoise_image` (same contract: `data` is only
@@ -1953,7 +2013,11 @@ fn read_crop(
         device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes.max(4), usage, mapped_at_creation: false })
     };
     use wgpu::BufferUsages as U;
-    let card = if ctx.shared {
+    // graineo: the result stays on the card only for a host that reads it there (its next stage on the card);
+    // otherwise the active area is cropped into the tile store, which holds nothing of this job any more after the
+    // blending (the next job fills it anew) and is larger than the area – no buffer of its own, nothing left behind
+    let hand_out = ctx.shared && x3f_base::gpu_host::keep_result();
+    let card = if hand_out {
         let mut cards = ctx.cards.lock().unwrap_or_else(|e| e.into_inner());
         cards.1.retain(|c| c.size() == counts_bytes.max(4));
         let (last, list) = &mut *cards;
@@ -1966,7 +2030,13 @@ fn read_crop(
         }
         list[*last].clone()
     } else {
-        make("SPP base (resident)", counts_bytes, U::STORAGE | U::COPY_SRC | U::COPY_DST)
+        // results handed out before (the host read them on the card then) are not reused any more
+        ctx.cards.lock().unwrap_or_else(|e| e.into_inner()).1.clear();
+        if b.store.size() >= counts_bytes {
+            b.store.clone()
+        } else {
+            make("SPP active area", counts_bytes, U::STORAGE | U::COPY_SRC)
+        }
     };
     let sharp_card = make("SPP sharpening image (active area)", sharp_bytes, U::STORAGE | U::COPY_SRC);
     // the readback buffers are reused (a new one costs its clearing); the counts on the card are new every time,
@@ -2007,8 +2077,8 @@ fn read_crop(
     }
     encoder.copy_buffer_to_buffer(&card, 0, &read, 0, counts_bytes);
     encoder.copy_buffer_to_buffer(&sharp_card, 0, &read_sharp, 0, sharp_bytes);
-    // only the host's device keeps the counts for the host's next stages
-    let card = ctx.shared.then_some(card);
+    // only a host that reads the counts on the card gets them (see `hand_out`)
+    let card = hand_out.then_some(card);
     ctx.queue.submit([encoder.finish()]);
     let t_read = Instant::now();
     if timing {

@@ -3,7 +3,7 @@
 //!
 //! Only our fields are written; everything else is preserved character for character
 //! (e.g. `crs:` develop settings from Lightroom/Camera Raw):
-//! - `xmp:Rating` (0–5), `xmp:Label` (label name as in German-language Lightroom: Rot, Gelb, Grün, Blau, Lila),
+//! - `xmp:Rating` (0–5), `xmp:Label` (the name of the label in the active set, [`crate::label_names`]; colours: Rot, Gelb, Grün, Blau, Lila),
 //! - `dc:subject` (keywords, leaves) and `lr:hierarchicalSubject` ("Orte|Italien|Rom"),
 //! - own namespace `graineo:` (English names): `Flag` (pick flag, which Lightroom does not write to XMP), `RatingTime`/`KeywordsTime`
 //!   (timestamp per field group), `VirtualCopies` (JSON) and `DevelopSettings` (JSON).
@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 
 /// Own XMP namespace (English field names, prefix `graineo`).
 pub const NS: &str = crate::XMP_NS;
-const LABEL_NAMES: [&str; 6] = ["", "Rot", "Gelb", "Grün", "Blau", "Lila"];
 
 /// A named face (MWG region): box normalized 0…1 to the upright image, origin top left.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +60,8 @@ pub struct Values {
     pub title: Option<String>,
     pub description: Option<String>,
     pub creator: Option<String>,
+    /// the further texts set in graineo (XMP name, value; `crate::text_fields::sidecar_extras`)
+    pub extra_texts: Vec<(&'static str, String)>,
 }
 
 /// May graineo write a sidecar (XMP) at `p`? Test and development runs must never write next to the person's photos
@@ -259,7 +260,7 @@ pub fn read_text(text: &str) -> Option<Values> {
         w.flag = -1; // XMP convention: −1 = rejected
     }
     if let Some(l) = field(&text, "xmp:Label") {
-        w.label = crate::label::from_lightroom(&l).unwrap_or(0);
+        w.label = crate::label_names::active().from_text(&l).unwrap_or(0);
     }
     if let Some(m) = own_field(&text, "Flag").and_then(|m| m.trim().parse::<i8>().ok()) {
         w.flag = m.clamp(-1, 1);
@@ -390,7 +391,7 @@ pub fn insert_into(old: &str, w: &Values) -> Option<String> {
     }
     tag.push_str(&format!("\n   xmp:Rating=\"{}\"", if w.flag == -1 && w.stars == 0 { 0 } else { w.stars }));
     if w.label > 0 {
-        tag.push_str(&format!("\n   xmp:Label=\"{}\"", LABEL_NAMES[w.label as usize % 6]));
+        tag.push_str(&format!("\n   xmp:Label=\"{}\"", esc(crate::label_names::active().xmp_text(w.label))));
     }
     tag.push_str(&format!("\n   graineo:Flag=\"{}\"", w.flag));
     if let Some(t) = w.rating_time {
@@ -461,6 +462,10 @@ pub fn insert_into(old: &str, w: &Values) -> Option<String> {
         let (list, lang) = if name == "dc:creator" { ("rdf:Seq", "") } else { ("rdf:Alt", " xml:lang=\"x-default\"") };
         new.push_str(&format!("\n   <{name}>\n    <{list}>\n     <rdf:li{lang}>{}</rdf:li>\n    </{list}>\n   </{name}>", esc(c)));
     }
+    if !w.extra_texts.is_empty() {
+        let texts: Vec<(&str, Option<&str>)> = w.extra_texts.iter().map(|(n, v)| (*n, Some(v.as_str()))).collect();
+        new.push_str(&apply_texts(old, &mut tag, &mut body, &texts));
+    }
     if let Some(k) = &w.copies_json {
         new.push_str(&format!("\n   <graineo:VirtualCopies>{}</graineo:VirtualCopies>", esc(k)));
     }
@@ -512,20 +517,97 @@ pub fn set_texts_in(old: &str, texts: &[(&str, Option<&str>)]) -> Option<String>
         let e = tag_end + 1 + matching_end(&old[tag_end + 1..])?;
         (old[tag_end + 1..e].to_string(), &old[e + "</rdf:Description>".len()..])
     };
-    if !old.contains("xmlns:dc=") {
-        tag.push_str("\n    xmlns:dc=\"http://purl.org/dc/elements/1.1/\"");
-    }
-    let mut new = String::new();
-    for (name, v) in texts {
-        tag = without_attr(&tag, name);
-        body = without_element(&body, name);
-        let Some(v) = v.map(str::trim).filter(|v| !v.is_empty()) else { continue };
-        let list = if *name == "dc:creator" { "rdf:Seq" } else { "rdf:Alt" };
-        let lang = if *name == "dc:creator" { "" } else { " xml:lang=\"x-default\"" };
-        new.push_str(&format!("\n   <{name}>\n    <{list}>\n     <rdf:li{lang}>{}</rdf:li>\n    </{list}>\n   </{name}>", esc(v)));
-    }
+    let new = apply_texts(old, &mut tag, &mut body, texts);
     let body = format!("{}{new}\n  ", body.trim_end());
     Some(format!("{}{tag}>{body}</rdf:Description>{rest}", &old[..d]))
+}
+
+/// Namespaces of the texts graineo writes besides its own.
+const TEXT_NAMESPACES: [(&str, &str); 4] = [
+    ("dc", "http://purl.org/dc/elements/1.1/"),
+    ("photoshop", "http://ns.adobe.com/photoshop/1.0/"),
+    ("Iptc4xmpCore", "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/"),
+    ("xmpRights", "http://ns.adobe.com/xap/1.0/rights/"),
+];
+
+/// The struct of the creator's contact info (IPTC Core) and its parts.
+const CONTACT: &str = "Iptc4xmpCore:CreatorContactInfo";
+const CONTACT_PARTS: [&str; 8] = [
+    "Iptc4xmpCore:CiAdrExtadr", "Iptc4xmpCore:CiAdrCity", "Iptc4xmpCore:CiAdrRegion", "Iptc4xmpCore:CiAdrPcode",
+    "Iptc4xmpCore:CiAdrCtry", "Iptc4xmpCore:CiTelWork", "Iptc4xmpCore:CiEmailWork", "Iptc4xmpCore:CiUrlWork",
+];
+
+/// One text property as XMP: `dc:creator` an ordered list, `dc:title`/`dc:description`/`dc:rights` and
+/// `xmpRights:UsageTerms` a language alternative, everything else a simple value.
+fn text_element(name: &str, v: &str) -> String {
+    match name {
+        "dc:creator" => format!("\n   <{name}>\n    <rdf:Seq>\n     <rdf:li>{}</rdf:li>\n    </rdf:Seq>\n   </{name}>", esc(v)),
+        "dc:title" | "dc:description" | "dc:rights" | "xmpRights:UsageTerms" => {
+            format!("\n   <{name}>\n    <rdf:Alt>\n     <rdf:li xml:lang=\"x-default\">{}</rdf:li>\n    </rdf:Alt>\n   </{name}>", esc(v))
+        }
+        _ => format!("\n   <{name}>{}</{name}>", esc(v)),
+    }
+}
+
+/// The struct element `name` removed from `body`, also when written as an empty element with attributes.
+fn without_struct(body: &str, name: &str) -> String {
+    let mut b = without_element(body, name);
+    while let Some(a) = b.find(&format!("<{name} ")).or_else(|| b.find(&format!("<{name}/"))) {
+        let Some(e) = b[a..].find("/>") else { break };
+        b.replace_range(a..a + e + 2, "");
+    }
+    b
+}
+
+/// Replace the texts (`None` or blank: removed) in the description's tag and body; returns the new elements. The
+/// contact parts are written together in their struct, keeping the parts not given.
+fn apply_texts(old: &str, tag: &mut String, body: &mut String, texts: &[(&str, Option<&str>)]) -> String {
+    let mut new = String::new();
+    let mut prefixes: Vec<&str> = Vec::new();
+    let mut contact: Vec<(&str, Option<String>)> = Vec::new();
+    for (name, v) in texts {
+        let v = v.map(str::trim).filter(|v| !v.is_empty());
+        if CONTACT_PARTS.contains(name) {
+            contact.push((name, v.map(str::to_string)));
+            continue;
+        }
+        *tag = without_attr(tag, name);
+        *body = without_element(body, name);
+        if let Some(v) = v {
+            new.push_str(&text_element(name, v));
+            prefixes.push(name.split(':').next().unwrap_or(""));
+        }
+    }
+    if !contact.is_empty() {
+        let parts: Vec<(&str, String)> = CONTACT_PARTS
+            .iter()
+            .filter_map(|p| {
+                let v = match contact.iter().find(|(n, _)| n == p) {
+                    Some((_, v)) => v.clone(),
+                    None => named_text(old, p),
+                };
+                Some((*p, v?))
+            })
+            .collect();
+        for p in CONTACT_PARTS {
+            *tag = without_attr(tag, p);
+        }
+        *body = without_struct(body, CONTACT);
+        if !parts.is_empty() {
+            new.push_str(&format!("\n   <{CONTACT} rdf:parseType=\"Resource\">"));
+            for (p, v) in parts {
+                new.push_str(&format!("\n    <{p}>{}</{p}>", esc(&v)));
+            }
+            new.push_str(&format!("\n   </{CONTACT}>"));
+            prefixes.push("Iptc4xmpCore");
+        }
+    }
+    for (p, uri) in TEXT_NAMESPACES {
+        if prefixes.contains(&p) && !old.contains(&format!("xmlns:{p}=")) && !tag.contains(&format!("xmlns:{p}=")) {
+            tag.push_str(&format!("\n    xmlns:{p}=\"{uri}\""));
+        }
+    }
+    new
 }
 
 /// Write (atomically). Foreign file: replace only our fields. Broken file: first back it up as

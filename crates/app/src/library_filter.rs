@@ -604,6 +604,11 @@ impl Facets {
             WEEKDAY_COL => weekday_name(name.parse().unwrap_or(0)).to_string(),
             TIME_COL => time_of_day_name(name.parse().unwrap_or(9)).to_string(),
             1 => crate::cell_info::lens_label(&name),
+            6 => match library::label_names::from_search_key(&name) {
+                Some(0) => crate::tr("Keine").to_string(),
+                Some(n) => crate::label_names_ui::short(n, 18),
+                None => name,
+            },
             _ => name,
         }
     }

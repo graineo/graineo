@@ -70,6 +70,7 @@ pub fn run(db: &Db, max: usize, cancel: &AtomicBool, pace: &dyn Fn() -> Pace, pr
     }
     crate::exif::retry_unreadable_once(db);
     crate::textmeta::retry_unreadable_once(db);
+    crate::text_fields::mark_reread_once(db);
     let _ = crate::places::retry_unreadable(db, crate::now() as u64);
     let open: Vec<Open> = {
         let mut st = db.conn.prepare(&select(Some(max))).map_err(f)?;
@@ -133,7 +134,7 @@ struct Read {
     x3f: bool,
     readable: bool,
     exif: Option<Option<crate::exif::Capture>>,
-    text: Option<String>,
+    text: Option<crate::textmeta::Read>,
     place: Option<Option<(f64, f64)>>,
 }
 
@@ -141,7 +142,9 @@ fn read_one(o: &Open) -> Read {
     let path = Path::new(&o.path);
     let x3f = o.format == "X3F" || o.format == "X3I";
     let readable = std::fs::File::open(path).is_ok();
-    // one look at the header for everything ImageIO (elsewhere the own header reader) knows
+    // one look at the header for everything ImageIO (elsewhere the own header reader) knows; the texts come from the
+    // own reader on every platform (`textmeta`); on the Mac ImageIO's texts are added (PNG texts, HEIF …: the search
+    // never finds less than before 1.9.1)
     let header = if (o.exif && !x3f) || o.place || (o.text && cfg!(target_os = "macos") && crate::textmeta::uses_imageio(&o.format)) {
         crate::imageio::header_fields(path)
     } else {
@@ -152,7 +155,7 @@ fn read_one(o: &Open) -> Read {
         x3f,
         readable,
         exif: o.exif.then(|| crate::exif::read_from(header.properties, path, &o.format)),
-        text: o.text.then(|| crate::textmeta::read_with(path, &o.format, if crate::textmeta::uses_imageio(&o.format) { header.texts } else { Vec::new() })),
+        text: o.text.then(|| crate::textmeta::read_with(path, if crate::textmeta::uses_imageio(&o.format) { header.texts } else { Vec::new() })),
         place: o.place.then_some(header.gps),
     }
 }

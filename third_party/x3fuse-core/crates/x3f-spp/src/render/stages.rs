@@ -78,6 +78,9 @@ pub(crate) struct TileImage<'a> {
     pub stride: usize,
     pub size: [usize; 2],
     pub active: [usize; 4],
+    /// graineo: only this part (left, top, right, bottom) must be exact: the processor stage computes only the tiles
+    /// it needs; the card computes the whole image (`None`: the whole image)
+    pub only: Option<[usize; 4]>,
 }
 
 /// Sigma's tile noise reduction: 8 × 8 tiles with a halo, each through the stages of `Pipeline::process_tile`, blended
@@ -130,7 +133,7 @@ struct ProcessorTiles<'a> {
 
 impl TileDenoiser for ProcessorTiles<'_> {
     fn denoise(&mut self, image: TileImage<'_>, noise: &NoiseParams, pipeline: &Pipeline, control: Control<'_>) -> x3f_sys::Result<Vec<i16>> {
-        denoise_image(image.data, image.stride, image.size, image.active, noise, pipeline, control, self.kept.as_deref_mut())
+        denoise_image(image.data, image.stride, image.size, image.active, noise, pipeline, control, self.kept.as_deref_mut(), image.only)
     }
 }
 

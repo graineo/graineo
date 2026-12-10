@@ -67,6 +67,7 @@ extern "C" {
 #[link(name = "ImageIO", kind = "framework")]
 extern "C" {
     fn CGImageSourceCreateWithURL(url: CFTypeRef, options: CFTypeRef) -> CFTypeRef;
+    fn CGImageSourceCreateWithData(data: CFTypeRef, options: CFTypeRef) -> CFTypeRef;
     fn CGImageSourceCreateThumbnailAtIndex(src: CFTypeRef, index: usize, options: CFTypeRef) -> CFTypeRef;
     fn CGImageSourceCreateImageAtIndex(src: CFTypeRef, index: usize, options: CFTypeRef) -> CFTypeRef;
     fn CGImageSourceCopyPropertiesAtIndex(src: CFTypeRef, index: usize, options: CFTypeRef) -> CFTypeRef;
@@ -356,9 +357,94 @@ fn linear_full_in(path: &Path, rows: Option<usize>) -> Option<(usize, usize, Vec
     if img.0.is_null() {
         return None;
     }
-    let (w, h) = unsafe { (CGImageGetWidth(img.0), CGImageGetHeight(img.0)) };
-    let n = pixel_count(w, h)?;
     let orientation = properties(path).and_then(|e| e.orientation).unwrap_or(1);
+    let (w, h, px) = linear_of(img.0, rows)?;
+    Some((w, h, px, orientation))
+}
+
+/// The file read once into memory, for [`linear_reduced_from`] now and [`linear_full_from`] later (a photo on a slow
+/// drive is not read twice).
+pub fn read_encoded(path: &Path) -> Option<std::sync::Arc<Vec<u8>>> {
+    std::fs::read(path).ok().map(std::sync::Arc::new)
+}
+
+fn source_of_data(bytes: &[u8]) -> Option<Cf> {
+    let data = Cf(unsafe { CFDataCreate(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize) });
+    if data.0.is_null() {
+        return None;
+    }
+    let opts = dict(&[(unsafe { kCGImageSourceShouldCache }, false_ref())]);
+    let src = Cf(unsafe { CGImageSourceCreateWithData(data.0, opts.0) });
+    (!src.0.is_null()).then_some(src)
+}
+
+/// [`linear_full`] of a file read with [`read_encoded`] (the same decoder, the same values); without the orientation.
+pub fn linear_full_from(bytes: &[u8]) -> Option<(usize, usize, Vec<[f32; 3]>)> {
+    let src = source_of_data(bytes)?;
+    let img = Cf(unsafe { CGImageSourceCreateImageAtIndex(src.0, 0, std::ptr::null()) });
+    if img.0.is_null() {
+        return None;
+    }
+    linear_of(img.0, None)
+}
+
+/// A JPEG decoded at a reduced size as linear RGB (as [`linear_full`]): the largest DCT scaling 1/2, 1/4 or 1/8 that
+/// still leaves at least `min_edge` pixels on the long edge, so that the decoder never builds the whole image.
+/// Returns the full size, the scale and the reduced image; `None` for other formats, images too small to be reduced,
+/// or where the decoder does not give exactly that size (then [`linear_full`]).
+pub fn linear_reduced_from(bytes: &[u8], min_edge: usize) -> Option<Reduced> {
+    linear_scaled_with(bytes, |w, h| {
+        let edge = w.max(h);
+        [8, 4, 2].into_iter().find(|k| edge % k == 0 && edge / k >= min_edge && w % k == 0 && h % k == 0)
+    })
+}
+
+/// A JPEG decoded at exactly 1/`scale` (2, 4 or 8) of its size by DCT scaling, as [`linear_reduced_from`]; `None`
+/// where the size is not divisible or the decoder gives another size.
+pub fn linear_scaled_from(bytes: &[u8], scale: usize) -> Option<Reduced> {
+    linear_scaled_with(bytes, |w, h| (matches!(scale, 2 | 4 | 8) && w % scale == 0 && h % scale == 0).then_some(scale))
+}
+
+fn linear_scaled_with(bytes: &[u8], pick: impl Fn(usize, usize) -> Option<usize>) -> Option<Reduced> {
+    if bytes.len() < 3 || bytes[..3] != [0xff, 0xd8, 0xff] {
+        return None;
+    }
+    let src = source_of_data(bytes)?;
+    let props = Cf(unsafe { CGImageSourceCopyPropertiesAtIndex(src.0, 0, std::ptr::null()) });
+    if props.0.is_null() {
+        return None;
+    }
+    let (w, h) = (number(props.0, unsafe { kCGImagePropertyPixelWidth })? as usize, number(props.0, unsafe { kCGImagePropertyPixelHeight })? as usize);
+    let edge = w.max(h);
+    let scale = pick(w, h)?;
+    let max_n = (edge / scale) as i32;
+    let num = Cf(unsafe { CFNumberCreate(std::ptr::null(), K_CF_NUMBER_SINT32, &max_n as *const i32 as *const c_void) });
+    let opts = dict(&[(unsafe { kCGImageSourceCreateThumbnailFromImageAlways }, unsafe { kCFBooleanTrue }), (unsafe { kCGImageSourceCreateThumbnailWithTransform }, false_ref()), (unsafe { kCGImageSourceThumbnailMaxPixelSize }, num.0)]);
+    let img = Cf(unsafe { CGImageSourceCreateThumbnailAtIndex(src.0, 0, opts.0) });
+    if img.0.is_null() {
+        return None;
+    }
+    let (rw, rh, px) = linear_of(img.0, None)?;
+    // only the exact DCT scale (no resampling of the decoder in between)
+    ((rw, rh) == (w / scale, h / scale)).then_some(Reduced { full: [w, h], scale, size: [rw, rh], px })
+}
+
+/// A JPEG decoded at a reduced size ([`linear_reduced_from`]).
+pub struct Reduced {
+    /// size of the whole image
+    pub full: [usize; 2],
+    /// the DCT scale (2, 4 or 8)
+    pub scale: usize,
+    /// size of `px`
+    pub size: [usize; 2],
+    pub px: Vec<[f32; 3]>,
+}
+
+/// An image as linear RGB (extended linear sRGB, the embedded profile converted), drawn in strips of `rows` rows
+/// (`None` = [`strip_rows`]).
+fn linear_of(img: CFTypeRef, rows: Option<usize>) -> Option<(usize, usize, Vec<[f32; 3]>)> {
+    let (w, h) = unsafe { (CGImageGetWidth(img), CGImageGetHeight(img)) };
+    let n = pixel_count(w, h)?;
     let cs = Cf(unsafe { CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB) });
     // kCGImageAlphaNoneSkipLast | kCGBitmapFloatComponents | kCGBitmapByteOrder32Little
     let info: u32 = 5 | (1 << 8) | (2 << 12);
@@ -380,13 +466,13 @@ fn linear_full_in(path: &Path, rows: Option<usize>) -> Option<(usize, usize, Vec
         // the strip's top row is image row `y0` (rows counted from the top, CoreGraphics counts from the bottom)
         let oy = (y0 + sh) as f64 - h as f64;
         unsafe {
-            CGContextDrawImage(ctx.0, CGRect { o: CGPoint { x: 0.0, y: oy }, s: CGSize { w: w as f64, h: h as f64 } }, img.0);
+            CGContextDrawImage(ctx.0, CGRect { o: CGPoint { x: 0.0, y: oy }, s: CGSize { w: w as f64, h: h as f64 } }, img);
         }
         drop(ctx);
         px.extend(buf.chunks_exact(4).map(|p| [p[0], p[1], p[2]]));
         y0 += sh;
     }
-    Some((w, h, px, orientation))
+    Some((w, h, px))
 }
 
 // ─────────────────────────────────────────────────────────── Metadata on export
@@ -604,6 +690,17 @@ pub fn write_metadata(target: &Path, original: &Path, width: u32, height: u32, f
         // the TIFF namespace as well: ImageIO writes EXIF Artist only from it
         set_md("tiff:Artist", v.0);
         written.push("creator".into());
+    }
+    // the further IPTC texts (already chosen by the export level); the contact parts as members of their struct
+    let mut texts = 0;
+    for (name, v) in &fields.texts {
+        let path = if name.starts_with("Iptc4xmpCore:Ci") { format!("Iptc4xmpCore:CreatorContactInfo.{name}") } else { name.to_string() };
+        if set_md(&path, cf_text(v.trim()).0) {
+            texts += 1;
+        }
+    }
+    if texts > 0 {
+        written.push(format!("{texts} IPTC texts"));
     }
     let tmp = target.with_file_name(format!(".{}.meta", target.file_name().unwrap_or_default().to_string_lossy()));
     let url = cf_url(&tmp);

@@ -252,13 +252,34 @@ pub fn set_highlight_neutral_default(v: f32) {
     std::thread::spawn(move || library::settings::set(HN_KEY, serde_json::json!(v)));
 }
 
+/// graineo's own start values of a finished image (`Settings::finished_start`: no noise reduction).
+pub fn finished_start(s: Settings) -> Settings {
+    s.finished_start()
+}
+
+/// The neutral settings a photo's sliders and resets go back to: graineo's defaults, for a finished image with
+/// [`finished_start`].
+pub fn neutral(finished: bool) -> Settings {
+    if finished {
+        finished_start(Settings::default())
+    } else {
+        Settings::default()
+    }
+}
+
+/// The settings of a photo without its own development (never edited): [`neutral`] for its format. Saving them is no
+/// change of the user (`raw_app::load_settings` remembers them as the start values).
+pub fn unedited(path: &std::path::Path) -> Settings {
+    neutral(crate::image_kind::of(path) == crate::image_kind::ImageKind::Done)
+}
+
 /// Start values of a photo: `base` (graineo's start values or the neutral reset) → global preferences → camera
 /// default of `camera`. `foreign_raw`: Bayer/X-Trans RAW (the lens switch only applies there).
 pub fn start_values(base: &Settings, camera: Option<&Camera>, foreign_raw: bool) -> Settings {
     let entry = camera.and_then(find);
     // finished images: only their own default, no global preferences (see the module comment)
     if camera.is_some_and(|c| c.finished) {
-        return chain(base, entry.as_ref(), false, false, 0.0);
+        return chain(&finished_start(base.clone()), entry.as_ref(), false, false, 0.0);
     }
     chain(base, entry.as_ref(), foreign_raw, lens_default(), highlight_neutral_default())
 }
@@ -283,7 +304,7 @@ pub fn photo_base(loaded: &crate::jobs::Loaded) -> Settings {
     let mut s = Settings::default();
     crate::binning_ui::apply_standard(&loaded.path, &mut s);
     if loaded.previews.foreign.as_ref().is_some_and(|d| d.finished) {
-        return s;
+        return finished_start(s);
     }
     let foreign_raw = loaded.previews.foreign.is_some();
     chain(&s, None, foreign_raw, lens_default(), highlight_neutral_default())
@@ -294,7 +315,7 @@ pub fn photo_base(loaded: &crate::jobs::Loaded) -> Settings {
 /// default is mostly used for).
 fn class_base(camera: &Camera) -> Settings {
     if camera.finished {
-        return Settings::default();
+        return neutral(true);
     }
     chain(&Settings::default(), None, !foveon_camera(&camera.name), lens_default(), highlight_neutral_default())
 }
@@ -345,6 +366,7 @@ fn plan(stored: bool, entry_loaded: bool, copy: bool, from_spp: bool, from_light
         Apply::Nothing
     } else if finished {
         // a finished image with Lightroom values keeps them; otherwise only its own default, if there is one
+        // (graineo's own start values of a finished image come with loading it, `raw_app::load_settings`)
         if !from_lightroom && camera_known && has_default { Apply::CameraOnly } else { Apply::Nothing }
     } else if !developable {
         Apply::Nothing
@@ -902,6 +924,6 @@ mod tests {
         assert!(foveon_camera("SIGMA DP2 Merrill") && foveon_camera("SIGMA sd Quattro H"));
         assert!(!foveon_camera("SIGMA fp L") && !foveon_camera("Canon EOS RP"));
         assert!(class_base(&Camera::raw("Canon EOS RP")).raw.lens == lens_default());
-        assert_eq!(class_base(&Camera { name: "Apple iPhone 15 Pro".into(), finished: true }), Settings::default());
+        assert_eq!(class_base(&Camera { name: "Apple iPhone 15 Pro".into(), finished: true }), finished_start(Settings::default()));
     }
 }

@@ -131,6 +131,15 @@ pub fn compressed_y() -> bool {
 /// double click on the graph beside a point switches to the next size), then the two axes.
 pub fn menu(ui: &mut egui::Ui) {
     let enabled = ui.is_enabled();
+    let curve = show_curve();
+    if lr::menu_item_icon(ui, if curve { lr::Icon::Check } else { lr::Icon::Circle }, crate::tr("Kurve zeigen"), enabled) {
+        set_show_curve(!curve);
+    }
+    if !curve {
+        // without the curve its size, axes and the extra sliders have no meaning
+        return;
+    }
+    ui.separator();
     if let Some(i) = lr::size_menu(ui, size_step(), enabled) {
         set_size_step(i);
     }
@@ -674,6 +683,42 @@ fn detents(k: Key, p: &Photo) -> Vec<f32> {
         Key::Luma | Key::Chroma if p.sigma => (0..=4).map(|i| -(i as f32) * SIGMA_NR_STEP).collect(),
         _ => Vec::new(),
     }
+}
+
+/// Key in `settings.json`: show the curve at all (user 10.12.2026; off = the classic sliders only). Missing at the
+/// first start of 1.9.1: set once by [`settle_curve_default`] (on for installations from before, off for new ones).
+pub const CURVE_KEY: &str = "detailGraphCurve";
+static CURVE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The default an installation gets for [`CURVE_KEY`]: earlier ones keep the curve, a new one starts without it.
+pub fn curve_default(settings: &serde_json::Value) -> bool {
+    settings.as_object().is_some_and(|o| !o.is_empty())
+}
+
+/// Write [`CURVE_KEY`] once when it is missing (start, before anything else writes `settings.json`).
+pub fn settle_curve_default() {
+    let all = library::settings::read();
+    if all.get(CURVE_KEY).is_none() {
+        library::settings::set(CURVE_KEY, serde_json::json!(curve_default(&all)));
+    }
+}
+
+/// Is the detail curve shown?
+pub fn show_curve() -> bool {
+    use std::sync::atomic::Ordering;
+    match CURVE.load(Ordering::Relaxed) {
+        0 => {
+            let v = library::settings::value(CURVE_KEY).as_bool().unwrap_or(false);
+            CURVE.store(if v { 2 } else { 1 }, Ordering::Relaxed);
+            v
+        }
+        n => n == 2,
+    }
+}
+
+fn set_show_curve(on: bool) {
+    CURVE.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    library::settings::set(CURVE_KEY, serde_json::json!(on));
 }
 
 /// Key in `settings.json`: also show the sliders of clarity, texture and the sharpening amount under the graph (the
@@ -1505,6 +1550,13 @@ mod tests {
 
     /// Plot width for tests without a drawn plot (about the width of the graph in the panel).
     const TEST_WIDTH: f32 = 260.0;
+
+    #[test]
+    fn the_curve_stays_for_earlier_installations_only() {
+        assert!(!curve_default(&serde_json::json!({})));
+        assert!(!curve_default(&serde_json::Value::Null));
+        assert!(curve_default(&serde_json::json!({"interfaceLanguage": "de"})));
+    }
 
     #[test]
     fn points_round_trip_through_the_settings() {

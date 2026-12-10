@@ -61,6 +61,8 @@ pub struct ExportFields {
     pub copyright: Option<String>,
     /// creator (set in graineo, else the original's): EXIF Artist and XMP dc:creator
     pub creator: Option<String>,
+    /// further IPTC texts as (XMP name, value), already chosen by the export level (`crate::text_fields::for_export`)
+    pub texts: Vec<(&'static str, String)>,
     /// take over the location (GPS) of the original, if it has one
     pub gps: bool,
     /// location of the original (latitude, longitude; north and east positive) for the own writer of the platforms
@@ -273,5 +275,85 @@ mod decode_tests {
         let img = super::decode_unlimited(&p).unwrap();
         assert_eq!((img.width(), img.height()), (w, h));
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// Might the finished image at `path` carry an HDR gain map? A cheap look before the system reads the map itself
+/// (that decodes it, a second pass over the file): a JPEG names its map in the metadata – the Adobe/Android `hdrgm`
+/// namespace, ISO 21496-1, Apple's `HDRGainMap` – in its first segments or, for a multi-picture file (MPF), in one
+/// of its images. PNG, TIFF, BMP and GIF: no. Other formats (HEIC/HEIF, AVIF, JPEG XL …): maybe – the system decides.
+pub fn may_have_gain_map(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    match ext.as_str() {
+        "jpg" | "jpeg" | "jpe" | "jfif" => {}
+        "png" | "tif" | "tiff" | "bmp" | "gif" => return false,
+        _ => return true,
+    }
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let mut head = Vec::with_capacity(HEAD);
+    if f.by_ref().take(HEAD as u64).read_to_end(&mut head).is_err() || head.len() < 3 || head[..3] != [0xff, 0xd8, 0xff] {
+        return false;
+    }
+    if names_gain_map(&head) {
+        return true;
+    }
+    // more pictures in the file (MPF): the map may be one of them, named in its own metadata
+    if !contains(&head, b"MPF\0") {
+        return false;
+    }
+    let mut rest = Vec::new();
+    f.read_to_end(&mut rest).is_ok() && names_gain_map(&rest)
+}
+
+/// Bytes read for the first look of [`may_have_gain_map`] (the metadata segments of the primary image).
+const HEAD: usize = 256 << 10;
+
+fn names_gain_map(b: &[u8]) -> bool {
+    [&b"hdrgm"[..], b"urn:iso:std:iso:ts:21496", b"HDRGainMap", b"hdrgainmap"].iter().any(|n| contains(b, n))
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    let first = needle[0];
+    let mut i = 0;
+    while let Some(p) = hay[i..].iter().position(|&c| c == first) {
+        let at = i + p;
+        if hay[at..].starts_with(needle) {
+            return true;
+        }
+        i = at + 1;
+    }
+    false
+}
+
+#[cfg(test)]
+mod gain_map_probe_tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_names_of_gain_maps() {
+        let dir = std::env::temp_dir().join(format!("graineo-gainmap-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, body: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            p
+        };
+        let plain = write("plain.jpg", &[0xff, 0xd8, 0xff, 0xe0, 0, 4, b'J', b'F', 0xff, 0xd9]);
+        assert!(!may_have_gain_map(&plain));
+        let mut ultra = vec![0xff, 0xd8, 0xff, 0xe1];
+        ultra.extend_from_slice(b"..xmlns:hdrgm=\"http://ns.adobe.com/hdr-gain-map/1.0/\"..");
+        assert!(may_have_gain_map(&write("ultra.jpg", &ultra)));
+        // the name only in a later picture of a multi-picture file
+        let mut mpf = vec![0xff, 0xd8, 0xff, 0xe2];
+        mpf.extend_from_slice(b"MPF\0");
+        mpf.extend(std::iter::repeat_n(0u8, HEAD + 100));
+        mpf.extend_from_slice(b"<HDRGainMap:HDRGainMapVersion>");
+        assert!(may_have_gain_map(&write("apple.jpg", &mpf)));
+        mpf.truncate(HEAD + 104);
+        assert!(!may_have_gain_map(&write("camera.jpg", &mpf)), "MPF previews without a map");
+        assert!(!may_have_gain_map(&write("a.png", b"hdrgm")));
+        assert!(may_have_gain_map(std::path::Path::new("x.heic")), "the system decides");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

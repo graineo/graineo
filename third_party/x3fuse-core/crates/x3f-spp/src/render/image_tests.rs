@@ -170,6 +170,7 @@ fn run_case(line: &str, constants: &Constants, control: Control<'_>) -> x3f_sys:
         &pipeline,
         control,
         None,
+        None,
     )?;
     Ok((fnv(&data), hex_u64(f[16])))
 }
@@ -258,6 +259,7 @@ fn denoise_image_cancellation_and_layout_errors() {
         &noise,
         &pipeline,
         Control::none(),
+        None,
         None
     )
     .is_err());
@@ -273,6 +275,7 @@ fn denoise_image_cancellation_and_layout_errors() {
             &noise,
             &pipeline,
             Control::none(),
+            None,
             None
         )
         .is_err());
@@ -487,6 +490,7 @@ fn denoise_image_matches_native_reference_files() {
                 &noise,
                 &pipeline,
                 control,
+                None,
                 None,
             )
             .unwrap();

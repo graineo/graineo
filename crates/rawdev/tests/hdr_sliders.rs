@@ -53,7 +53,7 @@ fn sliders_change_photo_with_gain_map() {
 
     let base = Settings::default();
     let doc = rawdev::RawDoc::open_for(&jpg, &base, &|| true).unwrap().unwrap();
-    assert!(doc.hdr.is_some() && rawdev::export::hdr_auto(&doc), "own gain map not read: HDR not on automatically");
+    assert!(doc.hdr().is_some() && rawdev::export::hdr_auto(&doc), "own gain map not read: HDR not on automatically");
     let (sdr0, hdr0) = means(&doc, &base);
     assert!(hdr0.is_some(), "no HDR rendition of the gain map photo");
     let mut changes: Vec<(&str, Settings)> = Vec::new();

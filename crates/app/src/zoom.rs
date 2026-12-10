@@ -36,6 +36,10 @@ impl Transition {
     pub fn active(&self) -> bool {
         self.run.is_some()
     }
+    /// Where the running transition ends (a click or key zoom): the view can plan for it before it is there.
+    pub fn target(&self) -> Option<ViewPose> {
+        self.run.as_ref().map(|r| r.to)
+    }
     pub fn start(
         &mut self,
         now: f64,

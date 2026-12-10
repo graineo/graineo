@@ -457,6 +457,12 @@ impl super::Device {
     pub fn raw_device(&self) -> &Retained<ProtocolObject<dyn MTLDevice>> {
         &self.shared.device
     }
+
+    /// Card memory of the device (graineo, see MODIFICATIONS.md).
+    pub fn local_memory(&self) -> Option<crate::LocalMemory> {
+        let d = &self.shared.device;
+        Some(crate::LocalMemory { budget: d.recommendedMaxWorkingSetSize(), usage: Some(d.currentAllocatedSize() as u64) })
+    }
 }
 
 impl crate::Device for super::Device {

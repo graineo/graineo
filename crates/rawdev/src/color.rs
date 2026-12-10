@@ -122,9 +122,17 @@ pub fn render_region_wide(doc:&RawDoc,s:&Settings,region:[usize;4],space:Space)-
 
 /// Like [`render_region_wide`], values extended sRGB-encoded (see [`render_preview_encoded`]).
 pub fn render_region_encoded(doc:&RawDoc,s:&Settings,region:[usize;4])->Result<Option<Wide>,String>{
+ render_region_encoded_in(doc,s,region,None)
+}
+
+/// [`render_region_encoded`] where the view's planner asked only for a part of the detail stage (`part`, see
+/// `RawDoc::render_region_in`).
+pub fn render_region_encoded_in(doc:&RawDoc,s:&Settings,region:[usize;4],part:Option<[usize;4]>)->Result<Option<Wide>,String>{
  if s.film.is_active()||s.tone_eq_mask||develop::local::active(s){return Ok(None)}
  let s0=s;
  let eff=doc.effective_settings(s);let s=&*eff;
+ // a part of the detail stage computed on its own (weak computers zoomed in)
+ if let Some((st,origin))=doc.region_part(s0,region,part)?{return encoded_from(doc,&st,origin,s,region).map(Some)}
  // the detail stage of this state is on the card: output stage of the crop and wide look chain there
  let on_card=||->Result<Option<Wide>,String>{
   if let Some(c)=wide_on_card().then(||doc.region_developed(s0,s,region,crate::gpu::OutKind::Wide,wide_keep(s))).flatten(){
@@ -138,25 +146,33 @@ pub fn render_region_encoded(doc:&RawDoc,s:&Settings,region:[usize;4])->Result<O
  // crop's output stage runs there as for every later crop (X-Trans false colours included) instead of here
  let st=doc.full_stage(s0)?;
  if let Some(w)=on_card()?{return Ok(Some(w))}
+ encoded_from(doc,&st,[0,0],s,region).map(Some)
+}
+
+/// The wide-gamut crop on the processor from a detail stage `st` whose first pixel is at `origin` of the whole stage
+/// (a part: its brightness map from the preview, its noise brake from its own pixels, `RawDoc::region_input`).
+fn encoded_from(doc:&RawDoc,st:&crate::doc::Stage,origin:[usize;2],s:&Settings,region:[usize;4])->Result<Wide,String>{
+ let whole=origin==[0,0]&&[st.w,st.h]==doc.full_size;
+ let full=if whole{[st.w,st.h]}else{doc.full_size};
+ let (ox,oy)=(origin[0],origin[1]);
  // margin for the legacy texture, plus the reach of every look stage with a neighbourhood (`develop::region::margin`)
- let ([x,y,w,h],[ex,ey,ew,eh])=RawDoc::region_extent(s,[st.w,st.h],region);
- let mask_full=st.mask(doc.lum());
+ let ([x,y,w,h],[ex,ey,ew,eh])=RawDoc::region_extent(s,full,region);
  let params=crate::render::Params::new(doc,s);
- // crop with margin, then dehaze / noise brake as in the sRGB path (cropped dehaze analysis)
- let mut cpx=Vec::with_capacity(ew*eh);let mut cmk=Vec::with_capacity(ew*eh);
- for yy in ey..ey+eh{cpx.extend_from_slice(&st.px[yy*st.w+ex..yy*st.w+ex+ew]);cmk.extend_from_slice(&mask_full[yy*st.w+ex..yy*st.w+ex+ew]);}
- let haze=doc.haze_for(s,st.w,st.h,[ex,ey,ew,eh]);
- let toneq=doc.toneq_for(s,st.w,st.h,[ex,ey,ew,eh]);let prepared=crate::render::prepare(doc,&cpx,ew,eh,&cmk,s,haze.as_ref(),toneq.as_ref(),crate::render::brake_active(s).then(||st.brake_base_crop(ex,ey,ew,eh)));
+ // crop with margin (a part: its whole-image companions from the preview, `RawDoc::region_input`), then dehaze /
+ // noise brake as in the sRGB path (cropped dehaze analysis)
+ let (cpx,cmk)=doc.region_input(st,origin,s,[ex,ey,ew,eh]);
+ let haze=doc.haze_for(s,full[0],full[1],[ex,ey,ew,eh]);
+ let toneq=doc.toneq_for(s,full[0],full[1],[ex,ey,ew,eh]);let prepared=crate::render::prepare(doc,&cpx,ew,eh,&cmk,s,haze.as_ref(),toneq.as_ref(),crate::render::brake_active(s).then(||st.brake_base_crop(ex-ox,ey-oy,ew,eh)));
  let cpx:&[[f32;3]]=prepared.as_deref().unwrap_or(&cpx);
  let mut data=vec![0f32;ew*eh*3];
  data.par_chunks_mut(ew*3).enumerate().for_each(|(yy,row)|{
   for (xx,o) in row.chunks_exact_mut(3).enumerate(){let i=yy*ew+xx;o.copy_from_slice(&params.pixel_extended(cpx[i],cmk[i]))}
  });
- let geo=Geo{full_w:st.w,full_h:st.h,off_x:ex,off_y:ey,scale:1.0,camera:doc.orientation,detail:doc.detail_for(s,None)};
+ let geo=Geo{full_w:full[0],full_h:full[1],off_x:ex,off_y:ey,scale:1.0,camera:doc.orientation,detail:doc.detail_for(s,None)};
  false_colors(doc,&mut data,ew,eh,s,geo);
  legacy_texture(&mut data,ew,eh,s,geo.scale);
  develop::look::wide::apply(&mut data,ew,eh,s,geo)?;
- Ok(Some(cut(&data,ew,[ex,ey,ew,eh],[x,y,w,h])))
+ Ok(cut(&data,ew,[ex,ey,ew,eh],[x,y,w,h]))
 }
 
 /// The crop `inner` out of the computed rectangle `ext` (row length `ew`).

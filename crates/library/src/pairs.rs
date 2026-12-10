@@ -332,7 +332,7 @@ pub fn transfer_of(db: &Db, jpeg_image: i64, raw_image: i64) -> R<Transfer> {
     if j.3.as_deref().is_some_and(|s| !s.trim().is_empty()) && r.3.as_deref().is_none_or(|s| s.trim().is_empty()) {
         t.caption = j.3.clone();
     }
-    for id in [crate::meta_fields::FieldId::Title, crate::meta_fields::FieldId::Creator, crate::meta_fields::FieldId::Copyright] {
+    for id in crate::text_fields::editable_fields().filter(|id| *id != crate::meta_fields::FieldId::Description) {
         if let (Some(v), None) = (crate::text_fields::get(&db.conn, jpeg_image, id), crate::text_fields::get(&db.conn, raw_image, id)) {
             t.texts.push((id, v));
         }

@@ -307,7 +307,7 @@ fn fixed_values(id: &str) -> Vec<(String, String)> {
         "day" => (1..=31).map(|d| (d.to_string(), d.to_string())).collect(),
         "weekday" => (1..=7u8).map(|d| (d.to_string(), crate::library_filter::weekday_name(d).to_string())).chain(std::iter::once(("weekend".to_string(), crate::tr("Wochenende").to_string()))).collect(),
         "time" => [1u8, 2, 3, 0].iter().map(|&t| (search_fields::TIME_OF_DAY[t as usize].to_string(), crate::library_filter::time_of_day_name(t).to_string())).collect(),
-        "label" => [("red", "Etikett Rot"), ("yellow", "Etikett Gelb"), ("green", "Etikett Grün"), ("blue", "Etikett Blau"), ("purple", "Etikett Lila")].iter().map(|(v, t)| (v.to_string(), crate::tr(t).to_string())).collect(),
+        "label" => ["red", "yellow", "green", "blue", "purple"].iter().zip(1u8..).map(|(v, n)| (v.to_string(), crate::label_names_ui::tip(n, false))).collect(),
         "ai" => [("good", "gut"), ("medium", "mittel"), ("reject", "Ausschuss")].iter().map(|(v, t)| (v.to_string(), crate::tr(t).to_string())).collect(),
         "flag" => [("picked", "markiert"), ("rejected", "abgelehnt"), ("none", "ohne")].iter().map(|(v, t)| (v.to_string(), crate::tr(t).to_string())).collect(),
         "has" | "no" => [("keyword", "Stichwort"), ("person", "Person")].iter().map(|(v, t)| (v.to_string(), crate::tr(t).to_string())).collect(),

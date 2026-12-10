@@ -1,20 +1,45 @@
-//! The descriptive texts editable in the Info panel: title, description, creator, copyright. One owner per value:
-//! title in `image_meta.title`, description in `image.caption`, copyright in `image.copyright`, creator in the table
-//! `image_field` (added without a version step). Writing happens on a background thread of the app; every write
-//! returns the values before, for ⌘Z.
+//! The descriptive texts of the catalogue ([`crate::meta_fields`]) in the library: what graineo set and what the
+//! files say. One read path ([`values`], [`sort_keys`]) over two owners:
+//! - set in graineo (Info panel, Lightroom import, sidecar import): title in `image_meta.title`, description in
+//!   `image.caption`, copyright in `image.copyright`, every other editable field in `image_field` (key = field key;
+//!   added without a version step). Per image (a virtual copy has its own texts). Every write returns the values
+//!   before, for ⌘Z.
+//! - read from the file (XMP, IPTC-IIM, EXIF; [`crate::meta_read`]) in the header pass ([`store_read`]), in
+//!   `file_text` (since 1.9.1, added without a version step). Per file: the reader owns these rows and rewrites them
+//!   whenever it reads the file, so it can never overwrite what the user set (that lives in the other tables).
+//!
+//! A value set in graineo always goes before the file's. Two tables rather than one with an origin flag: the two
+//! owners write at different times and keys (image vs file), and keeping them apart makes "the reader never
+//! overwrites an edit" a property of the schema instead of a condition in every statement.
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::meta_fields::FieldId;
+use crate::meta_fields::{self, FieldId, FIELDS};
 
 type R<T> = Result<T, String>;
 
-/// The fields editable in graineo.
-pub const EDITABLE: [FieldId; 4] = [FieldId::Title, FieldId::Description, FieldId::Creator, FieldId::Copyright];
+/// Changes whenever a stored text changes (edits, reading files): caches of sort keys compare it.
+static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// The current generation of the stored texts.
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Relaxed)
+}
+
+fn changed() {
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Every field that can be set in graineo, each owner once (not the caption, which is the description).
+pub fn editable_fields() -> impl Iterator<Item = FieldId> {
+    FIELDS.iter().filter(|d| d.editable && d.id != FieldId::Caption).map(|d| d.id)
+}
 
 /// Can `id` be edited? ("Bildtext" is the description under its Lightroom name.)
 pub fn editable(id: FieldId) -> bool {
-    EDITABLE.contains(&id) || id == FieldId::Caption
+    meta_fields::def(id).editable
 }
 
 /// The field that owns the value of `id` (the caption is the description).
@@ -22,16 +47,164 @@ pub fn owner(id: FieldId) -> FieldId {
     if id == FieldId::Caption { FieldId::Description } else { id }
 }
 
-/// The value of `id` stored for `image` (empty texts count as none).
-pub fn get(conn: &Connection, image: i64, id: FieldId) -> Option<String> {
-    let sql = match owner(id) {
+/// The SQL of the value set in graineo for `id` (`?1` = image); `None` for a field that cannot be set.
+fn edited_sql(id: FieldId) -> Option<&'static str> {
+    Some(match owner(id) {
         FieldId::Title => "SELECT title FROM image_meta WHERE image=?1",
         FieldId::Description => "SELECT caption FROM image WHERE id=?1",
         FieldId::Copyright => "SELECT copyright FROM image WHERE id=?1",
-        FieldId::Creator => "SELECT value FROM image_field WHERE image=?1 AND key='creator'",
+        o if editable(o) => "SELECT value FROM image_field WHERE image=?1 AND key=?2",
         _ => return None,
+    })
+}
+
+/// The value set in graineo for `id` of `image` (empty texts count as none).
+pub fn get(conn: &Connection, image: i64, id: FieldId) -> Option<String> {
+    let sql = edited_sql(id)?;
+    let key = meta_fields::def(owner(id)).key;
+    let r = if sql.contains("?2") { conn.query_row(sql, params![image, key], |r| r.get::<_, Option<String>>(0)) } else { conn.query_row(sql, [image], |r| r.get::<_, Option<String>>(0)) };
+    r.optional().ok().flatten().flatten().filter(|t| !t.trim().is_empty())
+}
+
+/// Where a stored value comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// set in graineo (or taken over from Lightroom or a sidecar)
+    Library,
+    /// read from the file
+    File,
+}
+
+/// The stored texts of one image.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stored {
+    /// the file has been read into the library (otherwise the file's fields are not known yet)
+    pub read: bool,
+    /// every field with a value, the one set in graineo before the file's
+    pub fields: Vec<(FieldId, String, Origin)>,
+}
+
+impl Stored {
+    pub fn get(&self, id: FieldId) -> Option<(&str, Origin)> {
+        self.fields.iter().find(|(f, ..)| *f == id).map(|(_, v, o)| (v.as_str(), *o))
+    }
+}
+
+/// Every stored text of `image` (one look at the tables).
+pub fn values(conn: &Connection, image: i64) -> Stored {
+    let mut out = Stored::default();
+    let file = conn.query_row("SELECT file, (SELECT text_read FROM file WHERE id=image.file) FROM image WHERE id=?1", [image], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))).optional().ok().flatten();
+    let Some((file, text_read)) = file else { return out };
+    out.read = text_read == Some(1);
+    for id in [FieldId::Title, FieldId::Description, FieldId::Copyright] {
+        if let Some(v) = get(conn, image, id) {
+            out.fields.push((id, v, Origin::Library));
+        }
+    }
+    let rows = |sql: &str, at: i64| -> Vec<(String, String)> {
+        conn.prepare_cached(sql).and_then(|mut st| st.query_map([at], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect())).unwrap_or_default()
     };
-    conn.query_row(sql, [image], |r| r.get::<_, Option<String>>(0)).optional().ok().flatten().flatten().filter(|t| !t.trim().is_empty())
+    for (k, v) in rows("SELECT key, value FROM image_field WHERE image=?1", image) {
+        if let Some(id) = meta_fields::by_key(&k).filter(|id| editable(*id)) {
+            if !v.trim().is_empty() {
+                out.fields.push((id, v, Origin::Library));
+            }
+        }
+    }
+    {
+        for (k, v) in rows("SELECT key, value FROM file_text WHERE file=?1", file) {
+            if let Some(id) = meta_fields::by_key(&k) {
+                if out.get(id).is_none() && !v.trim().is_empty() {
+                    out.fields.push((id, v, Origin::File));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Store what was read from a file (inside the caller's transaction): the rows of the file are replaced.
+pub fn store_read(conn: &Connection, file: i64, m: &crate::meta_read::FileMeta) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM file_text WHERE file=?1", [file])?;
+    let mut st = conn.prepare_cached("INSERT OR REPLACE INTO file_text(file, key, value) VALUES(?1, ?2, ?3)")?;
+    for (id, v) in &m.texts {
+        let d = meta_fields::def(*id);
+        if d.stored() {
+            st.execute(params![file, d.key, v])?;
+        }
+    }
+    changed();
+    Ok(())
+}
+
+/// The value of `id` for every image that has one (set in graineo before read from the file), for sorting. Read
+/// only from the library (an index per key), never from files; images without a value are not listed.
+pub fn sort_keys(conn: &Connection, id: FieldId) -> R<std::collections::HashMap<i64, SortKey>> {
+    let f = |e: rusqlite::Error| e.to_string();
+    let d = meta_fields::def(owner(id));
+    let edited = match d.id {
+        FieldId::Title => "(SELECT title FROM image_meta WHERE image=i.id)",
+        FieldId::Description => "i.caption",
+        FieldId::Copyright => "i.copyright",
+        _ if d.editable => "(SELECT value FROM image_field WHERE image=i.id AND key=?1)",
+        _ => "NULL",
+    };
+    let sql = format!(
+        "SELECT id, v FROM (SELECT i.id, COALESCE(NULLIF(TRIM({edited}), ''), (SELECT value FROM file_text WHERE file=i.file AND key=?1)) AS v FROM image i) WHERE v IS NOT NULL AND TRIM(v) <> ''"
+    );
+    let mut st = conn.prepare(&sql).map_err(f)?;
+    let rows = st.query_map([d.key], |r| Ok((r.get::<_, i64>(0)?, SortKey::new(&r.get::<_, String>(1)?)))).map_err(f)?.collect::<rusqlite::Result<_>>().map_err(f)?;
+    Ok(rows)
+}
+
+/// `info` key: the files of a library from before 1.9.1 were read once more for the fields ([`mark_reread_once`]).
+pub const REREAD_KEY: &str = "text_fields_read_1";
+
+/// Once per library: every file read before 1.9.1 (search texts only) is read again by the header pass, which now
+/// also stores the fields. Uses the pass's own state (`file.text_read = 0`): in the background, at its pace,
+/// continued after a restart, unreachable files later.
+pub fn mark_reread_once(db: &crate::db::Db) {
+    if db.info(REREAD_KEY).is_some() {
+        return;
+    }
+    let done = db.conn.execute("UPDATE file SET text_read = 0 WHERE text_read = 1 AND NOT EXISTS(SELECT 1 FROM file_text t WHERE t.file = file.id)", []).is_ok();
+    if done {
+        let _ = db.set_info(REREAD_KEY, "1");
+    }
+}
+
+/// Are files still waiting to have their texts read (the header pass is behind)? For the line under a sort by a field.
+pub fn reading_pending(conn: &Connection) -> bool {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM file WHERE text_read = 0 AND status = 0 AND format <> 'VIDEO')", [], |r| r.get::<_, bool>(0)).unwrap_or(false)
+}
+
+/// The value of a photo in a sort by a text field: compared without case and accents (`ä` beside `a`, `ß` as `ss`),
+/// then by the exact text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SortKey {
+    folded: String,
+    text: String,
+}
+
+impl SortKey {
+    pub fn new(text: &str) -> SortKey {
+        SortKey { folded: crate::search::fold_text(text.trim()), text: text.trim().to_string() }
+    }
+}
+
+/// The order of two photos in a sort by a text field: a photo without a value after every photo with one, in both
+/// directions (`descending` turns only the values round). `Equal`: the caller decides (capture time, then name).
+pub fn cmp_keys(a: Option<&SortKey>, b: Option<&SortKey>, descending: bool) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(a), Some(b)) => {
+            let o = a.folded.cmp(&b.folded).then_with(|| a.text.cmp(&b.text));
+            if descending { o.reverse() } else { o }
+        }
+    }
 }
 
 /// Set `id` of these images to `value` (`None` or blank: removed), in one transaction. Returns the values before
@@ -78,27 +251,36 @@ pub fn put_quiet(conn: &Connection, image: i64, id: FieldId, v: Option<&str>) ->
         FieldId::Copyright => {
             conn.execute("UPDATE image SET copyright=?2, changed=?3 WHERE id=?1", params![image, v, now]).map_err(f)?;
         }
-        FieldId::Creator => match v {
-            Some(v) => {
-                conn.execute("INSERT INTO image_field(image, key, value, time) VALUES(?1, 'creator', ?2, ?3) ON CONFLICT(image, key) DO UPDATE SET value=excluded.value, time=excluded.time", params![image, v, now]).map_err(f)?;
+        o if editable(o) => {
+            let key = meta_fields::def(o).key;
+            match v {
+                Some(v) => {
+                    conn.execute("INSERT INTO image_field(image, key, value, time) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(image, key) DO UPDATE SET value=excluded.value, time=excluded.time", params![image, key, v, now]).map_err(f)?;
+                }
+                None => {
+                    conn.execute("DELETE FROM image_field WHERE image=?1 AND key=?2", params![image, key]).map_err(f)?;
+                }
             }
-            None => {
-                conn.execute("DELETE FROM image_field WHERE image=?1 AND key='creator'", [image]).map_err(f)?;
-            }
-        },
+        }
         _ => return Err(format!("field {id:?} is not editable")),
     }
+    changed();
     Ok(())
+}
+
+/// The texts set in graineo in `image_field` (every editable field without a column of its own) as (XMP name,
+/// value): what a sidecar written from the library carries besides title, description, creator and copyright.
+pub fn sidecar_extras(conn: &Connection, image: i64) -> Vec<(&'static str, String)> {
+    FIELDS
+        .iter()
+        .filter(|d| d.editable && !matches!(d.id, FieldId::Title | FieldId::Caption | FieldId::Description | FieldId::Copyright | FieldId::Creator))
+        .filter_map(|d| Some((*d.xmp.first()?, get(conn, image, d.id)?)))
+        .collect()
 }
 
 /// The XMP name of an editable field in a sidecar.
 pub fn xmp_name(id: FieldId) -> &'static str {
-    match owner(id) {
-        FieldId::Title => "dc:title",
-        FieldId::Description => "dc:description",
-        FieldId::Creator => "dc:creator",
-        _ => "dc:rights",
-    }
+    meta_fields::def(owner(id)).xmp.first().copied().unwrap_or("dc:rights")
 }
 
 /// Set a text in these sidecars (photos only viewed, with the switch for XMP on); returns the values before.
@@ -126,14 +308,17 @@ pub fn copy_missing(conn: &Connection, from: i64, to: i64) -> rusqlite::Result<u
 }
 
 /// The descriptive texts of an exported file: the value set in graineo (library photos, `image > 0`), else the one
-/// of the original (its EXIF/IPTC/XMP and its sidecar, [`crate::meta_read`]). Creator and copyright always, title and
-/// description only with the level "Alles" (`personal`). Serial numbers and other fields never.
+/// of the original (its EXIF/IPTC/XMP and its sidecar, [`crate::meta_read`]). The fields the catalogue marks as
+/// personal (title, description, contact, places …) only with the level "Alles" (`personal`), the others (creator,
+/// copyright, credit, source, usage terms) always. Serial numbers and other read-only fields never.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExportTexts {
     pub creator: Option<String>,
     pub copyright: Option<String>,
     pub title: Option<String>,
     pub description: Option<String>,
+    /// the further editable fields (XMP name, value), already filtered by `personal`
+    pub extra: Vec<(&'static str, String)>,
 }
 
 pub fn for_export(conn: Option<&Connection>, image: i64, original: &std::path::Path, personal: bool) -> ExportTexts {
@@ -144,7 +329,18 @@ pub fn for_export(conn: Option<&Connection>, image: i64, original: &std::path::P
         copyright: pick(FieldId::Copyright),
         title: personal.then(|| pick(FieldId::Title)).flatten(),
         description: personal.then(|| pick(FieldId::Description)).flatten(),
+        extra: export_extras(personal, pick),
     }
+}
+
+/// The editable fields besides the four of [`ExportTexts`] that leave graineo on export, with their values.
+fn export_extras(personal: bool, pick: impl Fn(FieldId) -> Option<String>) -> Vec<(&'static str, String)> {
+    FIELDS
+        .iter()
+        .filter(|d| d.editable && (personal || !d.personal))
+        .filter(|d| !matches!(d.id, FieldId::Title | FieldId::Caption | FieldId::Description | FieldId::Creator | FieldId::Copyright))
+        .filter_map(|d| Some((*d.xmp.first()?, pick(d.id)?)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -166,7 +362,7 @@ mod tests {
             )
             .unwrap();
         let (a, b) = (20, 21);
-        for id in EDITABLE {
+        for id in editable_fields() {
             let before = set(&db.conn, &[a, b], id, Some(" Wert ")).unwrap();
             assert_eq!(before, vec![(a, None), (b, None)]);
             assert_eq!(get(&db.conn, a, id).as_deref(), Some("Wert"));
@@ -307,6 +503,282 @@ mod export_tests {
             }
         }
         drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// 1.9.1: the IPTC fields in the library: read values per file, edited ones before them and never overwritten by a
+/// new read, sorting, the one-time read of an older library, export levels, sidecar.
+#[cfg(test)]
+mod library_tests {
+    use super::*;
+    use crate::meta_read::FileMeta;
+
+    fn library(name: &str) -> (std::path::PathBuf, crate::db::Db) {
+        let d = std::env::temp_dir().join(format!("graineo-text-fields-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let db = crate::db::Db::open(&d.join("library.sqlite")).unwrap();
+        db.conn
+            .execute_batch(
+                "INSERT INTO root_folder(id, path, name, origin) VALUES(1, '/fotos/', 'fotos', 'own');
+                 INSERT INTO folder(id, root, path) VALUES(1, 1, '');",
+            )
+            .unwrap();
+        (d, db)
+    }
+
+    fn meta(list: &[(FieldId, &str)]) -> FileMeta {
+        FileMeta { texts: list.iter().map(|(f, v)| (*f, v.to_string())).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn edited_values_go_first_and_survive_reading() {
+        let (d, db) = library("prec");
+        db.conn.execute_batch("INSERT INTO file(id, folder, name, format, text_read) VALUES(10, 1, 'a.jpg', 'JPG', 1); INSERT INTO image(id, file) VALUES(20, 10); INSERT INTO image(id, file, copy) VALUES(21, 10, 'Kopie 1');").unwrap();
+        store_read(&db.conn, 10, &meta(&[(FieldId::City, "Datei-Stadt"), (FieldId::ContactEmail, "datei@example.org"), (FieldId::CameraSerial, "123")])).unwrap();
+        let v = values(&db.conn, 20);
+        assert!(v.read);
+        assert_eq!(v.get(FieldId::City), Some(("Datei-Stadt", Origin::File)));
+        assert_eq!(v.get(FieldId::CameraSerial), Some(("123", Origin::File)));
+        // set in graineo for one of the two images of the file (a virtual copy keeps the file's value)
+        let gen = generation();
+        set(&db.conn, &[20], FieldId::City, Some("Eigene Stadt")).unwrap();
+        assert!(generation() > gen);
+        assert_eq!(values(&db.conn, 20).get(FieldId::City), Some(("Eigene Stadt", Origin::Library)));
+        assert_eq!(values(&db.conn, 21).get(FieldId::City), Some(("Datei-Stadt", Origin::File)));
+        // reading the file again (changed by another program) replaces only the read values
+        store_read(&db.conn, 10, &meta(&[(FieldId::City, "Neue Datei-Stadt")])).unwrap();
+        assert_eq!(values(&db.conn, 20).get(FieldId::City), Some(("Eigene Stadt", Origin::Library)));
+        assert_eq!(values(&db.conn, 21).get(FieldId::City), Some(("Neue Datei-Stadt", Origin::File)));
+        assert_eq!(values(&db.conn, 21).get(FieldId::ContactEmail), None, "gone from the file: gone");
+        // removing the own value shows the file's again
+        set(&db.conn, &[20], FieldId::City, None).unwrap();
+        assert_eq!(values(&db.conn, 20).get(FieldId::City), Some(("Neue Datei-Stadt", Origin::File)));
+        // every editable field round trips through set/get/restore
+        for id in editable_fields() {
+            let before = set(&db.conn, &[20], id, Some("W")).unwrap();
+            assert_eq!(get(&db.conn, 20, id).as_deref(), Some("W"), "{id:?}");
+            restore(&db.conn, id, &before).unwrap();
+        }
+        // a file not read yet: the panel falls back to the file
+        db.conn.execute("UPDATE file SET text_read=0 WHERE id=10", []).unwrap();
+        assert!(!values(&db.conn, 20).read);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn sort_keys_empty_last_ties_case_and_umlauts() {
+        let (d, db) = library("sort");
+        for i in 1..=6 {
+            db.conn.execute("INSERT INTO file(id, folder, name, format, text_read) VALUES(?1, 1, ?2, 'JPG', 1)", rusqlite::params![i, format!("{i}.jpg")]).unwrap();
+            db.conn.execute("INSERT INTO image(id, file) VALUES(?1, ?1)", [i]).unwrap();
+        }
+        store_read(&db.conn, 1, &meta(&[(FieldId::City, "Zürich")])).unwrap();
+        store_read(&db.conn, 2, &meta(&[(FieldId::City, "ärzteort")])).unwrap();
+        store_read(&db.conn, 3, &meta(&[(FieldId::City, "Berlin")])).unwrap();
+        store_read(&db.conn, 4, &meta(&[(FieldId::City, "berlin")])).unwrap();
+        set(&db.conn, &[5], FieldId::City, Some("Aachen")).unwrap();
+        // image 6 without a value; a blank one counts as none
+        let keys = sort_keys(&db.conn, FieldId::City).unwrap();
+        assert_eq!(keys.len(), 5);
+        let order = |desc: bool| {
+            let mut v: Vec<i64> = (1..=6).collect();
+            v.sort_by(|a, b| cmp_keys(keys.get(a), keys.get(b), desc).then(a.cmp(b)));
+            v
+        };
+        // Aachen, ärzteort (ä beside a), Berlin, berlin (case only decides after the text), Zürich, then the empty
+        assert_eq!(order(false), vec![5, 2, 3, 4, 1, 6]);
+        assert_eq!(order(true), vec![1, 4, 3, 2, 5, 6], "empty stays at the end");
+        let berlin = (SortKey::new("Berlin"), SortKey::new("Berlin"));
+        assert_eq!(cmp_keys(Some(&berlin.0), Some(&berlin.1), false), std::cmp::Ordering::Equal, "a tie goes to the caller");
+        // title and copyright from their own columns
+        set(&db.conn, &[6], FieldId::Title, Some("Titel")).unwrap();
+        assert_eq!(sort_keys(&db.conn, FieldId::Title).unwrap().len(), 1);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A library of 1.9.0: no schema step (1.9.0 opens it, `schema_compatible` unchanged); the files already read
+    /// are read once more, unreachable ones later.
+    #[test]
+    fn older_library_is_read_once_and_stays_compatible() {
+        let (d, db) = library("compat");
+        db.conn.execute_batch("INSERT INTO file(id, folder, name, format, text_read) VALUES(1, 1, 'a.jpg', 'JPG', 1), (2, 1, 'b.jpg', 'JPG', -1);").unwrap();
+        mark_reread_once(&db);
+        let state = |id: i64| db.conn.query_row("SELECT text_read FROM file WHERE id=?1", [id], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((state(1), state(2)), (0, -1));
+        assert!(reading_pending(&db.conn));
+        db.conn.execute("UPDATE file SET text_read=1 WHERE id=1", []).unwrap();
+        mark_reread_once(&db);
+        assert_eq!(state(1), 1, "only once");
+        assert!(!reading_pending(&db.conn));
+        let version: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 23, "no version step: 1.9.0 (schema 23) opens the library");
+        assert_eq!(crate::db::VERSION, 23);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn export_with_and_without_personal_data() {
+        let (d, db) = library("export");
+        let orig = d.join("o.jpg");
+        std::fs::write(&orig, crate::exif_header::tests::jpeg_with(None)).unwrap();
+        db.conn.execute_batch("INSERT INTO file(id, folder, name, format) VALUES(10, 1, 'o.jpg', 'JPG'); INSERT INTO image(id, file) VALUES(20, 10);").unwrap();
+        set(&db.conn, &[20], FieldId::Credit, Some("Agentur")).unwrap();
+        set(&db.conn, &[20], FieldId::ContactEmail, Some("ich@example.org")).unwrap();
+        set(&db.conn, &[20], FieldId::City, Some("Bremen")).unwrap();
+        let open = for_export(Some(&db.conn), 20, &orig, false);
+        assert_eq!(open.extra, vec![("photoshop:Credit", "Agentur".to_string())], "no contact, no place without the personal level");
+        let all = for_export(Some(&db.conn), 20, &orig, true);
+        for want in [("photoshop:Credit", "Agentur"), ("Iptc4xmpCore:CiEmailWork", "ich@example.org"), ("photoshop:City", "Bremen")] {
+            assert!(all.extra.contains(&(want.0, want.1.to_string())), "{want:?} in {:?}", all.extra);
+        }
+        // the own writer (Windows, Linux, PNG): the exported XMP carries them, the contact as its struct
+        let own = crate::export_meta::OwnFields { fields: crate::imageio::ExportFields { personal: true, texts: all.extra.clone(), ..Default::default() }, width: 1, height: 1 };
+        let packet = crate::export_meta::xmp_packet_for_tests(&own).unwrap();
+        let m = crate::meta_read::from_parts(None, Some(&packet));
+        assert_eq!(m.text(FieldId::ContactEmail), Some("ich@example.org"));
+        assert_eq!(m.text(FieldId::Credit), Some("Agentur"));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The sidecar written from the library and the one of a viewed photo carry the further texts; the contact parts
+    /// stay together in their struct and the parts not changed are kept.
+    #[test]
+    fn sidecar_texts_and_contact_struct() {
+        let old = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""><Iptc4xmpCore:CreatorContactInfo Iptc4xmpCore:CiAdrCity="Alt-Stadt" Iptc4xmpCore:CiTelWork="0421"/></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let new = crate::xmp::set_texts_in(old, &[("Iptc4xmpCore:CiAdrCity", Some("Bremen")), ("photoshop:AuthorsPosition", Some("Fotografin"))]).unwrap();
+        assert!(new.contains("xmlns:photoshop=") && new.contains("xmlns:Iptc4xmpCore="), "{new}");
+        let m = crate::meta_read::from_parts(None, Some(&new));
+        assert_eq!(m.text(FieldId::ContactCity), Some("Bremen"));
+        assert_eq!(m.text(FieldId::ContactPhone), Some("0421"), "kept: {new}");
+        assert_eq!(m.text(FieldId::CreatorJobTitle), Some("Fotografin"));
+        assert_eq!(new.matches("CreatorContactInfo").count(), 2, "one struct: {new}");
+        let removed = crate::xmp::set_texts_in(&new, &[("Iptc4xmpCore:CiAdrCity", None), ("Iptc4xmpCore:CiTelWork", None)]).unwrap();
+        assert!(!removed.contains("CreatorContactInfo"), "{removed}");
+        // the library's sidecar
+        let (d, db) = library("sidecar");
+        db.conn.execute_batch("INSERT INTO file(id, folder, name, format) VALUES(10, 1, 'a.jpg', 'JPG'); INSERT INTO image(id, file) VALUES(20, 10);").unwrap();
+        set(&db.conn, &[20], FieldId::Headline, Some("Schlagzeile")).unwrap();
+        set(&db.conn, &[20], FieldId::ContactUrl, Some("https://example.org")).unwrap();
+        let (_, w) = crate::sync::db_values(&db, 10).unwrap().unwrap();
+        let text = crate::xmp::insert_into(old, &w).unwrap();
+        let m = crate::meta_read::from_parts(None, Some(&text));
+        assert_eq!(m.text(FieldId::Headline), Some("Schlagzeile"));
+        assert_eq!(m.text(FieldId::ContactUrl), Some("https://example.org"));
+        assert_eq!(m.text(FieldId::ContactCity), Some("Alt-Stadt"));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// Measurement (not run by default): sorting by a text field in a library of 100 000 photos, and the size of
+/// `file_text`. `cargo test -p library --release -- --ignored --nocapture measure_sort_100k`
+#[cfg(test)]
+mod measure {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn measure_sort_100k() {
+        let d = std::env::temp_dir().join(format!("graineo-text-fields-measure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let db = crate::db::Db::open(&d.join("library.sqlite")).unwrap();
+        db.conn.execute_batch("INSERT INTO root_folder(id, path, name, origin) VALUES(1, '/fotos/', 'fotos', 'own'); INSERT INTO folder(id, root, path) VALUES(1, 1, '');").unwrap();
+        let n = 100_000i64;
+        let cities = ["Bremen", "Hamburg", "Zürich", "Ålesund", "berlin", "Oia", "Kyōto", "Aachen"];
+        let tx = db.conn.unchecked_transaction().unwrap();
+        for i in 1..=n {
+            tx.execute("INSERT INTO file(id, folder, name, format, text_read) VALUES(?1, 1, ?2, 'JPG', 1)", rusqlite::params![i, format!("IMG_{i:06}.jpg")]).unwrap();
+            tx.execute("INSERT INTO image(id, file) VALUES(?1, ?1)", [i]).unwrap();
+            // typical photo: creator, copyright, city, country, headline on most; nothing on 30 %
+            if i % 10 < 7 {
+                let m = crate::meta_read::FileMeta {
+                    texts: vec![
+                        (FieldId::Creator, "Christiane Beispiel".into()),
+                        (FieldId::Copyright, "© 2026 Christiane Beispiel".into()),
+                        (FieldId::City, format!("{} {}", cities[(i % 8) as usize], i % 97)),
+                        (FieldId::Country, "Deutschland".into()),
+                        (FieldId::Headline, format!("Überschrift {}", i % 1000)),
+                        (FieldId::DateCreated, "2026-05-04T10:11:12".into()),
+                    ],
+                    ..Default::default()
+                };
+                store_read(&tx, i, &m).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        db.conn.execute_batch("ANALYZE").unwrap();
+        let size: i64 = db.conn.query_row("SELECT sum(pgsize) FROM dbstat WHERE name IN ('file_text', 'file_text_key')", [], |r| r.get(0)).unwrap_or(-1);
+        let rows: i64 = db.conn.query_row("SELECT count(*) FROM file_text", [], |r| r.get(0)).unwrap();
+        for _ in 0..2 {
+            let t = std::time::Instant::now();
+            let keys = sort_keys(&db.conn, FieldId::City).unwrap();
+            let q = t.elapsed();
+            let mut v: Vec<i64> = (1..=n).collect();
+            let t2 = std::time::Instant::now();
+            v.sort_by(|a, b| cmp_keys(keys.get(a), keys.get(b), false).then(a.cmp(b)));
+            eprintln!("sort 100k by city: query {:.1} ms ({} values), order {:.1} ms", q.as_secs_f64() * 1000.0, keys.len(), t2.elapsed().as_secs_f64() * 1000.0);
+        }
+        let t = std::time::Instant::now();
+        let _ = sort_keys(&db.conn, FieldId::Title).unwrap();
+        eprintln!("sort 100k by title (own column, no values): query {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        eprintln!("file_text: {rows} rows, {:.1} MB with index ({:.0} bytes per photo)", size as f64 / 1e6, size as f64 / n as f64);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// 1.9.1: the further IPTC texts in an exported JPEG (on the Mac through ImageIO, elsewhere the own writer):
+/// the contact as its struct, read back by the own reader; without the personal level no personal field.
+#[cfg(test)]
+mod export_iptc_tests {
+    use super::*;
+
+    #[test]
+    fn exported_file_carries_contact_only_with_personal() {
+        let dir = std::env::temp_dir().join(format!("graineo-export-iptc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orig = dir.join("orig.jpg");
+        std::fs::write(&orig, crate::exif_header::tests::jpeg_with(None)).unwrap();
+        let pick = |id: FieldId| -> Option<String> {
+            Some(match id {
+                FieldId::ContactEmail => "ich@example.org".into(),
+                FieldId::ContactCity => "Bremen".into(),
+                FieldId::Credit => "Agentur".into(),
+                FieldId::Sublocation => "Altstadt".into(),
+                _ => return None,
+            })
+        };
+        for personal in [true, false] {
+            let texts = export_extras(personal, pick);
+            // JPEG: ImageIO on the Mac, the own writer elsewhere (the own reader reads no PNG XMP back)
+            for ext in ["jpg"] {
+                let out = dir.join(format!("out-{personal}.{ext}"));
+                image::RgbImage::from_pixel(8, 8, image::Rgb([120, 90, 60])).save(&out).unwrap();
+                let f = crate::imageio::ExportFields { personal, texts: texts.clone(), ..Default::default() };
+                crate::export_meta::write(&out, &orig, &f).unwrap();
+                let m = crate::meta_read::read(&out);
+                assert_eq!(m.text(FieldId::Credit), Some("Agentur"), "{ext} {personal}");
+                if personal {
+                    assert_eq!(m.text(FieldId::ContactEmail), Some("ich@example.org"), "{ext}: contact through the struct");
+                    assert_eq!(m.text(FieldId::ContactCity), Some("Bremen"), "{ext}");
+                    assert_eq!(m.text(FieldId::Sublocation), Some("Altstadt"), "{ext}");
+                    let x = String::from_utf8_lossy(crate::exif_header::read(&out).unwrap().xmp.as_deref().unwrap_or_default()).into_owned();
+                    assert!(x.contains("CreatorContactInfo"), "{ext}: {x}");
+                } else {
+                    for id in [FieldId::ContactEmail, FieldId::ContactCity, FieldId::Sublocation] {
+                        assert_eq!(m.text(id), None, "{ext}: {id:?} without the personal level");
+                    }
+                }
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

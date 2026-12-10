@@ -15,7 +15,7 @@
 # Windows (not tested yet), from Git Bash:  scripts/gpu-equivalence.sh dx12   (or vulkan)
 # PowerShell equivalent:
 #   $env:WGPU_BACKEND="dx12"; $env:GRAINEO_GPU_EQUIVALENCE="dx12"; $env:GRAINEO_DATA_DIR="$env:TEMP\graineo-eq";
-#   cargo test --release -p pools -p develop -p rawdev -p masks -- --nocapture --test-threads=1 2>&1 | Tee-Object eq.log
+#   cargo test --release -p pools -p develop -p rawdev -p masks --features develop/spp-gpu -- --nocapture --test-threads=1 2>&1 | Tee-Object eq.log
 #   then check eq.log: one "gpu-equivalence adapter:" line, no "FAILED", no "skipped".
 set -u -o pipefail
 
@@ -33,7 +33,9 @@ out="${EQ_OUT:-${TMPDIR:-/tmp}/gpu-equivalence-$backend}"
 mkdir -p "$out/data"
 log="$out/test.log"; summary="$out/summary.txt"
 
-features=()
+# the Merrill noise reduction on the card (develop's `spp-gpu`, as the app builds it): without it its equivalence
+# test has nothing to compare and counts as skipped
+features=(--features develop/spp-gpu)
 export WGPU_BACKEND="$wgpu" GRAINEO_GPU_EQUIVALENCE="$want"
 export GRAINEO_DATA_DIR="$out/data" GRAINEO_LIBRARY_SIDECARS=0 GRAINEO_LIBRARY_NO_SYNC=1
 if [ "${software:-0}" = 1 ]; then
@@ -42,17 +44,17 @@ if [ "${software:-0}" = 1 ]; then
   icd="$(ls "$brew_prefix"/share/vulkan/icd.d/lvp_icd.*.json 2>/dev/null | head -1)"
   [ -n "$icd" ] || { echo "lavapipe not found: brew install mesa vulkan-loader" >&2; exit 2; }
   export VK_DRIVER_FILES="$icd" DYLD_FALLBACK_LIBRARY_PATH="$brew_prefix/lib" GRAINEO_GPU_ALLOW_SOFTWARE=1
-  features=(--features pools/vulkan-portability)
+  features+=(--features pools/vulkan-portability)
 elif [ "$wgpu" = vulkan ] && [ "$(uname)" = Darwin ]; then
-  features=(--features pools/vulkan-portability)
+  features+=(--features pools/vulkan-portability)
 fi
 
 if [ -n "${GRAINEO_EQ_PHOTOS:-}" ]; then
   x3f=$(ls "$GRAINEO_EQ_PHOTOS"/*.[xX]3[fF] 2>/dev/null | paste -sd: -)
   png=$(ls "$GRAINEO_EQ_PHOTOS"/*.png 2>/dev/null | paste -sd: -)   # look tests take developed 16-bit PNGs
   raf=$(ls "$GRAINEO_EQ_PHOTOS"/*.[rR][aA][fF] 2>/dev/null | head -1)
-  : "${GRAINEO_TEST_MERRILL_PHOTOS:=$x3f}" "${GRAINEO_TEST_LOOK_PHOTOS:=$png}" "${GRAINEO_TEST_RAF:=$raf}"
-  export GRAINEO_TEST_MERRILL_PHOTOS GRAINEO_TEST_LOOK_PHOTOS GRAINEO_TEST_RAF
+  : "${GRAINEO_TEST_MERRILL_PHOTOS:=$x3f}" "${GRAINEO_TEST_LOOK_PHOTOS:=$png}" "${GRAINEO_TEST_RAF:=$raf}" "${GRAINEO_TEST_MERRILL_FILE:=${x3f%%:*}}"
+  export GRAINEO_TEST_MERRILL_PHOTOS GRAINEO_TEST_LOOK_PHOTOS GRAINEO_TEST_RAF GRAINEO_TEST_MERRILL_FILE
 fi
 
 echo "backend $backend (WGPU_BACKEND=$wgpu), log $log"
@@ -71,8 +73,11 @@ passed=$(grep -E '^test .* \.\.\. ok$' -c "$log")
 failed=$(grep -E '^test .* \.\.\. FAILED$' "$log" | sed 's/^test //;s/ \.\.\. FAILED$//')
 # skips of GPU tests are errors; other photo tests that lack their sample files are only listed
 skip_all=$(grep -iE 'skipped' "$log" | grep -vE '^test .* \.\.\. ok$' | sort | uniq -c)
-skipped=$(printf '%s\n' "$skip_all" | grep -iE 'graphics card|gpu|card|LOOK_PHOTOS|MERRILL_PHOTOS|QUATTRO_PHOTOS|TEST_RAF' || true)
-other_skips=$(printf '%s\n' "$skip_all" | grep -viE 'graphics card|gpu|card|LOOK_PHOTOS|MERRILL_PHOTOS|QUATTRO_PHOTOS|TEST_RAF' | grep . || true)
+# (the processor-only Merrill comparison skips itself while `spp-gpu` is on: not a GPU test)
+processor_only='feature spp-gpu on'
+skipped=$(printf '%s\n' "$skip_all" | grep -v "$processor_only" | grep -iE 'graphics card|gpu|card|LOOK_PHOTOS|MERRILL_PHOTOS|QUATTRO_PHOTOS|TEST_RAF' || true)
+other_skips=$(printf '%s\n' "$skip_all" | grep -v "$processor_only" | grep -viE 'graphics card|gpu|card|LOOK_PHOTOS|MERRILL_PHOTOS|QUATTRO_PHOTOS|TEST_RAF' | grep . || true)
+other_skips=$(printf '%s\n%s\n' "$other_skips" "$(printf '%s\n' "$skip_all" | grep "$processor_only" || true)" | grep . || true)
 nfail=$(printf '%s' "$failed" | grep -c . || true)
 nskip=$(printf '%s' "$skipped" | grep -c . || true)
 {

@@ -20,7 +20,40 @@ use std::sync::{Arc, Mutex};
 pub struct Weight {
     pub width: usize,
     pub height: usize,
-    pub data: Vec<f32>,
+    /// the values it is taken from, `source_width` per row, this image's area from `offset` (x, y): for a Merrill the
+    /// preparation's own capture of the larger valid area, shared instead of copied (≈ 60 MB per photo,
+    /// [`crate::merrill_highlights::weight_of`]); cut out only while the sliders are applied ([`Self::values`])
+    source: Arc<Vec<f32>>,
+    source_width: usize,
+    offset: (usize, usize),
+}
+
+impl Weight {
+    /// A weight of its own values (`width` × `height`).
+    pub fn new(width: usize, height: usize, data: Vec<f32>) -> Weight {
+        Weight { width, height, source: Arc::new(data), source_width: width, offset: (0, 0) }
+    }
+
+    /// The `width` × `height` area in the middle of `source` (`source_width` × `source_height`, shrunk evenly on both
+    /// sides), without copying; `None` when it does not fit.
+    pub fn centred_in(source: Arc<Vec<f32>>, source_width: usize, source_height: usize, width: usize, height: usize) -> Option<Weight> {
+        let offset = (source_width.checked_sub(width)? / 2, source_height.checked_sub(height)? / 2);
+        (source.len() >= source_width * source_height).then_some(Weight { width, height, source, source_width, offset })
+    }
+
+    /// The values row by row (`width` × `height`): borrowed when the source is exactly this area, otherwise cut out.
+    pub fn values(&self) -> std::borrow::Cow<'_, [f32]> {
+        let (ox, oy) = self.offset;
+        if (ox, oy) == (0, 0) && self.source_width == self.width {
+            return std::borrow::Cow::Borrowed(&self.source[..self.width * self.height]);
+        }
+        let mut data = vec![0f32; self.width * self.height];
+        data.par_chunks_mut(self.width).enumerate().for_each(|(y, row)| {
+            let at = (y + oy) * self.source_width + ox;
+            row.copy_from_slice(&self.source[at..at + self.width]);
+        });
+        std::borrow::Cow::Owned(data)
+    }
 }
 
 /// Pixels of the image per Quattro grid cell for the colour slider's reach.
@@ -85,12 +118,13 @@ pub fn apply(lin: &mut crate::Linear, w: &Weight, colour: f32, structure: f32) {
     }
     let kc = crate::highlight_rebuild::colour_factor(colour);
     let ks = crate::highlight_rebuild::structure_factor(structure);
+    let wv = w.values();
     if ks != 1.0 {
         let luma = |p: &[f32]| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
         let y: Vec<f32> = lin.data.par_chunks(3).map(luma).collect();
         let mean = crate::quattro::box_blur(&y, iw, ih, DETAIL_RADIUS);
         lin.data.par_chunks_mut(3).enumerate().for_each(|(i, px)| {
-            let wt = w.data[i];
+            let wt = wv[i];
             if wt > 0.0 && y[i] > 0.0 {
                 let f = ((y[i] + (ks - 1.0) * wt * (y[i] - mean[i])) / y[i]).max(0.0);
                 for v in px.iter_mut() {
@@ -100,9 +134,9 @@ pub fn apply(lin: &mut crate::Linear, w: &Weight, colour: f32, structure: f32) {
         });
     }
     if kc < 1.0 {
-        crate::quattro::highlight_colour_scaled(&mut lin.data, &w.data, iw, ih, kc, SCALE);
+        crate::quattro::highlight_colour_scaled(&mut lin.data, &wv, iw, ih, kc, SCALE);
     } else if kc > 1.0 {
-        more_colour(lin, w, kc);
+        more_colour(lin, &wv, kc);
     }
 }
 
@@ -117,9 +151,9 @@ const SMOOTH: usize = 4;
 /// over [`COLOUR_GATE`]), by the softened weight; the same factor for all channels' distance from the brightness, so
 /// the hue stays (the Quattro grid keeps its brightest channel instead; on the frontend's colours, before the output
 /// matrix, that turned bright yellow into magenta). Nothing below 0.
-fn more_colour(lin: &mut crate::Linear, w: &Weight, k: f32) {
+fn more_colour(lin: &mut crate::Linear, w: &[f32], k: f32) {
     let (iw, ih) = (lin.width, lin.height);
-    let wt = crate::quattro::box_blur(&crate::quattro::max_filter(&w.data, iw, ih, REACH), iw, ih, REACH / 2);
+    let wt = crate::quattro::box_blur(&crate::quattro::max_filter(w, iw, ih, REACH), iw, ih, REACH / 2);
     let luma = |p: &[f32]| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
     let ys: Vec<f32> = lin.data.par_chunks(3).map(luma).collect();
     let d: [Vec<f32>; 3] = std::array::from_fn(|c| crate::quattro::box_blur(&lin.data.par_chunks(3).zip(ys.par_iter()).map(|(p, y)| p[c] - y).collect::<Vec<_>>(), iw, ih, SMOOTH));
@@ -161,7 +195,7 @@ mod tests {
         let (w, h) = (16, 12);
         let mut a = lin(w, h);
         let before = a.data.clone();
-        apply(&mut a, &Weight { width: w, height: h, data: vec![1.0; w * h] }, 0.5, 0.5);
+        apply(&mut a, &Weight::new(w, h, vec![1.0; w * h]), 0.5, 0.5);
         assert_eq!(a.data, before);
     }
 
@@ -176,7 +210,7 @@ mod tests {
                 wt[y * w + x] = 1.0;
             }
         }
-        apply(&mut a, &Weight { width: w, height: h, data: wt }, 0.0, 0.5);
+        apply(&mut a, &Weight::new(w, h, wt), 0.0, 0.5);
         let p = &a.data[0..3];
         assert!((p[0] - p[2]).abs() < 0.05, "{p:?}");
         // far from the rebuilt area: unchanged

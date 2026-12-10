@@ -48,3 +48,8 @@ fn look(s: &Settings, full: [usize; 2]) -> usize {
     }
     m
 }
+
+/// Does `outer` contain `inner` (x, y, width, height)?
+pub fn contains(outer: [usize; 4], inner: [usize; 4]) -> bool {
+    inner[0] >= outer[0] && inner[1] >= outer[1] && inner[0] + inner[2] <= outer[0] + outer[2] && inner[1] + inner[3] <= outer[1] + outer[3]
+}

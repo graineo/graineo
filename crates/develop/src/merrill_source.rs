@@ -16,6 +16,11 @@
 //!   smoothing. Only for the photo used last.
 //! - **Budget:** at most [`MAX_PHOTOS`] photos (on screen, preloaded, previous) and [`budget`] bytes together; the
 //!   least recently used go first, the photo used last always stays.
+//! - **On the card:** the noise reduction keeps a copy of a preparation on the graphics card (uploaded by its first
+//!   noise reduction there, `x3f_core::SppSource`), so a later slider move starts there without an upload. These
+//!   copies are one owner in the device's memory book ([`CardOwner`]): given back after a while unused, under memory
+//!   pressure (those of photos computed ahead first) and when room is needed; the next noise reduction of the photo
+//!   uploads it again (bit-identical).
 //!
 //! Results are bit-identical to computing everything anew (`scripts/check.sh`, tests in `tests/merrill_kept.rs`).
 
@@ -51,6 +56,8 @@ struct Entry {
     /// bytes of the finished preparation (0 while it is computed)
     prepared_bytes: AtomicUsize,
     tiles: Mutex<Option<x3f_core::SppTileCache>>,
+    /// the finished preparation (for its copy on the card), when it was used last and whether by work ahead
+    used: Mutex<Option<(std::sync::Weak<Prepared>, std::time::Instant, bool)>>,
 }
 
 impl Entry {
@@ -74,7 +81,7 @@ fn entry(file: &Path, engine: crate::spp::SppEngine) -> Arc<Entry> {
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
     let e = match c.iter().position(|e| e.file == file && e.key == key) {
         Some(i) => c.remove(i),
-        None => Arc::new(Entry { file: file.to_path_buf(), key, slot: pools::Shared::new(), prepared_bytes: AtomicUsize::new(0), tiles: Mutex::new(None) }),
+        None => Arc::new(Entry { file: file.to_path_buf(), key, slot: pools::Shared::new(), prepared_bytes: AtomicUsize::new(0), tiles: Mutex::new(None), used: Mutex::new(None) }),
     };
     c.push(e.clone());
     trim(&mut c);
@@ -131,6 +138,65 @@ pub fn forget(path: &Path) {
 /// Drops every kept preparation and tile stand (the highlight rebuild was switched).
 pub fn forget_all() {
     cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+/// The copies of the kept preparations on the graphics card as one owner in the device's memory book (id = the cache
+/// entry's address). Never waits for a lock a job holds.
+struct CardOwner;
+
+impl CardOwner {
+    /// Registers the owner with the shared device's book once it is open.
+    fn register() {
+        static OWNER: std::sync::OnceLock<Arc<dyn pools::gpu_ledger::Evict>> = std::sync::OnceLock::new();
+        if OWNER.get().is_some() {
+            return;
+        }
+        let Some(dev) = pools::gpu_device::opened() else { return };
+        OWNER.get_or_init(|| {
+            let o: Arc<dyn pools::gpu_ledger::Evict> = Arc::new(CardOwner);
+            dev.ledger.register("Merrill preparations on the card", &o);
+            o
+        });
+    }
+
+    fn entries() -> Vec<Arc<Entry>> {
+        cache().try_lock().map(|c| c.clone()).unwrap_or_default()
+    }
+}
+
+impl pools::gpu_ledger::Evict for CardOwner {
+    fn resting(&self) -> Vec<pools::gpu_ledger::Resting> {
+        Self::entries()
+            .iter()
+            .filter_map(|e| {
+                let used = e.used.try_lock().ok()?;
+                let (prepared, at, ahead) = used.as_ref()?;
+                let bytes = prepared.upgrade()?.source.card_bytes()?;
+                (bytes > 0).then(|| pools::gpu_ledger::Resting { id: Arc::as_ptr(e) as u64, used: *at, ahead: *ahead, bytes: bytes as u64, costly: false })
+            })
+            .collect()
+    }
+
+    fn evict(&self, id: u64) -> u64 {
+        let Some(e) = Self::entries().into_iter().find(|e| Arc::as_ptr(e) as u64 == id) else { return 0 };
+        let prepared = e.used.try_lock().ok().and_then(|u| u.as_ref().and_then(|(p, _, _)| p.upgrade()));
+        prepared.map_or(0, |p| p.source.release_card() as u64)
+    }
+}
+
+/// The session that offered `raw` is closed: the copy of its photo's preparation on the card goes (never waits for a
+/// job using it; the memory book takes it later then). No file system access (runs where a session is dropped).
+pub fn release_card_of(raw: &Arc<x3f::RawImage>) {
+    let file = {
+        let o = offers().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(f) = o.iter().find(|x| std::ptr::eq(x.raw.as_ptr(), Arc::as_ptr(raw))).map(|x| x.file.clone()) else { return };
+        f
+    };
+    for e in CardOwner::entries().iter().filter(|e| e.file == file) {
+        if let Some(p) = e.used.try_lock().ok().and_then(|u| u.as_ref().and_then(|(p, _, _)| p.upgrade())) {
+            p.source.release_card();
+        }
+    }
 }
 
 /// Bytes kept right now (preparations and tile stands), for measurements.
@@ -223,6 +289,8 @@ pub fn prepared(path: &Path, reader: &mut x3f_core::Reader, engine: crate::spp::
         });
         match r {
             Ok(prepared) => {
+                *e.used.lock().unwrap_or_else(|e| e.into_inner()) = Some((Arc::downgrade(&prepared), std::time::Instant::now(), pools::card::ahead()));
+                CardOwner::register();
                 trim(&mut cache().lock().unwrap_or_else(|e| e.into_inner()));
                 return Ok(Kept { prepared, computed: ran, entry: e });
             }

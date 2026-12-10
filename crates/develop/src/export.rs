@@ -312,8 +312,15 @@ pub enum OutputSize {
     LongEdge(u32),
     /// shorter side at most this many pixels
     ShortEdge(u32),
-    /// fit into a frame width × height (portrait and landscape: the frame rotates along)
+    /// "Abmessungen": fit into a frame width × height that rotates with the image (the larger number bounds the
+    /// long side). Stored values of the former single frame type are this one, so their result never changes.
     BoundingBox {
+        width: u32,
+        height: u32,
+    },
+    /// "Breite und Höhe": fit into a fixed frame, width is width and height is height (a portrait in 3840 × 2160
+    /// becomes 1440 × 2160)
+    FixedBox {
         width: u32,
         height: u32,
     },
@@ -342,6 +349,7 @@ impl OutputSize {
                 let (rl, rk) = (width.max(height) as f64, width.min(height) as f64);
                 (rl / long).min(rk / short)
             }
+            OutputSize::FixedBox { width, height } => (width as f64 / w as f64).min(height as f64 / h as f64),
             OutputSize::Megapixel(mp) => ((mp as f64 * 1e6) / (w as f64 * h as f64)).sqrt(),
         };
         if !(k > 0.0) || k >= 1.0 {
@@ -523,6 +531,14 @@ mod output_size_tests {
         // Frame 1920 × 1080 rotates along for portrait
         assert_eq!(OutputSize::BoundingBox { width: 1920, height: 1080 }.target_size(6000, 4000), (1620, 1080));
         assert_eq!(OutputSize::BoundingBox { width: 1920, height: 1080 }.target_size(4000, 6000), (1080, 1620));
+        // fixed frame: width is width, height is height
+        assert_eq!(OutputSize::FixedBox { width: 3840, height: 2160 }.target_size(4000, 6000), (1440, 2160));
+        assert_eq!(OutputSize::FixedBox { width: 3840, height: 2160 }.target_size(6000, 4000), (3240, 2160));
+        assert_eq!(OutputSize::FixedBox { width: 3840, height: 2160 }.target_size(6500, 2400), (3840, 1418));
+        assert_eq!(OutputSize::FixedBox { width: 3840, height: 2160 }.target_size(1000, 800), (1000, 800));
+        // a stored value of the former frame type keeps rotating along
+        let old: OutputSize = OutputSize::from_json(serde_json::json!({"BoundingBox": {"width": 3840, "height": 2160}})).unwrap();
+        assert_eq!(old.target_size(4000, 6000), (2160, 3240));
         let (w, h) = OutputSize::Megapixel(6.0).target_size(6000, 4000);
         assert!((w * h) as f64 <= 6.0e6 * 1.01 && (w * h) as f64 >= 5.9e6, "{w}×{h}");
     }

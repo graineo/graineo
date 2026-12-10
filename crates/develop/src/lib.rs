@@ -1720,22 +1720,26 @@ pub fn install_gpu_hooks() {
         x3f_core::set_gpu_error_count(pools::gpu_errors);
         // the Sigma noise reductions and the Merrill preparation take the card's turn (`pools::card`) before they lock
         // their own context, and book the buffers they keep on the card in the device's memory book (resident: the
-        // prepared image of a photo; otherwise their cached work and readback buffers, counted with the pool class)
+        // prepared image of a photo, given back by `merrill_source`; otherwise their cached work and readback buffers,
+        // counted with the pool class and given back by `spp`'s owner). The noise reduction leaves its result on the
+        // card only while the Sigma output stage reads it there.
         x3f_core::set_gpu_host(x3f_core::GpuHost {
             turn: |what| pools::card::turn(what).map(|t| Box::new(t) as Box<dyn std::any::Any>),
             book: |bytes, resident| {
                 let dev = pools::shared_gpu().ok()?;
+                spp::register_gpu_owner(dev);
                 dev.ledger.make_room(bytes);
                 let class = if resident { pools::gpu_ledger::Class::Resident } else { pools::gpu_ledger::Class::Pool };
                 Some(Box::new(dev.ledger.book_anyway(class, bytes)))
             },
+            keep_result: sigma_out_gpu::enabled,
         });
         // the Merrill tile noise reduction computes on the process's device, so its result stays there for the
         // Sigma output stage (`sigma_out_gpu::adopt`)
         #[cfg(feature = "spp-gpu")]
         x3f_core::set_shared_device(|| {
             let dev = pools::shared_gpu().ok()?;
-            Some(x3f_core::SharedDevice { device: dev.device.clone(), queue: dev.queue.clone(), name: format!("{} ({:?})", dev.info.name, dev.info.backend), mappable: dev.direct_mapping() })
+            Some(x3f_core::SharedDevice { device: dev.device.clone(), queue: dev.queue.clone(), name: format!("{} ({:?})", dev.info.name, dev.info.backend), mappable: dev.direct_mapping(), generation: dev.generation })
         });
     });
 }

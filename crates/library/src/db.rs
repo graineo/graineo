@@ -182,6 +182,16 @@ CREATE TABLE IF NOT EXISTS image_field (
     time      INTEGER,
     PRIMARY KEY (image, key)
 ) WITHOUT ROWID;
+-- descriptive texts read from a file (XMP, IPTC-IIM, EXIF) per field of the catalogue (`crate::text_fields`; added
+-- without a version step in 1.9.1: older versions ignore the table). Owned by the reader: rewritten whenever the
+-- file is read; a value set in graineo (`image_field`, own columns) always goes before it. key = English field key
+CREATE TABLE IF NOT EXISTS file_text (
+    file      INTEGER NOT NULL REFERENCES file(id) ON DELETE CASCADE,
+    key       TEXT NOT NULL,
+    value     TEXT NOT NULL,
+    PRIMARY KEY (file, key)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS file_text_key ON file_text(key, file);
 CREATE TABLE IF NOT EXISTS image_keyword (
     image     INTEGER NOT NULL REFERENCES image(id) ON DELETE CASCADE,
     keyword   INTEGER NOT NULL REFERENCES keyword(id) ON DELETE CASCADE,

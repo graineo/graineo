@@ -9,6 +9,7 @@ pub mod ai_denoise;
 pub mod doc;
 pub mod export;
 pub mod false_color;
+mod full_card;
 pub mod calibration;
 pub mod gpu;
 pub mod lens_shots;

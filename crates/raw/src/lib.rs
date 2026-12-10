@@ -14,6 +14,8 @@
 
 /// Neural denoising (RawNIND UtNet2, linear variant) with an own executor
 pub mod ai_denoise;
+/// The detail stage of a part of the image (one executor: zoomed view on weak computers, bands of large images, tests).
+pub mod bands;
 pub mod picture_style;
 pub mod focus;
 pub mod development;

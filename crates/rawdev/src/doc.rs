@@ -58,6 +58,9 @@ pub struct Stage {
     pub profile: Option<noise::Profile>,
     /// luminance map (log2, soft) for shadows/highlights – computed on demand
     mask: std::sync::OnceLock<Vec<f32>>,
+    /// the smooth part of that map for the whole image, from this (preview) stage – for parts at full resolution
+    /// ([`RawDoc::region_input`]); computed on demand
+    view_grid: std::sync::OnceLock<MaskGrid>,
     /// dehaze and tone equalizer analyses of this stage – computed on demand (`develop::companions`)
     companions: develop::companions::Companions,
     /// base layer for the noise brake (interleaved RGB) – computed on demand
@@ -76,6 +79,7 @@ impl Stage {
             h,
             profile,
             mask: std::sync::OnceLock::new(),
+            view_grid: std::sync::OnceLock::new(),
             companions: develop::companions::Companions::new(),
             brake_base: std::sync::OnceLock::new(),
             gpu_renders: std::sync::atomic::AtomicU32::new(0),
@@ -141,47 +145,128 @@ impl Stage {
         self.mask.get_or_init(|| {
             let _t = crate::timings::Stage::new("CPU Helligkeitskarte");
             let (w, h) = (self.w, self.h);
-            let l: Vec<f32> = self.px.par_iter().map(|p| (lum[0] * p[0] + lum[1] * p[1] + lum[2] * p[2]).max(1e-7).log2()).collect();
-            // downscale to ≈ 128 px, smooth, bilinear back
-            let k = (w.max(h) / 128).max(1);
-            let (sw, sh) = (w.div_ceil(k), h.div_ceil(k));
-            let mut small = vec![0f32; sw * sh];
-            small.par_chunks_mut(sw).enumerate().for_each(|(by, row)| {
-                for (bx, o) in row.iter_mut().enumerate() {
-                    let (mut s, mut n) = (0f32, 0f32);
-                    for y in by * k..((by + 1) * k).min(h) {
-                        for x in bx * k..((bx + 1) * k).min(w) {
-                            s += l[y * w + x];
-                            n += 1.0;
-                        }
-                    }
-                    *o = s / n.max(1.0);
-                }
-            });
-            let mut b = small;
-            for _ in 0..3 {
-                b = crate::render::box_blur(&b, sw, sh, 2);
-            }
-            let mut out = vec![0f32; w * h];
-            out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-                let fy = ((y as f32 + 0.5) / k as f32 - 0.5).clamp(0.0, (sh - 1) as f32);
-                let (y0, ty) = (fy as usize, fy.fract());
-                let y1 = (y0 + 1).min(sh - 1);
-                for (x, o) in row.iter_mut().enumerate() {
-                    let fx = ((x as f32 + 0.5) / k as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
-                    let (x0, tx) = (fx as usize, fx.fract());
-                    let x1 = (x0 + 1).min(sw - 1);
-                    let a = b[y0 * sw + x0] * (1.0 - tx) + b[y0 * sw + x1] * tx;
-                    let c = b[y1 * sw + x0] * (1.0 - tx) + b[y1 * sw + x1] * tx;
-                    let smooth = a * (1.0 - ty) + c * ty;
-                    let p = l[y * w + x];
-                    *o = smooth + 0.35 * (p - smooth).clamp(-2.0, 2.0);
-                }
-            });
-            out
+            let l = log_luminance(&self.px, lum);
+            let grid = MaskGrid::of(&l, w, h);
+            grid.expand(&l, w, h, [0, 0])
+        })
+    }
+
+    /// The smooth part of the luminance map of the whole image of `full` pixels, from this stage (a preview of it):
+    /// the same grid [`Self::mask`] makes from the whole stage, with the preview's pixels averaged into its cells.
+    fn view_grid(&self, lum: [f32; 3], full: [usize; 2]) -> &MaskGrid {
+        self.view_grid.get_or_init(|| {
+            let l = log_luminance(&self.px, lum);
+            MaskGrid::from_view(&l, self.w, self.h, full)
         })
     }
 }
+
+/// log2 luminance of a stage (the input of the luminance map).
+fn log_luminance(px: &[[f32; 3]], lum: [f32; 3]) -> Vec<f32> {
+    px.par_iter().map(|p| (lum[0] * p[0] + lum[1] * p[1] + lum[2] * p[2]).max(1e-7).log2()).collect()
+}
+
+/// The smooth part of the luminance map: the log luminance averaged into cells of `k` pixels (≈ 128 cells on the long
+/// edge), blurred.
+struct MaskGrid {
+    b: Vec<f32>,
+    sw: usize,
+    sh: usize,
+    k: usize,
+}
+
+impl MaskGrid {
+    fn cell(w: usize, h: usize) -> (usize, usize, usize) {
+        let k = (w.max(h) / 128).max(1);
+        (k, w.div_ceil(k), h.div_ceil(k))
+    }
+
+    fn blurred(small: Vec<f32>, sw: usize, sh: usize, k: usize) -> MaskGrid {
+        let mut b = small;
+        for _ in 0..3 {
+            b = crate::render::box_blur(&b, sw, sh, 2);
+        }
+        MaskGrid { b, sw, sh, k }
+    }
+
+    /// From the log luminance `l` of the whole stage (`w × h`).
+    fn of(l: &[f32], w: usize, h: usize) -> MaskGrid {
+        let (k, sw, sh) = Self::cell(w, h);
+        let mut small = vec![0f32; sw * sh];
+        small.par_chunks_mut(sw).enumerate().for_each(|(by, row)| {
+            for (bx, o) in row.iter_mut().enumerate() {
+                let (mut s, mut n) = (0f32, 0f32);
+                for y in by * k..((by + 1) * k).min(h) {
+                    for x in bx * k..((bx + 1) * k).min(w) {
+                        s += l[y * w + x];
+                        n += 1.0;
+                    }
+                }
+                *o = s / n.max(1.0);
+            }
+        });
+        Self::blurred(small, sw, sh, k)
+    }
+
+    /// From the log luminance `l` of a preview (`pw × ph`) of an image of `full` pixels: the grid of the whole image,
+    /// each preview pixel counted in the cell its centre falls in (cells no preview pixel falls in: from a neighbour).
+    fn from_view(l: &[f32], pw: usize, ph: usize, full: [usize; 2]) -> MaskGrid {
+        let (k, sw, sh) = Self::cell(full[0], full[1]);
+        let (fx, fy) = (full[0] as f32 / pw.max(1) as f32, full[1] as f32 / ph.max(1) as f32);
+        let mut sum = vec![0f32; sw * sh];
+        let mut n = vec![0f32; sw * sh];
+        for y in 0..ph {
+            let by = ((((y as f32 + 0.5) * fy) as usize) / k).min(sh - 1);
+            for x in 0..pw {
+                let bx = ((((x as f32 + 0.5) * fx) as usize) / k).min(sw - 1);
+                sum[by * sw + bx] += l[y * pw + x];
+                n[by * sw + bx] += 1.0;
+            }
+        }
+        let mut small: Vec<f32> = sum.iter().zip(&n).map(|(s, n)| if *n > 0.0 { s / n } else { f32::NAN }).collect();
+        // a preview coarser than the grid leaves cells empty: the nearest filled one in the row, then in the column
+        for pass in 0..2 {
+            for i in 0..sw * sh {
+                if small[i].is_nan() {
+                    let (x, y) = (i % sw, i / sw);
+                    let near = if pass == 0 { (0..sw).filter(|&xx| !small[y * sw + xx].is_nan()).min_by_key(|&xx| xx.abs_diff(x)).map(|xx| y * sw + xx) } else { (0..sh).filter(|&yy| !small[yy * sw + x].is_nan()).min_by_key(|&yy| yy.abs_diff(y)).map(|yy| yy * sw + x) };
+                    if let Some(j) = near {
+                        small[i] = small[j];
+                    }
+                }
+            }
+        }
+        small.iter_mut().filter(|v| v.is_nan()).for_each(|v| *v = 0.0);
+        Self::blurred(small, sw, sh, k)
+    }
+
+    /// The luminance map of `w × h` pixels at `origin` of the whole image: the grid bilinear, plus some of the pixels'
+    /// own log luminance `l`.
+    fn expand(&self, l: &[f32], w: usize, h: usize, origin: [usize; 2]) -> Vec<f32> {
+        let (b, sw, sh, k) = (&self.b, self.sw, self.sh, self.k);
+        let mut out = vec![0f32; w * h];
+        out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            let fy = (((y + origin[1]) as f32 + 0.5) / k as f32 - 0.5).clamp(0.0, (sh - 1) as f32);
+            let (y0, ty) = (fy as usize, fy.fract());
+            let y1 = (y0 + 1).min(sh - 1);
+            for (x, o) in row.iter_mut().enumerate() {
+                let fx = (((x + origin[0]) as f32 + 0.5) / k as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
+                let (x0, tx) = (fx as usize, fx.fract());
+                let x1 = (x0 + 1).min(sw - 1);
+                let a = b[y0 * sw + x0] * (1.0 - tx) + b[y0 * sw + x1] * tx;
+                let c = b[y1 * sw + x0] * (1.0 - tx) + b[y1 * sw + x1] * tx;
+                let smooth = a * (1.0 - ty) + c * ty;
+                let p = l[y * w + x];
+                *o = smooth + 0.35 * (p - smooth).clamp(-2.0, 2.0);
+            }
+        });
+        out
+    }
+}
+
+/// Reach (pixels) of the noise brake's base layer (`develop::lift::base_layer`, radius 6, at half size on large
+/// images) with room for its interpolation: a part of the detail stage holds this much around the crop's margin.
+const BRAKE_REACH: usize = 32;
 
 /// Key of the detail stage (noise reduction, lens correction).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -308,22 +393,35 @@ pub struct RawDoc {
     pub summary: String,
     /// finished image (JPEG/HEIC/TIFF/PNG): without demosaic, tone curve, lens profile, camera look
     pub finished: bool,
-    /// HDR gain map (iPhone etc.): brightening per preview pixel relative to the SDR image
-    pub hdr: Option<Arc<HdrMap>>,
+    /// HDR gain map of the file (iPhone etc.), read only when asked for ([`Self::hdr`])
+    hdr: SourceHdr,
     /// finished image whose own pixels go above SDR white (floating-point TIFF): HDR has something to show
     pub above_white: bool,
     file: Mutex<Option<raw::RawFile>>,
+    /// a finished image opened at a reduced size ([`Self::open_image`]): its file, read once, from which the full
+    /// resolution is decoded when it is asked for (zoom, export, work ahead) – a photo on a slow drive is not read twice
+    encoded: Option<Arc<Vec<u8>>>,
     full: Mutex<Option<Arc<Stage>>>,
     full_detail: Mutex<Option<(DetailKey, Arc<Stage>)>>,
-    /// detail stage of the last fused full-resolution rendering, still on the GPU: a full rendering with the same detail
-    /// state (only output sliders moved) runs only the output kernels on it ([`RawDoc::render_full_gpu`])
-    full_gpu: Mutex<Option<(DetailKey, Arc<crate::gpu::Resident>)>>,
+    /// detail stage of the last full-resolution rendering computed on the GPU, still there: a full rendering or a crop
+    /// with the same detail state (only output sliders moved) runs only the output kernels on it
+    /// ([`RawDoc::render_full_gpu`]); given back by the memory book ([`crate::full_card`])
+    full_gpu: crate::full_card::FullCard,
     /// held while the full resolution is being computed: a second request (zoom while it is prepared in the
     /// background) waits for the first instead of computing it again
     full_busy: Mutex<()>,
     /// the last [`PREVIEW_STAGES`] detail stages of the preview, newest first: a short look at another noise-reduction or
     /// lens state (hovering a preset, version strip) does not throw away the stage the sliders work on
     preview_detail: Mutex<Vec<(DetailKey, Arc<Stage>)>>,
+    /// parts of the detail stage at full resolution computed on their own (weak computers zoomed in,
+    /// [`Self::render_region_in`]): detail state, box (x, y, w, h), its pixels; newest last, at most [`Self::PARTS`]
+    parts: Mutex<Vec<(DetailKey, [usize; 4], Arc<Stage>)>>,
+    /// the view stage at half resolution of a large JPEG ([`half::HalfStage`], weak computers below 50 %)
+    half: half::HalfStage,
+    /// finished images: the noise model of the whole image, estimated only once a noise reduction is set
+    /// ([`Self::stage_profile`]; finished images start without one, `Settings::finished_start`): for the full
+    /// resolution from its own pixels, for the view stages (preview, half) once from what is there
+    finished_noise: [std::sync::OnceLock<Option<noise::NoiseModel>>; 2],
     /// bases with the highlight reconstruction for large blown areas ([`SegBases`]), computed on request
     seg: SegBases,
     correction: Mutex<Option<(DetailKey, Option<Arc<Correction>>, Option<&'static str>)>>,
@@ -456,8 +554,47 @@ pub struct HdrMap {
     pub alt_headroom: f32,
 }
 
+/// The HDR gain map of a finished image's file, read the first time it is asked for: the HDR display, an export with
+/// HDR, the automatic HDR switch ([`crate::export::hdr_auto`]) – not on every opening (a second pass over the file
+/// that decodes the map). A cheap look decides first whether the file may have one at all
+/// (`library::imageio_common::may_have_gain_map`).
+#[derive(Default)]
+pub(crate) struct SourceHdr {
+    /// the file and the preview size the map is read for; `None`: no map
+    from: Option<(PathBuf, usize, usize)>,
+    map: std::sync::OnceLock<Option<Arc<HdrMap>>>,
+}
+
+impl SourceHdr {
+    fn lazy(path: &Path, w: usize, h: usize) -> SourceHdr {
+        SourceHdr { from: library::imageio_common::may_have_gain_map(path).then(|| (path.to_path_buf(), w, h)), map: Default::default() }
+    }
+
+    fn get(&self) -> Option<Arc<HdrMap>> {
+        self.map.get_or_init(|| self.from.as_ref().and_then(|(p, w, h)| HdrMap::read(p, *w, *h)).map(Arc::new)).clone()
+    }
+
+    /// Read already (tests: opening reads nothing).
+    pub fn read_yet(&self) -> bool {
+        self.map.get().is_some()
+    }
+}
+
+impl RawDoc {
+    /// The HDR gain map of the file (iPhone, Ultra HDR …): brightening per preview pixel relative to the SDR image; read
+    /// the first time it is asked for ([`SourceHdr`]).
+    pub fn hdr(&self) -> Option<Arc<HdrMap>> {
+        self.hdr.get()
+    }
+
+    /// Was the file's gain map read already (tests)?
+    pub fn hdr_read_yet(&self) -> bool {
+        self.hdr.read_yet()
+    }
+}
+
 impl HdrMap {
-    fn read(path: &Path, _sdr: &[[f32; 3]], w: usize, h: usize) -> Option<HdrMap> {
+    fn read(path: &Path, w: usize, h: usize) -> Option<HdrMap> {
         let info = library::imageio::hdr_info(path)?;
         let gm = library::imageio::gain_map(path)?;
         // the map comes from the file (or the system's reader): no map of size 0 or shorter than its size says
@@ -579,8 +716,19 @@ impl RawDoc {
     /// Open with the engine of the settings (`RawAdjust::engine`, see [`apple::Choice`]); the white balance of the
     /// settings is the first rendering of the Apple path.
     pub fn open_for(path: &Path, s: &Settings, keep_going: &dyn Fn() -> bool) -> Result<Option<RawDoc>, String> {
+        Self::open_sized(path, s, false, keep_going)
+    }
+
+    /// [`Self::open_for`] for a view that needs the full resolution only when asked for (weak computers, the planner's
+    /// `keep_decoded_full`): a large JPEG is decoded at a reduced size for the preview, its whole image later from the
+    /// file read here once ([`Self::open_image`]). Every other photo opens as with [`Self::open_for`].
+    pub fn open_preview_for(path: &Path, s: &Settings, keep_going: &dyn Fn() -> bool) -> Result<Option<RawDoc>, String> {
+        Self::open_sized(path, s, true, keep_going)
+    }
+
+    fn open_sized(path: &Path, s: &Settings, reduced: bool, keep_going: &dyn Fn() -> bool) -> Result<Option<RawDoc>, String> {
         let request = s.raw.engine.clone();
-        let mut doc = match Self::open_engine(path, s, keep_going) {
+        let mut doc = match Self::open_engine(path, s, reduced, keep_going) {
             Ok(Some(d)) => d,
             other => return other,
         };
@@ -606,7 +754,7 @@ impl RawDoc {
         Ok(doc)
     }
 
-    fn open_engine(path: &Path, s: &Settings, keep_going: &dyn Fn() -> bool) -> Result<Option<RawDoc>, String> {
+    fn open_engine(path: &Path, s: &Settings, reduced: bool, keep_going: &dyn Fn() -> bool) -> Result<Option<RawDoc>, String> {
         // a merged photo has no file of its own (library file without a file on disk): the recipe decides, not the
         // disk – a file that got onto its path (an export into the folder of the sources) is never taken for it.
         // The library is asked only for a path that is not there or carries the name of a merged photo.
@@ -616,7 +764,7 @@ impl RawDoc {
             }
         }
         if is_image(path) {
-            return Self::open_image(path).map(Some);
+            return Self::open_image(path, reduced).map(Some);
         }
         let choice = apple::Choice::parse(s.raw.engine.as_deref());
         if let apple::Choice::Apple(v) = &choice {
@@ -704,14 +852,18 @@ impl RawDoc {
             info_rows,
             summary,
             finished: false,
-            hdr: None,
+            hdr: SourceHdr::default(),
             above_white: false,
             file: Mutex::new(Some(f)),
+            encoded: None,
             full: Mutex::new(None),
             full_detail: Mutex::new(None),
-            full_gpu: Mutex::new(None),
+            full_gpu: Default::default(),
             full_busy: Mutex::new(()),
             preview_detail: Mutex::new(Vec::new()),
+            parts: Mutex::new(Vec::new()),
+            half: Default::default(),
+            finished_noise: Default::default(),
             seg: SegBases::default(),
             correction: Mutex::new(None),
             looks_cache: Mutex::new(Vec::new()),
@@ -724,27 +876,56 @@ impl RawDoc {
     }
 
     /// Open a finished image (JPEG, HEIC, TIFF, PNG): linear, without tone curve and camera look.
-    fn open_image(path: &Path) -> Result<RawDoc, String> {
-        let (w, h, px, o) = library::imageio::linear_full(path).ok_or_else(|| format!("{}: Bild nicht lesbar", path.display()))?;
+    /// `reduced`: a large JPEG decoded at a reduced size ([`Self::open_preview_for`]).
+    fn open_image(path: &Path, reduced: bool) -> Result<RawDoc, String> {
+        // a JPEG large enough: decoded at a reduced size (DCT scaling, `library::imageio::linear_reduced_from`) for the
+        // preview; the whole image only when the full resolution is asked for, from the file read here once.
+        // `GRAINEO_JPEG_FULL_OPEN=1`: decoded whole as before (comparisons).
+        let mut read = None;
+        if reduced && std::env::var_os("GRAINEO_JPEG_FULL_OPEN").is_none() {
+            if let Some(bytes) = library::imageio::read_encoded(path) {
+                read = Some(bytes.clone());
+                // at least twice the preview edge: most of the reduction stays the linear averaging of `downscale`
+                // (DCT scaling alone averages in the encoded values; measured: ΔE00 p99 ≈ 2 at the preview's edges)
+                if let Some(r) = library::imageio::linear_reduced_from(&bytes, 2 * PREVIEW_EDGE) {
+                    let o = library::imageio::properties(path).and_then(|e| e.orientation).unwrap_or(1);
+                    return Ok(Self::image_doc(path, r.full, o, (&r.px, r.size), None, Some(bytes)));
+                }
+            }
+        }
+        // not reducible: decoded whole, from the bytes already read where the decoder takes them (not read twice)
+        let from_bytes = read.as_deref().and_then(|b| library::imageio::linear_full_from(b)).map(|(w, h, px)| (w, h, px, library::imageio::properties(path).and_then(|e| e.orientation).unwrap_or(1)));
+        let (w, h, px, o) = match from_bytes {
+            Some(d) => d,
+            None => library::imageio::linear_full(path).ok_or_else(|| format!("{}: Bild nicht lesbar", path.display()))?,
+        };
+        // the noise model only once a noise reduction is set ([`Self::stage_profile`])
+        let full = Arc::new(Stage::new(px, w, h, None));
+        Ok(Self::image_doc(path, [w, h], o, (&full.px, [w, h]), Some(full.clone()), None))
+    }
+
+    /// The document of a finished image of `full` pixels: preview made from `src` (the whole image or a reduced
+    /// decode), the decoded whole image when it is there, or the file to decode it from later. The noise model follows
+    /// when a noise reduction is set ([`Self::stage_profile`]).
+    fn image_doc(path: &Path, full_size: [usize; 2], o: u32, src: (&[[f32; 3]], [usize; 2]), full: Option<Arc<Stage>>, encoded: Option<Arc<Vec<u8>>>) -> RawDoc {
+        let [w, h] = full_size;
         let info = info_for_image(path, w, h, o);
-        let noise_model = image_noise_model(&px, w, h);
         let f = (PREVIEW_EDGE as f32 / w.max(h) as f32).min(1.0);
         let (pw, ph) = (((w as f32 * f).round() as usize).max(1), ((h as f32 * f).round() as usize).max(1));
-        let small = raw::development::downscale(&px, w, h, pw, ph);
-        let profile = noise_model.map(|m| image_profile(m, f));
+        let small = raw::development::downscale(src.0, src.1[0], src.1[1], pw, ph);
         let cam_xyz_shot = color::determine([1.0; 3], &info.calibration, &color::diag([1.0; 3])).map(|c| c.camera_to_xyz_d50).unwrap_or(color::diag([1.0; 3]));
         let (info_rows, summary) = info_texts(&info, None, crate::wb::image_white());
-        let hdr = HdrMap::read(path, &small, pw, ph).map(Arc::new);
+        // the file's gain map: only where the file may have one, and read only when asked for ([`Self::hdr`])
+        let hdr = SourceHdr::lazy(path, pw, ph);
         // floating-point originals (TIFF) may carry light above SDR white; 8/16-bit images end at 1.0
         let above_white = small.iter().any(|p| p[0].max(p[1]).max(p[2]) > 1.001);
-        let full = Arc::new(Stage::new(px, w, h, noise_model.map(|m| image_profile(m, 1.0))));
-        Ok(RawDoc {
+        RawDoc {
             path: path.to_path_buf(),
             logical_path: path.to_path_buf(),
             orientation: quarters(info.orientation),
             info,
             full_size: [w, h],
-            preview: Arc::new(Stage::new(small, pw, ph, profile)),
+            preview: Arc::new(Stage::new(small, pw, ph, None)),
             picture_style: None,
             auto_look: None,
             learn_key: None,
@@ -762,11 +943,15 @@ impl RawDoc {
             hdr,
             above_white,
             file: Mutex::new(None),
-            full: Mutex::new(Some(full)),
+            encoded,
+            full: Mutex::new(full),
             full_detail: Mutex::new(None),
-            full_gpu: Mutex::new(None),
+            full_gpu: Default::default(),
             full_busy: Mutex::new(()),
             preview_detail: Mutex::new(Vec::new()),
+            parts: Mutex::new(Vec::new()),
+            half: Default::default(),
+            finished_noise: Default::default(),
             seg: SegBases::default(),
             correction: Mutex::new(None),
             looks_cache: Mutex::new(Vec::new()),
@@ -775,7 +960,7 @@ impl RawDoc {
             engine_request: None,
             ai: Default::default(),
             merged: None,
-        })
+        }
     }
 
     /// Open a merged photo ([`crate::merged`]): the reference RAW for camera, colour, looks and lens; the pixels from the
@@ -792,7 +977,7 @@ impl RawDoc {
             // Foveon: the reference's camera data and colour; its pixels never stand in (they are not developed here)
             Self::foveon_reference(&reference).map(Some)
         } else {
-            Self::open_engine(&reference, &Settings::default(), keep_going)
+            Self::open_engine(&reference, &Settings::default(), false, keep_going)
         };
         let (mut doc, offline) = match opened {
             Ok(Some(d)) => (d, false),
@@ -1030,14 +1215,18 @@ impl RawDoc {
             info_rows: c.info_rows,
             summary: c.summary,
             finished: false,
-            hdr: None,
+            hdr: SourceHdr::default(),
             above_white: false,
             file: Mutex::new(None),
+            encoded: None,
             full: Mutex::new(None),
             full_detail: Mutex::new(None),
-            full_gpu: Mutex::new(None),
+            full_gpu: Default::default(),
             full_busy: Mutex::new(()),
             preview_detail: Mutex::new(Vec::new()),
+            parts: Mutex::new(Vec::new()),
+            half: Default::default(),
+            finished_noise: Default::default(),
             seg: SegBases::default(),
             correction: Mutex::new(None),
             looks_cache: Mutex::new(Vec::new()),
@@ -1085,15 +1274,19 @@ impl RawDoc {
             info_rows: self.info_rows.clone(),
             summary: merged_summary(&self.summary, source.sources.len()),
             finished: self.finished,
-            hdr: None,
+            hdr: SourceHdr::default(),
             above_white: self.above_white,
             file: Mutex::new(None),
+            encoded: None,
             full: Mutex::new(full),
             full_detail: Mutex::new(None),
-            full_gpu: Mutex::new(None),
+            full_gpu: Default::default(),
             full_busy: Mutex::new(()),
             seg: SegBases::default(),
             preview_detail: Mutex::new(if preview.is_none() { self.preview_detail.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { Vec::new() }),
+            parts: Mutex::new(Vec::new()),
+            half: Default::default(),
+            finished_noise: Default::default(),
             correction: Mutex::new(None),
             looks_cache: Mutex::new(self.looks_cache.lock().unwrap_or_else(|e| e.into_inner()).clone()),
             matched: Mutex::new(self.matched.lock().unwrap_or_else(|e| e.into_inner()).clone()),
@@ -1120,6 +1313,54 @@ impl RawDoc {
         self.engine_request.is_none() && self.apple.as_ref().is_some_and(|a| a.reason == apple::Reason::Fallback && s.raw.engine.as_deref() == Some(a.pin_value().as_str()))
     }
 
+    /// Is the decoded whole image of a finished image held (opened whole, or decoded since)?
+    pub fn holds_decoded_full(&self) -> bool {
+        self.full.lock().unwrap().is_some()
+    }
+
+    /// A finished image (JPEG, HEIC, TIFF, PNG) gives back its full resolution decoded on opening (12 bytes per pixel,
+    /// ≈ 600 MB at 50 MP) until it is needed – zoom, export: it is then decoded again ([`Self::full_base`]).
+    /// The preview stage stays. Nothing happens for RAWs and merged photos.
+    pub fn drop_decoded_full(&self) {
+        if self.finished && self.merged.is_none() {
+            *self.full.lock().unwrap() = None;
+        }
+    }
+
+    /// What preparing the full resolution of these settings needs in memory (`pools::need`, the one estimate of the
+    /// planner, of the room checks of work ahead and of the card's book); nothing when it is there already.
+    pub fn full_need(&self, s: &Settings) -> pools::need::Need {
+        use pools::need::{full_resolution, Need, Way};
+        if self.full_ready(s) {
+            return Need::default();
+        }
+        full_resolution(self.full_need_way(s), Self::card_computes(), (self.full_size[0] * self.full_size[1]) as u64)
+    }
+
+    /// What the whole image of the zoomed view needs on top of the prepared full resolution (`pools::need`).
+    pub fn whole_need(&self, s: &Settings) -> pools::need::Need {
+        pools::need::whole_image(self.full_need_way(s), Self::card_computes(), (self.full_size[0] * self.full_size[1]) as u64)
+    }
+
+    /// The graphics card computes (allowed and there).
+    fn card_computes() -> bool {
+        pools::gpu_allowed() && crate::gpu::gpu().is_some()
+    }
+
+    /// The way the full resolution of these settings is computed ([`Self::full_need`]).
+    pub fn full_need_way(&self, s: &Settings) -> pools::need::Way {
+        use pools::need::Way;
+        let key = self.detail_key(s);
+        if self.finished || self.merged.is_some() {
+            // the same test as `full_stage`: without noise reduction and lens correction the base is the detail stage
+            Way::Finished { decoded_held: self.full.lock().unwrap().is_some(), detail: key.noise().active() || key.lens.is_some() }
+        } else if matches!(self.info.sensor, raw::Sensor::XTrans) {
+            Way::XTrans { detail: key.noise().active() }
+        } else {
+            Way::Bayer { detail: key.noise().active() }
+        }
+    }
+
     /// Release large intermediate states (full resolution, decoded file).
     pub fn release_memory(&self) {
         if let Some(a) = &self.apple {
@@ -1131,7 +1372,9 @@ impl RawDoc {
         *self.full.lock().unwrap() = None;
         *self.seg.full.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.full_detail.lock().unwrap() = None;
-        *self.full_gpu.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.parts.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.half.clear();
+        self.full_gpu.clear();
         *self.file.lock().unwrap() = None;
         self.ai.release();
     }
@@ -1397,22 +1640,28 @@ impl RawDoc {
             let fits = corr_opt.as_ref().is_none_or(|k| (k.width, k.height) == (w, h));
             let grid = corr_opt.as_ref().filter(|_| fits).map(|k| k.grid(lens_grid_step()));
             let job = crate::gpu::Job {
-                noise: base.profile.as_ref().and_then(|p| raw::noise::parameter(p, &key.noise(), w, h, self.keep_luminance(key))),
+                noise: self.noise_profile(base, key).and_then(|p| raw::noise::parameter(&p, &key.noise(), w, h, self.keep_luminance(key))),
                 sharpen: (!self.finished && key.sharpen).then(|| (sch.strength, raw::sharpness::kernel(sch.sigma), sch.iterations, sch.threshold, self.sharpen_clip())),
                 lens: grid.as_ref(),
             };
-            if let Some((px, resident)) = fits.then(|| crate::gpu::detail_resident(&base.px, w, h, &job)).flatten() {
+            // the stage stays on the card as well when the output runs there (crops and whole renderings of this
+            // state); otherwise only its values come back
+            let keep = self.keeps_full_on_card();
+            let computed = fits.then(|| if keep { crate::gpu::detail_resident(&base.px, w, h, &job).map(|(px, r)| (px, Some(r))) } else { crate::gpu::detail(&base.px, w, h, &job).map(|px| (px, None)) }).flatten();
+            if let Some((px, resident)) = computed {
                 lap_time("GPU: Rauschminderung, Grundschärfe, Objektiv");
-                // the stage stays on the card as well: crops and whole renderings of this state run the output there
-                self.keep_full_resident(key, resident);
+                if let Some(r) = resident {
+                    self.keep_full_resident(key, r, true);
+                }
                 return Stage::new(px, w, h, None);
             }
         }
         // very large images: the noise reduction in bands (same pixels, its temporary planes for one band only)
-        let banded = w * h >= crate::strip_export::FROM_PIXELS && key.noise().active() && base.profile.is_some();
+        let profile = self.noise_profile(base, key);
+        let banded = w * h >= crate::strip_export::FROM_PIXELS && key.noise().active() && profile.is_some();
         let mut px = if banded { vec![[0.0; 3]; w * h] } else { base.px.clone() };
         lap_time("kopieren");
-        if let Some(p) = &base.profile {
+        if let Some(p) = &profile {
             let _t = crate::timings::Stage::new(if full { "CPU Rauschminderung" } else { "CPU Rauschminderung (Vorschau)" });
             if banded {
                 noise::apply_banded(&base.px, &mut px, w, h, p, &key.noise(), self.keep_luminance(key), NOISE_BAND_PIXELS / w);
@@ -1536,6 +1785,56 @@ impl RawDoc {
         self.preview_detail.lock().unwrap().iter().any(|(k, _)| *k == key)
     }
 
+    /// The noise profile a detail stage of `st` uses for the noise reduction of `key`: the stage's own, or – for a
+    /// finished image – the one of the image's noise model at the stage's scale, estimated the first time a noise
+    /// reduction is set (opening estimates nothing). `None` without a noise reduction.
+    pub(crate) fn noise_profile(&self, st: &Stage, key: DetailKey) -> Option<noise::Profile> {
+        if !key.noise().active() {
+            return None;
+        }
+        self.stage_profile(st)
+    }
+
+    /// The noise profile of a stage (see [`Self::noise_profile`]); estimates a finished image's model if needed.
+    pub fn stage_profile(&self, st: &Stage) -> Option<noise::Profile> {
+        if st.profile.is_some() || !self.finished || self.merged.is_some() {
+            return st.profile.clone();
+        }
+        // the full resolution measures its own pixels (as before: the same profile however the photo was opened, crops
+        // at 100 % stay bit-identical); the view stages share one estimate
+        let full = st.w == self.full_size[0] && st.h == self.full_size[1];
+        let model = if full {
+            (*self.finished_noise[0].get_or_init(|| image_noise_model(&st.px, st.w, st.h)))?
+        } else {
+            (*self.finished_noise[1].get_or_init(|| self.estimate_finished_noise()))?
+        };
+        Some(image_profile(model, st.w as f32 / self.full_size[0].max(1) as f32))
+    }
+
+    /// The noise profile of a stage only where it is known without estimating (the detail graph's layers).
+    pub fn known_profile(&self, st: &Stage) -> Option<noise::Profile> {
+        if st.profile.is_some() || !self.finished || self.finished_noise[1].get().is_some() {
+            return self.stage_profile(st);
+        }
+        None
+    }
+
+    /// Can the noise reduction work on this photo (a profile, or a finished image whose model follows on demand)?
+    pub fn noise_possible(&self) -> bool {
+        self.preview.profile.is_some() || (self.finished && self.merged.is_none())
+    }
+
+    /// The noise model of a finished image: from the full resolution where it is held (as before), else from the
+    /// preview with its averaging undone (averaging n pixels divides the variance by n).
+    fn estimate_finished_noise(&self) -> Option<noise::NoiseModel> {
+        if let Some(f) = self.full.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return image_noise_model(&f.px, f.w, f.h);
+        }
+        let p = &self.preview;
+        let k = self.full_size[0] as f32 / p.w.max(1) as f32;
+        image_noise_model(&p.px, p.w, p.h).map(|m| noise::NoiseModel { b: m.b.map(|b| b * k * k), ..m })
+    }
+
     /// Full resolution after demosaicing (cached).
     pub fn full_base(&self) -> Result<Arc<Stage>, String> {
         if self.apple.is_some() {
@@ -1570,9 +1869,12 @@ impl RawDoc {
             return Ok(st);
         }
         if self.finished {
-            let (w, h, px, _) = library::imageio::linear_full(&self.path).ok_or("Bild nicht lesbar")?;
-            let m = image_noise_model(&px, w, h);
-            let st = Arc::new(Stage::new(px, w, h, m.map(|m| image_profile(m, 1.0))));
+            // from the file read on opening where there is one (the same decoder, the same values), else from disk
+            let (w, h, px) = match self.encoded.as_deref().and_then(|b| library::imageio::linear_full_from(b)) {
+                Some(d) => d,
+                None => library::imageio::linear_full(&self.path).map(|(w, h, px, _)| (w, h, px)).ok_or("Bild nicht lesbar")?,
+            };
+            let st = Arc::new(Stage::new(px, w, h, None));
             *self.full.lock().unwrap() = Some(st.clone());
             return Ok(st);
         }
@@ -1837,6 +2139,138 @@ impl RawDoc {
     }
 
     /// Crop at full resolution (x, y, w, h in image pixels).
+    /// Parts of the detail stage held at most ([`Self::render_region_in`]).
+    pub const PARTS: usize = 4;
+
+    /// Can a part of the detail stage of these settings be computed on its own, equal to the same part of the whole
+    /// stage, and the crop's output stage come from it? graineo's own development of a Bayer or X-Trans RAW or of a
+    /// finished image (not the Apple engine, a merged photo, neural denoising or the highlight reconstruction for large
+    /// areas), and settings whose output reads nothing of the whole stage: no Shadows/Highlights (their brightness map
+    /// is made of the whole stage), no noise brake, no film, no local adjustments.
+    pub fn part_possible(&self, s: &Settings) -> bool {
+        let key = self.detail_key(s);
+        let eff = self.effective_settings(s);
+        let e = &*eff;
+        self.apple.is_none()
+            && self.merged.is_none()
+            && key.ai == 0
+            && !key.hl
+            && (self.finished || matches!(self.info.sensor, raw::Sensor::Bayer | raw::Sensor::XTrans))
+            && !e.film.is_active()
+            && !develop::local::active(e)
+    }
+
+    /// Does the graphics card compute the detail stage (then the whole stage is about as fast as a part on the
+    /// processor; the view's planner asks for the whole stage)? Not when the whole stage does not fit the card's budget
+    /// (`pools::gpu_ledger`, e.g. 50 MP on a 2-GB card, or after an out-of-memory error lowered it): the card would
+    /// refuse it, and the zoomed view then computes only its part ([`Self::part_stage`]) instead of the whole stage on
+    /// the processor.
+    pub fn detail_on_card(&self) -> bool {
+        let need = (self.full_size[0] * self.full_size[1]) as u64 * pools::GPU_BYTES_PER_PIXEL;
+        !self.finished && Self::card_computes() && need <= pools::gpu_ledger::process_book().budget()
+    }
+
+    /// The part `need` (x, y, w, h) of the detail stage of these settings: a held part that contains it, else the part
+    /// computed on its own on the processor ([`raw::bands`]: demosaic, noise reduction, capture sharpening and lens
+    /// correction on boxes with their margins) and held. Its pixels equal the same part of [`Self::full_stage`]
+    /// computed on the processor.
+    fn part_stage(&self, s: &Settings, need: [usize; 4]) -> Result<(Arc<Stage>, [usize; 4]), String> {
+        let key = self.detail_key(s);
+        let contains = |o: [usize; 4], i: [usize; 4]| i[0] >= o[0] && i[1] >= o[1] && i[0] + i[2] <= o[0] + o[2] && i[1] + i[3] <= o[1] + o[3];
+        if let Some((_, b, st)) = self.parts.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|(k, b, _)| *k == key && contains(*b, need)) {
+            return Ok((st.clone(), *b));
+        }
+        let t = std::time::Instant::now();
+        let [fw, fh] = self.full_size;
+        let lens = if key.lens.is_some() { self.correction(key).0.filter(|k| (k.width, k.height) == (fw, fh)) } else { None };
+        let keep = self.keep_luminance(key);
+        let px = if self.finished {
+            let base = self.full_base()?;
+            let profile = self.noise_profile(&base, key);
+            let d = raw::bands::Detail { noise: profile.as_ref().map(|p| (p, key.noise(), keep)), sharpen: None, lens: lens.as_deref() };
+            raw::bands::detail_part(&base.px, base.w, base.h, &d, need, raw::bands::Margins::SAFE)
+        } else {
+            let g = self.file_or_reopen().ok_or("Datei")?;
+            let f = g.as_ref().ok_or("Datei nicht lesbar")?;
+            let b = f.base_mosaic(true).map_err(|e| e.to_string())?;
+            drop(g);
+            let mp = b.mosaic.as_ref().ok_or("kein Mosaik")?;
+            let m = raw::bands::Mosaic { norm: &mp.norm, w: mp.w, h: mp.h, pat: mp.pat, sensor: mp.sensor, demosaic: b.demosaic, crop: mp.crop };
+            let sharpen = key.sharpen.then(|| (raw::sharpness::Sharpness::default(), self.sharpen_clip()));
+            let d = raw::bands::Detail { noise: b.profile.as_ref().map(|p| (p, key.noise(), keep)), sharpen, lens: lens.as_deref() };
+            raw::bands::stage_part(&m, &d, need, raw::bands::Margins::SAFE)
+        };
+        let st = Arc::new(Stage::new(px, need[2], need[3], None));
+        if std::env::var_os("GRAINEO_LOG").is_some() {
+            eprintln!("rawdev part {need:?} ({:.1} MP of {:.1} MP): {:.0?}", (need[2] * need[3]) as f64 / 1e6, (fw * fh) as f64 / 1e6, t.elapsed());
+        }
+        let mut parts = self.parts.lock().unwrap_or_else(|e| e.into_inner());
+        parts.retain(|(k, b, _)| *k == key && !contains(need, *b));
+        parts.push((key, need, st.clone()));
+        while parts.len() > Self::PARTS {
+            parts.remove(0);
+        }
+        Ok((st, need))
+    }
+
+    /// The parts of the detail stage held for these settings (x, y, w, h).
+    pub fn parts_for(&self, s: &Settings) -> Vec<[usize; 4]> {
+        let key = self.detail_key(s);
+        self.parts.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(k, _, _)| *k == key).map(|(_, b, _)| *b).collect()
+    }
+
+    /// [`Self::render_region`] where the view's planner asked only for a part of the detail stage (`part`: x, y, w, h,
+    /// the crop plus the reach of the output stages; `detail_plan::stage_extent`): unless the whole stage of these
+    /// settings is there or a part cannot be computed, only that part is computed ([`Self::part_stage`]) and the crop's
+    /// output stage runs on it. The same pixels as from the whole stage computed on the processor.
+    pub fn render_region_in(&self, s: &Settings, region: [usize; 4], part: Option<[usize; 4]>) -> Result<Rgb16, String> {
+        let Some(p) = part.filter(|_| !self.full_ready(s) && self.part_possible(s) && !self.detail_on_card()) else {
+            return self.render_region(s, region);
+        };
+        let eff = self.effective_settings(s);
+        let (st, b) = self.part_stage(s, union(p, Self::part_extent(&eff, self.full_size, region)))?;
+        Ok(self.render_region_cpu(&st, [b[0], b[1]], s, region))
+    }
+
+    /// What a part of the detail stage must hold for a crop `region`: the crop with its margin
+    /// ([`Self::region_extent`]), and the reach of the noise brake's base layer, which a part computes from its own
+    /// pixels ([`Stage::brake_base`]).
+    fn part_extent(s: &Settings, full: [usize; 2], region: [usize; 4]) -> [usize; 4] {
+        let (_, ext) = Self::region_extent(s, full, region);
+        if !crate::render::brake_active(s) {
+            return ext;
+        }
+        let m = BRAKE_REACH;
+        let (x, y) = (ext[0].saturating_sub(m), ext[1].saturating_sub(m));
+        [x, y, (ext[0] + ext[2] + m).min(full[0]) - x, (ext[1] + ext[3] + m).min(full[1]) - y]
+    }
+
+    /// The pixels and the luminance map of the crop `ext` (whole-image coordinates) of a detail stage `st` whose first
+    /// pixel is at `origin`. The whole stage: its own map. A part (weak computers zoomed in, [`Self::part_possible`]):
+    /// the map's smooth part – a whole-image companion – from the preview stage, its pixel part from the part (a view
+    /// stage: crops of the whole stage, the export and strong computers use the map of the whole stage); without
+    /// shadows/highlights the map is not used and stays 0.
+    pub(crate) fn region_input(&self, st: &Stage, origin: [usize; 2], s: &Settings, ext: [usize; 4]) -> (Vec<[f32; 3]>, Vec<f32>) {
+        let [ex, ey, ew, eh] = ext;
+        let (ox, oy) = (origin[0], origin[1]);
+        let whole = origin == [0, 0] && [st.w, st.h] == self.full_size;
+        let mut px = Vec::with_capacity(ew * eh);
+        for yy in ey..ey + eh {
+            let row = (yy - oy) * st.w + ex - ox;
+            px.extend_from_slice(&st.px[row..row + ew]);
+        }
+        let mk = if whole {
+            let m = st.mask(self.lum());
+            (ey..ey + eh).flat_map(|yy| m[yy * st.w + ex..yy * st.w + ex + ew].iter().copied()).collect()
+        } else if s.shadow != 0.0 || s.highlight != 0.0 {
+            let preview = self.preview_stage(s);
+            preview.view_grid(self.lum(), self.full_size).expand(&log_luminance(&px, self.lum()), ew, eh, [ex, ey])
+        } else {
+            vec![0.0; ew * eh]
+        };
+        (px, mk)
+    }
+
     pub fn render_region(&self, s: &Settings, region: [usize; 4]) -> Result<Rgb16, String> {
         // local adjustments: crop plus their filter reach (`local::margin`); retouching needs the whole image
         if develop::local::active(s) && !develop::local::region_possible(s) {let full=self.render_full(s)?;return Ok(develop::local::crop(&full,region));}
@@ -1850,22 +2284,35 @@ impl RawDoc {
         if let Some(img) = self.render_region_gpu(s, region) {
             return Ok(img);
         }
+        Ok(self.render_region_cpu(&st, [0, 0], s, region))
+    }
+
+    /// The output stage of the crop `region` on the processor from a detail stage `st` whose first pixel is at `origin`
+    /// of the whole stage (the whole stage: `[0, 0]`; a part: its whole-image companions from the preview,
+    /// [`Self::region_input`]).
+    fn render_region_cpu(&self, st: &Stage, origin: [usize; 2], s: &Settings, region: [usize; 4]) -> Rgb16 {
         let eff = self.effective_settings(s);
         let s = &*eff;
-        let ([x, y, w, h], [ex, ey, ew, eh]) = Self::region_extent(s, [st.w, st.h], region);
-        let mask_full = st.mask(self.lum());
-        let mut px = Vec::with_capacity(ew * eh);
-        let mut mk = Vec::with_capacity(ew * eh);
-        for yy in ey..ey + eh {
-            px.extend_from_slice(&st.px[yy * st.w + ex..yy * st.w + ex + ew]);
-            mk.extend_from_slice(&mask_full[yy * st.w + ex..yy * st.w + ex + ew]);
-        }
-        let geo = Geo { full_w: st.w, full_h: st.h, off_x: ex, off_y: ey, scale: 1.0, camera: self.orientation, detail: self.detail_for(s, None) };
-        let haze = self.haze_for(s, st.w, st.h, [ex, ey, ew, eh]);
-        let toneq = self.toneq_for(s, st.w, st.h, [ex, ey, ew, eh]);
-        let base = crate::render::brake_active(s).then(|| st.brake_base_crop(ex, ey, ew, eh));
+        let whole = origin == [0, 0] && [st.w, st.h] == self.full_size;
+        let full = if whole { [st.w, st.h] } else { self.full_size };
+        let ([x, y, w, h], [ex, ey, ew, eh]) = Self::region_extent(s, full, region);
+        let (ox, oy) = (origin[0], origin[1]);
+        let (px, mk) = self.region_input(st, origin, s, [ex, ey, ew, eh]);
+        let geo = Geo { full_w: full[0], full_h: full[1], off_x: ex, off_y: ey, scale: 1.0, camera: self.orientation, detail: self.detail_for(s, None) };
+        let haze = self.haze_for(s, full[0], full[1], [ex, ey, ew, eh]);
+        let toneq = self.toneq_for(s, full[0], full[1], [ex, ey, ew, eh]);
+        let base = crate::render::brake_active(s).then(|| st.brake_base_crop(ex - ox, ey - oy, ew, eh));
         let img = crate::render::render_finished_haze(self, &px, ew, eh, &mk, s, geo, haze.as_ref(), toneq.as_ref(), base);
-        Ok(if (ex, ey, ew, eh) == (x, y, w, h) { img } else { crop_rgb(&img, x - ex, y - ey, w, h) })
+        if (ex, ey, ew, eh) == (x, y, w, h) { img } else { crop_rgb(&img, x - ex, y - ey, w, h) }
+    }
+
+    /// The part of the detail stage the wide-gamut crop renderer reads (`crate::color::render_region_encoded`): as
+    /// [`Self::render_region_in`], `None` where the whole stage is used.
+    pub(crate) fn region_part(&self, s: &Settings, region: [usize; 4], part: Option<[usize; 4]>) -> Result<Option<(Arc<Stage>, [usize; 2])>, String> {
+        let Some(p) = part.filter(|_| !self.full_ready(s) && self.part_possible(s) && !self.detail_on_card()) else { return Ok(None) };
+        let eff = self.effective_settings(s);
+        let (st, b) = self.part_stage(s, union(p, Self::part_extent(&eff, self.full_size, region)))?;
+        Ok(Some((st, [b[0], b[1]])))
     }
 
     /// The crop `region` (x, y, w, h) of a stage of `full` pixels clamped to the stage, and the rectangle with the margin
@@ -2145,13 +2592,15 @@ impl RawDoc {
         };
         let Some(od) = out_data(w, h) else { return Ok(None) };
         let Some((developed, resident)) = crate::gpu::full(&b.px, w, h, &job, &od) else { return Ok(None) };
-        self.keep_full_resident(key, resident);
+        self.keep_full_resident(key, resident, false);
         Ok(Some((developed, w, h)))
     }
 
-    /// The detail stage of `key` kept on the GPU ([`Self::keep_full_resident`]), if there is one.
+    /// The detail stage of `key` kept on the GPU ([`Self::keep_full_resident`]); when the memory book gave it back
+    /// while its values are still on the processor, uploaded again from there.
     fn full_resident(&self, key: DetailKey) -> Option<Arc<crate::gpu::Resident>> {
-        self.full_gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(k, _)| *k == key).map(|(_, r)| r.clone())
+        let detail = self.full_detail.lock().unwrap().as_ref().filter(|(k, _)| *k == key).map(|(_, st)| st.clone());
+        self.full_gpu.get_or_restore(key, detail.as_deref().map(|st| (st.px.as_slice(), st.w, st.h)))
     }
 
     /// A crop of the full-resolution output on the GPU from the detail stage kept there: `region` (x, y, w, h) with the
@@ -2177,14 +2626,21 @@ impl RawDoc {
         Some(RegionOutput { developed, inner, ext, geo })
     }
 
-    /// Keep the detail stage of a fused full rendering on the GPU for the next rendering of the same detail state.
-    /// Not for the Apple engine (its base changes with the white balance) or a merged photo. `GRAINEO_GPU_KEEP_DETAIL=0`:
-    /// every full rendering computes the detail stage again (measurements).
-    fn keep_full_resident(&self, key: DetailKey, r: crate::gpu::Resident) {
-        if self.apple.is_some() || self.merged.is_some() || std::env::var("GRAINEO_GPU_KEEP_DETAIL").as_deref() == Ok("0") {
+    /// Keep the detail stage computed on the GPU there for the next rendering of the same detail state (see
+    /// [`Self::keeps_full_on_card`]); `copy_on_processor`: its values were read back as well ([`crate::full_card`]).
+    fn keep_full_resident(&self, key: DetailKey, r: crate::gpu::Resident, copy_on_processor: bool) {
+        if !self.keeps_full_on_card() {
             return;
         }
-        *self.full_gpu.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, Arc::new(r)));
+        self.full_gpu.keep(key, r, copy_on_processor);
+    }
+
+    /// Is a detail stage computed on the card kept there? Only where the output reads it there
+    /// ([`Self::gpu_output_possible`]: not for finished images, an output on the processor, without a GPU); not for
+    /// the Apple engine (its base changes with the white balance) or a merged photo. `GRAINEO_GPU_KEEP_DETAIL=0`:
+    /// never (measurements).
+    fn keeps_full_on_card(&self) -> bool {
+        self.gpu_output_possible() && self.apple.is_none() && self.merged.is_none() && std::env::var("GRAINEO_GPU_KEEP_DETAIL").as_deref() != Ok("0")
     }
 
     /// The mosaic path of [`RawDoc::full_developed`] (X-Trans: Markesteijn, Bayer: RCD on the GPU).
@@ -2211,7 +2667,7 @@ impl RawDoc {
         };
         let Some(od) = out_data(w, h) else { return Ok(None) };
         let Some((developed, resident)) = crate::gpu::full_mosaic(m, &job, &od) else { return Ok(None) };
-        self.keep_full_resident(key, resident);
+        self.keep_full_resident(key, resident, false);
         Ok(Some((developed, w, h)))
     }
 
@@ -2440,6 +2896,8 @@ pub mod sharpen_study;
 /// The system RAW engine of macOS as decoding stage (Apple path); a child of this module for the document's fields
 #[path = "apple.rs"]
 pub mod apple;
+#[path = "doc_half.rs"]
+pub mod half;
 
 /// Spacing of the lens correction grid on the GPU in pixels (8; `GRAINEO_LENS_GRID=n` for measurements).
 fn lens_grid_step() -> usize {
@@ -2617,4 +3075,11 @@ mod linear_tests {
         assert!(!k.sharpen);
         assert_ne!(k, DetailKey::from_settings(&Settings::default()));
     }
+}
+
+/// The smallest rectangle (x, y, w, h) holding `a` and `b`.
+fn union(a: [usize; 4], b: [usize; 4]) -> [usize; 4] {
+    let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
+    let (x1, y1) = ((a[0] + a[2]).max(b[0] + b[2]), (a[1] + a[3]).max(b[1] + b[3]));
+    [x0, y0, x1 - x0, y1 - y0]
 }

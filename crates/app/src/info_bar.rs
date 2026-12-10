@@ -177,7 +177,7 @@ impl App {
         let exposure = with_compensation(exposure, comp);
         let size = c.filter(|c| c.loaded.full_size[0] > 0 && c.loaded.full_size[1] > 0).map(|c| {
             let mut s = crate::binning_ui::info_size(&c.loaded);
-            if let Some(k) = c.loaded.previews.foreign.as_ref().and_then(|d| d.hdr.as_ref()) {
+            if let Some(k) = c.loaded.previews.foreign.as_ref().and_then(|d| d.hdr()) {
                 let on = self.display.hdr_on && self.display.hdr_possible != Some(false);
                 s.push_str(&format!(" · HDR {:.1}×{}", k.headroom, if on { String::new() } else { format!(" ({})", crate::tr("aus")) }).de_comma());
             }

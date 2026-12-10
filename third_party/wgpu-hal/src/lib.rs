@@ -293,6 +293,17 @@ pub use dynamic::{
     DynTextureView,
 };
 
+/// Card memory of a device as the native API reports it (graineo, see MODIFICATIONS.md): the budget the system
+/// gives this process for the card's own memory, and how much of it the process uses now (`None` where the API
+/// reports no usage). Metal: `recommendedMaxWorkingSetSize` / `currentAllocatedSize`; Vulkan: the device-local heaps
+/// (`VK_EXT_memory_budget` budget and usage, else the heap sizes); Direct3D 12: `QueryVideoMemoryInfo` of the local
+/// segment group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalMemory {
+    pub budget: u64,
+    pub usage: Option<u64>,
+}
+
 #[allow(unused)]
 use alloc::boxed::Box;
 use alloc::{borrow::Cow, string::String, vec::Vec};

@@ -1,5 +1,5 @@
-//! What the photo on screen waits for – the one place that knows it. While its loading spinner turns longer than
-//! [`SHOW_AFTER`], a short line next to the spinner names the reason ("Grafikkarte wird vorbereitet …"), with a
+//! What the photo on screen waits for – the one place that knows it. With its loading spinner (which by default appears
+//! only after a long wait, `work_step::show_after`; with "Rechenanzeige: Immer" after [`SHOW_AFTER`]), a short line next to the spinner names the reason ("Grafikkarte wird vorbereitet …"), with a
 //! tooltip saying what runs and why; a wait of more than [`LOG_AFTER`] for the same reason goes to the trace log once
 //! (what, since when, which gate or job), so that jams like a 47 s GPU warm-up stand out.
 //!
@@ -39,7 +39,9 @@ pub enum Reason {
 #[derive(Default)]
 pub struct Inputs {
     pub gpu_setups: Vec<(&'static str, Instant)>,
-    pub memory_pressure: bool,
+    /// the system reports critical memory pressure (it swaps: every job for the photo waits for memory). "Warn" does
+    /// not count – nothing of the photo on screen waits for it (`perf_mode::temporary_cause`, check of 09.12.2026, B2)
+    pub memory_critical: bool,
     /// gates with a visible waiter that are held: (name, holding thread, held for)
     pub blocked_gates: Vec<(&'static str, Option<String>, Duration)>,
     pub jobs: Vec<Job>,
@@ -51,7 +53,7 @@ pub fn decide(i: &Inputs) -> Option<Reason> {
     if let Some(&(path, since)) = i.gpu_setups.first() {
         return Some(Reason::GpuSetup { path, since });
     }
-    if i.memory_pressure && !i.jobs.is_empty() {
+    if i.memory_critical && !i.jobs.is_empty() {
         return Some(Reason::Memory);
     }
     if let Some((gate, thread, held_for)) = i.blocked_gates.iter().max_by_key(|g| g.2) {
@@ -62,6 +64,16 @@ pub fn decide(i: &Inputs) -> Option<Reason> {
         return Some(Reason::Job { phase: j.phase, kind: j.kind, since: j.since });
     }
     i.dwell.clone().map(Reason::Dwell)
+}
+
+/// The reason the line beside the photo names (user, 09.12.2026: "ruhig" – nothing that comes and goes): by default
+/// only the work the photo waits for (a job, a gate, the GPU setup), never a state of the system such as memory
+/// pressure – that one only with "Rechenanzeige: Immer" (⌃⌥I) and in the log.
+pub fn shown_reason(i: &Inputs, always: bool) -> Option<Reason> {
+    if always || !i.memory_critical {
+        return decide(i);
+    }
+    decide(&Inputs { memory_critical: false, gpu_setups: i.gpu_setups.clone(), blocked_gates: i.blocked_gates.clone(), jobs: i.jobs.clone(), dwell: i.dwell.clone() })
 }
 
 /// Translated name of a gate (`pools::gate`).
@@ -150,17 +162,17 @@ fn gather() -> Inputs {
         .filter(|s| s.held && s.waiting[pools::Intent::Visible as usize] > 0)
         .map(|s| (s.name, s.held_by, Duration::from_millis(s.held_for_ms)))
         .collect();
-    Inputs { gpu_setups, memory_pressure: memory_pressure(), blocked_gates, jobs: crate::work_step::jobs(), dwell: crate::work_step::waiting() }
+    Inputs { gpu_setups, memory_critical: memory_critical(), blocked_gates, jobs: crate::work_step::jobs(), dwell: crate::work_step::waiting() }
 }
 
-/// Memory pressure, asked of the system at most every 2 s.
-fn memory_pressure() -> bool {
+/// Critical memory pressure, asked of the system at most every 2 s.
+fn memory_critical() -> bool {
     static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     match *last {
         Some((t, v)) if t.elapsed() < Duration::from_secs(2) => v,
         _ => {
-            let v = library::platform::memory_pressure() != library::platform::Pressure::Normal;
+            let v = library::platform::memory_pressure() == library::platform::Pressure::Critical;
             *last = Some((Instant::now(), v));
             v
         }
@@ -178,7 +190,8 @@ static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
 
 /// Test hook (only with `GRAINEO_DATA_DIR`): `GRAINEO_WAIT_LINE=0` shows the line at once instead of after 2 s.
 fn show_after() -> Duration {
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_WAIT_LINE").is_ok_and(|v| v == "0") {
+    // by default the spinner itself appears only after a long wait (`work_step::show_after`): the line with it
+    if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_WAIT_LINE").is_ok_and(|v| v == "0") || crate::work_step::indicator() == crate::work_step::Indicator::Long {
         Duration::ZERO
     } else {
         SHOW_AFTER
@@ -190,7 +203,10 @@ fn show_after() -> Duration {
 pub fn line(ui: &egui::Ui, spinner: egui::Rect) {
     let ctx = ui.ctx();
     let pass = ctx.cumulative_pass_nr();
-    let reason = decide(&gather());
+    let inputs = gather();
+    let reason = decide(&inputs);
+    // what the line beside the photo may say (the log above keeps the full reason)
+    let shown = shown_reason(&inputs, crate::work_step::indicator() == crate::work_step::Indicator::Always);
     let now = Instant::now();
     let waited = {
         let mut w = WATCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -217,7 +233,7 @@ pub fn line(ui: &egui::Ui, spinner: egui::Rect) {
         }
         w.since.elapsed()
     };
-    let Some(reason) = reason.filter(|_| waited >= show_after()) else {
+    let Some(reason) = shown.filter(|_| waited >= show_after()) else {
         ctx.request_repaint_after(Duration::from_millis(250));
         return;
     };
@@ -249,7 +265,7 @@ mod tests {
 
     #[test]
     fn gpu_setup_comes_first() {
-        let i = Inputs { gpu_setups: vec![("rawdev", Instant::now())], jobs: vec![job(Phase::Preview, "Rendern", "w1")], memory_pressure: true, ..Default::default() };
+        let i = Inputs { gpu_setups: vec![("rawdev", Instant::now())], jobs: vec![job(Phase::Preview, "Rendern", "w1")], memory_critical: true, ..Default::default() };
         assert!(matches!(decide(&i), Some(Reason::GpuSetup { path: "rawdev", .. })));
     }
 
@@ -271,9 +287,26 @@ mod tests {
         assert_eq!(decide(&d), Some(Reason::Dwell("Sparen".into())));
     }
 
+    /// Check of 09.12.2026 (B2): pressure "Warn" and the base running – the line names the base, not memory.
+    #[test]
+    fn warn_pressure_names_the_running_job() {
+        let i = Inputs { memory_critical: false, jobs: vec![job(Phase::Base, "Foveon-Basis rechnen", "spp-1")], ..Default::default() };
+        assert!(matches!(decide(&i), Some(Reason::Job { phase: Phase::Base, .. })));
+        let c = Inputs { memory_critical: true, jobs: vec![job(Phase::Base, "Foveon-Basis rechnen", "spp-1")], ..Default::default() };
+        assert_eq!(decide(&c), Some(Reason::Memory));
+    }
+
+    /// User 09.12.2026: memory never shows beside the photo by default, only with "Rechenanzeige: Immer".
+    #[test]
+    fn memory_only_in_the_indicator_on_request() {
+        let i = Inputs { memory_critical: true, jobs: vec![job(Phase::Base, "Foveon-Basis rechnen", "spp-1")], ..Default::default() };
+        assert!(matches!(shown_reason(&i, false), Some(Reason::Job { phase: Phase::Base, .. })));
+        assert_eq!(shown_reason(&i, true), Some(Reason::Memory));
+    }
+
     #[test]
     fn memory_only_while_something_runs() {
-        let i = Inputs { memory_pressure: true, ..Default::default() };
+        let i = Inputs { memory_critical: true, ..Default::default() };
         assert_eq!(decide(&i), None);
     }
 }

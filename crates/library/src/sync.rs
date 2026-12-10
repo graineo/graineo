@@ -149,6 +149,7 @@ pub fn db_values(db: &Db, file: i64) -> R<Option<(i64, Values)>> {
             title: crate::text_fields::get(&db.conn, o.id, crate::meta_fields::FieldId::Title),
             description: crate::text_fields::get(&db.conn, o.id, crate::meta_fields::FieldId::Description),
             creator: crate::text_fields::get(&db.conn, o.id, crate::meta_fields::FieldId::Creator),
+            extra_texts: crate::text_fields::sidecar_extras(&db.conn, o.id),
         },
     )))
 }
@@ -381,7 +382,7 @@ pub fn create_copy(db: &Db, image: i64, name: Option<&str>) -> R<i64> {
     let ids = crate::keywords::ids_of(&db.conn, image)?;
     crate::keywords::set_ids(db, id, &ids, t, true)?;
     // the copy starts with the original's title, description, creator and copyright
-    for field in crate::text_fields::EDITABLE {
+    for field in crate::text_fields::editable_fields() {
         if let Some(v) = crate::text_fields::get(&db.conn, image, field) {
             crate::text_fields::put_quiet(&db.conn, id, field, Some(&v))?;
         }

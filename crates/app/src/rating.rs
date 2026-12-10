@@ -302,10 +302,6 @@ impl App {
         self.turn_undo.other_action();
         crate::log(&format!("rate {a:?}: images {target:?}"));
         self.adopt_values(&new);
-        if self.lib.take_rating_refused() {
-            self.status = crate::tr(crate::library_ui::RATING_REFUSED).to_string();
-            return;
-        }
         if let Some(t) = feedback(a, &new) {
             self.status = t;
         }
@@ -383,7 +379,7 @@ pub(crate) fn feedback(a: Change, new: &[Value]) -> Option<String> {
         Change::Stars(0) => crate::tr("Sterne entfernt").to_string(),
         Change::Stars(s) => format!("{s} {}", if s == 1 { crate::tr("Stern") } else { crate::tr("Sterne") }),
         Change::Label(_) if new[0].3 == 0 => crate::tr("Etikett entfernt").to_string(),
-        Change::Label(e) => ["", crate::tr("Etikett Rot"), crate::tr("Etikett Gelb"), crate::tr("Etikett Grün"), crate::tr("Etikett Blau"), crate::tr("Etikett Lila")][e as usize % 6].to_string(),
+        Change::Label(e) => crate::label_names_ui::tip(e, false),
     };
     Some(if n == 1 { what } else { crate::trf!("{what} ({n} Fotos)", what = what, n = n) })
 }

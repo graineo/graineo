@@ -88,6 +88,7 @@ fn target(format: develop::export::Format, size: Option<&develop::export::Output
         Some(OutputSize::LongEdge(p)) => format!("long-edge-{p}"),
         Some(OutputSize::ShortEdge(p)) => format!("short-edge-{p}"),
         Some(OutputSize::BoundingBox { width, height }) => format!("box-{width}x{height}"),
+        Some(OutputSize::FixedBox { width, height }) => format!("fixed-{width}x{height}"),
         Some(OutputSize::Megapixel(mp)) => format!("{mp}mp"),
     };
     format!("{f}/{s}")
@@ -190,7 +191,8 @@ pub fn reason_text(r: Reason) -> &'static str {
         Reason::Reference => crate::tr("Referenzmodus"),
         Reason::Software => crate::tr("Darstellung ohne Grafikkarte"),
         Reason::NoSafeAdapter => crate::tr("kein sicherer Grafiktreiber"),
-        Reason::DeviceLost => crate::tr("Grafikkarte ausgefallen, bis zum Neustart"),
+        Reason::DeviceLost => crate::tr("keine Grafikkarte mehr nutzbar, bis zum Neustart"),
+        Reason::CardReset => crate::tr("Grafikkarte kurz ausgefallen, danach neu gestartet"),
         Reason::SettingOff => crate::tr("„Grafikkarte verwenden“ ist aus"),
         Reason::NoCard => crate::tr("keine nutzbare Grafikkarte"),
         Reason::CardBusy => crate::tr("Grafikkarte über 20 s belegt"),

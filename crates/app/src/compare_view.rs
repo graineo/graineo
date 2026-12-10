@@ -1121,7 +1121,7 @@ impl App {
                     self.panes.detail_requested = Some((rs.clone(), now));
                 }
                 self.detail_pending = true;
-                jobs.push(Job::RenderRegion { factor, index, session, foreign: c.loaded.previews.foreign.clone(), settings: rs, region: req, generation: self.open_generation.load(std::sync::atomic::Ordering::SeqCst), current: self.open_generation.clone(), edit: crate::jobs::EditStamp::none() });
+                jobs.push(Job::RenderRegion { factor, index, session, foreign: c.loaded.previews.foreign.clone(), settings: rs, region: req, generation: self.open_generation.load(std::sync::atomic::Ordering::SeqCst), current: self.open_generation.clone(), edit: crate::jobs::EditStamp::none(), part: None });
             }
         }
         for j in jobs {

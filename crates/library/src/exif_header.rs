@@ -695,7 +695,8 @@ fn jpeg(src: &Src, at: u64, h: &mut Header) -> bool {
             h.props.height = h.props.height.or(Some(hh));
         }
     }
-    found || (at == 0 && size.is_some())
+    // a JPEG file that carries only XMP or IPTC (written by an editor) is read as well: its texts count
+    found || (at == 0 && (size.is_some() || h.xmp.is_some() || h.iptc.is_some()))
 }
 
 /// PNG: size from IHDR, EXIF from `eXIf` (before the image data, where the standard puts it).

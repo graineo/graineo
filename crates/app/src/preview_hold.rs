@@ -43,11 +43,13 @@ pub(crate) const MERRILL_ROUGH_MIN_ISO: f64 = 1600.0;
 pub(crate) const MERRILL_PLAIN_MAX_ISO: f64 = 800.0;
 
 /// Does the first preview of this Sigma photo (`jobs::previews`) run the own noise reduction? Not for a Merrill photo
-/// up to [`MERRILL_PLAIN_MAX_ISO`] whose exact base is coming the fast way (see there); always otherwise.
-pub(crate) fn first_preview_denoised(cal: &develop::Calibration, s: &develop::Settings, path: &std::path::Path) -> bool {
+/// up to [`MERRILL_PLAIN_MAX_ISO`] whose exact base follows the opening the fast way (see there; `base_follows`: the
+/// planner starts it with the opening, `detail_plan::base_follows`); always otherwise – a weak computer shows the
+/// preview for seconds.
+pub(crate) fn first_preview_denoised(cal: &develop::Calibration, s: &develop::Settings, path: &std::path::Path, base_follows: bool) -> bool {
     use develop::calib::Model;
     let merrill = matches!(cal.model, Model::Dp | Model::Sd1);
-    let base_coming = s.view == develop::View::Developed && develop::Session::uses_spp(s);
+    let base_coming = base_follows && s.view == develop::View::Developed && develop::Session::uses_spp(s);
     !(merrill && base_coming && capture_iso(cal) <= MERRILL_PLAIN_MAX_ISO && s.spp_key(path).engine == develop::spp::SppEngine::Fast)
 }
 

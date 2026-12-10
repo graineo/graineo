@@ -246,7 +246,7 @@ fn relaunch_allowed(earlier: &[u64], now: u64) -> bool {
 }
 
 /// Start a new graineo that waits until this process has ended (instance lock).
-fn relaunch() -> bool {
+pub fn relaunch() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     std::process::Command::new(exe).env("GRAINEO_WAIT_PID", std::process::id().to_string()).spawn().is_ok()
 }

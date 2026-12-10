@@ -169,7 +169,7 @@ pub(crate) fn build_reference(rows: &[Row], keywords: &[Keyword], keywords_per_i
             w[4] = wid(4, crate::library_filter::AESTHETIC_BANDS[crate::library_filter::aesthetic_band(r)].0.to_string(), &mut names);
         }
         w[5] = wid(5, z.format.as_str().to_string(), &mut names);
-        w[6] = wid(6, library::label::NAMES[z.label as usize % 6].to_string(), &mut names);
+        w[6] = wid(6, library::label_names::search_key(z.label % 6).to_string(), &mut names);
         w[7] = wid(7, if z.stars == 0 { "ohne".into() } else { "★".repeat(z.stars as usize) }, &mut names);
         values.push(w);
     }

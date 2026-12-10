@@ -563,10 +563,6 @@ impl LibraryView {
                         sub = !sub;
                         subfolders = Some(sub);
                     }
-                    let xmp = super::view_folder_sidecars();
-                    if check_item(ui, xmp, crate::tr("Bewertungen als XMP"), crate::tr("Sterne, Markierungen und Etiketten als Begleitdatei (XMP) neben die Fotos schreiben. Aus: Bewerten ist hier gesperrt.")) {
-                        library::settings::set(super::VIEW_SIDECARS_KEY, serde_json::json!(!xmp));
-                    }
                     ui.separator();
                     if lr::menu_item(ui, crate::tr("Ordner neu einlesen"), &crate::shortcuts::display("refresh_folder"), true) {
                         refresh = true;

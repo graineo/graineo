@@ -86,7 +86,14 @@ pub fn load(path: &Path, settings: &Settings, keep_going: &dyn Fn() -> bool) -> 
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
     // engine of the raw stage from the settings (graineo, Apple, automatic fallback, see `rawdev::apple`)
-    let Some(mut doc) = RawDoc::open_for(path, settings, keep_going)? else { return Ok(None) };
+    // a finished image is decoded whole only where the planner computes at full resolution ahead; elsewhere a large
+    // JPEG opens at a reduced size and other finished images give back their decoded full resolution
+    let keep_full = crate::detail_plan::keep_decoded_full(&crate::detail_plan::plan());
+    let opened = if keep_full { RawDoc::open_for(path, settings, keep_going)? } else { RawDoc::open_preview_for(path, settings, keep_going)? };
+    let Some(mut doc) = opened else { return Ok(None) };
+    if !keep_full {
+        doc.drop_decoded_full();
+    }
     // from a working copy: initial values, XMP and list path belong to the photo
     let raw_entry = RAW_OPENING.lock().unwrap().iter().find(|(c, _)| c == path).cloned();
     if let Some((_, photo)) = &raw_entry {
@@ -240,7 +247,7 @@ fn load_from_library(p: &Path, loc: (i64, bool), copy_name: Option<&str>) -> (Se
             (s, meta, true)
         }
         (Some(s), Some(_)) => (s, meta, true),
-        (None, _) => (Settings::default(), meta, false),
+        (None, copy) => (unedited(p, copy), meta, false),
     }
 }
 
@@ -271,8 +278,19 @@ fn load_from_sidecar(p: &Path, copy_name: Option<&str>) -> (Settings, Meta, bool
             remember_start(p, None, &s);
             (s, meta, true)
         }
-        None => (Settings::default(), meta, false),
+        None => (unedited(p, None), meta, false),
     }
+}
+
+/// The settings of a photo (or virtual copy) without its own development: graineo's start values for its format
+/// (`camera_defaults::unedited`); for a finished image they are remembered as its start values, so that showing it
+/// stores nothing.
+fn unedited(p: &Path, copy_name: Option<&str>) -> Settings {
+    let s = crate::camera_defaults::unedited(p);
+    if copy_name.is_none() && s != Settings::default() {
+        remember_start(p, None, &s);
+    }
+    s
 }
 
 /// Save: development only if it differs from the initial values; rating always
@@ -393,7 +411,7 @@ fn save_to_sidecar(p: &Path, copy_name: Option<&str>, s: &Settings, meta: &Meta)
 /// The settings a virtual copy shows when its own development is not readable: the defaults, for a Sigma X3F the
 /// initial values of the file (see `sidecar::load_entry`). Saving them is no change of the user.
 fn copy_shown(p: &Path, s: &Settings) -> bool {
-    *s == Settings::default() || (crate::image_kind::of(p) == crate::image_kind::ImageKind::Foveon && *s == crate::sidecar::baseline(p))
+    *s == Settings::default() || *s == crate::camera_defaults::unedited(p) || (crate::image_kind::of(p) == crate::image_kind::ImageKind::Foveon && *s == crate::sidecar::baseline(p))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1116,6 +1134,40 @@ pub fn noise(ui: &mut egui::Ui, s: &mut Settings, possible: bool, xtrans: bool, 
 
 #[cfg(test)]
 mod tests {
+    use develop::Settings;
+
+    /// Finished images start without noise reduction (decision of 10.12.2026); a stored development keeps its values,
+    /// and showing an unedited photo stores nothing. RAWs start as before.
+    #[test]
+    fn finished_images_start_without_noise_reduction() {
+        let dir = std::env::temp_dir().join(format!("graineo-finished-start-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let jpg = dir.join("a.jpg");
+        image::RgbImage::from_pixel(32, 32, image::Rgb([120, 130, 140])).save(&jpg).unwrap();
+        let (s, meta, own) = super::load_settings(&jpg, None);
+        assert!(!own);
+        assert_eq!((s.raw.nr_luma, s.raw.nr_color), (0.0, 0.0), "unedited finished image");
+        assert_eq!(s, Settings::default().finished_start());
+        // showing (saving the unchanged values) stores no development
+        super::save_settings(&jpg, None, &s, &meta).unwrap();
+        assert_eq!(library::xmp::read_develop(&super::xmp_path(&jpg)).unwrap(), None, "nothing stored for an unedited photo");
+        // a stored development (made with the old start value 25) stays as it is
+        let edited = Settings { exposure: 0.5, ..Settings::default() };
+        assert_eq!(edited.raw.nr_color, 25.0);
+        super::save_settings(&jpg, None, &edited, &meta).unwrap();
+        let (back, _, own) = super::load_settings(&jpg, None);
+        assert!(own);
+        assert_eq!(back, edited, "stored development unchanged");
+        // the reset and the slider defaults of finished images, RAWs unchanged
+        assert_eq!(crate::sidecar::reset(develop::View::Developed, &jpg).raw.nr_color, 0.0);
+        assert_eq!(crate::camera_defaults::unedited(std::path::Path::new("x.CR3")), Settings::default());
+        assert_eq!(crate::camera_defaults::unedited(std::path::Path::new("x.X3F")), Settings::default());
+        for e in ["heic", "tif", "png", "JPG"] {
+            assert_eq!(crate::camera_defaults::unedited(std::path::Path::new(&format!("x.{e}"))).raw.nr_color, 0.0, "{e}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn fine_fold_state_stays_in_memory() {
         // tests never touch settings.json; the state lives in memory

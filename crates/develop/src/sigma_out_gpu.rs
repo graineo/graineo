@@ -216,21 +216,25 @@ struct Entry {
     buffer: wgpu::Buffer,
     bytes: u64,
     used: std::time::Instant,
+    /// last used by work ahead (a neighbour photo, `pools::card::ahead`)
+    ahead: bool,
     /// its bytes in the memory book
     _booking: pools::gpu_ledger::Booking,
 }
 
-/// The kept images as one owner in the memory book: under pressure the least recently used one goes.
+/// The kept images as one owner in the memory book, which gives them back when another owner needs room, after a
+/// while unused and under memory pressure (id = the buffer's identity sample).
 struct KeptOwner;
 
 impl pools::gpu_ledger::Evict for KeptOwner {
-    fn oldest(&self) -> Option<std::time::Instant> {
-        RESIDENT.try_lock().ok()?.iter().map(|e| e.used).min()
+    fn resting(&self) -> Vec<pools::gpu_ledger::Resting> {
+        let Ok(kept) = RESIDENT.try_lock() else { return Vec::new() };
+        kept.iter().map(|e| pools::gpu_ledger::Resting { id: e.id.key(), used: e.used, ahead: e.ahead, bytes: e.bytes, costly: false }).collect()
     }
 
-    fn evict_oldest(&self) -> u64 {
+    fn evict(&self, id: u64) -> u64 {
         let Ok(mut kept) = RESIDENT.try_lock() else { return 0 };
-        let Some(i) = kept.iter().enumerate().min_by_key(|(_, e)| e.used).map(|(i, _)| i) else { return 0 };
+        let Some(i) = kept.iter().position(|e| e.id.key() == id) else { return 0 };
         kept.swap_remove(i).bytes
     }
 }
@@ -262,6 +266,11 @@ struct Identity {
 }
 
 impl Identity {
+    /// One number for the memory book's owner list.
+    fn key(&self) -> u64 {
+        (self.ptr as u64).rotate_left(17) ^ (self.len as u64) ^ self.sample
+    }
+
     /// Address and length plus a hash of 4099 values spread over the image: a freed and reused allocation with other
     /// content gets another identity.
     fn of<T: Copy + Into<u64>>(ptr: usize, values: &[T]) -> Identity {
@@ -297,6 +306,7 @@ fn resident_words(dev: &GpuDevice, id: Identity, values: &[u32], pixels: usize, 
     let mut kept = RESIDENT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(e) = kept.iter_mut().find(|e| e.id == id) {
         e.used = std::time::Instant::now();
+        e.ahead = pools::card::ahead();
         return Ok(e.buffer.clone());
     }
     let bytes = (values.len() as u64 * 4).max(4);
@@ -311,7 +321,7 @@ fn resident_words(dev: &GpuDevice, id: Identity, values: &[u32], pixels: usize, 
     };
     if keep {
         trim(&mut kept);
-        kept.push(Entry { id, adopted: false, buffer: buffer.clone(), bytes, used: std::time::Instant::now(), _booking: book(dev, bytes) });
+        kept.push(Entry { id, adopted: false, buffer: buffer.clone(), bytes, used: std::time::Instant::now(), ahead: pools::card::ahead(), _booking: book(dev, bytes) });
     }
     Ok(buffer)
 }
@@ -331,11 +341,12 @@ pub fn adopt(values: &[f32], buffer: wgpu::Buffer) {
     let mut kept = RESIDENT.lock().unwrap_or_else(|e| e.into_inner());
     kept.retain(|e| e.id != id && !e.adopted);
     trim(&mut kept);
-    kept.push(Entry { id, adopted: true, buffer, bytes, used: std::time::Instant::now(), _booking: book(dev, bytes) });
+    kept.push(Entry { id, adopted: true, buffer, bytes, used: std::time::Instant::now(), ahead: pools::card::ahead(), _booking: book(dev, bytes) });
 }
 
-/// Drops every image kept on the card (memory pressure, photo closed).
-pub fn release() {
+/// Drops every image kept on the card (after a GPU error their contents are unknown). Resting images otherwise go
+/// through the memory book ([`KeptOwner`]: unused, memory pressure, room for another owner).
+fn release() {
     RESIDENT.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 

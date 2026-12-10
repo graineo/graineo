@@ -175,6 +175,20 @@
     "symbol": "slider.horizontal.below.rectangle"
   },
   {
+    "action": "CopyMetadata",
+    "text_id": "menu-copy-metadata",
+    "de": "Metadaten kopieren …",
+    "shortcut": "copy_metadata",
+    "symbol": "text.badge.plus"
+  },
+  {
+    "action": "PasteMetadata",
+    "text_id": "menu-paste-metadata",
+    "de": "Metadaten einfügen",
+    "shortcut": "paste_metadata",
+    "symbol": "text.append"
+  },
+  {
     "action": "TransferSettings",
     "text_id": "menu-transfer-settings",
     "de": "Einstellungen vom Haupt-Foto übertragen",

@@ -462,6 +462,12 @@ impl super::Device {
         &self.present_queue
     }
 
+    /// Card memory of the device (graineo, see MODIFICATIONS.md): `QueryVideoMemoryInfo` of the local segment group.
+    pub fn local_memory(&self) -> Option<crate::LocalMemory> {
+        let info = self.shared.adapter.query_video_memory_info(Dxgi::DXGI_MEMORY_SEGMENT_GROUP_LOCAL).ok()?;
+        (info.Budget > 0).then_some(crate::LocalMemory { budget: info.Budget, usage: Some(info.CurrentUsage) })
+    }
+
     pub unsafe fn texture_from_raw(
         resource: Direct3D12::ID3D12Resource,
         format: wgt::TextureFormat,

@@ -11,9 +11,15 @@
 //!
 //! What stays as before: the switch "Grafikkarte verwenden" ([`crate::gpu_allowed`], asked by each path), the card of
 //! the session ([`crate::request_adapter`]), software renderers compute on the processor, errors are counted instead
-//! of panicking ([`crate::gpu_error`]), a lost device switches every path to the processor ([`crate::gpu_lost`]).
+//! of panicking ([`crate::gpu_error`]).
+//!
+//! **A lost device is replaced** (since 1.9.1, [`crate::gpu_health`]): the next caller of [`shared`] destroys it (its
+//! card memory is free at once) and opens a new one, generation + 1 – on the same card, or on the other adapter after
+//! repeated losses. Devices live for the process (a thread may still hold the old one; its work then fails and is
+//! counted as an error), and every path builds its state again on the new device ([`GpuPath`]). Buffers kept from the
+//! old device are given back through the memory book, which is one for the process ([`crate::gpu_ledger::process_book`]).
 
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::time::Instant;
 
 /// Why no device is there.
@@ -27,6 +33,8 @@ pub enum NoDevice {
 
 /// The compute device and queue every GPU path of the process shares.
 pub struct GpuDevice {
+    /// 1 for the first device of the process, + 1 for every device opened after a loss
+    pub generation: u64,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub info: wgpu::AdapterInfo,
@@ -34,9 +42,10 @@ pub struct GpuDevice {
     pub limits: wgpu::Limits,
     /// largest buffer one binding may hold (min of binding size and buffer size)
     pub max_buffer: u64,
-    /// bytes of card memory all booked buffers may take together ([`GpuDevice::fits`], [`GpuDevice::ledger`])
+    /// the card's budget when the device opened ([`crate::gpu_ledger::card_budget`]); the book's budget
+    /// ([`crate::gpu_ledger::Ledger::budget`]) is the one that counts, it also learns from out-of-memory errors
     pub budget: u64,
-    /// the memory book: every long-lived image-sized buffer books its bytes here ([`crate::gpu_ledger`])
+    /// the memory book of the process: every long-lived image-sized buffer books its bytes here ([`crate::gpu_ledger`])
     pub ledger: crate::gpu_ledger::Ledger,
     /// how long opening took (measurement, `GRAINEO_GPU_TIMING=1`)
     pub opened_in: std::time::Duration,
@@ -59,14 +68,24 @@ impl GpuDevice {
     /// buffers on integrated cards (rawdev reads results without a copy there). Features that a path does not use
     /// change nothing for it.
     pub fn open() -> Result<GpuDevice, NoDevice> {
+        Self::open_as(1)
+    }
+
+    /// [`GpuDevice::open`] as generation `generation` (its lost callback names it, see [`crate::gpu_health`]). Writes
+    /// which adapter it took and why, with the card's memory.
+    fn open_as(generation: u64) -> Result<GpuDevice, NoDevice> {
         let started = Instant::now();
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         // the graphics interface the window uses (setting "Grafikschnittstelle", WGPU_BACKEND)
         desc.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+        // no `memory_budget_thresholds`: with them wgpu answers an allocation near the budget with an out-of-memory
+        // error, and for its own upload buffers (`StagingBuffer`) such an error makes wgpu-core 30 drop the whole
+        // device – the memory book keeps graineo's jobs below the budget instead
         let backends = desc.backends;
         let instance = wgpu::Instance::new(desc);
         let adapter = pollster::block_on(crate::request_adapter(&instance, backends)).map_err(|_| NoDevice::NoCard)?;
         let info = adapter.get_info();
+        let (why, others) = choice_reason(&instance, backends, &info);
         // software renderers (e.g. WARP in a virtual machine): slower than the processor and unreliable; only the
         // equivalence run on a second backend (`scripts/gpu-equivalence.sh`) takes them on purpose
         if info.device_type == wgpu::DeviceType::Cpu && !equivalence::allow_software() {
@@ -113,13 +132,16 @@ impl GpuDevice {
         // wgpu ends the thread with a panic on an uncaught GPU error: count it instead (the job falls back to the
         // processor, see `gpu_errors`); a lost device switches every GPU path off
         device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| crate::gpu_error("compute device", &e.to_string())));
-        device.set_device_lost_callback(|reason, message| {
+        // a lost device is replaced by the next job (gpu_health); `Destroyed` is our own replacing
+        device.set_device_lost_callback(move |reason, message| {
             if reason != wgpu::DeviceLostReason::Destroyed {
-                crate::gpu_lost("compute device", &message);
+                crate::gpu_health::note_loss(generation, "compute device", &format!("{reason:?}: {message}"));
             }
         });
         let max_buffer = (limits.max_storage_buffer_binding_size as u64).min(limits.max_buffer_size);
-        let budget = memory_budget(info.device_type, crate::physical_memory());
+        let native = card_memory(&device, info.backend);
+        let budget = crate::gpu_ledger::test_budget().unwrap_or_else(|| crate::gpu_ledger::card_budget(info.device_type, crate::physical_memory(), native.map(|m| m.0)));
+        crate::gpu_health::device_opened(generation, &info, &why, others, budget, native);
         let opened_in = started.elapsed();
         if crate::gpu_timing::enabled() {
             eprintln!("gpu timing: device open {:.1} ms ({}, {:?}, budget {} MB)", opened_in.as_secs_f64() * 1e3, info.name, info.backend, budget >> 20);
@@ -131,7 +153,13 @@ impl GpuDevice {
             let cache = unsafe { device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: Some("graineo pipelines"), data: data.as_deref(), fallback: true }) };
             PipelineCache { cache, file }
         });
-        Ok(GpuDevice { device, queue, info, limits, max_buffer, budget, ledger: crate::gpu_ledger::Ledger::new(budget), opened_in, pipeline_cache })
+        let ledger = crate::gpu_ledger::process_book().clone();
+        Ok(GpuDevice { generation, device, queue, info, limits, max_buffer, budget, ledger, opened_in, pipeline_cache })
+    }
+
+    /// The card's own memory now, as the native API reports it: (budget, usage).
+    pub fn card_memory(&self) -> Option<(u64, Option<u64>)> {
+        card_memory(&self.device, self.info.backend)
     }
 
     /// May a job take `bytes` more on the card? Below the largest buffer, within the learnt out-of-memory ceiling
@@ -151,15 +179,42 @@ impl GpuDevice {
     }
 }
 
-/// Card memory the start probe allows: wgpu reports no memory size. Integrated cards (Apple Silicon, Intel/AMD
-/// APUs) share the physical memory, so the same share as [`crate::GPU_MEMORY_SHARE`]; discrete cards get the same
-/// share but at most 4 GB until the out-of-memory ceiling learns more (2-GB cards then shrink it). Unknown memory: 2 GB.
-fn memory_budget(kind: wgpu::DeviceType, physical: Option<u64>) -> u64 {
-    let share = physical.map(|m| (m as f64 * crate::GPU_MEMORY_SHARE) as u64).unwrap_or(2 << 30);
-    match kind {
-        wgpu::DeviceType::IntegratedGpu => share,
-        _ => share.min(4 << 30),
-    }
+/// The card's own memory as the native API reports it (patched wgpu-hal, `Device::local_memory`; wgpu itself reports
+/// no memory size): (the budget the system gives the process, its usage now). Metal, Vulkan, Direct3D 12; `None`
+/// elsewhere or when the API says nothing.
+pub fn card_memory(device: &wgpu::Device, backend: wgpu::Backend) -> Option<(u64, Option<u64>)> {
+    // SAFETY: the hal device is only read (two queries), never used to create or destroy anything
+    let m: Option<wgpu_hal::LocalMemory> = unsafe {
+        match backend {
+            #[cfg(target_os = "macos")]
+            wgpu::Backend::Metal => device.as_hal::<wgpu_hal::api::Metal>().and_then(|d| d.local_memory()),
+            #[cfg(not(target_os = "macos"))]
+            wgpu::Backend::Vulkan => device.as_hal::<wgpu_hal::api::Vulkan>().and_then(|d| d.local_memory()),
+            #[cfg(windows)]
+            wgpu::Backend::Dx12 => device.as_hal::<wgpu_hal::api::Dx12>().and_then(|d| d.local_memory()),
+            _ => None,
+        }
+    };
+    m.map(|m| (m.budget, m.usage))
+}
+
+/// Why the adapter `info` was taken (log line of the device, report), with the others the backends offer, and how
+/// many usable others there are (not software renderers, another adapter than `info`).
+fn choice_reason(instance: &wgpu::Instance, backends: wgpu::Backends, info: &wgpu::AdapterInfo) -> (String, usize) {
+    let why = if crate::gpu_health::avoided().is_some() {
+        "the other adapter after repeated losses"
+    } else if crate::adapter_choice().is_some() {
+        "setting \"Grafikkarte\""
+    } else if crate::gpu::session_choice().is_some() {
+        "automatic rule at the start"
+    } else {
+        "automatic, high performance (wgpu: the discrete card on a hybrid notebook)"
+    };
+    let infos: Vec<wgpu::AdapterInfo> = pollster::block_on(instance.enumerate_adapters(backends)).iter().map(|a| a.get_info()).collect();
+    let usable = infos.iter().filter(|a| a.device_type != wgpu::DeviceType::Cpu && (a.name.as_str(), a.vendor, a.device) != (info.name.as_str(), info.vendor, info.device)).count();
+    let others: Vec<String> = infos.iter().filter(|a| (a.name.as_str(), a.backend) != (info.name.as_str(), info.backend)).map(|a| format!("{} ({:?}, {:?})", a.name, a.backend, a.device_type)).collect();
+    let text = if others.is_empty() { why.to_string() } else { format!("{why}; others: {}", others.join(", ")) };
+    (text, usable)
 }
 
 /// The file of the driver's pipeline cache for this adapter and driver: `<cache>/gpu-pipelines/<key>` in the app's
@@ -198,13 +253,84 @@ pub fn save_pipeline_cache() {
     }
 }
 
-static SHARED: OnceLock<Result<GpuDevice, NoDevice>> = OnceLock::new();
+/// The device in use and what is known about opening one.
+#[derive(Default)]
+struct Slot {
+    /// the device in use (devices live for the process: threads may still hold an older one)
+    dev: Option<&'static GpuDevice>,
+    /// the first device could not be opened: no card (as before, asked once)
+    failed: Option<&'static NoDevice>,
+}
 
-/// The device of the process, opened on first use (marked as a wait while it opens). `Err(NoCard)` without a usable
-/// card. Does not ask the switch "Grafikkarte verwenden" – each path asks [`crate::gpu_allowed`] before a job.
+static SLOT: Mutex<Slot> = Mutex::new(Slot { dev: None, failed: None });
+static NO_CARD: NoDevice = NoDevice::NoCard;
+
+fn slot() -> std::sync::MutexGuard<'static, Slot> {
+    SLOT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The device of the process, opened on first use (marked as a wait while it opens) and opened again after a loss
+/// ([`crate::gpu_health`]: the same card, the other adapter, or no card any more). `Err(NoCard)` without a usable card.
+/// Does not ask the switch "Grafikkarte verwenden" – each path asks [`crate::gpu_allowed`] before a job.
 pub fn shared() -> Result<&'static GpuDevice, &'static NoDevice> {
-    let r = crate::wait::gpu_setup(&SHARED, "device", GpuDevice::open).as_ref();
-    equivalence::required(r)
+    equivalence::required(current_or_open())
+}
+
+fn current_or_open() -> Result<&'static GpuDevice, &'static NoDevice> {
+    let mut s = slot();
+    if let Some(d) = s.dev {
+        if crate::gpu_health::alive(d.generation) {
+            return Ok(d);
+        }
+    }
+    if let Some(e) = s.failed {
+        return Err(e);
+    }
+    // opening one more device after the session gave up the card: none
+    if crate::gpu_health::gave_up() {
+        return Err(&NO_CARD);
+    }
+    let _mark = crate::wait::enter_setup("device");
+    // a lost device: destroy it (its buffers free the card's memory at once; its callback says `Destroyed`)
+    let mut generation = s.dev.map_or(0, |d| d.generation);
+    if let Some(old) = s.dev.take() {
+        old.device.destroy();
+    }
+    // a new device; one that cannot be opened counts as a loss on that adapter (the session moves on)
+    for _ in 0..4 {
+        generation += 1;
+        match GpuDevice::open_as(generation) {
+            Ok(d) => {
+                let d: &'static GpuDevice = Box::leak(Box::new(d));
+                s.dev = Some(d);
+                return Ok(d);
+            }
+            Err(e) if generation == 1 => {
+                let e: &'static NoDevice = Box::leak(Box::new(e));
+                s.failed = Some(e);
+                return Err(e);
+            }
+            Err(e) => {
+                let text = match &e {
+                    NoDevice::NoCard => "no adapter".to_string(),
+                    NoDevice::Failed(t) => t.clone(),
+                };
+                if crate::gpu_health::open_failed(&text) == crate::gpu_health::Next::Processor {
+                    return Err(&NO_CARD);
+                }
+            }
+        }
+    }
+    Err(&NO_CARD)
+}
+
+/// Test hook (`GRAINEO_GPU_FAIL=lost@…`, and the recovery tests): the device in use is lost as a driver reset leaves
+/// it – reported with `message` and destroyed; the next job opens a new one.
+pub fn simulate_loss(message: &str) {
+    let Some(d) = opened() else { return };
+    crate::gpu_health::note_loss(d.generation, "compute device", message);
+    // destroyed by the next caller of `shared` (as after a real loss), so this thread's job fails like a real one
+    d.device.destroy();
 }
 
 /// Switches of the equivalence run on a chosen backend (`scripts/gpu-equivalence.sh`): there a test that would be
@@ -235,7 +361,8 @@ mod equivalence {
 
     /// In the equivalence run a missing device is an error, not a skip.
     pub fn required(r: Result<&'static GpuDevice, &'static NoDevice>) -> Result<&'static GpuDevice, &'static NoDevice> {
-        if let (Some(want), Err(e)) = (wanted(), &r) {
+        // a session that gave the card up on purpose (the recovery test) has none, rightly
+        if let (Some(want), Err(e), false) = (wanted(), &r, crate::gpu_health::gave_up()) {
             panic!("gpu-equivalence: no {want} device ({e:?}); refusing to skip");
         }
         r
@@ -244,59 +371,78 @@ mod equivalence {
 
 /// Did opening the device of the process fail (no usable card)? Never opens it.
 pub fn failed() -> bool {
-    SHARED.get().is_some_and(|r| r.is_err())
+    SLOT.try_lock().is_ok_and(|s| s.failed.is_some())
 }
 
-/// The device of the process if it is open already (never opens it).
+/// Room on the compute device for a job of `bytes` more, as the memory book stands now (a look: nothing is booked or
+/// given back). Without an open device: yes (the job opens it or computes on the processor).
+pub fn room(bytes: u64) -> bool {
+    opened().is_none_or(|d| d.ledger.has_room(bytes))
+}
+
+/// The device of the process if it is open and not lost (never opens it; `None` while one is being opened).
 pub fn opened() -> Option<&'static GpuDevice> {
-    SHARED.get().and_then(|r| r.as_ref().ok())
+    let d = SLOT.try_lock().ok()?.dev?;
+    crate::gpu_health::alive(d.generation).then_some(d)
 }
 
-/// A GPU path's own state on the shared device (shaders, pipelines, buffer pool), built once.
+/// A GPU path's own state on the shared device (shaders, pipelines, buffer pool), built once per device: after a lost
+/// device was replaced ([`shared`]) the next call builds it again on the new one (the old state lives on for threads
+/// that still hold it).
 ///
 /// Keeps "no card" and "the path's setup failed" apart: a broken shader is a bug, and a test must fail on it
 /// ([`GpuPath::for_test`]) instead of being skipped like on a machine without a card.
-pub struct GpuPath<T> {
+pub struct GpuPath<T: 'static> {
     label: &'static str,
-    cell: OnceLock<Result<T, NoDevice>>,
+    /// the state built for the device of this generation
+    cell: Mutex<Option<(u64, &'static Result<T, NoDevice>)>>,
 }
 
-impl<T> GpuPath<T> {
+impl<T: 'static> GpuPath<T> {
     pub const fn new(label: &'static str) -> Self {
-        GpuPath { label, cell: OnceLock::new() }
+        GpuPath { label, cell: Mutex::new(None) }
     }
 
     /// The path's state, or why there is none. `build` gets the shared device and returns
     /// [`NoDevice::Failed`] when a shader or pipeline cannot be built (see [`validated`]), [`NoDevice::NoCard`] when
     /// the card lacks something the path needs (it then computes on the processor like without a card).
-    pub fn state(&self, build: impl FnOnce(&'static GpuDevice) -> Result<T, NoDevice>) -> Result<&T, &NoDevice> {
-        crate::wait::gpu_setup(&self.cell, self.label, || {
-            let dev = shared().map_err(Clone::clone)?;
-            let started = Instant::now();
-            let built = build(dev);
-            if let Err(NoDevice::Failed(e)) = &built {
-                eprintln!("{}: GPU setup failed, the processor computes: {e}", self.label);
+    pub fn state(&self, build: impl FnOnce(&'static GpuDevice) -> Result<T, NoDevice>) -> Result<&'static T, &'static NoDevice> {
+        let dev = shared()?;
+        // one builder at a time (as a `OnceLock`), others wait for it
+        let mut cell = self.cell.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((g, r)) = *cell {
+            if g == dev.generation {
+                return r.as_ref();
             }
-            if crate::gpu_timing::enabled() {
-                eprintln!("gpu timing: {} setup {:.1} ms", self.label, started.elapsed().as_secs_f64() * 1e3);
-            }
-            built
-        })
-        .as_ref()
+        }
+        let _mark = crate::wait::enter_setup(self.label);
+        let started = Instant::now();
+        let built = build(dev);
+        if let Err(NoDevice::Failed(e)) = &built {
+            eprintln!("{}: GPU setup failed, the processor computes: {e}", self.label);
+        }
+        if crate::gpu_timing::enabled() {
+            eprintln!("gpu timing: {} setup {:.1} ms (device #{})", self.label, started.elapsed().as_secs_f64() * 1e3, dev.generation);
+        }
+        let built: &'static Result<T, NoDevice> = Box::leak(Box::new(built));
+        *cell = Some((dev.generation, built));
+        built.as_ref()
     }
 
-    /// The path's state if it was built already (never builds it).
-    pub fn ready(&self) -> Option<&T> {
-        self.cell.get().and_then(|r| r.as_ref().ok())
+    /// The path's state if it was built already for the device in use (never builds it).
+    pub fn ready(&self) -> Option<&'static T> {
+        let dev = opened()?;
+        let (g, r) = (*self.cell.try_lock().ok()?)?;
+        (g == dev.generation).then_some(r.as_ref().ok()?)
     }
 
     /// The path's state, `None` without a card or after a failed setup (the processor computes).
-    pub fn get(&self, build: impl FnOnce(&'static GpuDevice) -> Result<T, NoDevice>) -> Option<&T> {
+    pub fn get(&self, build: impl FnOnce(&'static GpuDevice) -> Result<T, NoDevice>) -> Option<&'static T> {
         self.state(build).ok()
     }
 
     /// For tests: `None` (skip) only when this machine has no card; a failed setup (broken shader) panics.
-    pub fn for_test(&self, build: impl FnOnce(&'static GpuDevice) -> Result<T, NoDevice>) -> Option<&T> {
+    pub fn for_test(&self, build: impl FnOnce(&'static GpuDevice) -> Result<T, NoDevice>) -> Option<&'static T> {
         match self.state(build) {
             Ok(t) => Some(t),
             Err(NoDevice::NoCard) => {
@@ -321,15 +467,6 @@ pub fn validated<T>(device: &wgpu::Device, build: impl FnOnce() -> T) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn budget_is_a_share_of_memory_and_capped_for_discrete_cards() {
-        let integrated = wgpu::DeviceType::IntegratedGpu;
-        assert_eq!(memory_budget(integrated, Some(16 << 30)), 4 << 30);
-        assert_eq!(memory_budget(integrated, Some(64 << 30)), 16 << 30);
-        assert_eq!(memory_budget(wgpu::DeviceType::DiscreteGpu, Some(64 << 30)), 4 << 30);
-        assert_eq!(memory_budget(integrated, None), 2 << 30);
-    }
 
     #[test]
     fn a_broken_shader_is_a_setup_failure_not_a_missing_card() {

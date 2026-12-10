@@ -231,7 +231,7 @@ pub use color_modes::{
     ColorModeRenderLuts, ColorModeSensor, ColorModeToneParameters,
 };
 pub use process::get_merge_frame_controlled;
-pub use process::{gpu_device_lost, spp_gpu_adapter, spp_gpu_release};
+pub use process::{gpu_device_lost, spp_gpu_adapter, spp_gpu_cached, spp_gpu_release, spp_gpu_release_if_idle, spp_gpu_results_on_card};
 
 /// graineo addition: the building blocks of the Merrill preparation, calibration and output that the SPP render
 /// (crate `x3f-spp`) is composed of. Low-level and `unsafe` like the rest of this crate: every function expects a

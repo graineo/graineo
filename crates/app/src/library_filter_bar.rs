@@ -179,7 +179,9 @@ impl LibraryView {
         let chips = self.filter_chips();
         let fw = self.filter_button_width(ui, chips.len());
         let cap = SEARCH_W.min(width * 0.4);
-        let (with_play, without) = (8.0 + fw + 8.0 + PLAY_W + 6.0 + VIEW_W, 8.0 + fw + 8.0 + VIEW_W);
+        // the "Beste Fotos" button goes with the slideshow button; "reset" stands there only while something filters
+        let reset_w = if !chips.is_empty() || self.filtering() { 2.0 + lr::ICON_BUTTON } else { 0.0 };
+        let (with_play, without) = (8.0 + fw + 8.0 + reset_w + 2.0 + lr::ICON_BUTTON + PLAY_W + 6.0 + VIEW_W, 8.0 + fw + 8.0 + reset_w + VIEW_W);
         let show_play = width - with_play >= SEARCH_MIN.min(cap);
         let search_w = if show_play { cap.min(width - with_play) } else { cap.min(width - without).max(SEARCH_MIN / 2.0) };
         // search field
@@ -216,16 +218,19 @@ impl LibraryView {
             }
         }
         let play = if show_play { best } else { play };
-        let mut chips_right = play.left() - 6.0;
+        let chips_right = play.left() - 6.0;
+        // "reset" right after the FILTER button (only while something filters): it belongs to the filters and moves
+        // with the button when its badge grows, instead of sitting among the view buttons on the right
+        let mut chips_left = button.right() + 8.0;
         if !chips.is_empty() || self.filtering() {
-            let reset = at(play.left() - 2.0 - lr::ICON_BUTTON, lr::ICON_BUTTON);
+            let reset = at(button.right() + 2.0, lr::ICON_BUTTON);
             if lr::icon_button_sized(&mut child(ui, reset), lr::Icon::ArrowArcLeft, false, crate::tr("Alle Filter aufheben"), egui::vec2(lr::ICON_BUTTON, CTRL_H), 15.0) {
                 self.reset_all_filters();
             }
-            chips_right = reset.left() - 6.0;
+            chips_left = reset.right() + 6.0;
         }
-        // chips between the button and the right end
-        let region = egui::Rect::from_min_max(egui::pos2(button.right() + 8.0, cy - CHIP_H / 2.0), egui::pos2(chips_right.max(button.right() + 8.0), cy + CHIP_H / 2.0));
+        // chips between the reset button (or FILTER) and the right end
+        let region = egui::Rect::from_min_max(egui::pos2(chips_left, cy - CHIP_H / 2.0), egui::pos2(chips_right.max(chips_left), cy + CHIP_H / 2.0));
         self.row1_chips(ui, region, &chips, id);
         // ⇧F (and the button): row 2 with the metadata columns below it
         // empty library: nothing to filter, only the search and the FILTER button
@@ -239,6 +244,8 @@ impl LibraryView {
             self.best_line(ui, width);
             ui.add_space(4.0);
         }
+        // sorted by a text field while the library still reads the photos' texts: says so
+        self.field_sort_notice(ui);
         if self.filter != before || self.sort_order != sort_before {
             // Typing alone does not rebuild the grid, the search runs in the background
             let only_text = Filter { text: self.filter.text.clone(), ..before.clone() } == self.filter && self.sort_order == sort_before;
@@ -379,9 +386,9 @@ impl LibraryView {
         if self.filter.stars_min != 0 {
             out.push(FilterChip { text: format!("★ ≥ {}", self.filter.stars_min), value: None, swatch: None, act: ChipAct::Stars });
         }
-        for (n, name) in [(1u8, "Rot"), (2, "Gelb"), (3, "Grün"), (4, "Blau"), (5, "Lila")] {
+        for n in 1..=5u8 {
             if self.filter.labels & (1 << n) != 0 {
-                out.push(FilterChip { text: crate::tr(name).to_string(), value: None, swatch: Some(lr::LABEL(n)), act: ChipAct::Label(n) });
+                out.push(FilterChip { text: crate::label_names_ui::short(n, 16), value: None, swatch: Some(lr::LABEL(n)), act: ChipAct::Label(n) });
             }
         }
         if self.filter.hdr {
@@ -679,6 +686,7 @@ impl LibraryView {
             SortOrder::Name => crate::tr("Dateiname"),
             SortOrder::Stars => crate::tr("Sterne"),
             SortOrder::Aesthetic => crate::tr("Ästhetik"),
+            SortOrder::Field(id) => crate::tr(library::meta_fields::def(id).label),
         };
         ui.add_space(4.0);
         ui.scope(|ui| {
@@ -699,7 +707,7 @@ impl LibraryView {
             // the field says so
             let shown = self.sort_shown();
             let text = if compact { String::new() } else { name(shown).to_string() };
-            let c = crate::lr::combo("bib-sort").selected_text(egui::RichText::new(text).color(lr::TEXT_STRONG())).width(if compact { 40.0 } else { 112.0 }).height(240.0).show_ui(ui, |ui| {
+            let c = crate::lr::combo("bib-sort").selected_text(egui::RichText::new(text).color(lr::TEXT_STRONG())).width(if compact { 40.0 } else { 112.0 }).height(640.0).show_ui(ui, |ui| {
                 ui.set_min_width(112.0);
                 for m in self.sort_offered() {
                     if ui.selectable_label(m == shown, name(m)).clicked() {
@@ -707,7 +715,14 @@ impl LibraryView {
                         self.view_sort_chosen = true;
                     }
                 }
+                if self.sort_field_entries(ui, "filter-bar") {
+                    ui.close();
+                }
             });
+            if self.take_open_sort_menu() {
+                egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&c.response));
+            }
+            self.sort_field_picker(ui.ctx(), "filter-bar", c.response.rect);
             if compact {
                 lr::hover_tip(ui, &c.response, &crate::trf!("Sortiert nach: {name}", name = name(shown)));
             }
@@ -741,9 +756,9 @@ impl LibraryView {
 
     /// Color labels (several).
     fn label_group(&mut self, ui: &mut egui::Ui) {
-        let names = [crate::tr("Etikett Rot"), crate::tr("Etikett Gelb"), crate::tr("Etikett Grün"), crate::tr("Etikett Blau"), crate::tr("Etikett Lila")];
-        let cells: Vec<_> = (1..=5u8).map(|e| (lr::Cell::Color(lr::LABEL(e)), self.filter.labels & (1 << e) != 0, names[e as usize - 1])).collect();
-        if let Some(i) = lr::seg_cells(ui, "bib-etiketten", &cells, &LABEL_CELLS, CTRL_H) {
+        let names = crate::label_names_ui::tips(false);
+        let cells: Vec<_> = (1..=5u8).map(|e| (lr::Cell::Color(lr::LABEL(e)), self.filter.labels & (1 << e) != 0, names[e as usize - 1].as_str())).collect();
+        if let Some(i) = crate::label_names_ui::cells(ui, "filter", |ui| lr::seg_cells(ui, "bib-etiketten", &cells, &LABEL_CELLS, CTRL_H)) {
             self.filter.labels ^= 1 << (i + 1);
         }
     }
@@ -886,7 +901,8 @@ impl LibraryView {
 
     /// Index of the sort order as shown (into [`Self::SORT_NAMES`]).
     pub(crate) fn sort_index(&self) -> usize {
-        SortOrder::ALL.iter().position(|m| *m == self.sort_shown()).unwrap_or(0)
+        // a text field: none of the fixed orders (`usize::MAX`)
+        SortOrder::ALL.iter().position(|m| *m == self.sort_shown()).unwrap_or(if matches!(self.sort_shown(), SortOrder::Field(_)) { usize::MAX } else { 0 })
     }
 
     /// Indexes into [`Self::SORT_NAMES`] the menus offer.
@@ -925,6 +941,8 @@ impl LibraryView {
             (SortOrder::Stars, true) => ("Wenigste Sterne zuerst", "Meiste Sterne zuerst", true),
             (SortOrder::Aesthetic, false) => ("Höchste Ästhetik zuerst", "Niedrigste Ästhetik zuerst", false),
             (SortOrder::Aesthetic, true) => ("Niedrigste Ästhetik zuerst", "Höchste Ästhetik zuerst", true),
+            (SortOrder::Field(_), false) => ("A → Z, leere zuletzt", "Z → A", true),
+            (SortOrder::Field(_), true) => ("Z → A, leere zuletzt", "A → Z", false),
         };
         let hint = if other.is_empty() {
             crate::trf!("{now} · Klick kehrt um", now = crate::tr(now))

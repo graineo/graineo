@@ -137,7 +137,6 @@ fn adding_a_selection_of_a_viewed_folder() {
     // one photo, one record: a rating of a photo taken in goes to the library (no sidecar next to it)
     let p05 = id_of(&a, "p05.png");
     let _ = a.lib.rate_images(&[p05], Some(4), None, None);
-    assert!(!a.lib.take_rating_refused(), "rating a library photo in the viewed folder is not refused");
     let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
     loop {
         let stars: i64 = library::db::Db::standard().unwrap().conn.query_row("SELECT stars FROM image WHERE id = ?1", [p05], |r| r.get(0)).unwrap();

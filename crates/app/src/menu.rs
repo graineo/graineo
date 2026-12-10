@@ -73,6 +73,9 @@ pub enum Cmd {
     CopyPhoto,
     CopySettings,
     PasteSettings,
+    /// ⌥⌘C / ⌥⌘V: descriptive metadata of the active photo onto the selection (`metadata_copy_ui.rs`)
+    CopyMetadata,
+    PasteMetadata,
     /// ⌥⇧⌘V: settings of the main photo onto the other selected photos (`settings_group.rs`)
     TransferSettings,
     ResetSettings,
@@ -191,7 +194,7 @@ const IN_WINDOW_MENU: &[(Text, &[Entry])] = {
     use Entry::{Action as A, Check as C, Separator as S};
     &[
         (Text::NativeFile, &[A(Import), A(Lightroom), A(OpenFolder), S, A(Export), A(Print), A(ContactPrint), S, A(ShowInFinder), A(ShowInLibrary), S, A(RemoveFromCollection), A(TrashSelected), A(DeleteRejected), S, A(Quit)]),
-        (Text::NativeEdit, &[A(Undo), A(Redo), S, A(SelectAll), A(SelectNone), S, A(CopyPhoto), S, A(CopySettings), A(PasteSettings), A(TransferSettings), A(ApplyToAll), A(ResetSettings), S, A(Settings)]),
+        (Text::NativeEdit, &[A(Undo), A(Redo), S, A(SelectAll), A(SelectNone), S, A(CopyPhoto), S, A(CopySettings), A(PasteSettings), A(TransferSettings), A(ApplyToAll), A(ResetSettings), S, A(CopyMetadata), A(PasteMetadata), S, A(Settings)]),
         (Text::NativeLibrary, &[A(NewCollection), A(NewSmartCollection), A(NewCollectionSet), S, A(ManageImports), A(ArrangeKeywords)]),
         (Text::NativePhoto, &[A(AutoTone), S, A(Crop), A(RotateLeft), A(RotateRight), S, A(VirtualCopy), A(MergeHdr), A(RereadMetadata), S, A(StackReview), A(StackGroup), A(StackDissolve), A(StackToggleAll), A(StackAcceptAll), S, A(LensRoom), A(CameraLooks), S, A(Pick), A(Reject), A(Unflag), C(AutoAdvance)]),
         (
@@ -520,6 +523,18 @@ const ACTIONS: &[(Cmd, Text, Option<&str>, Option<&str>)] = &[
         Text::MenuPasteSettings,
         Some("paste_settings"),
         Some("slider.horizontal.below.rectangle"),
+    ),
+    (
+        Cmd::CopyMetadata,
+        Text::MenuCopyMetadata,
+        Some("copy_metadata"),
+        Some("text.badge.plus"),
+    ),
+    (
+        Cmd::PasteMetadata,
+        Text::MenuPasteMetadata,
+        Some("paste_metadata"),
+        Some("text.append"),
     ),
     (
         Cmd::TransferSettings,
@@ -904,6 +919,9 @@ impl AppMenu {
                 &item(Cmd::TransferSettings),
                 &item(Cmd::ApplyToAll),
                 &item(Cmd::ResetSettings),
+                &PredefinedMenuItem::separator(),
+                &item(Cmd::CopyMetadata),
+                &item(Cmd::PasteMetadata),
             ],
         )
         .map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;

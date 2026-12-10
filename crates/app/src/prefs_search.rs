@@ -31,6 +31,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("Abschnitte mit Pfeil", "arrow caret pfeil dreieck triangle abschnitt section einklappen aufklappen collapse expand"),
     ("Sprache", "language deutsch english japanese français español"),
     ("Speicher", "cache zwischenspeicher speicherplatz disk storage space platz"),
+    ("Rechenanzeige", "kreisel spinner ladekreis loading indicator rechnen computing warten wait busy"),
     ("Betriebsart", "lüfter lüftung leise laut fan quiet noise akku battery strom energie sparsam power performance leistung"),
     ("Grafikkarte verwenden", "gpu metal graphics grafik"),
     ("Automatisch nach Updates suchen", "update aktualisierung aktualisieren version"),
@@ -39,6 +40,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("Gesichter automatisch erkennen", "personen people faces gesicht face"),
     ("JPEG-Qualität", "kompression compression quality"),
     ("Objektivkorrektur standardmäßig an", "lens correction verzeichnung distortion vignettierung vignette"),
+    ("Farbetiketten", "etikett etiketten label labels farbe farben color colour namen names umbenennen rename arbeitsablauf workflow"),
     ("Papierkorb auf Netzlaufwerken", "trash löschen delete nas netzwerk network smb"),
     ("Browser", "tablet ipad remote fernzugriff web"),
 ];

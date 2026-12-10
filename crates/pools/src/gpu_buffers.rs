@@ -6,17 +6,18 @@
 //! - Buffers are taken per job ([`BufferPool::job`]); a job that ends with [`Job::finish`]`(true)` returns them, a
 //!   failed or dropped job lets them go (their state is unknown).
 //! - A reused buffer holds whatever the previous job left: callers write before they read (or clear).
-//! - Memory: the idle buffers of all pools together stay below [`idle_budget`]; they are given back after
-//!   [`KEEP`] without a job, when a device is lost ([`crate::gpu_lost`]), after an out-of-memory error, and before
-//!   a job whose estimated need would not fit beside them ([`make_room`]).
+//! - Memory: the idle buffers of all pools together stay below [`idle_budget`]. They are booked in the shared
+//!   device's memory book as one owner, which gives them back after [`KEEP`] without a job, under memory pressure and
+//!   when another owner needs room ([`crate::gpu_ledger`]); also when a device is lost ([`crate::gpu_lost`]), after an
+//!   out-of-memory error, and before a job whose estimated need would not fit beside them ([`make_room`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// How long idle buffers stay for the next job (a series of exports or slider steps reuses them; afterwards the
-/// memory is given back).
-pub const KEEP: Duration = Duration::from_secs(20);
+/// memory book gives them back).
+pub use crate::gpu_ledger::KEEP;
 
 /// Share of the physical memory the idle buffers of all pools may hold (GPU buffers count towards the process on
 /// Apple Silicon); half of the share one job may take ([`crate::GPU_MEMORY_SHARE`]).
@@ -52,23 +53,27 @@ impl Idle {
     }
 }
 
-/// The idle buffers of all pools as one owner in the shared device's memory book: under pressure the pool used
-/// least recently gives its buffers back.
+/// The idle buffers of all pools as one owner in the shared device's memory book: each pool's idle buffers rest
+/// together (id = the pool's address) and go back together.
 struct IdleOwner;
 
 impl crate::gpu_ledger::Evict for IdleOwner {
-    fn oldest(&self) -> Option<Instant> {
-        let pools = registry().try_lock().ok()?;
-        pools.iter().filter_map(Weak::upgrade).filter_map(|p| p.try_lock().ok().filter(|i| !i.free.is_empty()).and_then(|i| i.last_use)).min()
+    fn resting(&self) -> Vec<crate::gpu_ledger::Resting> {
+        let Ok(pools) = registry().try_lock() else { return Vec::new() };
+        pools
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter_map(|p| {
+                let i = p.try_lock().ok()?;
+                let used = i.last_use.filter(|_| !i.free.is_empty())?;
+                Some(crate::gpu_ledger::Resting { id: Arc::as_ptr(&p) as u64, used, ahead: false, bytes: i.bytes(), costly: false })
+            })
+            .collect()
     }
 
-    fn evict_oldest(&self) -> u64 {
+    fn evict(&self, id: u64) -> u64 {
         let Ok(pools) = registry().try_lock() else { return 0 };
-        let oldest = pools.iter().filter_map(Weak::upgrade).filter_map(|p| {
-            let t = p.try_lock().ok().filter(|i| !i.free.is_empty()).and_then(|i| i.last_use)?;
-            Some((t, p))
-        });
-        let Some((_, pool)) = oldest.min_by_key(|(t, _)| *t) else { return 0 };
+        let Some(pool) = pools.iter().filter_map(Weak::upgrade).find(|p| Arc::as_ptr(p) as u64 == id) else { return 0 };
         let freed = pool.try_lock().map_or(0, |mut i| i.release());
         freed
     }
@@ -132,25 +137,6 @@ pub fn pool_stats() -> (u64, u64) {
     (REUSED.load(Ordering::Relaxed), ALLOCATED.load(Ordering::Relaxed))
 }
 
-/// Gives back the buffers of pools without a job for [`KEEP`]; one thread for all pools, started with the first.
-fn start_sweeper() {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    STARTED.get_or_init(|| {
-        let _ = std::thread::Builder::new().name("gpu buffer sweeper".into()).spawn(|| loop {
-            std::thread::sleep(KEEP / 4);
-            let mut pools = lock(registry());
-            pools.retain(|w| w.strong_count() > 0);
-            for pool in pools.iter().filter_map(Weak::upgrade) {
-                let mut idle = lock(&pool);
-                if idle.last_use.is_some_and(|t| t.elapsed() >= KEEP) {
-                    idle.release();
-                    idle.last_use = None;
-                }
-            }
-        });
-    });
-}
-
 /// Idle buffers of one GPU device (buffers cannot move between devices).
 pub struct BufferPool {
     idle: Arc<Mutex<Idle>>,
@@ -165,8 +151,9 @@ impl Default for BufferPool {
 impl BufferPool {
     pub fn new() -> Self {
         let idle = Arc::new(Mutex::new(Idle::default()));
-        lock(registry()).push(Arc::downgrade(&idle));
-        start_sweeper();
+        let mut pools = lock(registry());
+        pools.retain(|w| w.strong_count() > 0);
+        pools.push(Arc::downgrade(&idle));
         BufferPool { idle }
     }
 

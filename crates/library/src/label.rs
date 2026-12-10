@@ -2,9 +2,6 @@
 //! label in the currently active label set (localized, sometimes custom sets). We store a
 //! fixed color (0 = none, 1 red, 2 yellow, 3 green, 4 blue, 5 purple) plus the original text.
 
-/// Fixed colors in Lightroom order (keys 6–9 = red, yellow, green, blue).
-pub const NAMES: [&str; 6] = ["Keine", "Rot", "Gelb", "Grün", "Blau", "Lila"];
-
 /// Display color (RGB) per label.
 pub const COLORS: [[u8; 3]; 6] = [[0x60, 0x60, 0x60], [0xc8, 0x3c, 0x3c], [0xd2, 0xb4, 0x32], [0x46, 0xa0, 0x4a], [0x3c, 0x78, 0xc8], [0x96, 0x5a, 0xbe]];
 

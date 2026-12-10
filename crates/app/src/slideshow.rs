@@ -119,6 +119,11 @@ impl Slide {
     }
 }
 
+/// The entries a slideshow shows: everything but videos, in the given order.
+pub fn showable<'a>(indices: &[usize], format: impl Fn(usize) -> &'a str) -> Vec<usize> {
+    indices.iter().copied().filter(|&i| format(i) != "VIDEO").collect()
+}
+
 /// Order 0..n, shuffled when `shuffle` (deterministic for a seed; xorshift + Fisher–Yates). `first` stays in front.
 pub fn order(n: usize, shuffle: bool, seed: u64, first: usize) -> Vec<usize> {
     let mut v: Vec<usize> = (0..n).collect();
@@ -554,6 +559,12 @@ impl App {
         let chosen = self.selection();
         let active_image = if self.in_grid() { self.lib.active_image() } else { self.current.as_ref().and_then(|c| self.entries.get(c.index)).map(|e| e.image) };
         let indices: Vec<usize> = if chosen.len() >= 2 { chosen } else { (0..self.entries.len()).collect() };
+        // videos are skipped: a slide waits for a still preview a video never gets, and the show stood still there
+        let indices = showable(&indices, |i| self.entries[i].format.as_str());
+        if indices.is_empty() {
+            self.status = crate::tr("Keine Fotos für die Diashow").to_string();
+            return;
+        }
         let start = active_image.and_then(|a| indices.iter().position(|&i| self.entries[i].image == a)).unwrap_or(0);
         let mut photos = Vec::with_capacity(indices.len());
         for &i in &indices {
@@ -1319,7 +1330,7 @@ impl App {
         };
         let new = self.lib.rate_images(&target, st, fl, la);
         self.adopt_values(&new);
-        let text = if self.lib.take_rating_refused() { Some(crate::tr(crate::library_ui::RATING_REFUSED).to_string()) } else { crate::rating::feedback(c, &new) };
+        let text = crate::rating::feedback(c, &new);
         if let Some(t) = text {
             self.slideshow.toast = Some((t, now));
         }
@@ -1407,6 +1418,16 @@ impl Slideshow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn videos_are_skipped_and_only_videos_leave_nothing() {
+        let f = ["JPG", "VIDEO", "X3F", "VIDEO"];
+        assert_eq!(showable(&[0, 1, 2, 3], |i| f[i]), vec![0, 2]);
+        assert!(showable(&[1, 3], |i| f[i]).is_empty());
+        // the remaining photos loop on their own: the slide after the last is the first again
+        let sl = slides(&order(2, false, 1, 0), |_| 1.5, false, 1.6);
+        assert_eq!(sl.len(), 2);
+    }
 
     #[test]
     fn the_timer_waits_only_briefly_for_the_sharp_version() {

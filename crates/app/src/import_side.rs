@@ -364,11 +364,11 @@ fn apply_on_import(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, Str
     });
     row(ui, "Etikett", &mut |ui| {
         // the same rectangular cells as in the library; a click on the chosen one takes it off again
-        let names = ["Etikett Rot", "Etikett Gelb", "Etikett Grün", "Etikett Blau", "Etikett Lila"];
+        let names = crate::label_names_ui::tips(false);
         let cells: Vec<_> = (1..=5u8).map(|e| {
-            (lr::Cell::Color(lr::LABEL(e)), imp.label == e, names[e as usize - 1])
+            (lr::Cell::Color(lr::LABEL(e)), imp.label == e, names[e as usize - 1].as_str())
         }).collect();
-        if let Some(i) = lr::cell_group_sized(ui, "imp-etikett", &cells, 26.0, 22.0).0 {
+        if let Some(i) = crate::label_names_ui::cells(ui, "import", |ui| lr::cell_group_sized(ui, "imp-etikett", &cells, 26.0, 22.0).0) {
             let e = i as u8 + 1;
             imp.label = if imp.label == e { 0 } else { e };
         }

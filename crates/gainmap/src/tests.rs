@@ -120,3 +120,25 @@ fn add_to_jpeg_writes_map_for_bright_scene() {
     let flat = |w: usize, h: usize| Some(vec![0.1; w * h]);
     assert!(add_to_jpeg(&primary, &flat, 2.0, 90).unwrap().is_none());
 }
+
+/// The SDR luminance from the pixels the JPEG was encoded from gives the same map as decoding the file again (up to the
+/// JPEG's own loss).
+#[test]
+fn sdr_from_pixels_matches_the_decoded_file() {
+    let (w, h) = (96usize, 64usize);
+    let rgb: Vec<u8> = (0..w * h).flat_map(|i| {
+        let (x, y) = (i % w, i / w);
+        let v = (x * 255 / w) as u8;
+        [v, (y * 255 / h) as u8, 200]
+    }).collect();
+    let mut primary = Vec::new();
+    jpeg_encoder::Encoder::new(&mut primary, 95).encode(&rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb).unwrap();
+    // scene: twice the SDR on the right half (light above white)
+    let scene = |mw: usize, mh: usize, sdr: &[f32]| Some((0..mw * mh).map(|i| if i % mw >= mw / 2 { sdr[i] * 4.0 } else { sdr[i] }).collect::<Vec<f32>>());
+    let decoded = add_to_jpeg_with(&primary, None, &scene, 4.0, 90).unwrap().unwrap();
+    let given = add_to_jpeg_with(&primary, Some(sdr_luminance_half(&rgb, w, h)), &scene, 4.0, 90).unwrap().unwrap();
+    let (a, b) = (read(&decoded.0).unwrap(), read(&given.0).unwrap());
+    assert_eq!((a.w, a.h), (b.w, b.h));
+    let diff = a.log2.iter().zip(&b.log2).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+    assert!(diff < 0.1, "largest difference {diff} EV");
+}

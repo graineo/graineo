@@ -289,24 +289,45 @@ impl App {
         self.export_pair_row(ui, &items);
         let x3f_only = !items.is_empty() && items.iter().all(|&i| image_kind::of(&self.entries[i].path) == image_kind::ImageKind::Foveon);
         let has_x3f = items.iter().any(|&i| image_kind::of(&self.entries[i].path) == image_kind::ImageKind::Foveon);
-        // HDR on for one of the photos (automatic: merged HDR photos, finished images that may bring a gain map and,
-        // with the setting "HDR-Leuchtkraft automatisch an", every RAW and X3F: `rawdev::export::hdr_source`)
+        // HDR on for one of the photos that gets a gain map (`rawdev::export::hdr_source`): merged HDR photos, finished
+        // images whose file has a gain map (a cheap look at its metadata; a finished image without HDR data gets none,
+        // also with HDR switched on by hand) and, with the setting "HDR-Leuchtkraft automatisch an", every RAW and X3F
         let hdr_default = develop::HdrOutput::default_on();
-        let has_hdr = items.iter().any(|&i| {
-            let e = &self.entries[i];
-            let kind = image_kind::of(&e.path);
-            let auto = library::merge::is_virtual_path(&e.path) || kind == image_kind::ImageKind::Done || (hdr_default && matches!(kind, image_kind::ImageKind::Raw | image_kind::ImageKind::Foveon));
-            e.settings.hdr.is_on(auto, e.settings.film.is_active())
-        });
-        // the HDR option starts as the photos are: on when one has HDR on (again for every other selection)
-        {
+        let has_hdr = |items: &[usize]| {
+            let mut finished_looked = 0;
+            items.iter().any(|&i| {
+                let e = &self.entries[i];
+                let kind = image_kind::of(&e.path);
+                let film = e.settings.film.is_active();
+                if library::merge::is_virtual_path(&e.path) {
+                    return e.settings.hdr.is_on(true, film);
+                }
+                if kind == image_kind::ImageKind::Done {
+                    // (at most this many files looked at per selection: a large selection is not read through)
+                    finished_looked += 1;
+                    return finished_looked <= 64 && e.settings.hdr.is_on(true, film) && library::imageio_common::may_have_gain_map(&e.path);
+                }
+                e.settings.hdr.is_on(hdr_default && matches!(kind, image_kind::ImageKind::Raw | image_kind::ImageKind::Foveon), film)
+            })
+        };
+        // the HDR option starts as the photos are: on when one gets a gain map (again for every other selection and
+        // settings state; the answer is kept per state – the files are looked at once, not every frame)
+        let has_hdr = {
             let key = egui::Id::unique("export-hdr-preset");
-            let sig = items.iter().fold(items.len() as u64, |h, &i| h.wrapping_mul(31).wrapping_add(i as u64));
-            if ui.data(|d| d.get_temp::<u64>(key)) != Some(sig) {
-                ui.data_mut(|d| d.insert_temp(key, sig));
-                self.export_gain_map = has_hdr;
+            let sig = items.iter().fold(items.len() as u64, |h, &i| {
+                let hdr = &self.entries[i].settings.hdr;
+                h.wrapping_mul(31).wrapping_add(i as u64).wrapping_mul(7).wrapping_add(hdr.on.map_or(2, u64::from))
+            });
+            match ui.data(|d| d.get_temp::<(u64, bool)>(key)) {
+                Some((k, v)) if k == sig => v,
+                _ => {
+                    let v = has_hdr(&items);
+                    ui.data_mut(|d| d.insert_temp(key, (sig, v)));
+                    self.export_gain_map = v;
+                    v
+                }
             }
-        }
+        };
         // scene-linear formats (TIFF 32 bit, OpenEXR, linear DNG) for every developable RAW: Sigma X3F and the
         // other cameras; the camera-profile DNG and the sensor layers stay Sigma only
         let raw_ok = !items.is_empty() && items.iter().all(|&i| matches!(image_kind::of(&self.entries[i].path), image_kind::ImageKind::Foveon | image_kind::ImageKind::Raw));
@@ -672,7 +693,10 @@ impl App {
             Full,
             Long,
             Short,
+            /// "Breite und Höhe": fixed frame
             Frame,
+            /// "Abmessungen": the frame rotates with the photo
+            Dims,
             Mp,
             /// "2× hochrechnen": twice the width and height (excludes shrinking)
             Double,
@@ -684,11 +708,12 @@ impl App {
                 (false, _) => G::Full,
                 (_, OutputSize::LongEdge(_)) => G::Long,
                 (_, OutputSize::ShortEdge(_)) => G::Short,
-                (_, OutputSize::BoundingBox { .. }) => G::Frame,
+                (_, OutputSize::FixedBox { .. }) => G::Frame,
+                (_, OutputSize::BoundingBox { .. }) => G::Dims,
                 (_, OutputSize::Megapixel(_)) => G::Mp,
             };
             let old = g;
-            let options = [(G::Full, crate::tr("Volle Auflösung")), (G::Double, crate::tr("2× hochrechnen")), (G::Long, crate::tr("Lange Kante")), (G::Short, crate::tr("Kurze Kante")), (G::Frame, crate::tr("Breite × Höhe")), (G::Mp, "Megapixel")];
+            let options = [(G::Full, crate::tr("Volle Auflösung")), (G::Double, crate::tr("2× hochrechnen")), (G::Long, crate::tr("Lange Kante")), (G::Short, crate::tr("Kurze Kante")), (G::Frame, crate::tr("Breite und Höhe")), (G::Dims, crate::tr("Abmessungen")), (G::Mp, "Megapixel")];
             let shown = options.iter().find(|(v, _)| *v == g).map(|(_, l)| *l).unwrap_or_default();
             let r = crate::lr::combo("export-size-kind").selected_text(shown).width(COMBO_W).show_ui(ui, |ui| {
                 for (v, l) in &options {
@@ -697,6 +722,10 @@ impl App {
             });
             let tip = if g == G::Double {
                 crate::tr("Doppelte Breite und Höhe: Lanczos in linearem Licht ohne Überschwinger, die Ausgabeschärfung danach; höchstens 200 MP")
+            } else if g == G::Frame {
+                crate::tr("Fester Rahmen: Breite ist Breite, Höhe ist Höhe (Hochformat in 3840 × 2160 → 1440 × 2160); kleinere Fotos werden nicht vergrößert.")
+            } else if g == G::Dims {
+                crate::tr("Der Rahmen dreht mit: die größere Zahl gilt für die lange Seite; kleinere Fotos werden nicht vergrößert.")
             } else {
                 crate::tr("Hoch- wie Querformat; kleinere Fotos werden nicht vergrößert.")
             };
@@ -707,7 +736,14 @@ impl App {
                 match g {
                     G::Long if !matches!(self.export_size, OutputSize::LongEdge(_)) => self.export_size = OutputSize::LongEdge(2048),
                     G::Short if !matches!(self.export_size, OutputSize::ShortEdge(_)) => self.export_size = OutputSize::ShortEdge(1080),
-                    G::Frame if !matches!(self.export_size, OutputSize::BoundingBox { .. }) => self.export_size = OutputSize::BoundingBox { width: 1920, height: 1080 },
+                    G::Frame => self.export_size = match self.export_size {
+                        OutputSize::BoundingBox { width, height } => OutputSize::FixedBox { width, height },
+                        _ => OutputSize::FixedBox { width: 1920, height: 1080 },
+                    },
+                    G::Dims => self.export_size = match self.export_size {
+                        OutputSize::FixedBox { width, height } => OutputSize::BoundingBox { width, height },
+                        _ => OutputSize::BoundingBox { width: 1920, height: 1080 },
+                    },
                     G::Mp if !matches!(self.export_size, OutputSize::Megapixel(_)) => self.export_size = OutputSize::Megapixel(12.0),
                     _ => {}
                 }
@@ -732,7 +768,7 @@ impl App {
                         }
                     }
                 }
-                OutputSize::BoundingBox { width, height } => {
+                OutputSize::BoundingBox { width, height } | OutputSize::FixedBox { width, height } => {
                     px(ui, width);
                     ui.label("×");
                     px(ui, height);

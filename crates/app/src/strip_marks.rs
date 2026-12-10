@@ -117,18 +117,6 @@ pub fn paint_bar(painter: &egui::Painter, bar: Rect, px: f32, m: Marks, bright: 
     quick
 }
 
-/// Untranslated name of a colour label (the key of its translation).
-fn label_name(l: u8) -> &'static str {
-    match l {
-        1 => "Rot",
-        2 => "Gelb",
-        3 => "Grün",
-        4 => "Blau",
-        5 => "Lila",
-        _ => "",
-    }
-}
-
 /// Hover text of a cell: "name · ★★★ · Auswahl · Rot · Schnellsammlung" (only what is set).
 pub fn tip(name: &str, m: Marks) -> String {
     let mut parts = vec![name.to_string()];
@@ -141,7 +129,7 @@ pub fn tip(name: &str, m: Marks) -> String {
         _ => {}
     }
     if m.label != 0 {
-        parts.push(crate::tr(label_name(m.label)).to_string());
+        parts.push(crate::label_names_ui::name(m.label));
     }
     if m.quick {
         parts.push(crate::tr("Schnellsammlung").to_string());

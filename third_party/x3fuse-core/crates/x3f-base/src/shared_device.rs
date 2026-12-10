@@ -14,6 +14,8 @@ pub struct SharedDevice {
     pub queue: wgpu::Queue,
     pub name: String,
     pub mappable: bool,
+    /// changes when the host replaces a lost device: a context built on an older one is built again
+    pub generation: u64,
 }
 
 /// Returns the host's device, or `None` when it has none (no card, setting off): then the caller opens its own.
@@ -33,6 +35,13 @@ pub fn set_shared_device(source: DeviceSource) {
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub fn shared_device() -> Option<SharedDevice> {
     SOURCE.get().and_then(|source| source())
+}
+
+/// The generation of the host's device now (0 without one): a context cached on another generation was built on a
+/// device the host has replaced after a loss and must be built again.
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+pub fn generation() -> u64 {
+    shared_device().map_or(0, |d| d.generation)
 }
 
 /// Has the host installed its device? Then the GPU paths use only that device: when it has none right now (no card,

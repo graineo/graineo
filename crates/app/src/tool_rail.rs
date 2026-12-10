@@ -238,6 +238,10 @@ impl App {
                 if quick {
                     self.edit_head_buttons(ui, quick_enabled, w == ToolTab::Edit);
                 }
+                // INFO: copy and paste the metadata (metadata_copy_ui.rs), as BEARBEITEN does with the settings
+                if w == ToolTab::Info && !self.in_people() {
+                    self.metadata_head_buttons(ui);
+                }
                 if w == ToolTab::Crop {
                     crate::help::info(ui, "freistellen-hilfe", "Freistellen & Ausrichten", &crate::help::CROP_ALIGN);
                 }

@@ -47,6 +47,13 @@ impl Host<'_> {
             Host::F32(d) => bytemuck::cast_slice_mut(d),
         }
     }
+
+    fn reborrow(&mut self) -> Host<'_> {
+        match self {
+            Host::U16(img) => Host::U16(img),
+            Host::F32(d) => Host::F32(d),
+        }
+    }
 }
 
 /// How [`Chain::run_with`] ended.
@@ -179,8 +186,14 @@ impl<'s> Chain<'s> {
         }
     }
 
-    fn run_with(&self, img: Host, source: Option<&wgpu::Buffer>, tail: Option<&dyn pools::GpuStage>) -> Finished {
-        match self.run_steps(img, source, tail) {
+    fn run_with(&self, mut img: Host, source: Option<&wgpu::Buffer>, tail: Option<&dyn pools::GpuStage>) -> Finished {
+        // the chain writes `img` only when it succeeded; when the card was lost meanwhile it runs once more on the new
+        // device (same kernels, same result) – only from the processor's image: a source on the card was on the lost one
+        let r = match source {
+            None => pools::gpu_health::retry("look chain", || self.run_steps(img.reborrow(), None, tail)),
+            Some(_) => self.run_steps(img, source, tail),
+        };
+        match r {
             Some(Some(out)) => Finished::Tail(out),
             Some(None) => Finished::InPlace,
             None => Finished::Failed,

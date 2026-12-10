@@ -8554,6 +8554,32 @@ pub fn spp_gpu_release() {
     crate::spp_denoise::gpu::release();
 }
 
+/// graineo addition: the buffers cached by the SPP GPU noise reduction as the host's memory owner sees them: bytes on
+/// the card and the start of the newest job that used them; `None` when nothing is cached or a job runs.
+pub fn spp_gpu_cached() -> Option<(u64, std::time::Instant)> {
+    #[cfg(all(feature = "spp-gpu", not(target_arch = "wasm32")))]
+    return crate::spp_denoise::gpu::cached();
+    #[cfg(not(all(feature = "spp-gpu", not(target_arch = "wasm32"))))]
+    None
+}
+
+/// graineo addition: frees the cached buffers of the SPP GPU noise reduction unless a job runs right now (never
+/// waits); the bytes freed.
+pub fn spp_gpu_release_if_idle() -> u64 {
+    #[cfg(all(feature = "spp-gpu", not(target_arch = "wasm32")))]
+    return crate::spp_denoise::gpu::release_if_idle();
+    #[cfg(not(all(feature = "spp-gpu", not(target_arch = "wasm32"))))]
+    0
+}
+
+/// graineo addition: results of the SPP GPU noise reduction left on the card for the host right now (tests).
+pub fn spp_gpu_results_on_card() -> usize {
+    #[cfg(all(feature = "spp-gpu", not(target_arch = "wasm32")))]
+    return crate::spp_denoise::gpu::results_on_card();
+    #[cfg(not(all(feature = "spp-gpu", not(target_arch = "wasm32"))))]
+    0
+}
+
 /// graineo addition: name of the GPU adapter for the SPP noise reduction or the
 /// reason why no GPU is available (initialises the device and compiles the
 /// shaders in the process, ≈ 0.1–0.3 s on the first call).

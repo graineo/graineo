@@ -159,7 +159,7 @@ pub fn working_with(path: &Path, mode: Option<&str>, engine: SppEngine) -> Resul
     if crate::quattro::is_prepared(path) {
         return quattro_working(path, mode, engine, &cancel);
     }
-    let request = MerrillRequest { mode, engine, sliders: x3f_core::SppNoiseSliders::NEUTRAL, ca: None, mono_mix: None, test_overrides: None };
+    let request = MerrillRequest { mode, engine, sliders: x3f_core::SppNoiseSliders::NEUTRAL, ca: None, mono_mix: None, test_overrides: None, only: None };
     let w = merrill_base(path, &request, &cancel)?;
     Ok(crate::Linear { mono: false, haze: None, toneq: None, width: w.width, height: w.height, data: w.data, detail: None })
 }
@@ -173,6 +173,8 @@ struct MerrillRequest<'a> {
     mono_mix: Option<[f64; 3]>,
     /// Test overrides of noise parameters (`x3f_core::SppRequest::test_overrides`), developer tools only
     test_overrides: Option<&'a str>,
+    /// only this part of the base must be exact (`x3f_core::SppRequest::only`; x, y, width, height)
+    only: Option<[usize; 4]>,
 }
 
 thread_local! {
@@ -217,6 +219,7 @@ fn merrill_base(path: &Path, request: &MerrillRequest<'_>, cancel: &std::sync::a
             // the kept preparation carries the highlight rebuild already
             highlight: None,
             test_overrides: request.test_overrides,
+            only: request.only,
         };
         r.spp_base(req, cancel).map_err(|e| e.to_string())
     };
@@ -248,22 +251,63 @@ fn merrill_base(path: &Path, request: &MerrillRequest<'_>, cancel: &std::sync::a
 /// [`crate::SppKey::engine`]. With detail image "L" for the sharpness slider ([`crate::Linear::detail`]).
 /// Never `Ok` with a picture without pixels ([`crate::Linear::check_filled`]).
 pub fn working_key(path: &Path, key: &crate::SppKey, cancel: &std::sync::atomic::AtomicBool) -> Result<crate::Linear, String> {
-    let lin = working_key_with(path, key, None, cancel)?;
+    let lin = working_key_with(path, key, None, cancel, None)?;
     lin.check_filled()?;
     Ok(lin)
+}
+
+/// Can a part of the base of this key be computed on its own ([`window_key`])? Merrill colour bases whose steps after
+/// the noise reduction work pixel by pixel: not Quattro or Classic (`key.prepared`), not black and white, without lens
+/// profile, neural denoising, moved highlight sliders or the chroma prototype of the developer tools. Cheap (asked per
+/// frame by the view's planner).
+pub fn window_possible(_path: &Path, key: &crate::SppKey) -> bool {
+    !key.prepared
+        && !key.mono
+        && key.ai == 0
+        && key.lens.is_none()
+        && !(key.highlight.on && !key.highlight.is_default())
+        && std::env::var_os("GRAINEO_CHROMA_BM3D").is_none()
+}
+
+/// A part of the base of `key`: only the tiles of Sigma's noise reduction that the rectangle `rect` (x, y, width,
+/// height of the base, clamped to it) needs are computed on the processor (the card computes the whole base, see
+/// `x3f_core::SppRequest::only`); returns the rectangle and where it lies. Its values (and its detail image) equal the
+/// same part of [`working_key`] bit for bit (test `window_equals_the_whole_base`). Only where [`window_possible`].
+pub fn window_key(path: &Path, key: &crate::SppKey, rect: [usize; 4], cancel: &std::sync::atomic::AtomicBool) -> Result<(crate::Linear, [usize; 4]), String> {
+    if !window_possible(path, key) {
+        return Err("Ausschnitt der Basis für diese Einstellungen nicht möglich".into());
+    }
+    let whole = working_key_with(path, key, None, cancel, Some(rect))?;
+    let (w, h) = (whole.width, whole.height);
+    let (x0, y0) = (rect[0].min(w), rect[1].min(h));
+    let (x1, y1) = ((rect[0] + rect[2]).min(w), (rect[1] + rect[3]).min(h));
+    let r = [x0, y0, x1 - x0, y1 - y0];
+    let mut data = Vec::with_capacity(r[2] * r[3] * 3);
+    for y in y0..y1 {
+        data.extend_from_slice(&whole.data[(y * w + x0) * 3..(y * w + x1) * 3]);
+    }
+    let detail = whole.detail.as_ref().map(|d| {
+        let mut l = Vec::with_capacity(r[2] * r[3]);
+        for y in y0..y1 {
+            l.extend_from_slice(&d.l[y * w + x0..y * w + x1]);
+        }
+        std::sync::Arc::new(crate::sharpness::SharpDetail { l, base: d.base, scale: d.scale })
+    });
+    Ok((crate::Linear { mono: false, haze: None, toneq: None, width: r[2], height: r[3], data, detail }, r))
 }
 
 /// [`working_key`] with test overrides of the noise parameters (`key=value,…`, see `x3f_core::SppRequest::test_overrides`;
 /// Merrill only). Developer tools only: neither the disk cache nor the kept tile stand knows them.
 pub fn working_key_test(path: &Path, key: &crate::SppKey, overrides: &str, cancel: &std::sync::atomic::AtomicBool) -> Result<crate::Linear, String> {
-    working_key_with(path, key, Some(overrides), cancel)
+    working_key_with(path, key, Some(overrides), cancel, None)
 }
 
-fn working_key_with(path: &Path, key: &crate::SppKey, test: Option<&str>, cancel: &std::sync::atomic::AtomicBool) -> Result<crate::Linear, String> {
+/// `only`: a part of the base that must be exact ([`window_key`]; `None`: the whole base).
+fn working_key_with(path: &Path, key: &crate::SppKey, test: Option<&str>, cancel: &std::sync::atomic::AtomicBool, only: Option<[usize; 4]>) -> Result<crate::Linear, String> {
     // lens profile (distortion, vignetting): on the base without it
     if let Some(g) = &key.lens {
         let plain = crate::SppKey { lens: None, ..key.clone() };
-        return working_key_with(path, &plain, test, cancel).map(|lin| crate::lens::correct_base(path, g, lin));
+        return working_key_with(path, &plain, test, cancel, None).map(|lin| crate::lens::correct_base(path, g, lin));
     }
     if crate::quattro::is_prepared(path) {
         return quattro_working_nr(path, key, cancel);
@@ -273,7 +317,7 @@ fn working_key_with(path: &Path, key: &crate::SppKey, test: Option<&str>, cancel
     if key.mono {
         let sliders = x3f_core::SppNoiseSliders { luma: s.luma, chroma: s.chroma, texture: [1.0, 1.0] };
         let mix = if key.mono_mix == [0; 3] { [0.33, 0.33, 0.34] } else { key.mono_mix.map(|m| f64::from(m) / 1000.0) };
-        let request = MerrillRequest { mode: None, engine: SppEngine::Reference, sliders, ca: None, mono_mix: Some(mix), test_overrides: test };
+        let request = MerrillRequest { mode: None, engine: SppEngine::Reference, sliders, ca: None, mono_mix: Some(mix), test_overrides: test, only: None };
         return Ok(crate::mono::base(merrill_base(path, &request, cancel)?));
     }
     // highlight sliders of the Merrill rebuild away from the middle: on the kept base, no new development
@@ -283,7 +327,7 @@ fn working_key_with(path: &Path, key: &crate::SppKey, test: Option<&str>, cancel
         k0.highlight = crate::HighlightSliders::new(0.5, 0.5);
         // without a known weight the base is developed here (the hook runs and leaves it), not read from the disk cache
         let known = crate::highlight_post::weight(path).is_some();
-        let base = crate::highlight_post::base(path, &k0, || if known { crate::diskcache::working_key(path, &k0, cancel) } else { working_key_with(path, &k0, test, cancel) })?;
+        let base = crate::highlight_post::base(path, &k0, || if known { crate::diskcache::working_key(path, &k0, cancel) } else { working_key_with(path, &k0, test, cancel, None) })?;
         let mut lin = (*base).clone();
         if let Some(Some(w)) = crate::highlight_post::weight(path) {
             crate::highlight_post::apply(&mut lin, &w, key.highlight.colour(), key.highlight.structure());
@@ -293,7 +337,7 @@ fn working_key_with(path: &Path, key: &crate::SppKey, test: Option<&str>, cancel
     // Lens correction (CA) as in SPP; off or without a profile → `None`, bit-identical as before.
     let ca = crate::lens::correction(path, &key.ca);
     let sliders = x3f_core::SppNoiseSliders { luma: s.luma, chroma: s.chroma, texture: key.texture_gains() };
-    let request = MerrillRequest { mode: key.mode.as_deref(), engine: key.engine, sliders, ca: ca.as_ref(), mono_mix: None, test_overrides: test };
+    let request = MerrillRequest { mode: key.mode.as_deref(), engine: key.engine, sliders, ca: ca.as_ref(), mono_mix: None, test_overrides: test, only };
     let w = merrill_base(path, &request, cancel)?;
     // Detail image "L" for the sharpness slider (Δ relative to sharpness 0, see crate::sharpness)
     let detail = crate::sharpness::SharpDetail { l: w.sharp_l, base: w.sharpen_base, scale: 1.0 };
@@ -320,7 +364,7 @@ fn working_key_with(path: &Path, key: &crate::SppKey, test: Option<&str>, cancel
     }
     // the counts as the tile noise reduction left them on the shared device: the output stage reads them there
     #[cfg(feature = "spp-gpu")]
-    if let (Some(r), false) = (w.resident, prototype) {
+    if let (Some(r), false, None) = (w.resident, prototype, only) {
         if r.width == w.width && r.height == w.height {
             crate::sigma_out_gpu::adopt(&data, r.buffer);
         }
@@ -446,18 +490,45 @@ pub fn gpu_adapter() -> Result<String, String> {
     x3f_core::spp_gpu_adapter()
 }
 
-/// Hands a lost GPU device of the Sigma noise reduction (x3fuse-core keeps its own device) to
-/// [`pools::gpu_lost`], so every GPU path takes the processor and the app can tell the user. Cheap; called per frame.
+/// Writes a lost GPU device of the Sigma noise reduction where it uses a device of its own (x3fuse-core without the
+/// process's device; it computes on the processor by itself) to the card's log ([`pools::gpu_health`]). The shared
+/// device is not touched: on it, a loss is the shared device's own. Cheap; called per frame.
 pub fn sync_gpu_lost() {
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if x3f_core::gpu_device_lost() && !DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        pools::gpu_lost("Sigma noise reduction", "device lost");
+        pools::gpu_health::note_foreign_loss("Sigma noise reduction", "device lost");
     }
 }
 
-/// Frees the cached GPU buffers of the noise reduction (≈ 0.9 GB).
+/// Frees the cached GPU buffers of the noise reduction (≈ 0.9 GB), waiting for a running job (measurements; in the
+/// app the memory book gives them back, see [`register_gpu_owner`]).
 pub fn gpu_release() {
     x3f_core::spp_gpu_release();
+}
+
+/// The cached card buffers of the Merrill noise reduction (work buffers ≈ 0.9 GB, prefilter, readbacks) as one owner in
+/// the device's memory book: given back after a while unused, under memory pressure and when another owner needs
+/// room; the next noise reduction makes them again (tens of milliseconds).
+struct NoiseCacheOwner;
+
+impl pools::gpu_ledger::Evict for NoiseCacheOwner {
+    fn resting(&self) -> Vec<pools::gpu_ledger::Resting> {
+        x3f_core::spp_gpu_cached().map(|(bytes, used)| vec![pools::gpu_ledger::Resting { id: 0, used, ahead: false, bytes, costly: false }]).unwrap_or_default()
+    }
+
+    fn evict(&self, _: u64) -> u64 {
+        x3f_core::spp_gpu_release_if_idle()
+    }
+}
+
+/// Registers [`NoiseCacheOwner`] with the book of `dev` (once; the noise reduction books its buffers there).
+pub(crate) fn register_gpu_owner(dev: &pools::GpuDevice) {
+    static OWNER: std::sync::OnceLock<std::sync::Arc<dyn pools::gpu_ledger::Evict>> = std::sync::OnceLock::new();
+    OWNER.get_or_init(|| {
+        let o: std::sync::Arc<dyn pools::gpu_ledger::Evict> = std::sync::Arc::new(NoiseCacheOwner);
+        dev.ledger.register("Sigma noise reduction buffers", &o);
+        o
+    });
 }
 
 #[cfg(test)]

@@ -86,7 +86,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let de: Vec<f32> = a.data.par_chunks_exact(3).zip(b.data.par_chunks_exact(3)).map(|(p, q)| crate::color_chart::de00(lab(p), lab(q)) as f32).collect();
         let wt = weight.as_ref().filter(|wt| wt.width == w && wt.height == h);
         let inside: Vec<f32> = match wt {
-            Some(wt) => de.iter().zip(&wt.data).filter(|(_, x)| **x > 0.0).map(|(d, _)| *d).collect(),
+            Some(wt) => de.iter().zip(wt.values().iter()).filter(|(_, x)| **x > 0.0).map(|(d, _)| *d).collect(),
             None => Vec::new(),
         };
         println!("  ΔE00 whole frame: {}", stats(de.clone()));
@@ -115,7 +115,8 @@ pub fn run(args: &[String]) -> Result<()> {
         };
         let mut centres = vec![("max-de", score(&|i| de[i]))];
         if let Some(wt) = wt {
-            centres.push(("seam", score(&|i| f32::from(u8::from(wt.data[i] > 0.0 && wt.data[i] < 1.0)))));
+            let wv = wt.values();
+            centres.push(("seam", score(&|i| f32::from(u8::from(wv[i] > 0.0 && wv[i] < 1.0)))));
         }
         for (tag, (cx, cy)) in centres {
             let (x0, y0) = (cx.saturating_sub(cw / 2).min(w - cw), cy.saturating_sub(ch / 2).min(h - ch));

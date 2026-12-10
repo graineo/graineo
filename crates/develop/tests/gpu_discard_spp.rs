@@ -6,7 +6,8 @@
 //! the previous photo's data). Own test binary: the hook is process-wide.
 //!
 //! Runs only with `--features spp-gpu` on macOS when `GRAINEO_TEST_MERRILL_PHOTOS` names two Merrill X3F files
-//! (`a.X3F,b.X3F`, copies; no photos with people) and the GPU is used; otherwise skipped.
+//! (`a.X3F,b.X3F` or `a.X3F:b.X3F` as `scripts/gpu-equivalence.sh` sets it; copies, no photos with people) and the
+//! GPU is used; otherwise skipped.
 
 #![cfg(all(target_os = "macos", feature = "spp-gpu"))]
 
@@ -14,8 +15,8 @@ use std::path::{Path, PathBuf};
 
 fn photos() -> Option<(PathBuf, PathBuf)> {
     let v = std::env::var("GRAINEO_TEST_MERRILL_PHOTOS").ok()?;
-    let (a, b) = v.split_once(',')?;
-    Some((PathBuf::from(a.trim()), PathBuf::from(b.trim())))
+    let mut files = v.split([',', ':']).map(str::trim).filter(|f| !f.is_empty());
+    Some((PathBuf::from(files.next()?), PathBuf::from(files.next()?)))
 }
 
 fn hash(lin: &develop::Linear) -> u64 {

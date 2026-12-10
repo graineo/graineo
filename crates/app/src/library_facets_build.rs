@@ -94,7 +94,7 @@ impl Facets {
             }
             w[5] = text_value(&mut formats, z.format.as_str(), &mut names[5]);
             let label = z.label as usize % 6;
-            w[6] = small_value(&mut labels, label, &mut names[6], || library::label::NAMES[label].to_string());
+            w[6] = small_value(&mut labels, label, &mut names[6], || library::label_names::search_key(label as u8).to_string());
             let s = z.stars;
             w[7] = small_value(&mut stars, s as usize, &mut names[7], || if s == 0 { "ohne".into() } else { "★".repeat(s as usize) });
             values.push(w);

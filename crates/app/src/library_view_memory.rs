@@ -34,21 +34,28 @@ pub(super) struct ViewState {
 }
 
 impl SortOrder {
-    fn key(self) -> &'static str {
+    /// Key in `settings.json`; a text field as `field:<key of the catalogue>` (1.9.1).
+    fn key(self) -> String {
         match self {
-            SortOrder::CaptureTime => "captureTime",
-            SortOrder::Name => "name",
-            SortOrder::Stars => "stars",
-            SortOrder::Aesthetic => "aesthetic",
+            SortOrder::CaptureTime => "captureTime".into(),
+            SortOrder::Name => "name".into(),
+            SortOrder::Stars => "stars".into(),
+            SortOrder::Aesthetic => "aesthetic".into(),
+            SortOrder::Field(id) => format!("field:{}", library::meta_fields::def(id).key),
         }
     }
-    fn from_key(k: &str) -> Option<Self> {
+    /// The order of a key; an unknown one (an older or newer version, a field no longer sortable): `None`, the
+    /// caller keeps the capture time.
+    pub(super) fn from_key(k: &str) -> Option<Self> {
         Some(match k {
             "captureTime" => SortOrder::CaptureTime,
             "name" => SortOrder::Name,
             "stars" => SortOrder::Stars,
             "aesthetic" => SortOrder::Aesthetic,
-            _ => return None,
+            _ => {
+                let id = library::meta_fields::by_key(k.strip_prefix("field:")?)?;
+                return library::meta_fields::def(id).sortable().then_some(SortOrder::Field(id));
+            }
         })
     }
 }
@@ -86,7 +93,8 @@ impl ViewState {
             }
         };
         ViewState {
-            sort: v.get("sort").and_then(Value::as_str).and_then(SortOrder::from_key).unwrap_or(self.sort),
+            // an unknown order (older or newer version): the capture time
+            sort: v.get("sort").and_then(Value::as_str).map_or(self.sort, |k| SortOrder::from_key(k).unwrap_or(SortOrder::CaptureTime)),
             reversed: v.get("reversed").and_then(Value::as_bool).unwrap_or(self.reversed),
             cell_size: v.get("cellSize").and_then(Value::as_f64).map_or(self.cell_size, |c| (c as f32).clamp(CELL_MIN, CELL_MAX)),
             columns_open: v.get("columnsOpen").and_then(Value::as_bool).unwrap_or(self.columns_open),
@@ -191,6 +199,19 @@ mod tests {
         let text = serde_json::to_string_pretty(&json!({ KEY: s.to_json() })).unwrap();
         let back: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(DEFAULT.merged(&back[KEY]), s);
+    }
+
+    /// 1.9.1: a text field as order; an unknown or no longer sortable field falls back to the capture time.
+    #[test]
+    fn sort_by_field_round_trip_and_unknown_keys() {
+        use library::meta_fields::FieldId;
+        let s = ViewState { sort: SortOrder::Field(FieldId::City), reversed: true, ..DEFAULT };
+        assert_eq!(s.to_json()["sort"], "field:city");
+        assert_eq!(DEFAULT.merged(&s.to_json()), s);
+        let named = ViewState { sort: SortOrder::Name, ..DEFAULT };
+        for k in ["field:nonsense", "field:description", "field:gps", "fieldcity", "futureOrder"] {
+            assert_eq!(named.merged(&json!({ "sort": k })).sort, SortOrder::CaptureTime, "{k}");
+        }
     }
 
     #[test]

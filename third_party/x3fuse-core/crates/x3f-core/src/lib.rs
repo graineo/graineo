@@ -50,7 +50,7 @@ pub use x3f_sys::{set_gpu_host, GpuHost};
 #[cfg(all(any(feature = "gpu", feature = "spp-gpu"), not(target_arch = "wasm32")))]
 pub use x3f_sys::{set_shared_device, DeviceSource, SharedDevice};
 /// graineo addition: diagnostics of the SPP GPU noise reduction.
-pub use x3f_sys::{gpu_device_lost, spp_gpu_adapter, spp_gpu_release};
+pub use x3f_sys::{gpu_device_lost, spp_gpu_adapter, spp_gpu_cached, spp_gpu_release, spp_gpu_release_if_idle, spp_gpu_results_on_card};
 /// graineo addition: the Merrill SPP render (crate `x3f-spp`).
 pub use x3f_spp::{ResidentBase, SppCaCorrection, SppEngine, SppNoiseSliders, SppRequest, SppSource, SppTileCache, SppWorking};
 // graineo addition: BM3D only on the colour

@@ -3,11 +3,10 @@
 # on Windows 10/11. Requirements: `rustup target add x86_64-pc-windows-gnu`, `brew install mingw-w64`.
 # Result: dist/graineo-<version>-windows-x64.zip
 set -euo pipefail
-# NO_SYMBOLS=1: package without symbols (no debug info, stripped: no function names or source paths of the
-# program in the package), for packages that are passed on
-if [ "${NO_SYMBOLS:-0}" = "1" ]; then
-  export CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=symbols
-fi
+# Symbols: the program is built with symbols and line tables and kept as it is in
+# backups/windows-symbols/graineo-<version>-windows-x64.exe (never in the package); the package gets the same file
+# stripped. Stripping changes no code address, so the offsets of a crash report ("graineo.exe+0x…") resolve with
+# scripts/win-symbolize.sh against that file.
 cd "$(dirname "$0")/.."
 # Source paths of this machine (panic places of all libraries, debug info) contain the user name: map the home
 # folder to "~" and the project to "graineo", so that no package shows them (once per target folder a full build).
@@ -21,13 +20,15 @@ export PATH=~/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH
 TARGET=x86_64-pc-windows-gnu
 MINGW=$(brew --prefix mingw-w64)/toolchain-x86_64/x86_64-w64-mingw32
 export BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu="--target=x86_64-w64-mingw32 -I$MINGW/include"
-export CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=true
+export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_STRIP=none
 T=${CARGO_TARGET_DIR:-target}
 cargo build --release -j 4 --target $TARGET -p graineo
 VER=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 TMP=$(mktemp -d)
 mkdir -p "$TMP/graineo" dist
-cp "$T/$TARGET/release/graineo.exe" "$TMP/graineo/graineo.exe"
+mkdir -p backups/windows-symbols
+cp "$T/$TARGET/release/graineo.exe" "backups/windows-symbols/graineo-$VER-windows-x64.exe"
+"$(brew --prefix)/bin/x86_64-w64-mingw32-strip" --strip-all -o "$TMP/graineo/graineo.exe" "$T/$TARGET/release/graineo.exe"
 cp LICENSE "$TMP/graineo/" 2>/dev/null || true
 # Licence texts of the bundled components, as in the macOS package (Contents/Resources/licenses)
 mkdir -p "$TMP/graineo/licenses"
@@ -47,3 +48,4 @@ mv "$TMP/graineo-$VER-windows-x64.zip" dist/
 rm -rf "$TMP"
 find "$T" -name '*.rcgu.o' -delete
 echo "dist/graineo-$VER-windows-x64.zip"
+echo "symbols: backups/windows-symbols/graineo-$VER-windows-x64.exe" >&2

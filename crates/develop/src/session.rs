@@ -29,6 +29,11 @@ pub struct Session {
     spp: std::sync::Mutex<Option<std::sync::Arc<SppBase>>>,
     /// [`spp_key_hash`] of the installed base (0 = none), readable without the lock ([`Session::has_spp_for`])
     spp_key: std::sync::atomic::AtomicU64,
+    /// Parts of the base computed on their own (weak computers zoomed in, [`crate::spp::window_key`]) for the key of
+    /// the base the view wants, newest last; they serve crops inside them until the whole base is installed
+    windows: std::sync::Mutex<Vec<std::sync::Arc<SppBase>>>,
+    /// the Fill Light map of the whole image from the preview, for those parts ([`Self::view_fill`])
+    view_fill: std::sync::OnceLock<std::sync::Arc<ViewFill>>,
     /// Damaged file: what was rescued and how the rest was filled (see [`crate::damaged`]); `None` when intact
     pub damage: Option<(x3f::Rescue, crate::damaged::Damage)>,
 }
@@ -43,11 +48,97 @@ pub struct SppBase {
     path: PathBuf,
     /// Fill Light map, dehaze and tone equalizer analyses of the whole base
     companions: crate::companions::Companions,
+    /// `None`: the whole base. Otherwise only a part of it ([`crate::spp::window_key`]): `counts` is the rectangle at
+    /// this position (x, y) of the whole base, bit-identical to the same part of the whole base.
+    window: Option<[usize; 2]>,
+    /// a part: the Fill Light map of the whole image from the preview ([`Session::view_fill`]), and its piece for this
+    /// part, resampled on first use – the part's whole-image companion for the view of weak computers
+    view_fill: Option<std::sync::Arc<ViewFill>>,
+    window_fill: std::sync::OnceLock<Vec<f32>>,
+}
+
+/// The Fill Light map of the whole image computed from the preview (the own pipeline's linear image at preview size,
+/// [`crate::companions::fill_map_own`] – its formula maps the own values to Sigma's counts): what a part of the base
+/// uses instead of the map of the whole base, which it does not have. A view stage only: the whole base, the export and
+/// strong computers keep the map of the whole base.
+pub struct ViewFill {
+    map: Vec<f32>,
+    /// size of the preview map and of the whole image it covers
+    w: usize,
+    h: usize,
+    full: [usize; 2],
+}
+
+impl ViewFill {
+    /// The map for the rectangle `[x, y, w, h]` of the whole image (bilinear; the map is smooth).
+    fn resample(&self, r: [usize; 4]) -> Vec<f32> {
+        let (sx, sy) = (self.w as f32 / self.full[0].max(1) as f32, self.h as f32 / self.full[1].max(1) as f32);
+        let mut out = Vec::with_capacity(r[2] * r[3]);
+        for y in r[1]..r[1] + r[3] {
+            let fy = ((y as f32 + 0.5) * sy - 0.5).clamp(0.0, (self.h - 1) as f32);
+            let (y0, ty) = (fy as usize, fy.fract());
+            let y1 = (y0 + 1).min(self.h - 1);
+            for x in r[0]..r[0] + r[2] {
+                let fx = ((x as f32 + 0.5) * sx - 0.5).clamp(0.0, (self.w - 1) as f32);
+                let (x0, tx) = (fx as usize, fx.fract());
+                let x1 = (x0 + 1).min(self.w - 1);
+                let v = |xx: usize, yy: usize| self.map[yy * self.w + xx];
+                let a = v(x0, y0) + tx * (v(x1, y0) - v(x0, y0));
+                let b = v(x0, y1) + tx * (v(x1, y1) - v(x0, y1));
+                out.push(a + ty * (b - a));
+            }
+        }
+        out
+    }
 }
 
 impl SppBase {
     pub fn new(key: crate::SppKey, counts: Linear, path: &Path) -> Self {
-        Self { key, counts, path: path.to_path_buf(), companions: crate::companions::Companions::new() }
+        Self { key, counts, path: path.to_path_buf(), companions: crate::companions::Companions::new(), window: None, view_fill: None, window_fill: std::sync::OnceLock::new() }
+    }
+
+    /// A part with the Fill Light map of the whole image from the preview ([`ViewFill`]): it serves crops with Fill
+    /// Light as well (a view stage).
+    pub fn with_view_fill(self, fill: std::sync::Arc<ViewFill>) -> Self {
+        Self { view_fill: Some(fill), ..self }
+    }
+
+    /// A part of the whole base: `counts` is the part at `origin` (x, y). It serves crops inside it whose settings need
+    /// nothing of the whole image ([`Self::serves`]).
+    pub fn window_of(key: crate::SppKey, counts: Linear, path: &Path, origin: [usize; 2]) -> Self {
+        Self { window: Some(origin), ..Self::new(key, counts, path) }
+    }
+
+    /// Is this the whole base (not a part of it)?
+    pub fn is_whole(&self) -> bool {
+        self.window.is_none()
+    }
+
+    /// The rectangle (x, y, width, height) of the whole base this base holds.
+    pub fn extent(&self) -> [usize; 4] {
+        let [x, y] = self.window.unwrap_or([0, 0]);
+        [x, y, self.counts.width, self.counts.height]
+    }
+
+    /// `region` (x, y, width, height of the whole base) in the coordinates of `counts` (callers check first that it
+    /// lies inside, [`Self::serves`]).
+    fn local(&self, region: [usize; 4]) -> [usize; 4] {
+        let [x, y] = self.window.unwrap_or([0, 0]);
+        [region[0] - x, region[1] - y, region[2], region[3]]
+    }
+
+    /// Can a rendering with these (effective) settings that reads `need` of the base (x, y, width, height; `None`: the
+    /// whole base) come from this base? The whole base: when it fits the settings ([`Self::fits`]). A part: when it
+    /// fits, holds `need` and the settings need nothing computed from the whole image ([`needs_whole_base`]).
+    pub fn serves(&self, s: &Settings, need: Option<[usize; 4]>) -> bool {
+        if !self.fits(s) {
+            return false;
+        }
+        match (self.window, need) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(_), Some(r)) => !needs_whole_base_for_parts(s) && (s.fill_light == 0.0 || self.view_fill.is_some()) && crate::region::contains(self.extent(), r),
+        }
     }
 
     /// Tone equalizer mask of the whole base (computed once per mask setting; crops take their part of it). `None`
@@ -56,17 +147,24 @@ impl SppBase {
         if !crate::tone_eq::wanted(s) {
             return None;
         }
+        debug_assert!(self.is_whole(), "tone equalizer mask from a part of the base");
         let grid = self.companions.toneq(crate::companions::Picture::of(&self.counts), cal.max_count(), &s.tone_eq);
         Some(crate::tone_eq::Mask::full(grid))
     }
 
     /// Fill Light map of the whole base (computed once).
+    /// A part: its piece of the map of the whole image from the preview ([`ViewFill`]).
     pub fn fill_map(&self) -> &[f32] {
+        if let Some(v) = self.view_fill.as_ref().filter(|_| !self.is_whole()) {
+            return self.window_fill.get_or_init(|| v.resample(self.extent()));
+        }
+        debug_assert!(self.is_whole(), "Fill Light map from a part of the base");
         self.companions.fill_map(|| crate::companions::fill_map_counts(&self.counts))
     }
 
     /// Dehaze analysis of the whole base (computed once; crops take their part of it).
     pub fn haze(&self) -> &std::sync::Arc<crate::dehaze::HazeField> {
+        debug_assert!(self.is_whole(), "dehaze analysis from a part of the base");
         self.companions.haze(|| crate::companions::Picture::of(&self.counts))
     }
 
@@ -80,6 +178,32 @@ impl SppBase {
     pub fn fits(&self, s: &Settings) -> bool {
         self.key == s.spp_key_at(&self.path, self.key.prepared)
     }
+}
+
+/// Do these (effective) settings need something computed from the whole of Sigma's base – the Fill Light map, the
+/// dehaze analysis, the tone equalizer mask, the sharpening statistics – or a rendering a part of the base does not
+/// cover (film, local adjustments, another view)? Then a crop waits for the whole base.
+pub fn needs_whole_base(s: &Settings) -> bool {
+    s.fill_light != 0.0 || needs_whole_base_for_parts(s)
+}
+
+/// [`needs_whole_base`] for a part of the base that carries the Fill Light map of the whole image from the preview
+/// ([`SppBase::with_view_fill`], the view of weak computers): everything but Fill Light. Dehaze and the tone equalizer
+/// stay with the whole base: their analyses work in the values of Sigma's counts (haze colour, zone luminances), which
+/// the own preview does not have (another colour space and scale), so they are not taken from it.
+pub fn needs_whole_base_for_parts(s: &Settings) -> bool {
+    s.dehaze != 0.0
+        || crate::tone_eq::wanted(s)
+        || crate::detail_stats::needed(s)
+        || s.film.is_active()
+        || crate::local::active(s)
+        || s.view != View::Developed
+}
+
+/// The rectangle (x, y, width, height) of the base a crop `region` of an image of `size` reads: the crop plus the
+/// reach of every stage with a neighbourhood ([`crate::region::margin`]), as the crop renderers compute it.
+pub fn region_input(s: &Settings, size: [usize; 2], region: [usize; 4]) -> [usize; 4] {
+    crate::local::expand(region, crate::region::margin(s, size), size)
 }
 
 /// FNV-1a over the text form of a base key (never 0), for the lock-free check [`Session::has_spp_for`].
@@ -108,6 +232,14 @@ pub(crate) fn install_decode_purpose() {
         }
     }
     x3f_entropy::set_purpose_hook(purpose);
+}
+
+/// The photo is closed: the copy of its Merrill preparation on the graphics card goes at once (the preparation itself
+/// stays in [`crate::merrill_source`] for a quick return; a later noise reduction uploads the copy again).
+impl Drop for Session {
+    fn drop(&mut self) {
+        crate::merrill_source::release_card_of(&self.raw);
+    }
 }
 
 impl Session {
@@ -158,6 +290,8 @@ impl Session {
                 fill_map: None,
                 spp: std::sync::Mutex::new(None),
                 spp_key: std::sync::atomic::AtomicU64::new(0),
+                windows: std::sync::Mutex::new(Vec::new()),
+                view_fill: std::sync::OnceLock::new(),
                 damage: None,
             });
         }
@@ -180,7 +314,7 @@ impl Session {
         if damage.is_none() {
             crate::merrill_source::offer_raw(path.as_ref(), &raw, before);
         }
-        Ok(Self { path: path.as_ref().to_path_buf(), cal: std::sync::Arc::new(cal), props, raw, base: None, current: None, fill_map: None, spp: std::sync::Mutex::new(None), spp_key: std::sync::atomic::AtomicU64::new(0), damage })
+        Ok(Self { path: path.as_ref().to_path_buf(), cal: std::sync::Arc::new(cal), props, raw, base: None, current: None, fill_map: None, spp: std::sync::Mutex::new(None), spp_key: std::sync::atomic::AtomicU64::new(0), windows: std::sync::Mutex::new(Vec::new()), view_fill: std::sync::OnceLock::new(), damage })
     }
 
     /// Discard large intermediate results (full resolution), keep raw data and calibration;
@@ -201,6 +335,7 @@ impl Session {
         self.fill_map = None;
         *self.spp.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.spp_key.store(0, std::sync::atomic::Ordering::Release);
+        self.windows.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     /// Size of the image area in pixels.
@@ -216,6 +351,18 @@ impl Session {
     }
 
     /// Linear image at preview size (longer edge ≤ `max_edge`) and the downscale factor.
+    /// The Fill Light map of the whole image from the preview (computed once per photo; parts of the base carry it,
+    /// [`SppBase::with_view_fill`]).
+    pub fn view_fill(&self) -> std::sync::Arc<ViewFill> {
+        self.view_fill
+            .get_or_init(|| {
+                let (lin, _) = self.preview_linear(crate::detail_stats::MEASURE_EDGE);
+                let map = crate::companions::fill_map_own(&lin, &self.cal);
+                std::sync::Arc::new(ViewFill { map, w: lin.width, h: lin.height, full: self.size() })
+            })
+            .clone()
+    }
+
     pub fn preview_linear(&self, max_edge: usize) -> (Linear, usize) {
         let [w, h] = self.size();
         let factor = w.max(h).div_ceil(max_edge).max(1);
@@ -293,8 +440,58 @@ impl Session {
             return;
         }
         let hash = spp_key_hash(&base.key);
+        // the whole base replaces the parts of its key
+        self.windows.lock().unwrap_or_else(|e| e.into_inner()).retain(|w| w.key != base.key);
         *self.spp.lock().unwrap_or_else(|e| e.into_inner()) = Some(base);
         self.spp_key.store(hash, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Parts of the base held at most ([`Self::add_window`]).
+    pub const WINDOWS: usize = 4;
+
+    /// Keep a part of the base computed on its own ([`crate::spp::window_key`]): it serves crops inside it until the
+    /// whole base of its key is installed. Parts of other keys go (a slider moved); at most [`Self::WINDOWS`], the
+    /// oldest go first.
+    pub fn add_window(&self, window: std::sync::Arc<SppBase>) {
+        if window.is_whole() {
+            return self.install_spp_base(window);
+        }
+        let mut w = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        w.retain(|o| o.key == window.key && !crate::region::contains(window.extent(), o.extent()));
+        w.push(window);
+        while w.len() > Self::WINDOWS {
+            w.remove(0);
+        }
+    }
+
+    /// The parts of the base held now (x, y, width, height of the whole base) for these settings.
+    pub fn windows_for(&self, s: &Settings) -> Vec<[usize; 4]> {
+        let e = s.effective();
+        self.windows.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|w| w.fits(&e)).map(|w| w.extent()).collect()
+    }
+
+    /// The base a crop `region` (x, y, width, height) with settings `s` is rendered from: the installed whole base when
+    /// it fits the settings, else a part of the base that serves the crop ([`SppBase::serves`]), else the installed
+    /// base (the renderers then fall back as before).
+    pub fn spp_for_region(&self, s: &Settings, region: [usize; 4]) -> Option<std::sync::Arc<SppBase>> {
+        let whole = self.spp_snapshot();
+        let e = s.effective();
+        if whole.as_ref().is_some_and(|b| b.fits(&e)) {
+            return whole;
+        }
+        self.serving_window(&e, region).or(whole)
+    }
+
+    /// Is a crop `region` with settings `s` ready to render at full resolution: the whole base is in place
+    /// ([`Self::has_spp_for`]) or a part of the base serves it?
+    pub fn spp_ready_for(&self, s: &Settings, region: [usize; 4]) -> bool {
+        self.has_spp_for(s) || self.serving_window(&s.effective(), region).is_some()
+    }
+
+    /// The newest part of the base that serves `region` with the effective settings `e`.
+    fn serving_window(&self, e: &Settings, region: [usize; 4]) -> Option<std::sync::Arc<SppBase>> {
+        let need = region_input(e, self.size(), region);
+        self.windows.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|w| w.serves(e, Some(need))).cloned()
     }
 
     /// The installed base, shared (lock held only to clone the `Arc`); rendering from it needs no session lock.
@@ -713,6 +910,8 @@ pub fn render_from_spp(cal: &Calibration, base: &SppBase, s: &Settings, region: 
 /// [`render_from_spp`] with the choice of output gradations: `fine` interpolates the tone curve (16-bit export),
 /// otherwise Sigma's integer tables (display, 8-bit export, reference checks).
 fn render_from_spp_with(cal: &Calibration, base: &SppBase, s: &Settings, region: Option<[usize; 4]>, fine: bool) -> Rgb16 {
+    // a part of the base holds the region at its own position
+    let region = region.map(|r| base.local(r));
     let m = base.matrix(cal);
     let fill = (s.fill_light != 0.0).then(|| base.fill_map());
     let haze = (s.dehaze != 0.0).then(|| base.haze());
@@ -733,7 +932,7 @@ fn size_of(cal: &Calibration) -> [usize; 2] {
 /// without computing a missing base): `None` when the settings do not use the base or it does not fit them.
 pub fn full_from_base(cal: &Calibration, base: &SppBase, s: &Settings) -> Option<Rgb16> {
     let s = &*s.effective();
-    if !Session::uses_spp(s) || s.view != View::Developed || !base.fits(s) {
+    if !Session::uses_spp(s) || s.view != View::Developed || !base.serves(s, None) {
         return None;
     }
     let [w, h] = size_of(cal);
@@ -760,7 +959,7 @@ pub fn region_from_base(cal: &Calibration, base: &SppBase, s: &Settings, region:
 
 fn region_plain_from_base(cal: &Calibration, base: &SppBase, s: &Settings, region: [usize; 4]) -> Option<Rgb16> {
     let s = &*s.effective();
-    if !Session::uses_spp(s) || s.view != View::Developed || !base.fits(s) {
+    if !Session::uses_spp(s) || s.view != View::Developed || !base.serves(s, Some(region)) {
         return None;
     }
     let [w, h] = size_of(cal);
@@ -781,7 +980,8 @@ fn spp_with_look(cal: &Calibration, base: &SppBase, s: &Settings, region: Option
 fn spp_with_look_then(cal: &Calibration, base: &SppBase, s: &Settings, region: Option<[usize; 4]>, fine: bool, geo: crate::look::Geo, tail: Option<&dyn pools::GpuStage>) -> (Rgb16, bool) {
     if !s.film.is_active() && crate::profile::neutral(cal, s).is_none() {
         let fill = (s.fill_light != 0.0).then(|| base.fill_map());
-        if let Some(done) = crate::gpu_output(&base.counts, region, cal, s, &base.matrix(cal), fill, fine, true).and_then(|out| crate::look::apply_resident_then(&out, s, geo, tail)) {
+        // a part of the base is not kept on the card (the whole base follows or another part replaces it)
+        if let Some(done) = crate::gpu_output(&base.counts, region.map(|r| base.local(r)), cal, s, &base.matrix(cal), fill, fine, base.is_whole()).and_then(|out| crate::look::apply_resident_then(&out, s, geo, tail)) {
             return done;
         }
     }
@@ -805,7 +1005,10 @@ pub fn wide_from_base(cal: &Calibration, base: &SppBase, s: &Settings, region: O
         return None;
     }
     let s = &*s.effective();
-    if !Session::uses_spp(s) || !base.fits(s) || !wide_display_possible(cal, s) {
+    let [w, h] = size_of(cal);
+    // a crop: plus the reach of every stage with a neighbourhood ([`crate::region::margin`]), cut off afterwards
+    let outer = region.map(|r| region_input(s, [w, h], r));
+    if !Session::uses_spp(s) || !base.serves(s, outer) || !wide_display_possible(cal, s) {
         return None;
     }
     let m = base.matrix(cal);
@@ -813,9 +1016,6 @@ pub fn wide_from_base(cal: &Calibration, base: &SppBase, s: &Settings, region: O
     let haze = (s.dehaze != 0.0).then(|| base.haze());
     let toneq = base.toneq(cal, s);
     let n = crate::profile::neutral(cal, s);
-    let [w, h] = size_of(cal);
-    // a crop: plus the reach of every stage with a neighbourhood ([`crate::region::margin`]), cut off afterwards
-    let outer = region.map(|r| crate::local::expand(r, crate::region::margin(s, [w, h]), [w, h]));
     let (ox, oy) = outer.map_or((0, 0), |r| (r[0], r[1]));
     let geo = crate::look::Geo { full_w: w, full_h: h, off_x: ox, off_y: oy, scale: 1.0, camera: cal.orientation, detail: detail_spp(cal, base, s) };
     let crop = |img: Linear| match (outer, region) {
@@ -828,7 +1028,7 @@ pub fn wide_from_base(cal: &Calibration, base: &SppBase, s: &Settings, region: O
     let mut img = crate::profile::mix_f32(s, n.as_ref(), |t| match outer {
         None => crate::render_counts_wide_with_haze(&base.counts, cal, t, &m, fill, haze.map(|h| &**h), toneq.as_ref()),
         Some(r) => {
-            let (counts, map, haze, toneq) = crop_with_map_haze(&base.counts, fill, haze, toneq.as_ref(), r);
+            let (counts, map, haze, toneq) = crop_with_map_haze(&base.counts, fill, haze, toneq.as_ref(), base.local(r));
             crate::render_counts_wide_with_haze(&counts, cal, t, &m, map.as_deref(), haze.as_deref(), toneq.as_ref())
         }
     });
@@ -847,7 +1047,7 @@ fn wide_on_card(cal: &Calibration, base: &SppBase, s: &Settings, region: Option<
     let fill = (s.fill_light != 0.0).then(|| base.fill_map());
     let haze = (s.dehaze != 0.0).then(|| base.haze());
     let toneq = base.toneq(cal, s);
-    let out = crate::gpu_output_wide(&base.counts, region, cal, s, &base.matrix(cal), fill, haze.map(|h| &**h), toneq.as_ref(), fine, true)?;
+    let out = crate::gpu_output_wide(&base.counts, region.map(|r| base.local(r)), cal, s, &base.matrix(cal), fill, haze.map(|h| &**h), toneq.as_ref(), fine, base.is_whole())?;
     let (width, height) = (out.width(), out.height());
     let data = crate::look::wide::apply_resident(&out, s, geo)?;
     Some(Linear { width, height, data, detail: None, haze: None, toneq: None, mono: false })
@@ -871,7 +1071,7 @@ pub fn grain_region_from_base(cal: &Calibration, base: &SppBase, s: &Settings, r
         return region_from_base(cal, base, s, region).ok_or_else(|| "Basis passt nicht zu den Einstellungen".to_string());
     }
     let s = &*s.effective();
-    if !Session::uses_spp(s) || s.view != View::Developed || !base.fits(s) {
+    if !Session::uses_spp(s) || s.view != View::Developed || !base.serves(s, None) {
         return Err("Basis passt nicht zu den Einstellungen".into());
     }
     let [fw, fh] = size_of(cal);

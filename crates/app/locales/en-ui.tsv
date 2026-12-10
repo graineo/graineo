@@ -4805,7 +4805,6 @@ Film berechnen	Computing film
 Bild entwickeln	Developing image
 Ausschnitt in 100 % rechnen	Computing the 100 % view
 Foveon-Entwicklung wartet auf andere Berechnung	Foveon development waiting for other processing
-Rechenschritt am Kreisel immer zeigen (an/aus, auch ⌃⌥I)	Always show the processing step next to the spinner (on/off, also ⌃⌥I)
 Apple-Gruppe	Apple group
 Zuordnung aus Apple-Gruppe lösen	Unlink from Apple group
 Die {n} Gesichter wieder lösen, die graineo aus Apple-Gruppen {a} zugeordnet hat. Sie tragen dann keinen Namen und werden zu Vorschlägen; die Gruppen werden nicht wieder von selbst zugeordnet.	Unlink the {n} faces graineo assigned to {a} from Apple groups. They’ll be unnamed and become suggestions; the groups won’t be assigned automatically again.
@@ -5984,13 +5983,12 @@ Neu messen	Measure again
 von Hand gewählt	chosen by hand
 Startwert nach der Hardware (Rechenfaktor ≈ {f}); noch keine Messung	start value from the hardware (computing factor ≈ {f}); not measured yet
 gemessen: Rechenfaktor {f} aus {n} Rechnungen	measured: computing factor {f} from {n} computations
-vorübergehend: Akkubetrieb	temporarily: on battery
-vorübergehend: Stromsparmodus	temporarily: Low Power Mode
-vorübergehend: Rechner ist heiß	temporarily: computer is hot
-vorübergehend: Arbeitsspeicher knapp	temporarily: memory is short
+Akkubetrieb: spart nur im Hintergrund	on battery: saving in the background only
+Stromsparmodus: spart nur im Hintergrund	Low Power Mode: saving in the background only
+Rechner ist heiß: spart nur im Hintergrund	computer is hot: saving in the background only
+Arbeitsspeicher knapp: spart nur im Hintergrund	memory is short: saving in the background only
 Betriebsart jetzt {t} ({c}) – Einstellungen → Entwickeln → Leistung	Operating mode now {t} ({c}) – Settings → Develop → Performance
 {t}: genaue Ansicht in {n} s, beim Zoomen sofort ({c})	{t}: exact view in {n} s, at once when zooming ({c})
-Sparsam wartet auf einem Foto etwas länger, bevor die genaue Ansicht gerechnet wird, rechnet nichts im Voraus und hält weniger Fotos im Speicher. Das Ergebnis bleibt gleich: Zoom, Rauschregler und Export rechnen sofort genau. Automatisch wählt nach den gemessenen Rechenzeiten dieses Rechners und rechnet bei Akku, Stromsparmodus, Wärme oder knappem Speicher vorübergehend sparsam	Economical waits a little longer on a photo before the exact view is computed, computes nothing ahead and keeps fewer photos in memory. The result stays the same: zoom, noise sliders and export compute exactly at once. Automatic chooses from the measured computing times of this computer and computes economically for a while on battery, in Low Power Mode, when hot or when memory is short
 auf 0 Sterne (außer 4–5)	set to 0 stars (except 4–5)
 {a} gibt es schon und bleibt unverändert	{a} already exists and stays unchanged
 Vorlage „{a}“ gibt es schon.	Template “{a}” already exists.
@@ -6330,7 +6328,7 @@ Bearbeitung aus neuerer Version – geschützt	edit from a newer version – pro
 Bearbeitung aus einer neueren Version	Edit from a newer version
 Diese Bearbeitung stammt aus einer neueren Version von graineo und wird nicht überschrieben. Diese Version kann sie nicht lesen und zeigt die Startwerte; Änderungen an diesem Foto werden nicht gespeichert, Sterne und Markierungen schon. Mit der neueren Version lässt sich die Bearbeitung wieder öffnen.	This edit comes from a newer version of graineo and will not be overwritten. This version cannot read it and shows the initial values; changes to this photo are not saved, ratings and flags are. The newer version opens the edit again.
 Der Ordner ist nur geöffnet, nicht in der Bibliothek. Die Fotos selbst verändert graineo nie.	This folder is only open, it is not in the library. graineo never changes the photos themselves.
-### Was gespeichert wird\n• **Entwickeln** – jede Änderung an den Reglern (auch virtuelle Kopien) wird als Begleitdatei NAME.xmp neben dem Foto gespeichert\n• **Bewerten** (Sterne, Markierung, Etikett) – gesperrt, solange „Bewertungen als XMP“ aus ist; eingeschaltet landen sie ebenfalls als XMP neben den Fotos\n\n### Was hier geht\n• Ansehen, Entwickeln, Exportieren\n• Filtern nach Sternen, Markierung und Etikett (Werte aus vorhandenen XMP)\n• Suchen nach Dateinamen\n\n### Erst nach dem Hinzufügen\nSpaltenfilter (Kamera, Objektiv, Datum …), Suche nach Inhalt, Stichwörtern und Orten, Sammlungen, Personen, Duplikate und Serien. Beim Hinzufügen übernimmt die Bibliothek Bewertungen und Entwicklungen aus den XMP.\n\n### Ordnerbaum\nLinks im Block „Offener Ordner“ zeigt ein Klick auf einen Ordner seine Fotos. Im Menü ⋯ am Ordner: „Unterordner einbeziehen“ (aus: nur die Fotos direkt darin), „Bewertungen als XMP“ und **Ordner neu einlesen**; neu eingelesen wird leise auch, wenn du zu graineo zurückkehrst.\n\n### Verlassen\n**✕** am Ordner oder per Rechtsklick auf den Ordner. Solange er offen ist, ist die Bibliothek links gesperrt. **Zur Bibliothek hinzufügen …** öffnet den Import mit diesem Ordner.\n\n### Nur einige Fotos aufnehmen\nFotos auswählen (⌘- oder ⇧-Klick), dann **Auswahl zur Bibliothek hinzufügen …** im Kontextmenü oder unten im Block: nur diese Fotos kommen in die Bibliothek, der Rest des Ordners bleibt draußen, auch bei späteren Abgleichen und für neue Dateien darin. Weitere Fotos fügst du später genauso hinzu. Aufgenommene Fotos bleiben hier an ihrem Platz, tragen die Marke der Bibliothek und haben Bewertungen und Entwicklung aus der Bibliothek; **Nicht in der Bibliothek** zeigt nur den Rest.	### What is saved\n• **Develop** – every slider change (virtual copies too) is saved as a sidecar NAME.xmp next to the photo\n• **Rating** (stars, flag, label) – locked while “Ratings as XMP” is off; when on, ratings are also written as XMP next to the photos\n\n### What works here\n• Viewing, developing, exporting\n• Filtering by stars, flag and label (values from existing XMP)\n• Searching by file name\n\n### Only after adding\nColumn filters (camera, lens, date …), search by content, keywords and places, collections, people, duplicates and series. When adding, the library takes over ratings and develop settings from the XMP.\n\n### Folder tree\nOn the left in the block “Open folder”, a click on a folder shows its photos. In the menu ⋯ on the folder: “Include subfolders” (off: only the photos directly in it), “Ratings as XMP” and **Reload folder**; it is also reloaded quietly when you return to graineo.\n\n### Leaving\n**✕** on the folder or right-click the folder. While it is open, the library on the left is locked. **Add to Library…** opens the import with this folder.\n\n### Taking in only some photos\nSelect photos (⌘- or ⇧-click), then **Add Selection to Library…** in the context menu or at the bottom of the block: only these photos join the library, the rest of the folder stays out, also in later syncs and for new files in it. Add more photos later the same way. Photos taken in stay here at their place, carry the library mark and have their ratings and development from the library; **Not in Library** shows only the rest.
+### Was gespeichert wird\n• **Entwickeln** – jede Änderung an den Reglern (auch virtuelle Kopien) wird als Begleitdatei NAME.xmp neben dem Foto gespeichert\n• **Bewerten und Metadaten** (Sterne, Markierung, Etikett, Stichwörter, Titel, Beschreibung, Urheber, Ort …) – ebenfalls immer in die Begleitdatei NAME.xmp, auch mit „Metadaten einfügen“\n\n### Was hier geht\n• Ansehen, Entwickeln, Exportieren\n• Filtern nach Sternen, Markierung und Etikett (Werte aus vorhandenen XMP)\n• Suchen nach Dateinamen\n\n### Erst nach dem Hinzufügen\nSpaltenfilter (Kamera, Objektiv, Datum …), Suche nach Inhalt, Stichwörtern und Orten, Sammlungen, Personen, Duplikate und Serien. Beim Hinzufügen übernimmt die Bibliothek Bewertungen und Entwicklungen aus den XMP.\n\n### Ordnerbaum\nLinks im Block „Offener Ordner“ zeigt ein Klick auf einen Ordner seine Fotos. Im Menü ⋯ am Ordner: „Unterordner einbeziehen“ (aus: nur die Fotos direkt darin) und **Ordner neu einlesen**; neu eingelesen wird leise auch, wenn du zu graineo zurückkehrst.\n\n### Verlassen\n**✕** am Ordner oder per Rechtsklick auf den Ordner. Solange er offen ist, ist die Bibliothek links gesperrt. **Zur Bibliothek hinzufügen …** öffnet den Import mit diesem Ordner.\n\n### Nur einige Fotos aufnehmen\nFotos auswählen (⌘- oder ⇧-Klick), dann **Auswahl zur Bibliothek hinzufügen …** im Kontextmenü oder unten im Block: nur diese Fotos kommen in die Bibliothek, der Rest des Ordners bleibt draußen, auch bei späteren Abgleichen und für neue Dateien darin. Weitere Fotos fügst du später genauso hinzu. Aufgenommene Fotos bleiben hier an ihrem Platz, tragen die Marke der Bibliothek und haben Bewertungen und Entwicklung aus der Bibliothek; **Nicht in der Bibliothek** zeigt nur den Rest.	### What is saved\n• **Develop** – every slider change (virtual copies too) is saved as a sidecar NAME.xmp next to the photo\n• **Rating and metadata** (stars, flag, label, keywords, title, description, creator, location …) – also always into the sidecar NAME.xmp, including “Paste metadata”\n\n### What works here\n• Viewing, developing, exporting\n• Filtering by stars, flag and label (values from existing XMP)\n• Searching by file name\n\n### Only after adding\nColumn filters (camera, lens, date …), search by content, keywords and places, collections, people, duplicates and series. When adding, the library takes over ratings and develop settings from the XMP.\n\n### Folder tree\nOn the left in the block “Open folder”, a click on a folder shows its photos. In the menu ⋯ on the folder: “Include subfolders” (off: only the photos directly in it) and **Reload folder**; it is also reloaded quietly when you return to graineo.\n\n### Leaving\n**✕** on the folder or right-click the folder. While it is open, the library on the left is locked. **Add to Library…** opens the import with this folder.\n\n### Taking in only some photos\nSelect photos (⌘- or ⇧-click), then **Add Selection to Library…** in the context menu or at the bottom of the block: only these photos join the library, the rest of the folder stays out, also in later syncs and for new files in it. Add more photos later the same way. Photos taken in stay here at their place, carry the library mark and have their ratings and development from the library; **Not in Library** shows only the rest.
 Ordner nicht mehr ansehen – zurück zu „Alle Fotos“	Stop viewing the folder – back to “All Photos”
 Öffnet den Import mit diesem Ordner	Opens the import with this folder
 Bewertungen als XMP	Ratings as XMP
@@ -7104,7 +7102,7 @@ Nichts gefunden für „{q}“	Nothing found for “{q}”
 Der Programmordner von graineo ist für dich nicht beschreibbar ({p}). Lade das neue Paket von der Release-Seite und installiere es wie bisher.	The graineo program folder is not writable for you ({p}). Download the new package from the release page and install it as before.
 Diese graineo-Fassung stammt nicht aus dem Linux-Paket (install.sh oder entpackter Ordner). Lade die neue Version von der Release-Seite.	This copy of graineo does not come from the Linux package (install.sh or unpacked folder). Download the new version from the release page.
 das Paket passt nicht zu diesem Prozessor, es wurde verworfen	the package does not match this processor and was discarded
-Grafikkarte nicht mehr verfügbar – graineo rechnet bis zum Neustart auf dem Prozessor (langsamer)	Graphics card no longer available – graineo computes on the processor until restart (slower)
+Grafikkarte wiederholt ausgefallen – graineo rechnet bis zum Neustart auf dem Prozessor (langsamer)	Graphics card failed repeatedly – graineo computes on the processor until restart (slower)
 Farbe oder Schwarzweiß.	Color or black & white.
 **Schwarzweiß** entwickelt das Foto in Graustufen. Bei Sigma-Fotos mischt graineo dafür die Sensorschichten direkt (Abschnitt „S/W-Mischung“). Zurück auf **Farbe** stellt das farbige Bild wieder her.	**Black & white** develops the photo in grayscale. For Sigma photos graineo mixes the sensor layers directly (section “B&W Mix (Sensor Layers)”). Switching back to **Color** restores the color image.
 Welches Licht im Foto als neutral gilt.	Which light counts as neutral in the photo.
@@ -7409,7 +7407,6 @@ Ohne Grafikkarte	Without graphics card
 Ohne Grafikkarte: nach wiederholten Problemen mit dem Grafiktreiber gewechselt	Without graphics card: switched after repeated problems with the graphics driver
 Kein Software-Renderer gefunden: Das Fenster zeichnet weiter mit der Grafikkarte.	No software renderer found: the window still draws with the graphics card.
 Gesperrt, solange graineo ohne Grafikkarte läuft (Grafikschnittstelle)	Locked while graineo runs without graphics card (graphics interface)
-Wirkt beim nächsten Start. Ohne Grafikkarte zeichnet und rechnet graineo nur auf dem Prozessor: langsamer, aber unabhängig vom Grafiktreiber	Takes effect at the next start. Without graphics card, graineo draws and computes on the processor only: slower, but independent of the graphics driver
 Keine (Software)	None (software)
 2× hochrechnen	2× upscale
 Doppelte Breite und Höhe: Lanczos in linearem Licht ohne Überschwinger, die Ausgabeschärfung danach; höchstens 200 MP	Twice the width and height: Lanczos in linear light without overshoot, output sharpening afterwards; at most 200 MP
@@ -8244,7 +8241,8 @@ Nach Markieren weiter · Rechtsklick: je Art	Advance after flagging · right-cli
 Referenzmodus	reference mode
 Darstellung ohne Grafikkarte	display without graphics card
 kein sicherer Grafiktreiber	no safe graphics driver
-Grafikkarte ausgefallen, bis zum Neustart	graphics card failed, until restart
+keine Grafikkarte mehr nutzbar, bis zum Neustart	no graphics card usable any more, until restart
+Grafikkarte kurz ausgefallen, danach neu gestartet	graphics card failed briefly, then restarted
 „Grafikkarte verwenden“ ist aus	“Use graphics card” is off
 keine nutzbare Grafikkarte	no usable graphics card
 Grafikkarte über 20 s belegt	graphics card busy for over 20 s
@@ -8367,3 +8365,104 @@ Fingerabdrücke, Gesichter	Fingerprints, faces
 Protokolle	Logs
 Sicherungen der Bibliothek	Library backups
 Die genaue Foveon-Basis ließ sich nicht darstellen. graineo zeigt die eigene Entwicklung; beim nächsten Öffnen wird es erneut versucht.	The exact Foveon base could not be displayed. graineo shows its own rendering; it will try again the next time the photo is opened.
+Etikett {a}	Label {a}
+Etiketten benennen …	Name Labels …
+Farbetiketten	Colour Labels
+Namen	Names
+Arbeitsablauf	Workflow
+Andere Programme zeigen Fotos mit eigenen Namen ohne Farbe.	Other programs show photos with custom names without a colour.
+Etikettensatz Arbeitsablauf: Auswahl	Etikettensatz Arbeitsablauf: Select
+Etikettensatz Arbeitsablauf: Zweite Wahl	Etikettensatz Arbeitsablauf: Second
+Etikettensatz Arbeitsablauf: Freigegeben	Etikettensatz Arbeitsablauf: Approved
+Etikettensatz Arbeitsablauf: Prüfen	Etikettensatz Arbeitsablauf: Review
+Etikettensatz Arbeitsablauf: Zu erledigen	Etikettensatz Arbeitsablauf: To Do
+Kontakt des Urhebers	Creator's contact
+Verfasser der Beschreibung	Description writer
+Position des Urhebers	Creator's job title
+Auftragskennung	Job ID
+Erstellungsdatum	Date created
+Genre	Genre
+Szenencodes	Scene codes
+Themencodes	Subject codes
+Adresse	Address
+Ort (Kontakt)	City (contact)
+Bundesland (Kontakt)	State/Province (contact)
+Postleitzahl	Postal code
+Land (Kontakt)	Country (contact)
+Telefon	Phone
+E-Mail	Email
+Website	Website
+Ortsteil	Sublocation
+Ländercode	Country code
+IPTC	IPTC
+Weiteres Feld …	More fields …
+Textfeld …	Text field …
+Nach Feld	By field
+A → Z, leere zuletzt	A → Z, empty last
+Z → A, leere zuletzt	Z → A, empty last
+Die Bibliothek liest noch die Angaben der Fotos ein – die Sortierung wird vervollständigt.	The library is still reading the photos' details – the order will be completed.
+Verfasser	Writer
+Tätigkeit	Job title
+Auftrag	Job
+Erstellt	Created
+Szenen	Scenes
+Themen	Subjects
+Region	Region
+Weißabgl.	WB
+KB-Brennweite	35mm focal
+Seriennr.	Serial no.
+Objektiv-Nr.	Lens serial
+Kontakt-Ort	Contact city
+Kontakt-Reg.	Contact reg.
+Kontakt-Land	Contact ctry
+Sparsam schont schwache Rechner: Eingepasst zeigt graineo die Vorschau; die volle Auflösung anderer Formate entsteht erst beim Hineinzoomen, die genaue Ansicht von Sigma-Fotos nach kurzer Wartezeit (beim Zoomen und an den Rauschreglern sofort). Nichts wird im Voraus gerechnet, weniger Fotos bleiben im Speicher. Genau bereitet in Ruhepausen auch die volle Auflösung vor, damit Hineinzoomen sofort scharf ist. Zoom auf 100 % und Export sind in beiden immer genau. Automatisch wählt nach den gemessenen Rechenzeiten dieses Rechners. Akku, Stromsparmodus, Wärme oder knapper Speicher ändern nie die Ansicht, sie sparen nur im Hintergrund: nichts im Voraus, weniger Fotos im Speicher	Saving spares slower computers: the fitted view shows the preview; the full resolution of other formats is computed only when you zoom in, the exact view of Sigma photos after a short wait (at once when zooming or moving the noise sliders). Nothing is computed ahead, fewer photos stay in memory. Exact also prepares the full resolution during pauses, so zooming in is sharp at once. Zoom to 100 % and export are always exact in both. Automatic chooses from the measured computing times of this computer. Battery, Low Power Mode, heat or short memory never change the view, they only save in the background: nothing ahead, fewer photos in memory
+Rechenanzeige	Computing indicator
+Bei längerem Warten	When waiting longer
+Kreisel und Rechenschritt am Foto. Bei längerem Warten: erst nach {n} s, dann mit dem Grund. Kurze Arbeit bleibt still	Spinner and computing step on the photo. When waiting longer: only after {n} s, then with the reason. Short work stays quiet
+Rechenanzeige: immer ↔ nur bei längerem Warten (Kreisel und Rechenschritt, auch ⌃⌥I)	Computing indicator: always ↔ only when waiting longer (spinner and computing step, also ⌃⌥I)
+Metadaten kopieren …	Copy Metadata…
+Metadaten einfügen	Paste Metadata
+Titel und Beschreibung	Title and description
+Urheber und Rechte	Creator and rights
+Bewertung und Etikett	Rating and label
+Stichwörter kopieren	Copy keywords
+Stichwörter kopieren (ersetzen)	Copy keywords (replace)
+ersetzen	replace
+ergänzen	add
+Wert	value
+Werte	values
+leer	empty
+Keine anderen Fotos ausgewählt.	No other photos selected.
+Metadaten in {a} eingefügt	Metadata pasted into {a}
+Metadaten eingefügt – nichts geändert	Metadata pasted – nothing changed
+Metadaten kopieren · {n} von {N} Gruppen	Copy metadata · {n} of {N} groups
+Diese Gruppen überträgt „Metadaten einfügen“ ({k}) auf andere Fotos.	“Paste Metadata” ({k}) applies these groups to other photos.
+Leere Felder werden übersprungen: das Ziel behält dann seinen Wert.	Empty fields are skipped: the target keeps its own value.
+erst Metadaten kopieren	copy metadata first
+Kopiert: {a}	Copied: {a}
+Nicht kopiert: {e}	Not copied: {e}
+Metadaten kopieren (Stichwörter, Texte, Ort, Bewertung …; Auswahl im Dialog)	Copy metadata (keywords, texts, location, rating …; chosen in the dialog)
+Metadaten einfügen (auf alle ausgewählten Fotos)	Paste metadata (onto all selected photos)
+Breite und Höhe	Width & height
+Abmessungen	Dimensions
+Fester Rahmen: Breite ist Breite, Höhe ist Höhe (Hochformat in 3840 × 2160 → 1440 × 2160); kleinere Fotos werden nicht vergrößert.	Fixed frame: width is width, height is height (portrait in 3840 × 2160 → 1440 × 2160); smaller photos are not enlarged.
+Der Rahmen dreht mit: die größere Zahl gilt für die lange Seite; kleinere Fotos werden nicht vergrößert.	The frame rotates with the photo: the larger number applies to the long side; smaller photos are not enlarged.
+Eigenes Format …	Custom ratio …
+Format entfernen	Remove ratio
+Kurve zeigen	Show curve
+Messstelle des Schärfewerts in allen Feldern	Where sharpness was measured, in all fields
+Schärfe: {a} % des schärfsten Fotos der Auswahl, gemessen im schärfsten Feld eines 8 × 8-Rasters der Vorschau (gestrichelt; alle zeigen: {k})	Sharpness: {a} % of the sharpest photo in the selection, measured in the sharpest cell of an 8 × 8 grid of the preview (dashed; show all: {k})
+Wirkt beim nächsten Start, mit Rückfrage und Rückkehr nach 15 s ohne Antwort. Ohne Grafikkarte zeichnet und rechnet graineo nur auf dem Prozessor: langsamer, aber unabhängig vom Grafiktreiber. ⇧ beim Start halten setzt auf Automatisch zurück	Takes effect at the next start, with a question and a return after 15 s without an answer. Without a graphics card graineo draws and computes only on the processor: slower, but independent of the graphics driver. Hold ⇧ at the start to reset to Automatic
+Grafikschnittstelle: {api}	Graphics interface: {api}
+Ist das Bild in Ordnung?	Does the picture look right?
+Behalten	Keep
+Zurück zu {api}	Back to {api}
+Ohne Antwort kehrt graineo in {s} s zur vorigen Einstellung zurück.	Without an answer graineo returns to the previous setting in {s} s.
+Grafikschnittstelle auf Automatisch zurückgesetzt (⇧ beim Start)	Graphics interface reset to Automatic (⇧ at start)
+Automatisch übertragen: an – jede Änderung gilt für alle {n} ausgewählten Fotos	Auto sync: on – every change applies to all {n} selected photos
+Automatisch auf {n} übertragen	Auto sync to {n}
+Auf {n} übertragen	Syncing to {n}
+Jede Änderung am offenen Foto gilt auch für die übrigen ausgewählten Fotos (nur die geänderten Werte; Freistellen, Masken und Retusche nicht). ⌘Z nimmt sie auf allen zurück.	Every change to the open photo also applies to the other selected photos (only the changed values; not crop, masks or retouching). ⌘Z undoes it on all of them.
+Auf {n} Fotos übertragen; {a} übersprungen: Original nicht erreichbar	Synced to {n} photos; {a} skipped: original not reachable
+Auf {n} Fotos übertragen (⌘Z nimmt es zurück)	Synced to {n} photos (⌘Z undoes it)
+Automatisch übertragen ein/aus (Entwickeln, mehrere Fotos ausgewählt)	Auto sync on/off (Develop, several photos selected)

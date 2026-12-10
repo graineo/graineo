@@ -1000,16 +1000,25 @@ fn eval_term(k: &Context, kind: &Kind, index: &HashMap<i64, usize>) -> Vec<bool>
     }
 }
 
-/// Colour label code (1 red … 5 purple, 0 none) of a folded value in any interface language.
+/// Colour label code (1 red … 5 purple, 0 none) of a value: an own label name of the library
+/// ([`crate::label_names`]) or a colour word in any interface language (also after renaming).
 pub fn label_value(t: &str) -> Option<u8> {
-    Some(match fold_text(t.trim()).as_str() {
+    label_value_in(&crate::label_names::active(), t)
+}
+
+fn label_value_in(names: &crate::label_names::LabelNames, t: &str) -> Option<u8> {
+    let folded = fold_text(t.trim());
+    if let Some(n) = (1..=5u8).find(|&n| names.set == crate::label_names::Set::Custom && !names.custom[n as usize - 1].is_empty() && fold_text(&names.custom[n as usize - 1]) == folded) {
+        return Some(n);
+    }
+    Some(match folded.as_str() {
         "rot" | "red" | "rouge" | "rojo" | "roja" | "赤" => 1,
         "gelb" | "yellow" | "jaune" | "amarillo" | "amarilla" | "黄" => 2,
         "grun" | "gruen" | "green" | "vert" | "verte" | "verde" | "緑" => 3,
         "blau" | "blue" | "bleu" | "bleue" | "azul" | "青" => 4,
         "lila" | "violett" | "purple" | "violet" | "violette" | "morado" | "morada" | "紫" => 5,
         "ohne" | "none" | "keine" | "aucune" | "aucun" | "ninguna" | "ninguno" | "なし" => 0,
-        _ => return None,
+        _ => return names.known_name(t),
     })
 }
 
@@ -1239,6 +1248,17 @@ pub fn lightroom_rules(lua: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn label_search_own_names_and_colour_words() {
+        use crate::label_names::{LabelNames, Set};
+        let own = LabelNames { set: Set::Custom, custom: ["Kundenwahl", "", "Fertig zum Druck", "", ""].map(String::from), ..Default::default() };
+        for (q, want) in [("Kundenwahl", Some(1)), ("kundenwahl", Some(1)), ("Rot", Some(1)), ("red", Some(1)), ("Fertig zum Druck", Some(3)), ("grün", Some(3)), ("Green", Some(3)), ("Gelb", Some(2)), ("Prüfen", Some(4)), ("To Do", Some(5)), ("lila", Some(5)), ("keine", Some(0)), ("pink", None), ("", None)] {
+            assert_eq!(super::label_value_in(&own, q), want, "{q:?}");
+        }
+        assert_eq!(super::label_value_in(&LabelNames::default(), "Kundenwahl"), None);
+        assert_eq!(super::label_value_in(&LabelNames::default(), "rot"), Some(1));
+    }
+
     use super::*;
 
     /// 1.9 (E6): many changed files update the index incrementally (no rebuild), new photos go in, all are found.
@@ -1480,7 +1500,7 @@ mod tests {
         ] {
             assert!(understood(q), "{q}");
         }
-        for q in ["weekday:xyz", "label:pink", "flag:vielleicht", "ai:super", "time:<=1/60", "aperture:gross", "edited:bald"] {
+        for q in ["weekday:xyz", "label:pink", "label:kunde", "flag:vielleicht", "ai:super", "time:<=1/60", "aperture:gross", "edited:bald"] {
             assert!(!understood(q), "{q}");
         }
         // Spanish "tarde" is the evening, as the interface shows it

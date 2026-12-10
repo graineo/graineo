@@ -7,7 +7,7 @@ fn gain_map() {
     let t = std::time::Instant::now();
     let doc = rawdev::RawDoc::open(std::path::Path::new(&p), &|| true).unwrap().unwrap();
     println!("open with HDR: {:.0?}", t.elapsed());
-    let k = doc.hdr.as_ref().expect("no gain map");
+    let k = doc.hdr().expect("no gain map");
     let max = k.log2.iter().cloned().fold(f32::MIN, f32::max);
     let above = k.log2.iter().filter(|v| **v > 0.5).count();
     println!("{}×{}, headroom {:.2} ({}), largest brightening {:.2} EV, pixels > ½ EV: {:.1} %", k.w, k.h, k.headroom, if k.iso { "ISO" } else { "Apple" }, max, above as f64 * 100.0 / k.log2.len() as f64);
@@ -28,7 +28,7 @@ fn export_gain_map_geometry() {
     let scratch = std::path::PathBuf::from(scratch);
     std::fs::create_dir_all(&scratch).unwrap();
     let doc = rawdev::RawDoc::open(&p, &|| true).unwrap().unwrap();
-    assert!(doc.hdr.is_some(), "no gain map");
+    assert!(doc.hdr().is_some(), "no gain map");
     let orig = library::imageio::gain_map(&p).expect("original map");
     println!("original {}×{}, map {}×{}, orientation {}", doc.full_size[0], doc.full_size[1], orig.w, orig.h, doc.orientation);
     let cases: [(&str, [f32; 4], f32, u8); 5] = [

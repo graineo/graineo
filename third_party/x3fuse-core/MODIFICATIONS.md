@@ -769,3 +769,29 @@ leaves the step out):
   reductions (`Context::new` in `x3f-spp-denoise/src/gpu.rs`, `Gpu::new` in `x3f-sys/src/denoise/gpu.rs`); such a
   refusal is not cached (`Context::get`, `with_gpu`). Without a host nothing changes. Same kernels and order: results
   unchanged.
+
+- graineo, 1.9.1 (card memory with one clearing owner): `x3f-base/src/gpu_host.rs` – third hook `GpuHost::keep_result`
+  (does the host read the noise reduction's result on the card?), re-exported unchanged. `x3f-spp-denoise/src/gpu.rs`:
+  `read_crop` leaves the result on the card (`Cropped::card`, the three buffers used in turn) only for such a host;
+  otherwise it crops the active area into the tile store, which holds nothing of the job after the blending (no
+  buffer of its own; before, three results of ≈ 177 MB each stayed on the card unread and unbooked). `Context::used` (start of the newest job), `cached` (bytes of the cached work,
+  prefilter and readback buffers and when they were used), `release_if_idle` (frees them unless a job runs,
+  never waits), `results_on_card` (tests); `release` shares `drop_cached`. `x3f-sys/src/process.rs`: `spp_gpu_cached`,
+  `spp_gpu_release_if_idle`, `spp_gpu_results_on_card`, re-exported by `x3f-sys` and `x3f-core`.
+  `x3f-spp/src/render.rs`: `SppSource::release_card` (gives the preparation's copy on the card back; the next noise
+  reduction uploads it again) and `card_bytes` returns `None` while a job uses it instead of waiting. Same kernels and
+  order, the crop copies the same values: results unchanged.
+
+- graineo, 1.9.1 (a part of the Merrill base on its own): `SppRequest::only` (x, y, width, height of the working
+  image; `None` everywhere before). With it the processor tile noise reduction (`render.rs`: `denoise_image`, new last
+  parameter `only` in image coordinates, passed through `working` and `stages::TileImage::only`) leaves out every tile
+  whose blend reach (`TileLayout::influence`, new in `x3f-spp-denoise/src/tiling.rs`: core plus `blend_reach` = seam
+  width + 1, test `blend_reach_bounds_the_tiles_read`) does not touch the part; everything else – preparation,
+  prefilter, blend, sharpening, the order of the tiles – is unchanged, so the part equals the same part of the whole
+  result bit for bit (graineo test `develop/tests/base_window.rs`) and the whole computation (`only = None`) is
+  unchanged (`scripts/check.sh`). Values outside the part are unspecified. The card computes the whole image as before.
+
+- graineo, 1.9.1 (a lost card is replaced): `x3f-base/src/shared_device.rs` – `SharedDevice::generation` (changes when
+  the host opens a new device after a loss) and `generation()`. `x3f-spp-denoise/src/gpu.rs` (`Context::get`) and
+  `x3f-sys/src/denoise/gpu.rs` (`GPU`) build their cached context again when the generation of the host's device
+  changed, instead of using the replaced device for the rest of the session. Kernels, order and results unchanged.

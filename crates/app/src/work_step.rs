@@ -1,8 +1,14 @@
 //! What the computing jobs are doing right now, for the tooltip of the turning spinner ("Foveon-Basis ·
 //! Rauschminderung (Grafikkarte) · seit 4 s"). A job registers its kind when it starts and names its stage at a few
 //! points; that is one short lock of a list of at most a handful of entries – nothing in the computing itself.
+//!
+//! When the spinner of the photo on screen appears at all (user, 09.12.2026: "den Spinner standardmäßig nicht
+//! anzeigen und nur bei Bedarf"): the setting "Rechenanzeige" (Settings → Interface, key `computeIndicator`) shows it
+//! only when the photo waits longer than `perf_mode::Tuning::spinner_after` (2 s, with its reason next to it,
+//! `wait_reason.rs`), or "Immer" (⌃⌥I) after 0.3 s and with the step next to it all the time. Short work stays quiet;
+//! nothing computes long without a sign. Locks of buttons and the export progress do not depend on it.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -31,12 +37,57 @@ struct Entry {
 
 static ACTIVE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 static NEXT: AtomicU64 = AtomicU64::new(1);
-/// ⌃⌥I: show the step next to the spinner all the time, not only on hover (to watch it without moving the mouse)
-static ALWAYS: AtomicBool = AtomicBool::new(false);
 
-/// Switches between "always show what is being computed" and "only on hover".
+/// Setting key of the compute indicator: `"long"` (default) or `"always"`.
+const SETTING: &str = "computeIndicator";
+
+/// When the spinner of the photo on screen appears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Indicator {
+    /// only when the photo waits longer than `Tuning::spinner_after`
+    Long,
+    /// after 0.3 s, with the step next to it all the time (⌃⌥I)
+    Always,
+}
+
+/// 0 = not read yet, 1 = long, 2 = always
+static INDICATOR: AtomicU8 = AtomicU8::new(0);
+
+/// The indicator chosen (read once from the settings).
+pub fn indicator() -> Indicator {
+    match INDICATOR.load(Ordering::Relaxed) {
+        2 => Indicator::Always,
+        1 => Indicator::Long,
+        _ => {
+            let always = library::settings::value(SETTING).as_str() == Some("always");
+            INDICATOR.store(if always { 2 } else { 1 }, Ordering::Relaxed);
+            if always { Indicator::Always } else { Indicator::Long }
+        }
+    }
+}
+
+/// Choose the indicator (settings window, ⌃⌥I); saved.
+pub fn set_indicator(i: Indicator) {
+    INDICATOR.store(if i == Indicator::Always { 2 } else { 1 }, Ordering::Relaxed);
+    library::settings::set(SETTING, serde_json::json!(if i == Indicator::Always { "always" } else { "long" }));
+}
+
+/// ⌃⌥I: switches between "Immer" and "Bei längerem Warten".
 pub fn toggle_always() {
-    ALWAYS.fetch_xor(true, Ordering::Relaxed);
+    set_indicator(if indicator() == Indicator::Always { Indicator::Long } else { Indicator::Always });
+}
+
+/// Seconds a photo waits before its spinner appears (pure, tests).
+pub fn show_after_for(i: Indicator, long: f64) -> f64 {
+    match i {
+        Indicator::Always => 0.3,
+        Indicator::Long => long,
+    }
+}
+
+/// Seconds the photo on screen waits before its spinner appears.
+pub fn show_after() -> f64 {
+    show_after_for(indicator(), crate::perf_mode::tuning().spinner_after)
 }
 
 thread_local! {
@@ -144,7 +195,7 @@ pub fn spinner_tip(ui: &egui::Ui, area: egui::Rect) {
     crate::wait_reason::line(ui, rect);
     if let Some(text) = describe() {
         let test_hook = crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var_os("GRAINEO_SPINNER_TIP").is_some();
-        if ALWAYS.load(Ordering::Relaxed) || test_hook {
+        if indicator() == Indicator::Always || test_hook {
             // shown without waiting for the pointer (⌃⌥I, or the test hook for screenshots)
             let mut tip = egui::Tooltip::always_open(ui.ctx().clone(), resp.layer_id, resp.id, resp.rect);
             tip.popup = tip.popup.align(egui::RectAlign::TOP_START);
@@ -180,5 +231,13 @@ mod tests {
         drop(a);
         assert_eq!(find("Test-Art"), None);
         stage_here("Nichts"); // outside of a job: no effect, no panic
+    }
+
+    /// Short work stays quiet by default; "Immer" shows the spinner after 0.3 s as before.
+    #[test]
+    fn spinner_only_for_long_waits_by_default() {
+        assert_eq!(show_after_for(Indicator::Long, 2.0), 2.0);
+        assert_eq!(show_after_for(Indicator::Always, 2.0), 0.3);
+        assert_eq!(crate::perf_mode::Tuning::default().spinner_after, 2.0);
     }
 }

@@ -50,7 +50,7 @@ fn recipe_film_settings_in_the_old_format_load() {
 
 #[test]
 fn output_size_in_the_old_format_loads() {
-    for size in [OutputSize::LongEdge(2048), OutputSize::ShortEdge(1080), OutputSize::BoundingBox { width: 1920, height: 1080 }, OutputSize::Megapixel(6.0)] {
+    for size in [OutputSize::LongEdge(2048), OutputSize::ShortEdge(1080), OutputSize::BoundingBox { width: 1920, height: 1080 }, OutputSize::FixedBox { width: 1920, height: 1080 }, OutputSize::Megapixel(6.0)] {
         let mut v = serde_json::to_value(size).unwrap();
         to_old_for_tests(&mut v, DEVELOP);
         assert_eq!(OutputSize::from_json(v).unwrap(), size);

@@ -152,7 +152,7 @@ pub(crate) fn baseline(x3f: &Path) -> Settings {
 /// camera's colour mode, the start value on opening), also monochrome shots (they
 /// come back in colour).
 pub fn reset(view: develop::View, path: &Path) -> Settings {
-    let mut s = Settings { view, ..Settings::default() };
+    let mut s = Settings { view, ..crate::camera_defaults::unedited(path) };
     if crate::image_kind::of(path) == crate::image_kind::ImageKind::Foveon {
         s.color_mode = Some(NEUTRAL_MODE.to_string());
     }

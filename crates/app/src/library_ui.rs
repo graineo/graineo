@@ -40,6 +40,8 @@ mod library_load;
 mod library_view_memory;
 #[path = "library_manage.rs"]
 mod library_manage;
+#[path = "metadata_copy_ui.rs"]
+pub(crate) mod metadata_copy_ui;
 #[path = "metadata_reread_ui.rs"]
 pub(crate) mod metadata_reread_ui;
 #[path = "content_keywords_ui.rs"]
@@ -57,6 +59,11 @@ mod library_pairs;
 mod library_pair_view;
 #[path = "library_text_edit.rs"]
 mod library_text_edit;
+#[path = "view_folder_meta.rs"]
+mod view_folder_meta;
+#[path = "keyword_chip.rs"]
+mod keyword_chip;
+use keyword_chip::{chip_remove, chips_row};
 pub use library_pair_view::{paint_pair_badge, PairAction, PairScope};
 // Cleaning up duplicates (group view, suggestion, Trash)
 #[path = "library_dupes.rs"]
@@ -65,6 +72,9 @@ mod library_dupes;
 mod library_series;
 #[path = "library_best.rs"]
 mod library_best;
+// sorting by a text field of the catalogue (1.9.1)
+#[path = "library_sort_fields.rs"]
+pub(crate) mod library_sort_fields;
 // "Alle offenen Serien übernehmen …": the default choice for every open series shown, one ⌘Z
 #[path = "library_series_accept.rs"]
 mod library_series_accept;
@@ -286,21 +296,10 @@ enum QuickQuery {
 /// Folder ID of the "View folder" rows (not in the database).
 const VIEW_FOLDER: i64 = -1;
 
-/// Setting: ratings in a folder only being viewed are written next to the photos as sidecars (XMP). Default off: then
-/// rating there is refused with the reason. It covers ratings only: a develop edit of such a photo is always saved
-/// as a sidecar next to it (otherwise the edit would be lost silently); the originals are never touched.
-const VIEW_SIDECARS_KEY: &str = "viewFolderSidecars";
-
-pub fn view_folder_sidecars() -> bool {
-    library::settings::value(VIEW_SIDECARS_KEY).as_bool().unwrap_or(false)
-}
-
 /// Why the quick collection refuses photos of a viewed folder (they have no library entry to hold; status line,
 /// tooltips). Nothing is added to the library silently.
 pub const QUICK_REFUSED: &str = "Erst zur Bibliothek hinzufügen";
 
-/// Why rating is refused in a viewed folder (status line, tooltips).
-pub const RATING_REFUSED: &str = "Zum Bewerten zur Bibliothek hinzufügen oder im Menü ⋯ des offenen Ordners „Bewertungen als XMP“ einschalten";
 
 /// ID for a photo of a viewed folder (not in the library): negative and unique for the whole session. Numbered per
 /// folder (−2, −3 …) the photos of two viewed folders shared their IDs – the app then took the first folder's loaded
@@ -368,6 +367,8 @@ enum SortOrder {
     Stars,
     /// aesthetic value of the column's choice (`library_best.rs`); photos without a value at the end
     Aesthetic,
+    /// a text field of the catalogue (`library_sort_fields.rs`); photos without a value at the end
+    Field(library::meta_fields::FieldId),
 }
 
 impl SortOrder {
@@ -715,6 +716,8 @@ pub struct LibraryView {
     view_sort_chosen: bool,
     /// sort direction reversed (arrow next to the sort order)
     sort_reversed: bool,
+    /// values of the field sorted by and the chooser "Weiteres Feld …" (`library_sort_fields.rs`)
+    field_sort: library_sort_fields::FieldSortCache,
     /// view as last written to the settings (library_view_memory.rs); `None` until restored at startup
     remembered_view: Option<library_view_memory::ViewState>,
     /// metadata column values remembered from the last session, for the first build of the filters
@@ -883,8 +886,6 @@ pub struct LibraryView {
     lr_set_name: Option<String>,
     /// confirmation "Rebuild library?" open
     rebuild_confirm: bool,
-    /// a rating in a viewed folder was refused (the app says why)
-    rating_refused: bool,
     /// confirmation "remove missing entries?" ("Missing photos" view) and result of the background run
     missing_confirm: bool,
     missing_result: Arc<Mutex<Option<Result<usize, String>>>>,
@@ -908,8 +909,12 @@ pub struct LibraryView {
     text_edit: Option<library_text_edit::TextEdit>,
     /// counts the texts written (the comparison of a multiple selection is made again)
     text_generation: u64,
+    /// keywords of the viewed photo shown in INFO (view_folder_meta.rs)
+    viewed_shown: view_folder_meta::Shown,
     /// test hook of the text fields: edit done, undo done
     text_test_done: (bool, bool),
+    /// "Metadaten kopieren … / einfügen": dialog and copied metadata (metadata_copy_ui.rs)
+    meta_copy: metadata_copy_ui::State,
     /// other write operations of the UI (copy, faces, keywords, move …) in the background
     db_writer: crate::library_writer::Writer,
     report: Option<serde_json::Value>,
@@ -1243,6 +1248,7 @@ impl LibraryView {
             pending_checked: None,
             people_not_before: None,
             sort_order: SortOrder::CaptureTime,
+            field_sort: Default::default(),
             view_sort_chosen: false,
             sort_reversed: false,
             remembered_view: None,
@@ -1346,7 +1352,6 @@ impl LibraryView {
             lr_in_use: None,
             lr_set_name: None,
             rebuild_confirm: false,
-            rating_refused: false,
             missing_confirm: false,
             missing_result: Arc::new(Mutex::new(None)),
             quick: HashSet::new(),
@@ -1385,7 +1390,9 @@ impl LibraryView {
             file_meta: Default::default(),
             text_edit: None,
             text_generation: 0,
+            viewed_shown: Default::default(),
             text_test_done: (false, false),
+            meta_copy: Default::default(),
             file_details: None,
             kw_pick: 0,
             kw_sets: load_kw_sets(),
@@ -1573,7 +1580,7 @@ impl LibraryView {
                     }
                     self.set_source(Source::Date(v.to_string()));
                 }
-                "cell" => self.cell_size = v.parse().unwrap_or(self.cell_size),
+                "cell" => self.cell_size = v.parse::<f32>().ok().filter(|c| c.is_finite()).map_or(self.cell_size, |c| c.clamp(CELL_MIN, CELL_MAX)),
                 "source" if v == "all" => self.set_source(Source::All),
                 // the overview "Nicht in der Bibliothek", as a click on its row (count and list side by side)
                 "source" if v == "notincat" => {
@@ -1581,8 +1588,14 @@ impl LibraryView {
                     self.not_in_catalog.trigger_research();
                 }
                 "columns" => self.columns_open = v == "1",
+                // the sort menu of the filter block open / the chooser "Weiteres Feld …" with a search (1.9.1)
+                "sortmenu" => self.field_sort.open_menu = v == "1",
+                "sortpick" => self.open_sort_picker(v),
                 "sort" => {
-                    self.sort_order = match v { "name" => SortOrder::Name, "stars" => SortOrder::Stars, "aesthetic" => SortOrder::Aesthetic, _ => SortOrder::CaptureTime };
+                    self.sort_order = SortOrder::from_key(v).unwrap_or(SortOrder::CaptureTime);
+                    if let SortOrder::Field(id) = self.sort_order {
+                        self.sort_by_field(id);
+                    }
                     self.view_sort_chosen = true;
                 }
                 "lens" | "camera" => {
@@ -2378,6 +2391,8 @@ impl LibraryView {
             (_, SortOrder::Stars) => v.sort_by_key(|&i| std::cmp::Reverse(self.rows[i].stars)),
             // the direction is applied here: photos without a value stay at the end both ways
             (_, SortOrder::Aesthetic) => v.sort_by(|&a, &b| library::aesthetic::choice::cmp_values(self.rows[a].aesthetic, self.rows[b].aesthetic, !self.sort_reversed)),
+            // a text field: the direction is applied there (photos without a value at the end both ways)
+            (_, SortOrder::Field(id)) => self.order_by_field(id, &mut v),
             // capture time: newest first, without date at the end;
             // same time by name, original before its copies
             (_, SortOrder::CaptureTime) => {
@@ -2394,7 +2409,7 @@ impl LibraryView {
             }
         }
         // "Beste Fotos" and the aesthetic order place photos without a value at the end themselves
-        if self.sort_reversed && !matches!(self.source, Source::Similar(_) | Source::Duplicates | Source::Best) && self.sort_order != SortOrder::Aesthetic {
+        if self.sort_reversed && !matches!(self.source, Source::Similar(_) | Source::Duplicates | Source::Best) && !matches!(self.sort_order, SortOrder::Aesthetic | SortOrder::Field(_)) {
             v.reverse();
         }
         // series and stacks: collapsed ones keep one tile, open ones stand together (library_series.rs)
@@ -2701,6 +2716,14 @@ impl LibraryView {
     /// The fields read from the photo's file (`file_meta.rs`), added where the library has no value; asks for the
     /// read in the background (a merged photo has no file of its own).
     fn file_values(&self, z: &Row, v: &mut crate::info_fields::Values) {
+        // the texts the library read from the file (1.9.1): no look at the file; the file itself only while the
+        // library has not read it yet, for fields read when shown, and for photos outside the library
+        if let Some(stored) = self.db.as_ref().filter(|_| z.image > 0).map(|db| library::text_fields::values(&db.conn, z.image)) {
+            crate::info_fields::add_stored_values(v, &stored);
+            if stored.read && !crate::info_fields::needs_codes() {
+                return;
+            }
+        }
         if z.status as i64 == library::merge::STATUS_VIRTUAL || z.status == 1 || z.status == 2 {
             return;
         }
@@ -3396,9 +3419,6 @@ impl LibraryView {
     fn rate(&mut self, stars: Option<u8>, flag: Option<i8>, label: Option<u8>, actions: &mut Vec<Action>) {
         let target = self.target();
         let new = self.rate_images(&target, stars, flag, label);
-        if self.take_rating_refused() {
-            actions.push(Action::Status(crate::tr(RATING_REFUSED).to_string()));
-        }
         if !new.is_empty() {
             actions.push(Action::Rated(new));
         }
@@ -3466,11 +3486,6 @@ impl LibraryView {
             if !target.contains(&b) {
                 target.push(b);
             }
-        }
-        // a viewed folder is only looked at: ratings there only with the switch (sidecars next to the photos)
-        if !view_folder_sidecars() && target.iter().any(|b| self.index.get(b).is_some_and(|&i| self.rows[i].folder == VIEW_FOLDER)) {
-            self.rating_refused = true;
-            return Vec::new();
         }
         let (mut old, mut new) = (Vec::new(), Vec::new());
         for b in &target {
@@ -3585,10 +3600,7 @@ impl LibraryView {
                 // vanished after a while and came back only with a restart)
                 let (image, values) = (z.image, (w.1, w.2, w.3));
                 self.keep_viewed_rating(image, values);
-                // nothing next to the photos of a folder only being viewed unless the switch allows it
-                if !view_folder_sidecars() {
-                    continue;
-                }
+                // always into the sidecar next to the photo (user 10.12.2026), never into the original
                 let z = &self.rows[i];
                 let a = Task::File { image: w.0, path: self.path_of(z), format: z.format.clone(), copy: z.copy.clone(), value: (w.1, w.2, w.3) };
                 self.writer.send(a);
@@ -4144,6 +4156,7 @@ impl LibraryView {
         self.kw_set_dialog(ctx);
         self.face_model_dialog(ctx);
         self.dialogs(ctx, &mut actions);
+        self.metadata_copy_frame(ctx, &mut actions);
         self.manage_dialogs(ctx, &mut actions);
         self.pairs_dialogs(ctx, &mut actions);
         self.dupes_dialogs(ctx, &mut actions);
@@ -4249,7 +4262,7 @@ impl LibraryView {
     /// without a selection and for the single views.
     /// Context menu of a photo outside the grid (filmstrip, single image): the same entries as in the grid.
     pub fn photo_menu_for(&self, ui: &mut egui::Ui, image: i64, present: bool) -> Option<Menu> {
-        photo_menu(ui, self.browse_menu(image), self.quick_possible(image).then(|| self.quick.contains(&image)), present, self.can_paste, self.removable_collection().as_deref(), self.is_merged_image(image), self.compare_count(image), self.process_update_why(image))
+        photo_menu(ui, self.browse_menu(image), self.quick_possible(image).then(|| self.quick.contains(&image)), present, self.can_paste, self.meta_copy.has_clip(), self.removable_collection().as_deref(), self.is_merged_image(image), self.compare_count(image), self.process_update_why(image))
     }
 
     /// Why "Auf Bildberechnung 1.8 umstellen" for `image` (its selection, if it belongs to one: the photos the command
@@ -4730,11 +4743,6 @@ impl LibraryView {
         self.active = None;
         self.set_source(Source::All);
         self.refilter = true;
-    }
-
-    /// Ratings in a viewed folder are refused (the switch is off): says so instead of silently doing nothing.
-    pub fn take_rating_refused(&mut self) -> bool {
-        std::mem::take(&mut self.rating_refused)
     }
 
     /// No photo in the library (the photos of a folder only being viewed do not count).
@@ -5569,7 +5577,7 @@ impl LibraryView {
                         // free space, which would clear the selection)
                         cell_hovered |= resp.contains_pointer() || resp.context_menu_opened();
                         resp.context_menu(|ui| {
-                            if let Some(m) = photo_menu(ui, self.browse_menu(z.image), (z.folder != VIEW_FOLDER).then(|| self.quick.contains(&z.image)), z.status == 0, self.can_paste, self.removable_collection().as_deref(), z.status as i64 == library::merge::STATUS_VIRTUAL, self.compare_count(z.image), self.process_update_why(z.image)) {
+                            if let Some(m) = photo_menu(ui, self.browse_menu(z.image), (z.folder != VIEW_FOLDER).then(|| self.quick.contains(&z.image)), z.status == 0, self.can_paste, self.meta_copy.has_clip(), self.removable_collection().as_deref(), z.status as i64 == library::merge::STATUS_VIRTUAL, self.compare_count(z.image), self.process_update_why(z.image)) {
                                 menu = Some((m, z.image));
                             }
                             if let Some(c) = self.series_menu(ui, z.image) {
@@ -6108,13 +6116,15 @@ impl LibraryView {
                 self.open(z.image, actions);
             }
             crate::section_dock::scope(ui, "info", |ui| {
-            // a viewed folder: rating only with the switch of its bar; locked controls say why
-            let locked = z.folder == VIEW_FOLDER && !view_folder_sidecars();
             // details from the opened file (only in Develop, once the photo is loaded): what the library does not know
             // Only what METADATEN does not show, in groups (technique · sensor · camera)
             let details = self.file_details.as_ref().filter(|(img, _)| *img == z.image).map(|(_, d)| crate::info_rows::groups(d)).filter(|groups| groups.iter().any(|g| !g.is_empty()));
             // keywords with their id: removing and the keyword sets act on exactly the keyword meant
-            let (keywords, collections) = self.db.as_ref().map_or((Vec::new(), Vec::new()), |d| (library::keywords::shown_of(&d.conn, z.image).unwrap_or_default(), d.collections_of(z.image).unwrap_or_default()));
+            let (mut keywords, collections) = self.db.as_ref().map_or((Vec::new(), Vec::new()), |d| (library::keywords::shown_of(&d.conn, z.image).unwrap_or_default(), d.collections_of(z.image).unwrap_or_default()));
+            // a viewed photo: its keywords live in its sidecar
+            if view_folder_guard::viewed(z.image) {
+                keywords = self.viewed_keywords(z.image);
+            }
             // AI keywords in Lightroom (written by an AI tool, mostly without a parent term, partly under
             // "KI-Stichworte"/"KI-Analyse") visibly separated: same words as in the AI description
             let ai = self.db.as_ref().and_then(|d| d.ai_of(z.file));
@@ -6129,10 +6139,7 @@ impl LibraryView {
             tray.add("Bewertung", |ui: &mut egui::Ui, cx: &mut InfoPass| {
                 let InfoPass { lib: this, actions } = cx;
                 Section::new("Bewertung").show(ui, |ui| {
-                    if locked {
-                        ui.add(egui::Label::new(egui::RichText::new(crate::tr(RATING_REFUSED)).small().color(lr::TEXT_DIM())).wrap());
-                    }
-                    ui.add_enabled_ui(!locked, |ui| {
+                    ui.scope(|ui| {
                     ui.horizontal(|ui| {
                         lr::field_label(ui, crate::tr("Sterne"));
                         ui.spacing_mut().item_spacing.x = 0.0;
@@ -6161,12 +6168,11 @@ impl LibraryView {
                     ui.horizontal(|ui| {
                         lr::field_label(ui, crate::tr("Etikett"));
                         // the same rectangular cells as the filter bar and the import window
-                        let names = ["Etikett Rot", "Etikett Gelb", "Etikett Grün", "Etikett Blau", "Etikett Lila"];
-                        let tips: Vec<String> = (1..=5u8).map(|e| if e <= 4 { format!("{} ({})", crate::tr(names[e as usize - 1]), e + 5) } else { crate::tr(names[e as usize - 1]).to_string() }).collect();
+                        let tips = crate::label_names_ui::tips(true);
                         let cells: Vec<_> = (1..=5u8).map(|e| {
                             (lr::Cell::Color(lr::LABEL(e)), z.label == e, tips[e as usize - 1].as_str())
                         }).collect();
-                        if let Some(i) = lr::seg_cells(ui, "info-etikett", &cells, &[22.0; 5], 28.0) {
+                        if let Some(i) = crate::label_names_ui::cells(ui, "info", |ui| lr::seg_cells(ui, "info-etikett", &cells, &[22.0; 5], 28.0)) {
                             this.rate(None, None, Some(i as u8 + 1), actions);
                         }
                     });
@@ -6379,9 +6385,10 @@ impl LibraryView {
                 let mut content_answer: Option<content_keywords_ui::Answer> = None;
                 // chosen keyword (id) or typed text (resolved in the background)
                 let mut kw_add: Option<(Option<i64>, String)> = None;
-                // a viewed folder: keywords live in the library only, the section is greyed with the reason
-                let kw_refused = this.needs_library(&this.target()) || view_folder_guard::viewed(z.image);
-                Section::new("Stichwörter").show(ui, |ui| {
+                // a viewed folder: keywords go into the sidecars; a selection mixing it with library photos is refused
+                let viewed_target = this.viewed_targets(&this.target());
+                let kw_refused = viewed_target.is_err();
+                Section::new("Stichwörter").menu_block(metadata_copy_ui::keywords_menu).show(ui, |ui| {
                     if kw_refused {
                         ui.label(egui::RichText::new(crate::tr(view_folder_guard::NEEDS_LIBRARY)).small().color(lr::TEXT_DIM()));
                         ui.disable();
@@ -6404,7 +6411,10 @@ impl LibraryView {
                         }
                     });
                     // suggestions from the picture content (shown photo only)
-                    content_answer = this.content_ideas_row(ui, z.image);
+                    // (they become library keywords: not for a viewed photo)
+                    if !view_folder_guard::viewed(z.image) {
+                        content_answer = this.content_ideas_row(ui, z.image);
+                    }
                     // add with completion ("Orte > Italien > Rom" for hierarchy). The suggestions depend on the focus
                     // at the start of the frame: a click on a suggestion takes the focus from the field in this frame
                     // (egui), and the list must still be there to receive that click.
@@ -6506,6 +6516,15 @@ impl LibraryView {
                 }
                 if let Some(a) = content_answer {
                     this.content_ideas_answer(z.image, a);
+                }
+                if let (Ok(Some(sidecars)), true) = (&viewed_target, kw_add.is_some() || kw_remove.is_some()) {
+                    let label = match (&kw_add, &kw_remove) {
+                        (Some((_, t)), _) => crate::trf!("Stichwort „{a}“ zugewiesen", a = t),
+                        (None, Some((_, t))) => crate::trf!("Stichwort „{a}“ entfernt", a = t),
+                        _ => String::new(),
+                    };
+                    let add = kw_add.take().map(|(id, t)| id.map_or(t, |id| this.kw_path(id)));
+                    this.change_viewed_keywords(sidecars.clone(), add, kw_remove.take().map(|x| x.1), label);
                 }
                 if kw_add.is_some() || kw_remove.is_some() {
                     this.forget_content_ideas();
@@ -7567,24 +7586,6 @@ fn highlighted(ui: &mut egui::Ui, text: &str, words: &[String]) {
     ui.label(job);
 }
 
-/// Clickable keyword chips (wrapping). Returns: clicked word.
-fn chips_row(ui: &mut egui::Ui, words: &[String]) -> Option<String> {
-    let mut clicked = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-        for w in words {
-            let g = ui.painter().layout_no_wrap(w.clone(), egui::FontId::proportional(10.5), lr::TEXT());
-            let (r, resp) = ui.allocate_exact_size(g.size() + egui::vec2(14.0, 6.0), egui::Sense::click());
-            ui.painter().rect_filled(r, 0.0, if resp.hovered() { crate::lr::gray(0x50) } else { crate::lr::gray(0x33) });
-            ui.painter().galley(r.min + egui::vec2(7.0, 3.0), g, if resp.hovered() { crate::lr::TEXT_STRONG() } else { lr::TEXT() });
-            if resp.clicked() {
-                clicked = Some(w.clone());
-            }
-        }
-    });
-    clicked
-}
-
 /// Height of a row of the left panel (design).
 pub(super) const LIST_ROW_H: f32 = 28.0;
 
@@ -7723,13 +7724,7 @@ fn flags_text(f: u8) -> String {
 
 /// Display text of the selected labels ("Rot, Blau").
 fn labels_text(bits: u8) -> String {
-    let mut t = Vec::new();
-    for (n, name) in [(1, "Rot"), (2, "Gelb"), (3, "Grün"), (4, "Blau"), (5, "Lila")] {
-        if bits & (1 << n) != 0 {
-            t.push(crate::tr(name));
-        }
-    }
-    t.join(", ")
+    crate::label_names_ui::list(bits)
 }
 
 fn header(ui: &mut egui::Ui, text: &str) {
@@ -7779,7 +7774,7 @@ impl LibraryView {
         egui::Area::new(egui::Id::new("test-photo-menu")).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.set_width(300.0);
-                let _ = photo_menu(ui, self.browse_menu(a), self.quick_possible(a).then(|| self.quick.contains(&a)), present, self.can_paste, self.removable_collection().as_deref(), self.is_merged_image(a), self.compare_count(a), self.process_update_why(a));
+                let _ = photo_menu(ui, self.browse_menu(a), self.quick_possible(a).then(|| self.quick.contains(&a)), present, self.can_paste, self.meta_copy.has_clip(), self.removable_collection().as_deref(), self.is_merged_image(a), self.compare_count(a), self.process_update_why(a));
             });
         });
         // the submenu "Auto anwenden ▸" beside it, as when the pointer rests on its entry
@@ -7826,6 +7821,9 @@ pub enum Menu {
     Time,
     CopySettings,
     PasteSettings,
+    /// "Metadaten kopieren …" / "einfügen" (metadata_copy_ui.rs)
+    CopyMetadata,
+    PasteMetadata,
     /// "Auto anwenden ▸": automatic settings of the auto row on the selection, each photo measured on itself (bit i =
     /// `hist_block::Auto::ALL[i]`)
     Auto(u8),
@@ -7869,7 +7867,7 @@ fn auto_menu(ui: &mut egui::Ui) -> Option<Menu> {
 /// `browse`: the entry of a photo of a viewed folder (add it to the library, or show it there), at the top.
 /// `update_why`: why "Auf Bildberechnung 1.8 umstellen" is greyed (every photo it would act on is current already).
 #[allow(clippy::too_many_arguments)]
-fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>, in_quick: Option<bool>, present: bool, can_paste: bool, collection: Option<&str>, merged: bool, selected: usize, update_why: Option<String>) -> Option<Menu> {
+fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>, in_quick: Option<bool>, present: bool, can_paste: bool, can_paste_meta: bool, collection: Option<&str>, merged: bool, selected: usize, update_why: Option<String>) -> Option<Menu> {
     use crate::shortcuts::display;
     let mut chosen = None;
     match &browse {
@@ -7927,6 +7925,8 @@ fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>
     item(ui, Menu::VirtualCopy, crate::tr("Virtuelle Kopie anlegen"), display("virtual_copy"), true);
     item(ui, Menu::CopySettings, crate::tr("Einstellungen kopieren …"), display("copy_settings"), true);
     item(ui, Menu::PasteSettings, crate::tr("Einstellungen einfügen"), display("paste_settings"), can_paste);
+    item(ui, Menu::CopyMetadata, crate::tr("Metadaten kopieren …"), display("copy_metadata"), true);
+    item(ui, Menu::PasteMetadata, crate::tr("Metadaten einfügen"), display("paste_metadata"), can_paste_meta);
     // the four buttons of the auto row under the histogram for the selection, beside the other commands that change
     // the settings of several photos; "Alle vier" runs them in the order of the row
     let auto = ui.menu_button(crate::tr("Auto anwenden"), auto_menu).inner.flatten();
@@ -7987,25 +7987,6 @@ fn save_kw_sets(s: &[(String, Vec<String>)]) {
         let _ = library::files::set_aside_broken(&p);
     }
     let _ = library::files::write_atomic(&p, serde_json::to_string_pretty(&v).unwrap_or_default().as_bytes());
-}
-
-/// Chip with × (remove keyword). Returns: × clicked.
-fn chip_remove(ui: &mut egui::Ui, text: &str, dim: bool) -> bool {
-    // design (1.7): 22 high on `WINDOW`, radius 3, text left 8, Phosphor ✕ in a 16-wide cell on the right; keywords
-    // that only come from the AI description stay dimmed on the quieter `GROUP_FILL`
-    let colour = if dim { lr::TEXT_DIM() } else { lr::TEXT() };
-    let g = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(lr::UI_SIZE), colour);
-    let (r, _) = ui.allocate_exact_size(egui::vec2(g.size().x + 8.0 + 4.0 + 16.0 + 4.0, 22.0), egui::Sense::hover());
-    let cross = egui::Rect::from_center_size(egui::pos2(r.right() - 4.0 - 8.0, r.center().y), egui::vec2(16.0, 16.0));
-    let resp = ui.interact(cross, ui.scope_id().with(("sw-chip", text)), egui::Sense::click());
-    ui.painter().rect_filled(r, lr::RADIUS_INNER, if dim { lr::GROUP_FILL() } else { lr::WINDOW() });
-    if resp.hovered() {
-        ui.painter().rect_filled(cross, lr::RADIUS_INNER, lr::HOVER_FILL());
-    }
-    ui.painter().galley(egui::pos2(r.left() + 8.0, r.center().y - g.size().y / 2.0), g, colour);
-    lr::paint_icon(ui.painter(), egui::Rect::from_center_size(cross.center(), egui::vec2(10.0, 10.0)), lr::Icon::X, if resp.hovered() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
-    lr::hover_tip(ui, &resp, crate::tr("Stichwort entfernen"));
-    resp.clicked()
 }
 
 impl LibraryView {
@@ -8117,6 +8098,16 @@ impl LibraryView {
             Menu::Best => self.best_request(None),
             Menu::CopySettings => actions.push(Action::CopySettings(z.image)),
             Menu::PasteSettings => actions.push(Action::PasteSettings),
+            Menu::CopyMetadata => {
+                if let Some(t) = self.copy_metadata(z.image) {
+                    actions.push(Action::Status(t));
+                }
+            }
+            Menu::PasteMetadata => {
+                if let Some(t) = self.paste_metadata(self.target()) {
+                    actions.push(Action::Status(t));
+                }
+            }
             Menu::Auto(m) => actions.push(Action::Auto(m)),
             Menu::UpdateProcess => actions.push(Action::UpdateProcess),
             Menu::RemoveFromLibrary => {

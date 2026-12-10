@@ -24,6 +24,9 @@ pub const STEP: Duration = Duration::from_millis(2);
 /// Waits until the card has done submission `index` (and, by queue order, everything submitted before it), at most
 /// `patience`, in steps of [`STEP`]. Only waits: the caller decides what a timeout means (most use [`wait_for`]).
 pub fn poll_until(device: &wgpu::Device, index: &wgpu::SubmissionIndex, patience: Duration, what: &str) -> Result<(), wgpu::PollError> {
+    if crate::gpu::test_once("timeout-once") {
+        return Err(wgpu::PollError::Timeout);
+    }
     let started = Instant::now();
     let until = started + patience;
     let result = loop {
@@ -43,13 +46,23 @@ pub fn poll_until(device: &wgpu::Device, index: &wgpu::SubmissionIndex, patience
     result
 }
 
-/// [`poll_until`]; a timeout or a lost device marks the card lost ([`crate::gpu_lost`]) and returns an error (the
-/// caller computes on the processor).
+/// [`poll_until`]; an error when it ran out (the caller computes this job on the processor). A timeout is not a lost
+/// card (until 1.9.0 it switched the card off for the session): [`crate::gpu_health::note_timeout`] gives back card
+/// memory and lowers the budget, and only a second one within a while opens a new device.
 pub fn wait_for(device: &wgpu::Device, index: &wgpu::SubmissionIndex, patience: Duration, what: &str) -> Result<(), GpuError> {
     poll_until(device, index, patience, what).map_err(|e| {
-        crate::gpu_lost(what, &format!("wait: {e}"));
+        if matches!(e, wgpu::PollError::Timeout) {
+            timed_out(what, patience);
+        }
         GpuError::Failed(format!("{what}: {e}"))
     })
+}
+
+/// A wait for the shared device ran out (see [`crate::gpu_health::note_timeout`]).
+fn timed_out(what: &str, patience: Duration) {
+    if let Some(d) = crate::gpu_device::opened() {
+        crate::gpu_health::note_timeout(d.generation, what, patience);
+    }
 }
 
 /// Submits `commands` and waits for exactly this submission ([`wait_for`]).
@@ -95,8 +108,8 @@ pub fn map_idle(device: &wgpu::Device, slice: wgpu::BufferSlice<'_>, mode: wgpu:
 
 /// Maps `slice` for reading once the last submission that wrote the buffer is done, without knowing that submission
 /// (a job of many submits): wgpu delivers the mapping as soon as the buffer's own last use is done, so this polls in
-/// steps of [`STEP`] until then, at most `patience`, and does not wait for later work of other paths. A timeout marks
-/// the card lost ([`crate::gpu_lost`]).
+/// steps of [`STEP`] until then, at most `patience`, and does not wait for later work of other paths. A timeout is
+/// written as such ([`crate::gpu_health::note_timeout`]), not as a lost card.
 pub fn map_read_when_done(device: &wgpu::Device, slice: wgpu::BufferSlice<'_>, patience: Duration, what: &str) -> Result<(), GpuError> {
     let started = Instant::now();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -111,7 +124,7 @@ pub fn map_read_when_done(device: &wgpu::Device, slice: wgpu::BufferSlice<'_>, p
             Ok(false) | Err(std::sync::mpsc::TryRecvError::Disconnected) => break Err(GpuError::Failed(format!("{what}: mapping failed"))),
             Err(std::sync::mpsc::TryRecvError::Empty) if started.elapsed() < patience => {}
             Err(std::sync::mpsc::TryRecvError::Empty) => {
-                crate::gpu_lost(what, "wait: no answer");
+                timed_out(what, patience);
                 break Err(GpuError::Failed(format!("{what}: the card did not answer")));
             }
         }

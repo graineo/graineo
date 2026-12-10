@@ -657,6 +657,10 @@ SIGMA Photo Pro, Sigma, and Foveon are trademarks of Sigma Corporation. Film nam
 
 ## 1.7.0 · New Interface, Process Version 2, Print, New Darkroom
 
+**What's new at a glance:** [PDF (English)](https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-whats-new-en.pdf) · [PDF (Deutsch)](https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-whats-new-de.pdf)
+
+<a href="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-develop.jpg"><img src="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-develop.jpg" width="32%" alt="Develop"></a> <a href="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-darkroom.jpg"><img src="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-darkroom.jpg" width="32%" alt="Darkroom"></a> <a href="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-print-softproof.jpg"><img src="https://github.com/graineo/graineo/releases/download/v1.7.0/graineo-1.7-print-softproof.jpg" width="32%" alt="Print with soft proof"></a>
+
 The biggest overhaul since 1.0.
 
 ### New interface
@@ -818,5 +822,38 @@ Thanks to everyone in the forum who reported these.
 - Damaged TIFF files no longer hold up previews.
 - Export presets remember "Limit file size".
 - Windows: "View with graineo" selected the wrong photo; "Report a Problem …" opens the browser again.
+
+Thanks to everyone in the forum and on GitHub who reported issues and ideas.
+
+## 1.9.1 · Smoother on Modest Computers, Auto Sync, Copy Metadata, Full IPTC
+
+A maintenance release: graineo now adapts to the computer it runs on, plus several wishes from the forum and GitHub.
+
+### Computers of every size
+- **graineo adapts to the computer.** On modest computers, zooming in computes only the visible part; large JPEGs open at a reduced size first and get an intermediate step at ½; the rest of a zoomed photo is computed while idle on mains power. Fast computers are unchanged.
+- **Graphics card failures are handled.** A card that drops out or takes too long is opened again and the work is repeated; only after repeated failures does graineo switch to the integrated graphics or the processor. The memory budget now comes from the card itself.
+- **Changing the graphics interface (Windows, Linux) is safe:** after the restart graineo asks whether the picture is fine and goes back by itself after 15 s without an answer. Holding ⇧ at start resets it to Automatic.
+- **JPEG, HEIC and other finished images start neutral,** like the file: no extra noise reduction or lens correction, which also makes their export faster. HDR gain maps are only written when the photo has HDR data.
+- A calmer progress indicator: the spinner appears only after 2 s (or always, if you prefer).
+
+### Library
+- **Copy and paste metadata** (⌥⌘C / ⌥⌘V, also from the Info header): choose the fields, empty fields are skipped; "Copy keywords" in the keyword menu.
+- **Full IPTC** core and extension fields, with a field search; **sort by any text field**, e.g. city or creator.
+- **Name your color labels**, or use the "Workflow" set.
+- **Viewed folders** keep ratings, labels and keywords in the XMP sidecar, with undo.
+- Keyword chips wrap in the Detail panel; multi-line fields (⌘↩ applies).
+- The slideshow skips videos.
+- The "More tools" menu shows shortcuts.
+
+### Edit and export
+- **Auto sync** (Develop, ⌥⇧⌘A): with several photos selected, every change to the open photo goes to all of them – only the values you changed; crop and masks stay with the open photo, one ⌘Z undoes it on all.
+- **Crop: 4:3 and your own aspect ratios.**
+- **Export size:** "Width & height" is now a fixed box, "Dimensions" turns with the photo (as before).
+- **Detail:** the curve is optional (⋮ → "Show curve"); new installations start with sliders.
+- **Compare:** hover the sharpness bars to see where the sharpness was measured (⇧K for all photos).
+
+### Fixes
+- The FILTER button no longer overlaps the view buttons in a narrow window; "Clear all filters" sits right after it.
+- Lower memory use for Sigma Merrill photos.
 
 Thanks to everyone in the forum and on GitHub who reported issues and ideas.

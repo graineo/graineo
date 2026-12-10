@@ -20,12 +20,17 @@ sysdirs = { path = "../sysdirs" }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# failed Metal command buffers (patched wgpu-hal, third_party/wgpu-hal/MODIFICATIONS.md), see gpu::gpu_errors
+# failed Metal command buffers and the card memory of a device (patched wgpu-hal, third_party/wgpu-hal/MODIFICATIONS.md),
+# see gpu::gpu_errors and gpu_device::card_memory
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu-hal = { version = "30", features = ["metal"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+wgpu-hal = { version = "30", features = ["dx12", "vulkan"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+wgpu-hal = { version = "30", features = ["vulkan"] }
 
 [dev-dependencies]
 # the shader of the example stage is checked to parse and validate (gpu_stage)

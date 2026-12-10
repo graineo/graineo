@@ -166,10 +166,10 @@ fn star_cells(ui: &mut egui::Ui, lib: &mut LibraryView, h: f32) {
 }
 
 fn label_cells(ui: &mut egui::Ui, lib: &mut LibraryView, h: f32) {
-    let names = ["Etikett Rot", "Etikett Gelb", "Etikett Grün", "Etikett Blau", "Etikett Lila"];
+    let names = crate::label_names_ui::tips(false);
     let bits = lib.label_filter();
-    let cells: Vec<_> = (1..=5u8).map(|e| (lr::Cell::Color(lr::LABEL(e)), bits & (1 << e) != 0, names[e as usize - 1])).collect();
-    if let Some(i) = lr::cell_group_sized(ui, "strip-filter-label-cells", &cells, 24.0, h).0 {
+    let cells: Vec<_> = (1..=5u8).map(|e| (lr::Cell::Color(lr::LABEL(e)), bits & (1 << e) != 0, names[e as usize - 1].as_str())).collect();
+    if let Some(i) = crate::label_names_ui::cells(ui, "strip", |ui| lr::cell_group_sized(ui, "strip-filter-label-cells", &cells, 24.0, h).0) {
         lib.toggle_label_filter(i as u8 + 1);
     }
 }
@@ -199,6 +199,8 @@ fn field(ctx: &egui::Context, lib: &mut LibraryView, anchor: egui::Rect) -> Opti
                     lib.toggle_sort_reversed();
                 }
             });
+            // the text fields (same entries as the filter block's menu)
+            lib.strip_sort_fields(ui, H);
             ui.add_space(4.0);
             lr::subheading(ui, "Filtern");
             ui.horizontal(|ui| {

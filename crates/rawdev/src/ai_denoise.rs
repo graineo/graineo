@@ -253,7 +253,8 @@ pub(crate) fn base(doc: &RawDoc, p: u32) -> Result<Arc<Stage>, String> {
         return Ok(st.clone());
     }
     *g = None;
-    let st = Arc::new(mix(&orig, &den, p, orig.profile.as_ref()));
+    // (a finished image's profile is estimated on demand, `RawDoc::stage_profile`)
+    let st = Arc::new(mix(&orig, &den, p, doc.stage_profile(&orig).as_ref()));
     *g = Some((p, st.clone()));
     Ok(st)
 }
@@ -271,7 +272,7 @@ pub(crate) fn preview(doc: &RawDoc, p: u32) -> Option<Arc<Stage>> {
     let pv = &doc.preview;
     let px = raw::development::downscale(&full.px, full.w, full.h, pv.w, pv.h);
     let k = residual(p);
-    let profile = pv.profile.as_ref().filter(|_| k >= 0.05).map(|pr| pr.scaled(k));
+    let profile = doc.stage_profile(pv).filter(|_| k >= 0.05).map(|pr| pr.scaled(k));
     let st = Arc::new(Stage::new(px, pv.w, pv.h, profile));
     *doc.ai.preview.lock().unwrap_or_else(|e| e.into_inner()) = Some((p, st.clone()));
     Some(st)

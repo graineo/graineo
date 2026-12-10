@@ -1073,6 +1073,22 @@ fn presence_from_basic(v: &mut serde_json::Value) {
 pub const READER_FORMAT: u64 = 3;
 
 impl Settings {
+    /// graineo's start values of a finished image (JPEG, HEIC/HEIF, TIFF, PNG …) on top of these settings: neutral, the
+    /// photo looks as the file (decision of the owner 10.12.2026; Lightroom, Capture One and RawTherapee start there as
+    /// well) – it is developed already, by the camera, the phone or a RAW program. What differs from the RAW defaults:
+    /// no noise reduction (luminance, colour), no false-colour suppression and no lens profile correction (both had no
+    /// effect on finished images already: demosaic only, and the lens switch of finished images is off by default),
+    /// so that sliders and photo agree. Everything else of [`Settings::default`] is neutral already (sharpening,
+    /// clarity, texture, dehaze, vignette, grain 0; white balance as shot; no look or camera profile). The one place for
+    /// it: the app's start values, resets and slider defaults (`camera_defaults` in the app) and the Lightroom fallback.
+    pub fn finished_start(mut self) -> Settings {
+        self.raw.nr_luma = 0.0;
+        self.raw.nr_color = 0.0;
+        self.raw.false_color = 0.0;
+        self.raw.lens = false;
+        self.raw.lens_ca = false;
+        self
+    }
     /// Does the stored edit need [`READER_FORMAT`]? Process 2 or a field new in 1.7 away from its default (colour
     /// grading fine adjustment, wide-angle correction, highlight reconstruction mode, the section switches of 1.7, a
     /// presence switch that differs from the basic one). Edits without them are stored exactly as before.

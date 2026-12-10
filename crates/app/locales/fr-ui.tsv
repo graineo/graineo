@@ -1816,7 +1816,7 @@ Farbpapier · großer Farbraum	papier couleur · large gamut
 Farbpapier · weich, sanfte Haut	papier couleur · doux, peau délicate
 Farbpapier · kräftiger Mittelweg	papier couleur · juste milieu soutenu
 Farbpapier · sehr satt, hart	papier couleur · très saturé, dur
-Dateiname	Nom de fichier
+Dateiname	Fichier
 Markiert	Marqué
 Unmarkiert	Non marqué
 Abgelehnt	Rejeté
@@ -4804,7 +4804,6 @@ Film berechnen	Calcul du film
 Bild entwickeln	Développement de l’image
 Ausschnitt in 100 % rechnen	Calcul du détail à 100 %
 Foveon-Entwicklung wartet auf andere Berechnung	Développement Foveon en attente d’un autre calcul
-Rechenschritt am Kreisel immer zeigen (an/aus, auch ⌃⌥I)	Toujours afficher l’étape de calcul près de l’indicateur d’activité (oui/non, ou ⌃⌥I)
 Apple-Gruppe	Groupe Apple
 Zuordnung aus Apple-Gruppe lösen	Annuler l’attribution par groupe Apple
 Die {n} Gesichter wieder lösen, die graineo aus Apple-Gruppen {a} zugeordnet hat. Sie tragen dann keinen Namen und werden zu Vorschlägen; die Gruppen werden nicht wieder von selbst zugeordnet.	Dissocier les {n} visages que graineo a attribués à {a} via des groupes Apple. Ils n’ont alors plus de nom et deviennent des suggestions ; les groupes ne sont plus attribués automatiquement.
@@ -5983,13 +5982,12 @@ Neu messen	Mesurer à nouveau
 von Hand gewählt	choisi manuellement
 Startwert nach der Hardware (Rechenfaktor ≈ {f}); noch keine Messung	valeur de départ selon le matériel (facteur de calcul ≈ {f}) ; pas encore mesuré
 gemessen: Rechenfaktor {f} aus {n} Rechnungen	mesuré : facteur de calcul {f} sur {n} calculs
-vorübergehend: Akkubetrieb	temporairement : sur batterie
-vorübergehend: Stromsparmodus	temporairement : mode économie d’énergie
-vorübergehend: Rechner ist heiß	temporairement : l’ordinateur est chaud
-vorübergehend: Arbeitsspeicher knapp	temporairement : mémoire insuffisante
+Akkubetrieb: spart nur im Hintergrund	sur batterie : économise seulement en arrière-plan
+Stromsparmodus: spart nur im Hintergrund	mode économie d’énergie : économise seulement en arrière-plan
+Rechner ist heiß: spart nur im Hintergrund	l’ordinateur est chaud : économise seulement en arrière-plan
+Arbeitsspeicher knapp: spart nur im Hintergrund	mémoire insuffisante : économise seulement en arrière-plan
 Betriebsart jetzt {t} ({c}) – Einstellungen → Entwickeln → Leistung	Mode de fonctionnement désormais {t} ({c}) – Réglages → Développement → Performances
 {t}: genaue Ansicht in {n} s, beim Zoomen sofort ({c})	{t} : vue exacte dans {n} s, immédiate en zoomant ({c})
-Sparsam wartet auf einem Foto etwas länger, bevor die genaue Ansicht gerechnet wird, rechnet nichts im Voraus und hält weniger Fotos im Speicher. Das Ergebnis bleibt gleich: Zoom, Rauschregler und Export rechnen sofort genau. Automatisch wählt nach den gemessenen Rechenzeiten dieses Rechners und rechnet bei Akku, Stromsparmodus, Wärme oder knappem Speicher vorübergehend sparsam	Économe attend un peu plus longtemps sur une photo avant de calculer la vue exacte, ne calcule rien à l’avance et garde moins de photos en mémoire. Le résultat reste le même : le zoom, les curseurs de bruit et l’exportation calculent exactement tout de suite. Automatique choisit d’après les temps de calcul mesurés sur cet ordinateur et économise temporairement sur batterie, en mode économie d’énergie, quand il fait chaud ou quand la mémoire manque
 auf 0 Sterne (außer 4–5)	mettre à 0 étoile (sauf 4–5)
 {a} gibt es schon und bleibt unverändert	{a} existe déjà et reste inchangé
 Vorlage „{a}“ gibt es schon.	Le modèle « {a} » existe déjà.
@@ -6329,7 +6327,7 @@ Bearbeitung aus neuerer Version – geschützt	retouche d'une version plus réce
 Bearbeitung aus einer neueren Version	Retouche d'une version plus récente
 Diese Bearbeitung stammt aus einer neueren Version von graineo und wird nicht überschrieben. Diese Version kann sie nicht lesen und zeigt die Startwerte; Änderungen an diesem Foto werden nicht gespeichert, Sterne und Markierungen schon. Mit der neueren Version lässt sich die Bearbeitung wieder öffnen.	Cette retouche provient d'une version plus récente de graineo et ne sera pas écrasée. Cette version ne peut pas la lire et affiche les valeurs initiales ; les modifications de cette photo ne sont pas enregistrées, les étoiles et marques le sont. La version plus récente rouvre la retouche.
 Der Ordner ist nur geöffnet, nicht in der Bibliothek. Die Fotos selbst verändert graineo nie.	Ce dossier est seulement ouvert, il n’est pas dans la bibliothèque. graineo ne modifie jamais les photos elles-mêmes.
-### Was gespeichert wird\n• **Entwickeln** – jede Änderung an den Reglern (auch virtuelle Kopien) wird als Begleitdatei NAME.xmp neben dem Foto gespeichert\n• **Bewerten** (Sterne, Markierung, Etikett) – gesperrt, solange „Bewertungen als XMP“ aus ist; eingeschaltet landen sie ebenfalls als XMP neben den Fotos\n\n### Was hier geht\n• Ansehen, Entwickeln, Exportieren\n• Filtern nach Sternen, Markierung und Etikett (Werte aus vorhandenen XMP)\n• Suchen nach Dateinamen\n\n### Erst nach dem Hinzufügen\nSpaltenfilter (Kamera, Objektiv, Datum …), Suche nach Inhalt, Stichwörtern und Orten, Sammlungen, Personen, Duplikate und Serien. Beim Hinzufügen übernimmt die Bibliothek Bewertungen und Entwicklungen aus den XMP.\n\n### Ordnerbaum\nLinks im Block „Offener Ordner“ zeigt ein Klick auf einen Ordner seine Fotos. Im Menü ⋯ am Ordner: „Unterordner einbeziehen“ (aus: nur die Fotos direkt darin), „Bewertungen als XMP“ und **Ordner neu einlesen**; neu eingelesen wird leise auch, wenn du zu graineo zurückkehrst.\n\n### Verlassen\n**✕** am Ordner oder per Rechtsklick auf den Ordner. Solange er offen ist, ist die Bibliothek links gesperrt. **Zur Bibliothek hinzufügen …** öffnet den Import mit diesem Ordner.\n\n### Nur einige Fotos aufnehmen\nFotos auswählen (⌘- oder ⇧-Klick), dann **Auswahl zur Bibliothek hinzufügen …** im Kontextmenü oder unten im Block: nur diese Fotos kommen in die Bibliothek, der Rest des Ordners bleibt draußen, auch bei späteren Abgleichen und für neue Dateien darin. Weitere Fotos fügst du später genauso hinzu. Aufgenommene Fotos bleiben hier an ihrem Platz, tragen die Marke der Bibliothek und haben Bewertungen und Entwicklung aus der Bibliothek; **Nicht in der Bibliothek** zeigt nur den Rest.	### Ce qui est enregistré\n• **Développer** – chaque modification des curseurs (copies virtuelles comprises) est enregistrée dans un fichier annexe NOM.xmp à côté de la photo\n• **Noter** (étoiles, marquage, étiquette) – verrouillé tant que « Notes en XMP » est désactivé ; activé, les notes sont aussi écrites en XMP à côté des photos\n\n### Ce qui fonctionne ici\n• Afficher, développer, exporter\n• Filtrer par étoiles, marquage et étiquette (valeurs des XMP existants)\n• Rechercher par nom de fichier\n\n### Seulement après l’ajout\nFiltres par colonne (appareil, objectif, date …), recherche par contenu, mots-clés et lieux, collections, personnes, doublons et séries. À l’ajout, la bibliothèque reprend les notes et les développements des XMP.\n\n### Arborescence\nÀ gauche, dans le bloc « Dossier ouvert », un clic sur un dossier affiche ses photos. Dans le menu ⋯ du dossier : « Inclure les sous-dossiers » (désactivé : seulement les photos directement dedans), « Notes en XMP » et **Relire le dossier** ; il est aussi relu discrètement quand vous revenez dans graineo.\n\n### Quitter\n**✕** sur le dossier ou clic droit sur le dossier. Tant qu’il est ouvert, la bibliothèque à gauche est verrouillée. **Ajouter à la bibliothèque…** ouvre l’importation avec ce dossier.\n\n### N’ajouter que certaines photos\nSélectionnez des photos (clic avec ⌘ ou ⇧), puis **Ajouter la sélection à la bibliothèque…** dans le menu contextuel ou en bas du bloc : seules ces photos entrent dans la bibliothèque, le reste du dossier reste dehors, aussi lors des synchronisations suivantes et pour les nouveaux fichiers. Ajoutez d’autres photos plus tard de la même façon. Les photos ajoutées restent ici à leur place, portent la marque de la bibliothèque et ont leurs notes et leur développement de la bibliothèque ; **Hors bibliothèque** n’affiche que le reste.
+### Was gespeichert wird\n• **Entwickeln** – jede Änderung an den Reglern (auch virtuelle Kopien) wird als Begleitdatei NAME.xmp neben dem Foto gespeichert\n• **Bewerten und Metadaten** (Sterne, Markierung, Etikett, Stichwörter, Titel, Beschreibung, Urheber, Ort …) – ebenfalls immer in die Begleitdatei NAME.xmp, auch mit „Metadaten einfügen“\n\n### Was hier geht\n• Ansehen, Entwickeln, Exportieren\n• Filtern nach Sternen, Markierung und Etikett (Werte aus vorhandenen XMP)\n• Suchen nach Dateinamen\n\n### Erst nach dem Hinzufügen\nSpaltenfilter (Kamera, Objektiv, Datum …), Suche nach Inhalt, Stichwörtern und Orten, Sammlungen, Personen, Duplikate und Serien. Beim Hinzufügen übernimmt die Bibliothek Bewertungen und Entwicklungen aus den XMP.\n\n### Ordnerbaum\nLinks im Block „Offener Ordner“ zeigt ein Klick auf einen Ordner seine Fotos. Im Menü ⋯ am Ordner: „Unterordner einbeziehen“ (aus: nur die Fotos direkt darin) und **Ordner neu einlesen**; neu eingelesen wird leise auch, wenn du zu graineo zurückkehrst.\n\n### Verlassen\n**✕** am Ordner oder per Rechtsklick auf den Ordner. Solange er offen ist, ist die Bibliothek links gesperrt. **Zur Bibliothek hinzufügen …** öffnet den Import mit diesem Ordner.\n\n### Nur einige Fotos aufnehmen\nFotos auswählen (⌘- oder ⇧-Klick), dann **Auswahl zur Bibliothek hinzufügen …** im Kontextmenü oder unten im Block: nur diese Fotos kommen in die Bibliothek, der Rest des Ordners bleibt draußen, auch bei späteren Abgleichen und für neue Dateien darin. Weitere Fotos fügst du später genauso hinzu. Aufgenommene Fotos bleiben hier an ihrem Platz, tragen die Marke der Bibliothek und haben Bewertungen und Entwicklung aus der Bibliothek; **Nicht in der Bibliothek** zeigt nur den Rest.	### Ce qui est enregistré\n• **Développer** – chaque modification des curseurs (copies virtuelles comprises) est enregistrée dans un fichier annexe NOM.xmp à côté de la photo\n• **Notes et métadonnées** (étoiles, marquage, étiquette, mots-clés, titre, description, auteur, lieu …) – toujours aussi dans le fichier annexe NAME.xmp, y compris avec « Coller les métadonnées »\n\n### Ce qui fonctionne ici\n• Afficher, développer, exporter\n• Filtrer par étoiles, marquage et étiquette (valeurs des XMP existants)\n• Rechercher par nom de fichier\n\n### Seulement après l’ajout\nFiltres par colonne (appareil, objectif, date …), recherche par contenu, mots-clés et lieux, collections, personnes, doublons et séries. À l’ajout, la bibliothèque reprend les notes et les développements des XMP.\n\n### Arborescence\nÀ gauche, dans le bloc « Dossier ouvert », un clic sur un dossier affiche ses photos. Dans le menu ⋯ du dossier : « Inclure les sous-dossiers » (désactivé : seulement les photos directement dedans) et **Relire le dossier** ; il est aussi relu discrètement quand vous revenez dans graineo.\n\n### Quitter\n**✕** sur le dossier ou clic droit sur le dossier. Tant qu’il est ouvert, la bibliothèque à gauche est verrouillée. **Ajouter à la bibliothèque…** ouvre l’importation avec ce dossier.\n\n### N’ajouter que certaines photos\nSélectionnez des photos (clic avec ⌘ ou ⇧), puis **Ajouter la sélection à la bibliothèque…** dans le menu contextuel ou en bas du bloc : seules ces photos entrent dans la bibliothèque, le reste du dossier reste dehors, aussi lors des synchronisations suivantes et pour les nouveaux fichiers. Ajoutez d’autres photos plus tard de la même façon. Les photos ajoutées restent ici à leur place, portent la marque de la bibliothèque et ont leurs notes et leur développement de la bibliothèque ; **Hors bibliothèque** n’affiche que le reste.
 Ordner nicht mehr ansehen – zurück zu „Alle Fotos“	Ne plus consulter le dossier – retour à « Toutes les photos »
 Öffnet den Import mit diesem Ordner	Ouvre l’importation avec ce dossier
 Bewertungen als XMP	Notes en XMP
@@ -7406,7 +7404,6 @@ Ohne Grafikkarte	Sans carte graphique
 Ohne Grafikkarte: nach wiederholten Problemen mit dem Grafiktreiber gewechselt	Sans carte graphique : changement après des problèmes répétés du pilote graphique
 Kein Software-Renderer gefunden: Das Fenster zeichnet weiter mit der Grafikkarte.	Aucun moteur de rendu logiciel trouvé : la fenêtre dessine toujours avec la carte graphique.
 Gesperrt, solange graineo ohne Grafikkarte läuft (Grafikschnittstelle)	Verrouillé tant que graineo fonctionne sans carte graphique (interface graphique)
-Wirkt beim nächsten Start. Ohne Grafikkarte zeichnet und rechnet graineo nur auf dem Prozessor: langsamer, aber unabhängig vom Grafiktreiber	Prend effet au prochain démarrage. Sans carte graphique, graineo dessine et calcule uniquement sur le processeur : plus lent, mais indépendant du pilote graphique
 Keine (Software)	Aucune (logiciel)
 2× hochrechnen	Agrandir 2×
 Doppelte Breite und Höhe: Lanczos in linearem Licht ohne Überschwinger, die Ausgabeschärfung danach; höchstens 200 MP	Largeur et hauteur doublées : Lanczos en lumière linéaire sans dépassement, accentuation de sortie ensuite ; 200 MP au plus
@@ -8375,3 +8372,107 @@ Fingerabdrücke, Gesichter	Empreintes, visages
 Protokolle	Journaux
 Sicherungen der Bibliothek	Sauvegardes de la bibliothèque
 Die genaue Foveon-Basis ließ sich nicht darstellen. graineo zeigt die eigene Entwicklung; beim nächsten Öffnen wird es erneut versucht.	La base Foveon exacte n’a pas pu être affichée. graineo affiche son propre développement ; une nouvelle tentative aura lieu à la prochaine ouverture.
+Etikett {a}	Étiquette {a}
+Etiketten benennen …	Nommer les étiquettes …
+Farbetiketten	Étiquettes de couleur
+Namen	Noms
+Arbeitsablauf	Flux de travail
+Andere Programme zeigen Fotos mit eigenen Namen ohne Farbe.	Les autres programmes affichent sans couleur les photos aux noms personnels.
+Etikettensatz Arbeitsablauf: Auswahl	Etikettensatz Arbeitsablauf: Sélection
+Etikettensatz Arbeitsablauf: Zweite Wahl	Etikettensatz Arbeitsablauf: Second choix
+Etikettensatz Arbeitsablauf: Freigegeben	Etikettensatz Arbeitsablauf: Approuvé
+Etikettensatz Arbeitsablauf: Prüfen	Etikettensatz Arbeitsablauf: À vérifier
+Etikettensatz Arbeitsablauf: Zu erledigen	Etikettensatz Arbeitsablauf: À faire
+Kontakt des Urhebers	Contact de l'auteur
+Verfasser der Beschreibung	Rédacteur de la description
+Position des Urhebers	Fonction de l'auteur
+Auftragskennung	Référence de la commande
+Erstellungsdatum	Date de création
+Genre	Genre
+Szenencodes	Codes de scène
+Themencodes	Codes de sujet
+Adresse	Adresse
+Ort (Kontakt)	Ville (contact)
+Bundesland (Kontakt)	Région (contact)
+Postleitzahl	Code postal
+Land (Kontakt)	Pays (contact)
+Telefon	Téléphone
+E-Mail	E-mail
+Website	Site web
+Ortsteil	Lieu précis
+Ländercode	Code pays
+IPTC	IPTC
+Weiteres Feld …	Autre champ …
+Textfeld …	Champ de texte …
+Nach Feld	Par champ
+A → Z, leere zuletzt	A → Z, vides à la fin
+Z → A, leere zuletzt	Z → A, vides à la fin
+Die Bibliothek liest noch die Angaben der Fotos ein – die Sortierung wird vervollständigt.	La bibliothèque lit encore les informations des photos – le tri sera complété.
+Verfasser	Rédacteur
+Tätigkeit	Fonction
+Auftrag	Commande
+Erstellt	Créée
+Szenen	Scènes
+Themen	Sujets
+Region	Région
+Weißabgl.	Bal. blancs
+KB-Brennweite	Focale 24×36
+Seriennr.	N° série
+Objektiv-Nr.	N° objectif
+Kontakt-Ort	Ville contact
+Kontakt-Reg.	Région cont.
+Kontakt-Land	Pays contact
+Sparsam schont schwache Rechner: Eingepasst zeigt graineo die Vorschau; die volle Auflösung anderer Formate entsteht erst beim Hineinzoomen, die genaue Ansicht von Sigma-Fotos nach kurzer Wartezeit (beim Zoomen und an den Rauschreglern sofort). Nichts wird im Voraus gerechnet, weniger Fotos bleiben im Speicher. Genau bereitet in Ruhepausen auch die volle Auflösung vor, damit Hineinzoomen sofort scharf ist. Zoom auf 100 % und Export sind in beiden immer genau. Automatisch wählt nach den gemessenen Rechenzeiten dieses Rechners. Akku, Stromsparmodus, Wärme oder knapper Speicher ändern nie die Ansicht, sie sparen nur im Hintergrund: nichts im Voraus, weniger Fotos im Speicher	Économe ménage les ordinateurs lents : la vue ajustée montre l’aperçu ; la pleine résolution des autres formats n’est calculée qu’au zoom avant, la vue exacte des photos Sigma après une courte attente (aussitôt au zoom ou avec les curseurs de bruit). Rien n’est calculé à l’avance, moins de photos restent en mémoire. Exact prépare aussi la pleine résolution pendant les pauses, pour qu’un zoom soit net tout de suite. Le zoom à 100 % et l’export sont toujours exacts dans les deux modes. Automatique choisit d’après les temps de calcul mesurés sur cet ordinateur. La batterie, le mode économie d’énergie, la chaleur ou le manque de mémoire ne changent jamais l’affichage, ils économisent seulement en arrière-plan : rien à l’avance, moins de photos en mémoire
+Rechenanzeige	Indicateur de calcul
+Bei längerem Warten	En cas d’attente prolongée
+Kreisel und Rechenschritt am Foto. Bei längerem Warten: erst nach {n} s, dann mit dem Grund. Kurze Arbeit bleibt still	Indicateur d’activité et étape de calcul sur la photo. En cas d’attente prolongée : seulement après {n} s, avec la raison. Le travail court reste discret
+Rechenanzeige: immer ↔ nur bei längerem Warten (Kreisel und Rechenschritt, auch ⌃⌥I)	Indicateur de calcul : toujours ↔ seulement en cas d’attente prolongée (indicateur et étape de calcul, ou ⌃⌥I)
+Metadaten kopieren …	Copier les métadonnées…
+Metadaten einfügen	Coller les métadonnées
+Titel und Beschreibung	Titre et description
+Urheber und Rechte	Auteur et droits
+Bewertung und Etikett	Note et étiquette
+Stichwörter kopieren	Copier les mots-clés
+Stichwörter kopieren (ersetzen)	Copier les mots-clés (remplacer)
+ersetzen	remplacer
+ergänzen	ajouter
+Wert	valeur
+Werte	valeurs
+leer	vide
+Keine anderen Fotos ausgewählt.	Aucune autre photo sélectionnée.
+Metadaten in {a} eingefügt	Métadonnées collées dans {a}
+Metadaten eingefügt – nichts geändert	Métadonnées collées – rien n'a changé
+Metadaten kopieren · {n} von {N} Gruppen	Copier les métadonnées · {n} groupes sur {N}
+Diese Gruppen überträgt „Metadaten einfügen“ ({k}) auf andere Fotos.	« Coller les métadonnées » ({k}) applique ces groupes à d'autres photos.
+Leere Felder werden übersprungen: das Ziel behält dann seinen Wert.	Les champs vides sont ignorés : la cible garde sa valeur.
+erst Metadaten kopieren	copiez d'abord des métadonnées
+Kopiert: {a}	Copié : {a}
+Nicht kopiert: {e}	Non copié : {e}
+Metadaten kopieren (Stichwörter, Texte, Ort, Bewertung …; Auswahl im Dialog)	Copier les métadonnées (mots-clés, textes, lieu, note …; choix dans la boîte de dialogue)
+Metadaten einfügen (auf alle ausgewählten Fotos)	Coller les métadonnées (sur toutes les photos sélectionnées)
+Breite und Höhe	Largeur et hauteur
+Abmessungen	Dimensions
+Fester Rahmen: Breite ist Breite, Höhe ist Höhe (Hochformat in 3840 × 2160 → 1440 × 2160); kleinere Fotos werden nicht vergrößert.	Cadre fixe : la largeur reste la largeur, la hauteur reste la hauteur (portrait dans 3840 × 2160 → 1440 × 2160) ; les photos plus petites ne sont pas agrandies.
+Der Rahmen dreht mit: die größere Zahl gilt für die lange Seite; kleinere Fotos werden nicht vergrößert.	Le cadre pivote avec la photo : le plus grand nombre s'applique au grand côté ; les photos plus petites ne sont pas agrandies.
+Eigenes Format …	Format personnalisé …
+Format entfernen	Supprimer le format
+Kurve zeigen	Afficher la courbe
+Messstelle des Schärfewerts in allen Feldern	Où la netteté a été mesurée, dans tous les champs
+Schärfe: {a} % des schärfsten Fotos der Auswahl, gemessen im schärfsten Feld eines 8 × 8-Rasters der Vorschau (gestrichelt; alle zeigen: {k})	Netteté : {a} % de la photo la plus nette de la sélection, mesurée dans la case la plus nette d’une grille 8 × 8 de l’aperçu (pointillés ; tout afficher : {k})
+Wirkt beim nächsten Start, mit Rückfrage und Rückkehr nach 15 s ohne Antwort. Ohne Grafikkarte zeichnet und rechnet graineo nur auf dem Prozessor: langsamer, aber unabhängig vom Grafiktreiber. ⇧ beim Start halten setzt auf Automatisch zurück	Prend effet au prochain démarrage, avec une question et un retour après 15 s sans réponse. Sans carte graphique, graineo dessine et calcule uniquement sur le processeur : plus lent, mais indépendant du pilote graphique. Maintenir ⇧ au démarrage rétablit Automatique
+Grafikschnittstelle: {api}	Interface graphique : {api}
+Ist das Bild in Ordnung?	L’image s’affiche-t-elle correctement ?
+Behalten	Conserver
+Zurück zu {api}	Revenir à {api}
+Ohne Antwort kehrt graineo in {s} s zur vorigen Einstellung zurück.	Sans réponse, graineo revient au réglage précédent dans {s} s.
+Grafikschnittstelle auf Automatisch zurückgesetzt (⇧ beim Start)	Interface graphique rétablie sur Automatique (⇧ au démarrage)
+keine Grafikkarte mehr nutzbar, bis zum Neustart	plus de carte graphique utilisable jusqu'au redémarrage
+Grafikkarte kurz ausgefallen, danach neu gestartet	carte graphique brièvement en panne, puis redémarrée
+Grafikkarte wiederholt ausgefallen – graineo rechnet bis zum Neustart auf dem Prozessor (langsamer)	La carte graphique a échoué à plusieurs reprises – graineo calcule sur le processeur jusqu'au redémarrage (plus lent)
+Automatisch übertragen: an – jede Änderung gilt für alle {n} ausgewählten Fotos	Synchronisation auto : activée – chaque modification s’applique aux {n} photos sélectionnées
+Automatisch auf {n} übertragen	Synchroniser automatiquement sur {n}
+Auf {n} übertragen	Synchronisé sur {n}
+Jede Änderung am offenen Foto gilt auch für die übrigen ausgewählten Fotos (nur die geänderten Werte; Freistellen, Masken und Retusche nicht). ⌘Z nimmt sie auf allen zurück.	Chaque modification de la photo ouverte s’applique aussi aux autres photos sélectionnées (uniquement les valeurs modifiées ; ni recadrage, ni masques, ni retouche). ⌘Z l’annule sur toutes.
+Auf {n} Fotos übertragen; {a} übersprungen: Original nicht erreichbar	Synchronisé sur {n} photos ; {a} ignorée(s) : original inaccessible
+Auf {n} Fotos übertragen (⌘Z nimmt es zurück)	Synchronisé sur {n} photos (⌘Z pour annuler)
+Automatisch übertragen ein/aus (Entwickeln, mehrere Fotos ausgewählt)	Synchronisation auto activée/désactivée (Développement, plusieurs photos sélectionnées)

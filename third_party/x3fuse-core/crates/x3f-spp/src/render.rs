@@ -655,6 +655,7 @@ fn denoise_image(
     pipeline: &Pipeline,
     control: Control<'_>,
     kept: Option<&mut SppTileCache>,
+    only: Option<[usize; 4]>,
 ) -> x3f_sys::Result<Vec<i16>> {
     use x3f_spp_denoise::pipeline::TileInput;
     use x3f_spp_denoise::tiling::{copy_image_to_tile, TileLayout};
@@ -715,6 +716,14 @@ fn denoise_image(
         .map(|h| (h as f64 * f64::from(noise.scale)) as usize);
     let process_tile = |(index, (tile, slot)): (usize, (&mut [f32], &mut Option<Vec<f32>>))| -> x3f_sys::Result<Vec<i16>> {
         control.check()?;
+        // graineo addition: a part of the image (`only`, left, top, right, bottom): the tiles whose blend reaches it
+        // are computed, the others left out (their values in the result are unspecified, see `SppRequest::only`)
+        if let Some(r) = only {
+            let i = layout.influence(index, 4);
+            if !(i[0] < r[2] && r[0] < i[2] && i[1] < r[3] && r[1] < i[3]) {
+                return zeroed(layout.core[0] * layout.core[1]);
+            }
+        }
         let slot = caching.then_some(slot);
         let begin = clock.elapsed().as_secs_f64();
         let tile_row = index / layout.grid[0];
@@ -863,6 +872,7 @@ pub(crate) unsafe fn working(
     kept: Option<&mut SppTileCache>,
     highlight: Option<x3f_sys::HighlightHook>,
     test_overrides: Option<&str>,
+    only: Option<[usize; 4]>,
 ) -> x3f_sys::Result<SppWorking> {
     control.check()?;
     let t_setup = std::time::Instant::now();
@@ -976,7 +986,9 @@ pub(crate) unsafe fn working(
         eprintln!("SPP noise parameters: {noise:?}");
     }
     let t1 = std::time::Instant::now();
-    let image = TileImage { data: &mut prepared.data, stride: prepared.row_stride, size, active };
+    // graineo: a part of the working image (x, y, width, height of the active area) in image coordinates
+    let only = only.map(|r| [active[0] + r[0], active[1] + r[1], active[0] + r[0] + r[2], active[1] + r[1] + r[3]]);
+    let image = TileImage { data: &mut prepared.data, stride: prepared.row_stride, size, active, only };
     let sharp = tiles.denoise(image, &noise, &pipeline, control)?;
     let used_gpu = tiles.used_gpu();
     drop(tiles);
@@ -1090,10 +1102,28 @@ impl SppSource {
     }
 
     /// Card memory the preparation holds on the host's graphics device (bytes; 0 before the first use there).
-    pub fn card_bytes(&self) -> usize {
+    /// graineo: `None` while a job uses it (never waits: the host's memory owner asks while jobs run).
+    pub fn card_bytes(&self) -> Option<usize> {
         #[cfg(all(feature = "spp-gpu", not(target_arch = "wasm32")))]
-        if let Some(Ok(card)) = self.card.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            return card.bytes();
+        {
+            let card = self.card.try_lock().ok()?;
+            Some(card.as_ref().and_then(|c| c.as_ref().ok()).map_or(0, |c| c.bytes()))
+        }
+        #[cfg(not(all(feature = "spp-gpu", not(target_arch = "wasm32"))))]
+        Some(0)
+    }
+
+    /// graineo: gives the preparation's copy on the host's graphics device back; the next noise reduction that reads it
+    /// there uploads it again (bit-identical). The bytes freed; 0 when there is none or a job uses it right now (the
+    /// host's memory owner never waits for a job).
+    pub fn release_card(&self) -> usize {
+        #[cfg(all(feature = "spp-gpu", not(target_arch = "wasm32")))]
+        if let Ok(mut card) = self.card.try_lock() {
+            if let Some(Ok(c)) = card.as_ref() {
+                let bytes = c.bytes();
+                *card = None;
+                return bytes;
+            }
         }
         0
     }
@@ -1445,7 +1475,7 @@ pub(super) unsafe fn render(
             &mut observe,
         )
     }?;
-    let tile_image = TileImage { data: &mut prepared.data, stride: prepared.row_stride, size, active };
+    let tile_image = TileImage { data: &mut prepared.data, stride: prepared.row_stride, size, active, only: None };
     drop(SppEngine::Reference.tiles(None).denoise(tile_image, &noise, &pipeline, control)?);
     let rect = if crop {
         active

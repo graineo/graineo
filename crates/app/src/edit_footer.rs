@@ -48,6 +48,10 @@ impl App {
             let tip = if eye.hovered() { format!("{} · {}", lr::with_shortcut("Gedrückt halten: Vorher zeigen", crate::shortcuts::PEEK), crate::trf!("Vorher: {a}", a = self.before_label())) } else { "-".to_string() };
             lr::hover_tip(ui, &eye, &tip);
         }
+        // auto sync (auto_sync.rs): only with several selected photos in Develop
+        if peek {
+            self.auto_sync_head_button(ui);
+        }
         let e = lr::ghost_icon_button(ui, lr::Icon::Clipboard, lr::ICON_BUTTON, 15.0, false, enabled && has_clip);
         lr::hover_tip(ui, &e, &lr::with_shortcut("Einstellungen einfügen", "paste_settings"));
         let paste = e.clicked() && has_clip && enabled;

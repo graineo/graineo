@@ -22,6 +22,9 @@ library = { path = "../library" }
 sysdirs = { path = "../sysdirs" }
 # switch „Grafikkarte verwenden“ for GPU/processor comparisons (`graineo-dev gpu-compare`)
 pools = { path = "../pools" }
+# the card's adapters, limits and memory (`graineo-dev gpu-memory-test`); same wgpu as pools
+wgpu = "30"
+pollster = "0.4"
 tiff = "0.9"
 anyhow = "1"
 # HDR gain map check (`graineo-dev gainmap`)

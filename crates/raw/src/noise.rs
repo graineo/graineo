@@ -627,15 +627,10 @@ pub const REACH: usize = 4 << LAYERS_C;
 /// mirrored borders of a band differ, and they lie in the discarded margin), with temporary planes for one band
 /// instead of the whole image (≈ 36 bytes per pixel, 7 GB at 200 MP).
 pub fn apply_banded(src: &[[f32; 3]], dst: &mut [[f32; 3]], w: usize, h: usize, profile: &Profile, r: &NoiseReduction, keep_luminance: Option<[f32; 3]>, band: usize) {
-    let band = band.max(1);
-    let mut y0 = 0;
-    while y0 < h {
-        let y1 = (y0 + band).min(h);
-        let (a, b) = (y0.saturating_sub(REACH), (y1 + REACH).min(h));
-        let mut part = src[a * w..b * w].to_vec();
-        apply(&mut part, w, b - a, profile, r, keep_luminance);
-        dst[y0 * w..y1 * w].copy_from_slice(&part[(y0 - a) * w..(y1 - a) * w]);
-        y0 = y1;
+    // full-width parts of the one executor for parts of the detail stage (`crate::bands`)
+    for (y0, y1) in crate::bands::bands(h, band) {
+        let part = crate::bands::part_with(src, w, h, [0, y0, w, y1 - y0], REACH, &|px, bw, bh| apply(px, bw, bh, profile, r, keep_luminance));
+        dst[y0 * w..y1 * w].copy_from_slice(&part);
     }
 }
 

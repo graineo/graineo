@@ -302,7 +302,7 @@ impl Gpu {
     }
 
     /// The running job is over: its buffers go back to the pool (`keep`) or are dropped (after a failure). The pool
-    /// empties itself after `pools::gpu_buffers::KEEP` without a job.
+    /// gives its idle buffers back after `pools::gpu_buffers::KEEP` without a job (the memory book, `pools::gpu_ledger`).
     fn end_job(&'static self, keep: bool) {
         let me = std::thread::current().id();
         let job = {
@@ -554,6 +554,9 @@ pub enum Pixels<'a> {
 /// Holds the GPU for one job and checks it afterwards.
 struct Job {
     g: &'static Gpu,
+    /// the job's buffers in the memory book (estimated as for every full-size job, `pools::GPU_BYTES_PER_PIXEL`), so
+    /// resting buffers of other owners make room first and a card too small for it is never asked
+    _booking: pools::gpu_ledger::Booking,
     errors: u64,
     scope: Option<wgpu::ErrorScopeGuard>,
     t: Instant,
@@ -578,10 +581,11 @@ impl Job {
         if g.running_here() {
             return None;
         }
+        let booking = pools::gpu_ledger::process_book().book(pools::gpu_ledger::Class::Work, (pixels as u64).saturating_mul(pools::GPU_BYTES_PER_PIXEL))?;
         let guard = pools::card::turn("look stage")?;
         let errors = pools::gpu_errors();
         let scope = Some(g.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory));
-        Some((Job { g, errors, scope, t: Instant::now(), ok: false }, guard))
+        Some((Job { g, _booking: booking, errors, scope, t: Instant::now(), ok: false }, guard))
     }
 
     fn lap(&mut self, what: &str) {

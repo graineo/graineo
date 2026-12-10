@@ -1242,6 +1242,106 @@ impl Correction {
     }
 }
 
+/// The lens correction of a part of the image ([`crate::bands`]): the same per-pixel expressions as
+/// [`Correction::apply`] (unit scale) at absolute positions, reading only the box of uncorrected pixels the part needs.
+/// `tests/bands.rs` holds them to the same pixels as [`Correction::apply`].
+impl Correction {
+    /// The box (x, y, w, h) of the uncorrected image that the corrected part `r` (x, y, w, h) reads: the Lanczos taps
+    /// of every channel of every pixel, clamped to the image as [`Correction::apply`] clamps them. Depends only on the
+    /// geometry, never on the pixels; without geometry the part itself.
+    pub fn source_box(&self, r: [usize; 4]) -> [usize; 4] {
+        let (w, h) = (self.width, self.height);
+        let Some(g) = &self.geometry else { return r };
+        // Lanczos-3: floor(q) − 2 … floor(q) + 3
+        let taps = 3isize;
+        let floor = |v: f32| if v.is_nan() { 0 } else { v.floor() as isize };
+        let (lx, ly, hx, hy) = (r[1]..r[1] + r[3])
+            .into_par_iter()
+            .map(|y| {
+                let mut b = (isize::MAX, isize::MAX, isize::MIN, isize::MIN);
+                for x in r[0]..r[0] + r[2] {
+                    for q in self.source(g, x as f32, y as f32) {
+                        // a non-finite position samples around 0 (as `sample` does)
+                        let (ix, iy) = (floor(q[0]), floor(q[1]));
+                        b = (b.0.min(ix.saturating_sub(taps - 1)), b.1.min(iy.saturating_sub(taps - 1)), b.2.max(ix.saturating_add(taps)), b.3.max(iy.saturating_add(taps)));
+                    }
+                }
+                b
+            })
+            .reduce(|| (isize::MAX, isize::MAX, isize::MIN, isize::MIN), |a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
+        let cx = |v: isize| v.clamp(0, w as isize - 1) as usize;
+        let cy = |v: isize| v.clamp(0, h as isize - 1) as usize;
+        let (x0, y0) = (cx(lx), cy(ly));
+        [x0, y0, cx(hx) + 1 - x0, cy(hy) + 1 - y0]
+    }
+
+    /// The part `r` (x, y, w, h) of [`Correction::apply`] (unit scale) from the box `sbox` of the uncorrected image
+    /// (`src`, `sbox[2]` wide; at least [`Correction::source_box`] of `r`).
+    pub fn apply_box(&self, src: &[[f32; 3]], sbox: [usize; 4], r: [usize; 4]) -> Vec<[f32; 3]> {
+        let [sx0, sy0, bw, bh] = sbox;
+        assert_eq!(src.len(), bw * bh, "box size");
+        assert!(sx0 + bw <= self.width && sy0 + bh <= self.height, "box outside the image");
+        let mut px = src.to_vec();
+        // vignetting at absolute positions (same expressions as `apply_scaled`)
+        let at = |x: usize, yy: usize| ((sx0 + x) as f32, (sy0 + yy) as f32);
+        if let Some(gm) = self.vignette.as_ref().and_then(|v| v.map.as_ref()) {
+            px.par_chunks_mut(bw).enumerate().for_each(|(yy, row)| {
+                for (x, p) in row.iter_mut().enumerate() {
+                    let (fx, fy) = at(x, yy);
+                    let k = gm.gain(fx as f64, fy as f64) as f32;
+                    p[0] *= k;
+                    p[1] *= k;
+                    p[2] *= k;
+                }
+            });
+        } else if let Some(l) = self.vignette.as_ref().and_then(|v| v.lcp.as_ref()) {
+            px.par_chunks_mut(bw).enumerate().for_each(|(yy, row)| {
+                for (x, p) in row.iter_mut().enumerate() {
+                    let (fx, fy) = at(x, yy);
+                    let k = (1.0 / l.falloff(fx as f64, fy as f64, l.strength)) as f32;
+                    p[0] *= k;
+                    p[1] *= k;
+                    p[2] *= k;
+                }
+            });
+        } else if let Some(v) = &self.vignette {
+            let m = v.placement.center;
+            let e = v.placement.unit;
+            px.par_chunks_mut(bw).enumerate().for_each(|(yy, row)| {
+                for (x, p) in row.iter_mut().enumerate() {
+                    let (fx, fy) = at(x, yy);
+                    let r = (fx - m[0]).hypot(fy - m[1]) / e;
+                    let a = v.f.value(r)[1].max(1e-3);
+                    let k = 1.0 / a;
+                    p[0] *= k;
+                    p[1] *= k;
+                    p[2] *= k;
+                }
+            });
+        }
+        let crop = |px: &[[f32; 3]]| -> Vec<[f32; 3]> {
+            assert!(sx0 <= r[0] && sy0 <= r[1] && r[0] + r[2] <= sx0 + bw && r[1] + r[3] <= sy0 + bh, "part outside the box");
+            (r[1]..r[1] + r[3]).flat_map(|y| px[(y - sy0) * bw + r[0] - sx0..(y - sy0) * bw + r[0] + r[2] - sx0].to_vec()).collect()
+        };
+        let Some(g) = &self.geometry else { return crop(&px) };
+        let tab = lanczos_table();
+        let layers: [Vec<f32>; 3] = std::array::from_fn(|c| px.par_iter().map(|p| p[c]).collect());
+        let mut out = vec![[0f32; 3]; r[2] * r[3]];
+        let (ox, oy) = (sx0 as f32, sy0 as f32);
+        out.par_chunks_mut(r[2].max(1)).enumerate().for_each(|(yy, row)| {
+            let y = r[1] + yy;
+            for (xx, o) in row.iter_mut().enumerate() {
+                let q = self.source(g, (r[0] + xx) as f32, y as f32);
+                for c in 0..3 {
+                    // exact: an integer taken from a larger non-negative position keeps the fraction
+                    o[c] = sample(&layers[c], bw, bh, [q[c][0] - ox, q[c][1] - oy], tab);
+                }
+            }
+        });
+        out
+    }
+}
+
 impl Correction {
     /// The geometry alone (no vignetting) on one plane of the full image (`w`×`h` = the correction's size), with the
     /// source points of the green channel: for an image that travels with the RGB data (e.g. a detail layer).

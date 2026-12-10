@@ -40,6 +40,14 @@ static NOTICE: AtomicBool = AtomicBool::new(false);
 /// Why: the computer started again (false) or the window lost its graphics device twice within a day (true).
 static NOTICE_LOST: AtomicBool = AtomicBool::new(false);
 
+/// Who switched "Grafikkarte verwenden" off last (`user`, or `guard: …` with the reason), for the report.
+const OFF_BY_KEY: &str = "gpuOffBy";
+
+/// Who switched "Grafikkarte verwenden" off last (`None`: unknown, e.g. switched off before 1.9.1).
+pub fn off_by() -> Option<String> {
+    library::settings::value(OFF_BY_KEY).as_str().filter(|s| !s.is_empty()).map(str::to_string)
+}
+
 /// Times of lost window devices (seconds since 1970), kept for a day.
 const LOST_FILE: &str = "gpu-lost.json";
 const DAY: u64 = 24 * 3600;
@@ -62,6 +70,7 @@ pub fn note_device_lost(now: u64) -> Vec<u64> {
     }
     if times.len() >= 2 && gpu_on() {
         library::settings::set("useGpu", serde_json::json!(false));
+        library::settings::set(OFF_BY_KEY, serde_json::json!("guard: the window lost its graphics device twice within a day"));
         library::settings::set("gpuOffAfterLostDevice", serde_json::json!(true));
         crate::crash_log::start_note("gpu guard: second lost device within a day, graphics card computing switched off");
     }
@@ -123,6 +132,7 @@ pub fn at_start() {
     if system_crashed_with_gpu(previous, boot, library::platform::last_clean_shutdown()) {
         crate::log(&format!("gpu guard: the computer started again (boot {boot:?}) after the session of {:?} that computed on the graphics card; this session computes on the processor", previous.map(|m| m.started)));
         library::settings::set("useGpu", serde_json::json!(false));
+        library::settings::set(OFF_BY_KEY, serde_json::json!("guard: the computer started again after a session that computed on the graphics card"));
         NOTICE.store(true, Ordering::Relaxed);
     }
     if library::settings::value("gpuOffAfterLostDevice").as_bool() == Some(true) {
@@ -144,6 +154,7 @@ pub fn at_quit() {
 /// may compute on the graphics card (a later crash of the computer then counts).
 pub fn set_gpu(on: bool) {
     library::settings::set("useGpu", serde_json::json!(on));
+    library::settings::set(OFF_BY_KEY, serde_json::json!(if on { "" } else { "user" }));
     crate::prefs::apply_gpu_setting();
     if ACTIVE && gpu_on() {
         let started = marker_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<Marker>(&b).ok()).map_or_else(now, |m| m.started);

@@ -40,6 +40,9 @@ pub fn set(choice: Option<&pools::AdapterChoice>) {
 /// rule of `pools::adapter_select` (Mesa NVK on pre-Turing NVIDIA cards avoided) to the computing devices.
 pub fn at_start() {
     develop::install_gpu_hooks();
+    // every event of the card (losses, timeouts, out of memory, devices opened) goes to the trace log as well, which
+    // "Problem melden" sends
+    pools::gpu_health::set_log(|line| crate::log(line));
     if pools::software_render() {
         return;
     }

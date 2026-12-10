@@ -764,15 +764,29 @@ pub struct Written {
 /// image at the requested map size (same framing as the JPEG). `headroom` in stops. None: nothing above SDR white
 /// (no map written; the JPEG stays as it is).
 pub fn add_to_jpeg(jpeg: &[u8], scene: &dyn Fn(usize, usize) -> Option<Vec<f32>>, headroom: f32, quality: u8) -> Result<Option<(Vec<u8>, Written)>, String> {
-    let mut dec = jpeg_decoder::Decoder::new(jpeg);
-    let px = dec.decode().map_err(|e| e.to_string())?;
-    let info = dec.info().ok_or("JPEG without info")?;
-    if info.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
-        return Ok(None);
+    add_to_jpeg_with(jpeg, None, &|mw, mh, _| scene(mw, mh), headroom, quality)
+}
+
+/// [`add_to_jpeg`] with the SDR luminance at half size ([`sdr_luminance_half`] of the 8-bit pixels the JPEG was
+/// encoded from) given, so that the file is not decoded again (`None`: decoded as before); `scene` gets the map size
+/// and that SDR luminance.
+pub fn add_to_jpeg_with(jpeg: &[u8], sdr: Option<(Vec<f32>, usize, usize)>, scene: &dyn Fn(usize, usize, &[f32]) -> Option<Vec<f32>>, headroom: f32, quality: u8) -> Result<Option<(Vec<u8>, Written)>, String> {
+    let (sdr, mw, mh) = match sdr {
+        Some(s) => s,
+        None => {
+            let mut dec = jpeg_decoder::Decoder::new(jpeg);
+            let px = dec.decode().map_err(|e| e.to_string())?;
+            let info = dec.info().ok_or("JPEG without info")?;
+            if info.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
+                return Ok(None);
+            }
+            sdr_luminance_half(&px, info.width as usize, info.height as usize)
+        }
+    };
+    if sdr.len() != mw * mh {
+        return Err("gain map: SDR size".into());
     }
-    let (w, h) = (info.width as usize, info.height as usize);
-    let (sdr, mw, mh) = sdr_luminance_half(&px, w, h);
-    let Some(mut sc) = scene(mw, mh) else { return Ok(None) };
+    let Some(mut sc) = scene(mw, mh, &sdr) else { return Ok(None) };
     if sc.len() != mw * mh {
         return Err("gain map: scene size".into());
     }

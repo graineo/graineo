@@ -6,12 +6,7 @@ use library::platform::Pressure;
 
 /// Memory left to the system and the photo on screen before anything is computed **ahead** (bytes). Provisional.
 pub const RESERVE: u64 = 1_000_000_000;
-/// Estimated peak memory of preparing the full resolution of another RAW, per pixel. Provisional, from the
-/// performance report of 16.11.2026 (M1 Pro): 24–26-MP RAWs peaked at 5.3–5.9 GB with the GPU and the processor path
-/// in one process; one path is taken as ≈ 2 GB above the opened app, ≈ 80 bytes per pixel.
-pub const FULL_BYTES_PER_PIXEL: u64 = 80;
-/// Same for Sigma's exact base (a Merrill base ≈ 1 GB at 14.8 MP).
-pub const BASE_BYTES_PER_PIXEL: u64 = 70;
+/// (What preparing the full resolution or Sigma's base needs comes from `pools::need`, measured per way.)
 /// Opening a neighbour (raw data, fast preview).
 pub const OPEN_BYTES: u64 = 600_000_000;
 
@@ -66,8 +61,8 @@ mod tests {
         assert!(room(None, 10_000_000_000));
         assert!(room(Some(3_000_000_000), 2_000_000_000));
         assert!(!room(Some(2_900_000_000), 2_000_000_000));
-        // 24 MP full resolution needs ≈ 1.9 GB + reserve
-        assert!(!room(Some(2_500_000_000), 24_000_000 * FULL_BYTES_PER_PIXEL));
+        // 24-MP RAW with noise reduction on the card needs ≈ 2 GB + reserve
+        assert!(!room(Some(2_500_000_000), pools::need::full_resolution(pools::need::Way::Bayer { detail: true }, true, 24_000_000).ram));
     }
 
     #[test]

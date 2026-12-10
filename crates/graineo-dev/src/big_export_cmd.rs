@@ -35,7 +35,14 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 }
 
+/// Peak resident memory of this process so far, in MB (0 on Windows: no `getrusage`).
+#[cfg(not(unix))]
+fn peak_mb() -> f64 {
+    0.0
+}
+
 /// Peak resident memory of this process so far, in MB.
+#[cfg(unix)]
 fn peak_mb() -> f64 {
     let mut u: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };

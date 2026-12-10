@@ -63,13 +63,18 @@ pub enum Job {
     /// `prefetch`: compute ahead for the next image
     /// `session = None`: start immediately on image change (in parallel with opening) – the result
     /// arrives as [`JobResult::SppCounts`] and is installed later with [`Job::SppInstall`].
-    Spp { index: usize, path: PathBuf, session: Option<Arc<Mutex<Session>>>, mode: develop::SppKey, cancel: Arc<std::sync::atomic::AtomicBool>, prefetch: bool },
+    /// `only`: a part of the base (x, y, width, height), computed on its own (`develop::spp::window_key`, weak computers
+    /// zoomed in, `detail_plan::stage_extent`) and kept in the session beside the whole base; the result is
+    /// [`JobResult::SppWindow`]
+    Spp { index: usize, path: PathBuf, session: Option<Arc<Mutex<Session>>>, mode: develop::SppKey, cancel: Arc<std::sync::atomic::AtomicBool>, prefetch: bool, only: Option<[usize; 4]> },
     SppInstall { index: usize, session: Arc<Mutex<Session>>, mode: develop::SppKey, counts: develop::Linear, seconds: f32 },
     /// Crop at full resolution: x, y, width, height in image pixels
     /// `generation`/`current` as with `Open`: after an image change the job is dropped; `edit`: after a settings change
     /// it computes nothing more (answer `RegionFailed { superseded: true }`)
     /// Non-Sigma RAW: `session = None`, computed from `foreign`
-    RenderRegion { index: usize, session: Option<Arc<Mutex<Session>>>, foreign: Option<Arc<rawdev::RawDoc>>, settings: Settings, region: [usize; 4], factor: usize, generation: usize, current: Arc<AtomicUsize>, edit: EditStamp },
+    /// `part`: only this part of the detail stage of another format (x, y, w, h; the view's planner on a weak computer,
+    /// `rawdev::RawDoc::render_region_in`); `None`: the whole stage
+    RenderRegion { index: usize, session: Option<Arc<Mutex<Session>>>, foreign: Option<Arc<rawdev::RawDoc>>, settings: Settings, region: [usize; 4], factor: usize, generation: usize, current: Arc<AtomicUsize>, edit: EditStamp, part: Option<[usize; 4]> },
     /// Whole image at full resolution for the zoomed view: rendered once per settings state, then the view draws
     /// every zoom and pan from it. Same path as the export (`render_full`). `edit`: the settings state it was sent
     /// for – once the settings changed it is dropped (`FullFailed { outdated: true }`), before or after computing;
@@ -80,7 +85,10 @@ pub enum Job {
     /// is no wide output (film, monochrome, Classic, a crop with local adjustments) it runs as the plain job and
     /// answers like it. `edit`, `generation`/`current` as with the plain jobs (outdated: dropped before or after
     /// computing).
-    RenderDetailWide { index: usize, session: Option<Arc<Mutex<Session>>>, foreign: Option<Arc<rawdev::RawDoc>>, settings: Settings, region: Option<[usize; 4]>, generation: usize, current: Arc<AtomicUsize>, edit: EditStamp },
+    RenderDetailWide { index: usize, session: Option<Arc<Mutex<Session>>>, foreign: Option<Arc<rawdev::RawDoc>>, settings: Settings, region: Option<[usize; 4]>, generation: usize, current: Arc<AtomicUsize>, edit: EditStamp, part: Option<[usize; 4]> },
+    /// the zoomed view below 50 % on a weak computer: the large JPEG at half resolution (`detail_plan::Request::Half`,
+    /// `rawdev::RawDoc::render_half`); answers like a crop (`HalfRendered`, else `RegionFailed`)
+    RenderHalf { index: usize, foreign: Arc<rawdev::RawDoc>, settings: Settings, generation: usize, current: Arc<AtomicUsize>, edit: EditStamp },
     /// Prepare the full resolution of a non-Sigma RAW in the background (after a dwell, so that zooming is sharp at
     /// once); dropped when the image changes.
     PrepareFull { index: usize, doc: Arc<rawdev::RawDoc>, settings: Settings, generation: usize, current: Arc<AtomicUsize> },
@@ -428,6 +436,8 @@ pub enum JobResult {
     /// `prefetch`: prepared in the background, cache only
     Opened { index: usize, loaded: Loaded, prefetch: bool },
     RegionRendered { index: usize, settings: Settings, region: [usize; 4], factor: usize, width: usize, height: usize, rgb: Vec<u8> },
+    /// [`Job::RenderHalf`]: the whole photo at half resolution (`width`×`height`, 8 bit)
+    HalfRendered { index: usize, settings: Settings, width: usize, height: usize, rgb: Vec<u8> },
     /// Whole image at full resolution (`Job::RenderFull`), `seconds`: render time
     /// `half`: the same image at half the edge length (width, height, RGB), for views below ~75 %
     FullRendered { index: usize, settings: Settings, width: usize, height: usize, rgb: Vec<u8>, half: (usize, usize, Vec<u8>), seconds: f32 },
@@ -457,6 +467,8 @@ pub enum JobResult {
     SppReady { index: usize, mode: develop::SppKey, preview: Arc<Preview>, seconds: f32, prefetch: bool },
     SppCounts { index: usize, mode: develop::SppKey, counts: develop::Linear, seconds: f32 },
     SppFailed { index: usize, error: String, prefetch: bool },
+    /// a part of the base is in the session (`Job::Spp` with `only`); `rect`: the part, `None`: not computed
+    SppWindow { index: usize, mode: develop::SppKey, rect: Option<[usize; 4]>, seconds: f32 },
     /// `failed`: this photo was not exported (`message` says why); an empty path: none was (destination folder)
     ExportProgress { done: usize, total: usize, message: String, failed: Option<PathBuf> },
     Stats { index: usize, rect: [usize; 4], stats: [develop::analysis::LayerStats; 3] },
@@ -509,7 +521,7 @@ impl Origin {
             | Job::SceneDistribution { previews, .. }
             | Job::ScanBounds { previews, .. }
             | Job::RenderWideSigma { previews, .. } => Some(previews.foreign.as_ref().map_or_else(|| data(&previews.raw), data)),
-            Job::RenderWide { doc, .. } | Job::PrepareFull { doc, .. } => Some(data(doc)),
+            Job::RenderWide { doc, .. } | Job::PrepareFull { doc, .. } | Job::RenderHalf { foreign: doc, .. } => Some(data(doc)),
             Job::RenderRegion { session, foreign, .. } | Job::RenderFull { session, foreign, .. } | Job::RenderDetailWide { session, foreign, .. } => match (foreign, session) {
                 (Some(d), _) => Some(data(d)),
                 (None, Some(s)) => Some(data(s)),
@@ -564,6 +576,7 @@ impl JobResult {
             JobResult::FilmProbe { .. } | JobResult::ToneCurve { .. } | JobResult::ScanBounds { .. } | JobResult::LutExported { .. } => None,
             JobResult::Opened { index, .. }
             | JobResult::RegionRendered { index, .. }
+            | JobResult::HalfRendered { index, .. }
             | JobResult::FullRendered { index, .. }
             | JobResult::FullFailed { index, .. }
             | JobResult::RenderFailed { index, .. }
@@ -578,6 +591,7 @@ impl JobResult {
             | JobResult::SppReady { index, .. }
             | JobResult::SppCounts { index, .. }
             | JobResult::SppFailed { index, .. }
+            | JobResult::SppWindow { index, .. }
             | JobResult::Stats { index, .. }
             | JobResult::Camf { index, .. }
             | JobResult::HoverRendered { index, .. }
@@ -653,7 +667,7 @@ impl Worker {
 pub fn terminal_result(job: &Job) -> Option<JobResult> {
     let cancelled = || crate::tr("abgebrochen").to_string();
     match job {
-        Job::RenderRegion { index, .. } => Some(JobResult::RegionFailed { index: *index, superseded: false }),
+        Job::RenderRegion { index, .. } | Job::RenderHalf { index, .. } => Some(JobResult::RegionFailed { index: *index, superseded: false }),
         Job::RenderFull { index, settings, generation, edit, .. } | Job::RenderDetailWide { index, settings, region: None, generation, edit, .. } => Some(JobResult::FullFailed { index: *index, settings: settings.clone(), outdated: false, sent: edit.sent(*generation) }),
         // the wide-gamut crop ends the same waiting state as the plain crop (`detail_pending`)
         Job::RenderDetailWide { index, .. } => Some(JobResult::RegionFailed { index: *index, superseded: false }),
@@ -700,22 +714,35 @@ pub fn terminal_result(job: &Job) -> Option<JobResult> {
 pub struct EditStamp {
     at: u64,
     now: Option<Arc<AtomicU64>>,
+    /// the rest of a weak computer (`weak_rest`): computed in the background lane, stopped by the next input
+    rest: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl EditStamp {
     /// The current state of `now` (the app's counter).
     pub fn current(now: &Arc<AtomicU64>) -> Self {
-        Self { at: now.load(Ordering::SeqCst), now: Some(now.clone()) }
+        Self { at: now.load(Ordering::SeqCst), now: Some(now.clone()), rest: None }
+    }
+
+    /// The same stamp for the rest of a weak computer: also stopped once `stop` is set (any input), and run in the
+    /// background lane ([`lane`]).
+    pub fn rest(self, stop: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self { rest: Some(stop), ..self }
+    }
+
+    /// A job of the weak rest ([`Self::rest`])?
+    pub fn is_rest(&self) -> bool {
+        self.rest.is_some()
     }
 
     /// Not bound to the settings state of the shown photo (photos of the compare panes, tests): always live.
     pub fn none() -> Self {
-        Self { at: 0, now: None }
+        Self { at: 0, now: None, rest: None }
     }
 
     /// Still the settings state the job was sent for?
     pub fn live(&self) -> bool {
-        self.now.as_ref().is_none_or(|n| n.load(Ordering::SeqCst) == self.at)
+        self.now.as_ref().is_none_or(|n| n.load(Ordering::SeqCst) == self.at) && self.rest.as_ref().is_none_or(|r| !r.load(Ordering::SeqCst))
     }
 
     /// Identity of the state a job was sent for: image change (`generation`) and this edit generation.
@@ -806,6 +833,8 @@ fn lane(job: &Job) -> crate::threads::Lane {
         // film tiles: the visible ones stay in front (as "Visible" at the film gate, taking turns with the test strip;
         // as "Soon" they waited behind it, measured 16.11.2026), the quiet fill of the others runs in the background
         Job::Thumbnails { .. } | Job::FilmThumbs { background: true, .. } => Lane::Back,
+        // the rest of a weak computer on mains power: nobody waits for it (`weak_rest`)
+        Job::RenderFull { edit, .. } | Job::RenderDetailWide { region: None, edit, .. } if edit.is_rest() => Lane::Back,
         _ => Lane::Front,
     }
 }
@@ -816,7 +845,7 @@ fn lane(job: &Job) -> crate::threads::Lane {
 fn card_purpose(job: &Job) -> Option<pools::card::Purpose> {
     use pools::card::Purpose;
     match job {
-        Job::RenderRegion { .. } | Job::RenderDetailWide { region: Some(_), .. } => Some(Purpose::Region),
+        Job::RenderRegion { .. } | Job::RenderHalf { .. } | Job::RenderDetailWide { region: Some(_), .. } => Some(Purpose::Region),
         Job::RenderFull { .. } | Job::RenderDetailWide { region: None, .. } => Some(Purpose::Full),
         Job::Export { .. } | Job::ExportOriginal { .. } | Job::ExportLut { .. } | Job::ExportLookLut { .. } | Job::ExportLayers { .. } => Some(Purpose::Export),
         Job::PrepareFull { .. } | Job::Spp { prefetch: true, .. } | Job::Prefetch { .. } => Some(Purpose::Preload),
@@ -828,9 +857,9 @@ fn card_purpose(job: &Job) -> Option<pools::card::Purpose> {
 /// [`Job::RenderDetailWide`]: the zoomed view with preserved gamut, gates and answers as the plain jobs; where
 /// there is no wide output the plain job runs instead.
 #[allow(clippy::too_many_arguments)]
-fn render_detail_wide(index: usize, session: Option<Arc<Mutex<Session>>>, foreign: Option<Arc<rawdev::RawDoc>>, settings: Settings, region: Option<[usize; 4]>, generation: usize, current: Arc<AtomicUsize>, edit: EditStamp, send: &dyn Fn(JobResult)) {
+fn render_detail_wide(index: usize, session: Option<Arc<Mutex<Session>>>, foreign: Option<Arc<rawdev::RawDoc>>, settings: Settings, region: Option<[usize; 4]>, generation: usize, current: Arc<AtomicUsize>, edit: EditStamp, part: Option<[usize; 4]>, send: &dyn Fn(JobResult)) {
     let plain = |session, foreign, settings| match region {
-        Some(r) => Job::RenderRegion { index, session, foreign, settings, region: r, factor: 1, generation, current: current.clone(), edit: edit.clone() },
+        Some(r) => Job::RenderRegion { index, session, foreign, settings, region: r, factor: 1, generation, current: current.clone(), edit: edit.clone(), part },
         None => Job::RenderFull { index, session, foreign, settings, generation, current: current.clone(), edit: edit.clone() },
     };
     // a crop with local adjustments needs the whole image; without a float surface there is nothing to show it on
@@ -843,7 +872,7 @@ fn render_detail_wide(index: usize, session: Option<Arc<Mutex<Session>>>, foreig
         match (foreign, session) {
             (Some(doc), _) => {
                 let r = match region {
-                    Some(r) => rawdev::color::render_region_encoded(doc, &settings, r),
+                    Some(r) => rawdev::color::render_region_encoded_in(doc, &settings, r, part),
                     None => rawdev::color::render_full_encoded(doc, &settings),
                 };
                 match r {
@@ -856,9 +885,13 @@ fn render_detail_wide(index: usize, session: Option<Arc<Mutex<Session>>>, foreig
             }
             (None, Some(session)) => {
                 // from the shared Sigma base without the session lock, else the session as the plain jobs do
+                // a crop: the whole base or a part of it that serves the crop (`Session::spp_for_region`)
                 let (cal, base) = {
                     let sess = timed_session_lock(session);
-                    (sess.cal.clone(), sess.spp_snapshot())
+                    (sess.cal.clone(), match region {
+                        Some(r) => sess.spp_for_region(&settings, r),
+                        None => sess.spp_snapshot(),
+                    })
                 };
                 if !develop::session::wide_display_possible(&cal, &settings.effective()) {
                     return None;
@@ -1085,7 +1118,7 @@ pub(crate) fn developed_preview<'a>(previews: &'a Previews, settings: &Settings)
 /// Is there a wide-gamut version of the zoomed view of `loaded` with these settings ([`Job::RenderDetailWide`])?
 pub fn wide_detail_possible(loaded: &Loaded, settings: &Settings) -> bool {
     match &loaded.previews.foreign {
-        Some(doc) => !settings.film.is_active() && doc.hdr.is_none(),
+        Some(doc) => !settings.film.is_active() && doc.hdr().is_none(),
         None => loaded.session.is_some() && develop::session::wide_display_possible(&loaded.cal, &settings.effective()),
     }
 }
@@ -1097,7 +1130,14 @@ pub(crate) fn previews(session: &Session, settings: &Settings) -> Previews {
     let sensor = Arc::new(sensor);
     // with the lens profile correction of Sigma's base: same geometry before and after the base arrives; a Merrill photo
     // whose fast base follows within half a second opens without the own noise reduction (`preview_hold.rs`)
-    let developed = if crate::preview_hold::first_preview_denoised(&session.cal, settings, &session.path) {
+    let follows = crate::detail_plan::base_follows(
+        &crate::detail_plan::plan(),
+        &{
+            let key = settings.spp_key(&session.path);
+            crate::detail_plan::SigmaFacts { uses_base: Session::uses_spp(settings), asked: crate::detail_plan::preview_cannot_show(&key), quattro: key.prepared, ..Default::default() }
+        },
+    );
+    let developed = if crate::preview_hold::first_preview_denoised(&session.cal, settings, &session.path, follows) {
         Preview::developed_at(small, factor, &session.cal, settings, &session.path)
     } else {
         Preview::developed_at(small, factor, &session.cal, &Settings { denoise: false, ..settings.clone() }, &session.path)
@@ -1470,7 +1510,32 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
             }
             crate::log(&format!("full resolution ahead {index}: {} in {:.0?}", if ok { "ready" } else { "failed" }, t.elapsed()));
         }
-        Job::RenderRegion { index, session, foreign, settings, region, factor, generation, current, edit } => {
+        Job::RenderHalf { index, foreign, settings, generation, current, edit } => {
+            // shares the gate of the crops (one at a time, a newer one of the same photo supersedes a waiting one)
+            let Some(_gate) = pools::gate::RENDER_REGION.acquire(pools::intent(), Some(region_key(&data(&foreign)))).taken() else {
+                send(JobResult::RegionFailed { index, superseded: true });
+                return;
+            };
+            if current.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            if !edit.live() {
+                EDIT_DROPPED.fetch_add(1, Ordering::SeqCst);
+                send(JobResult::RegionFailed { index, superseded: true });
+                return;
+            }
+            match foreign.render_half(&settings) {
+                Ok(img) => {
+                    let rgb = rgb8_for(&foreign, &img);
+                    send(JobResult::HalfRendered { index, settings, width: img.width, height: img.height, rgb });
+                }
+                Err(e) => {
+                    eprintln!("half resolution: {e}");
+                    send(JobResult::RegionFailed { index, superseded: false });
+                }
+            }
+        }
+        Job::RenderRegion { index, session, foreign, settings, region, factor, generation, current, edit, part } => {
             // one crop at a time (shared with the hover previews), the visible photo first; a newer crop of the same
             // photo supersedes an older one still waiting (the view asks for the crop of the current position)
             let key = match (&foreign, &session) {
@@ -1493,6 +1558,11 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
             }
             let render_factor=if !settings.film.is_active() || develop::local::active(&settings){1}else{factor};
             let (img, actual_factor) = match (&foreign, &session) {
+                // factor 1: a part of the detail stage where the planner asks for one (weak computers)
+                (Some(doc), _) if render_factor <= 1 => match doc.render_region_in(&settings, region, part) {
+                    Ok(img) => (img, 1),
+                    Err(e) => {eprintln!("crop: {e}");send(JobResult::RegionFailed { index, superseded: false });return;}
+                },
                 (Some(doc), _) => match doc.render_grain_region(&settings, region, render_factor) {
                     Ok(img) => (img, render_factor),
                     Err(e) => {eprintln!("grain loupe: {e}; full pixel view");match doc.render_region(&settings,region){Ok(img)=>(img,1),Err(e)=>{eprintln!("crop: {e}");send(JobResult::RegionFailed { index, superseded: false });return;}}}
@@ -1502,7 +1572,7 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                     // (own pipeline, under the lock) only when the settings do not use the base or it is not there
                     let (cal, base) = {
                         let sess = timed_session_lock(session);
-                        (sess.cal.clone(), sess.spp_snapshot())
+                        (sess.cal.clone(), sess.spp_for_region(&settings, region))
                     };
                     let shared = base.and_then(|b| match develop::session::grain_region_from_base(&cal, &b, &settings, region, render_factor) {
                         Ok(img) => Some((img, render_factor)),
@@ -1615,14 +1685,43 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
             };
             send(JobResult::FullRendered { index, settings, width: img.width, height: img.height, rgb, half, seconds });
         }
-        Job::RenderDetailWide { index, session, foreign, settings, region, generation, current, edit } => {
-            render_detail_wide(index, session, foreign, settings, region, generation, current, edit, send);
+        Job::RenderDetailWide { index, session, foreign, settings, region, generation, current, edit, part } => {
+            render_detail_wide(index, session, foreign, settings, region, generation, current, edit, part, send);
         }
         Job::SppInstall { index, session, mode, counts, seconds } => {
             let preview = install_spp_with_preview(&session, mode.clone(), counts);
             send(JobResult::SppReady { index, mode, preview: Arc::new(preview), seconds, prefetch: false });
         }
-        Job::Spp { index, path, session, mode, cancel, prefetch } => {
+        Job::Spp { index, path, session: Some(session), mode, cancel, only: Some(rect), .. } => {
+            // a part of the base for a crop (weak computers): only its tiles, on the processor; kept in the session
+            let t = std::time::Instant::now();
+            let gate = pools::gate::SPP_BASE.lock();
+            if cancel.load(Ordering::SeqCst) {
+                drop(gate);
+                send(JobResult::SppWindow { index, mode, rect: None, seconds: 0.0 });
+                return;
+            }
+            crate::work_step::stage_here(crate::tr("Rauschminderung (Prozessor)"));
+            let result = spp_pool().install(|| develop::spp::window_key(&path, &mode, rect, &cancel));
+            drop(gate);
+            match result {
+                Ok((counts, at)) if !cancel.load(Ordering::SeqCst) => {
+                    // with the Fill Light map of the whole image from the preview: the part serves crops with Fill Light
+                    // too (a view stage; `develop::session::ViewFill`)
+                    let sess = session.lock().unwrap_or_else(|e| e.into_inner());
+                    let window = Arc::new(develop::session::SppBase::window_of(mode.clone(), counts, &path, [at[0], at[1]]).with_view_fill(sess.view_fill()));
+                    sess.add_window(window);
+                    drop(sess);
+                    send(JobResult::SppWindow { index, mode, rect: Some(at), seconds: t.elapsed().as_secs_f32() });
+                }
+                Ok(_) => send(JobResult::SppWindow { index, mode, rect: None, seconds: 0.0 }),
+                Err(e) => {
+                    eprintln!("spp window {index}: {e}");
+                    send(JobResult::SppWindow { index, mode, rect: None, seconds: 0.0 });
+                }
+            }
+        }
+        Job::Spp { index, path, session, mode, cancel, prefetch, .. } => {
             let t = std::time::Instant::now();
             // Own, smaller thread pool: the fast preview, opened in parallel,
             // keeps enough cores.
@@ -2042,7 +2141,11 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 // HDR (gain map): the photo has HDR on (`hdr_on`); for a JPEG in sRGB/Display P3 without border and with
                 // the export option on, the scene luminance of the exported framing is kept for the map (`hdr_scene`)
                 let mut hdr_on = false;
-                let mut hdr_scene: Option<((Vec<f32>, usize, usize), f32)> = None;
+                let mut hdr_scene: Option<(rawdev::export::HdrPlan, f32)> = None;
+                // the export's SDR luminance for the gain map (no second decoding of the written JPEG), and HDR on for a
+                // photo without HDR data of its own (no map then, whatever the switch says)
+                let mut export_sdr: Option<rawdev::export::SdrLuminance> = None;
+                let mut no_hdr_data = false;
                 // shooting data as the RAW decoder reads it (complements the original's metadata, see write_export_metadata)
                 let mut decoder_shot: Option<library::export_meta::Shot> = None;
                 // Output color space only applies to finished images (JPEG/TIFF); sRGB takes the existing, unchanged path
@@ -2070,15 +2173,18 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                                 let mut add = |p: &std::path::Path| write_export_metadata(p, &path, image, &meta, &options, shot.clone());
                                 limited = Some(crate::export_size_limit::write(&base, &s, format, color_space, limit, &out, metadata_on, &mut meta_overhead, &mut add)?);
                             } else {
-                                rawdev::export::export_color_opts(&doc, &s, format, &out, color_space, &options)?;
+                                export_sdr = rawdev::export::export_color_sdr(&doc, &s, format, &out, color_space, &options)?;
                             }
                             photo.develop_encode = photo.open.map(|o| photo.elapsed().saturating_sub(o));
                             let t_hdr = std::time::Instant::now();
                             let headroom = s.hdr.effective(rawdev::export::hdr_auto(&doc), s.film.is_active());
                             hdr_on = headroom.is_some();
-                            if let (Some(h), true) = (headroom, hdr_possible) {
-                                match rawdev::export::hdr_scene(&doc, &s) {
-                                    Ok(sc) => hdr_scene = Some((sc, h)),
+                            // a finished image without HDR data (no gain map, nothing above white) gets no map, also
+                            // with HDR switched on by hand: it would only stretch highlights the file already clipped
+                            no_hdr_data = hdr_on && !rawdev::export::hdr_source(&doc);
+                            if let (Some(h), true) = (headroom, hdr_possible && !no_hdr_data) {
+                                match rawdev::export::hdr_plan(&doc, &s) {
+                                    Ok(plan) => hdr_scene = Some((plan, h)),
                                     Err(e) => eprintln!("export {}: HDR scene: {e}", out.display()),
                                 }
                             }
@@ -2111,7 +2217,7 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                             match sess.render_full_scene(&s, engine == Engine::Spp) {
                                 Ok(scene) => {
                                     let scene = develop::geometry::apply_f32(scene, &s, sess.cal.orientation);
-                                    hdr_scene = Some(((rawdev::export::luminance(&scene.data), scene.width, scene.height), h));
+                                    hdr_scene = Some((rawdev::export::HdrPlan::Scene((rawdev::export::luminance(&scene.data), scene.width, scene.height)), h));
                                 }
                                 Err(e) => eprintln!("export {}: HDR scene: {e}", out.display()),
                             }
@@ -2135,7 +2241,7 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 // HDR gain map last: it only appends to the finished file, the SDR image stays byte for byte
                 let t_map = std::time::Instant::now();
                 let hdr_note = match (&result, format, hdr_scene.take()) {
-                    (Ok(_), _, Some((scene, headroom))) => match rawdev::export::write_gain_map(&out, &scene, headroom) {
+                    (Ok(_), _, Some((plan, headroom))) => match rawdev::export::write_gain_map_with(&out, &plan, headroom, export_sdr.take()) {
                         Ok(Some(w)) => {
                             if crate::env::var_os("GRAINEO_LOG").is_some() {
                                 eprintln!("export {}: gain map {}×{}, max {:.2} EV, {} bytes, total {:.0?}", out.display(), w.w, w.h, w.max, w.bytes, t_export.elapsed());
@@ -2149,6 +2255,7 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                         }
                     },
                     (Ok(_), Format::Jpeg { .. }, None) if hdr_on && !gain_map => crate::tr(" · ohne HDR-Gain-Map (Option aus)"),
+                    (Ok(_), Format::Jpeg { .. }, None) if no_hdr_data && hdr_possible => crate::tr(" · HDR: nichts heller als Weiß"),
                     (Ok(_), Format::Jpeg { .. }, None) if hdr_on && size_limit.is_some() => crate::tr(" · ohne HDR-Gain-Map (Dateigröße begrenzt)"),
                     (Ok(_), Format::Jpeg { .. }, None) if hdr_on && !hdr_possible => crate::tr(" · HDR nur bei sRGB oder Display P3 ohne Rand"),
                     (Ok(_), Format::Tiff16, None) if hdr_on => crate::tr(" · TIFF ohne HDR-Gain-Map"),
@@ -2427,6 +2534,7 @@ fn write_export_metadata(out: &std::path::Path, original: &std::path::Path, imag
     let texts = library::text_fields::for_export(db.as_ref().map(|d| &d.conn), image, original, f.personal);
     f.creator = texts.creator;
     f.copyright = texts.copyright;
+    f.texts = texts.extra;
     if f.personal {
         f.title = texts.title;
         f.description = texts.description;
@@ -2466,7 +2574,7 @@ fn export_fields(meta: &crate::sidecar::Meta, options: &develop::export::Options
     if personal {
         f.stars = meta.rating;
         if meta.label > 0 {
-            f.label = library::label::NAMES[meta.label as usize % 6].to_string();
+            f.label = library::label_names::active().xmp_text(meta.label).to_string();
         }
     }
     f
@@ -2871,6 +2979,39 @@ mod export_safety_tests {
         run_inner(Job::Export { items: vec![(original.clone(), Settings::default(), 0, crate::sidecar::Meta::default())], format: Format::Jpeg { quality: 92 }, engine: Engine::Own, dir: separate, gain_map: false, allow_missing_profiles: false, as_print: false, color_space: graineo_color::Space::Srgb, options: Default::default(), names: Default::default() }, &|_| {});
         assert!(std::fs::symlink_metadata(&target).unwrap().file_type().is_symlink());
         assert!(!root.join("missing").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Export is always exact: the computer class of the planner (`detail_plan`) changes nothing in an exported file.
+    /// A weak computer gives back the decoded full resolution of a finished image and keeps Sigma photos on the preview
+    /// longer – the export reads and computes the same. A JPEG made here; a Sigma photo and a RAW with
+    /// `GRAINEO_TEST_PLANNER_X3F` / `GRAINEO_TEST_PLANNER_RAW` (copies, only read).
+    #[test]
+    fn export_is_the_same_in_every_computer_class() {
+        use crate::perf_mode::Tier;
+        let root = tmp("export-class");
+        let jpeg = root.join("gradient.jpg");
+        image::RgbImage::from_fn(1600, 1000, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, ((x * 3 + y) % 256) as u8])).save(&jpeg).unwrap();
+        let mut sources = vec![jpeg];
+        for var in ["GRAINEO_TEST_PLANNER_X3F", "GRAINEO_TEST_PLANNER_RAW"] {
+            if let Some(p) = std::env::var_os(var) {
+                sources.push(PathBuf::from(p));
+            }
+        }
+        for src in &sources {
+            let mut files = Vec::new();
+            for tier in [Tier::Exact, Tier::Saving] {
+                crate::perf_mode::force_tier_for_test(tier);
+                let dir = root.join(format!("{tier:?}-{}", src.file_name().unwrap().to_string_lossy()));
+                run_inner(Job::Export { items: vec![(src.clone(), Settings::default(), 0, crate::sidecar::Meta::default())], format: Format::Jpeg { quality: 92 }, engine: Engine::Own, dir: dir.clone(), gain_map: false, allow_missing_profiles: false, as_print: false, color_space: graineo_color::Space::Srgb, options: Default::default(), names: Default::default() }, &|_| {});
+                let out: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "jpg")).collect();
+                assert_eq!(out.len(), 1, "{}: {out:?}", src.display());
+                files.push(std::fs::read(&out[0]).unwrap());
+            }
+            crate::perf_mode::force_tier_for_test(Tier::Exact);
+            assert!(files[0] == files[1], "{}: export differs between the classes", src.display());
+            eprintln!("export {}: {} bytes, identical in both classes", src.display(), files[0].len());
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -3424,10 +3565,10 @@ mod gate_tests {
         let cases: Vec<(Job, fn(&JobResult) -> bool)> = vec![
             (Job::Open { index: 0, path: PathBuf::new(), settings: Settings::default(), generation: 0, current: current.clone() }, |r| matches!(r, JobResult::OpenFailed { .. })),
             (Job::Prefetch { index: 0, path: PathBuf::new(), settings: Settings::default(), cancel: flag() }, |r| matches!(r, JobResult::PrefetchFailed { .. })),
-            (Job::RenderRegion { index: 0, session: None, foreign: None, settings: Settings::default(), region: [0; 4], factor: 1, generation: 0, current: current.clone(), edit: EditStamp::none() }, |r| matches!(r, JobResult::RegionFailed { superseded: false, .. })),
+            (Job::RenderRegion { index: 0, session: None, foreign: None, settings: Settings::default(), region: [0; 4], factor: 1, generation: 0, current: current.clone(), edit: EditStamp::none(), part: None }, |r| matches!(r, JobResult::RegionFailed { superseded: false, .. })),
             (Job::RenderFull { index: 0, session: None, foreign: None, settings: Settings::default(), generation: 3, current: current.clone(), edit: EditStamp::none() }, |r| matches!(r, JobResult::FullFailed { outdated: false, sent: (3, 0), .. })),
-            (Job::RenderDetailWide { index: 0, session: None, foreign: None, settings: Settings::default(), region: None, generation: 3, current: current.clone(), edit: EditStamp::none() }, |r| matches!(r, JobResult::FullFailed { outdated: false, sent: (3, 0), .. })),
-            (Job::RenderDetailWide { index: 0, session: None, foreign: None, settings: Settings::default(), region: Some([0; 4]), generation: 0, current: current.clone(), edit: EditStamp::none() }, |r| matches!(r, JobResult::RegionFailed { superseded: false, .. })),
+            (Job::RenderDetailWide { index: 0, session: None, foreign: None, settings: Settings::default(), region: None, generation: 3, current: current.clone(), edit: EditStamp::none(), part: None }, |r| matches!(r, JobResult::FullFailed { outdated: false, sent: (3, 0), .. })),
+            (Job::RenderDetailWide { index: 0, session: None, foreign: None, settings: Settings::default(), region: Some([0; 4]), generation: 0, current: current.clone(), edit: EditStamp::none(), part: None }, |r| matches!(r, JobResult::RegionFailed { superseded: false, .. })),
             (spp_job(false), |r| matches!(r, JobResult::SppFailed { prefetch: false, .. })),
             (spp_job(true), |r| matches!(r, JobResult::SppFailed { prefetch: true, .. })),
             (Job::ToneCurve { settings: Default::default(), key: "k".into() }, |r| matches!(r, JobResult::ToneCurve { data: Err(_), .. })),
@@ -3513,7 +3654,7 @@ mod gate_tests {
         assert!(!edit.live());
         assert!(EditStamp::none().live());
         let results = Arc::new(Mutex::new(Vec::<JobResult>::new()));
-        let job = Job::RenderRegion { index: 0, session: None, foreign: None, settings: Settings::default(), region: [0, 0, 10, 10], factor: 1, generation: 0, current: Arc::new(AtomicUsize::new(0)), edit };
+        let job = Job::RenderRegion { index: 0, session: None, foreign: None, settings: Settings::default(), region: [0, 0, 10, 10], factor: 1, generation: 0, current: Arc::new(AtomicUsize::new(0)), edit, part: None };
         let r2 = results.clone();
         run_inner(job, &|r| r2.lock().unwrap().push(r));
         assert!(matches!(results.lock().unwrap().as_slice(), [JobResult::RegionFailed { superseded: true, .. }]));
@@ -3646,7 +3787,7 @@ mod gate_tests {
         let current = Arc::new(AtomicUsize::new(0));
         let mut threads = Vec::new();
         for k in 0..2u32 {
-            let job = Job::RenderRegion { index: 0, session: Some(session.clone()), foreign: None, settings: Settings::default(), region: [100 * (k as usize + 1), 100, 200, 150], factor: 1, generation: 0, current: current.clone(), edit: EditStamp::none() };
+            let job = Job::RenderRegion { index: 0, session: Some(session.clone()), foreign: None, settings: Settings::default(), region: [100 * (k as usize + 1), 100, 200, 150], factor: 1, generation: 0, current: current.clone(), edit: EditStamp::none(), part: None };
             let results = results.clone();
             threads.push(std::thread::spawn(move || run_inner(job, &|r| results.lock().unwrap().push(r))));
             std::thread::sleep(Duration::from_millis(50));
@@ -3698,7 +3839,7 @@ mod gate_tests {
     }
 
     fn spp_job(prefetch: bool) -> Job {
-        Job::Spp { index: 0, path: PathBuf::from("/nirgends.X3F"), session: None, mode: Settings::default().spp_key_class(false), cancel: Arc::new(AtomicBool::new(true)), prefetch }
+        Job::Spp { index: 0, path: PathBuf::from("/nirgends.X3F"), session: None, mode: Settings::default().spp_key_class(false), cancel: Arc::new(AtomicBool::new(true)), prefetch, only: None }
     }
 
     /// Gate held; a base computed ahead (soon) waits first, then the visible one arrives: after the release the

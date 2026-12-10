@@ -76,7 +76,7 @@ pub fn run(args: &[String]) -> Result<()> {
     } else {
         let mut doc = rawdev::RawDoc::open_for_output(&src, &s, &|| true).map_err(|e| anyhow::anyhow!(e))?.context("cancelled")?;
         rawdev::lightroom::apply_orientation(&mut doc);
-        println!("source: merged {} · own gain map {}", doc.merged.is_some(), doc.hdr.is_some());
+        println!("source: merged {} · own gain map {}", doc.merged.is_some(), doc.hdr().is_some());
         rawdev::export::export_color_opts(&doc, &s, format, &sdr, graineo_color::Space::Srgb, &Default::default()).map_err(|e| anyhow::anyhow!(e))?;
         t_sdr = t.elapsed();
         let t1 = Instant::now();

@@ -396,6 +396,9 @@ impl App {
         if hit("cmp_focus_point") {
             c.checks.focus_point = !c.checks.focus_point;
         }
+        if hit("cmp_sharp_spot") {
+            c.checks.sharp_spot = !c.checks.sharp_spot;
+        }
         if hit("cmp_peaking") {
             c.checks.peaking = !c.checks.peaking;
         }
@@ -765,7 +768,7 @@ impl App {
                 c.pending.push(Cmd::Close);
             }
         }
-        // test aid (own data folder only): GRAINEO_COMPARE_TEST="ref=blink|wipe|diff;check=peaking,clipping,focus,exif;
+        // test aid (own data folder only): GRAINEO_COMPARE_TEST="ref=blink|wipe|diff;check=peaking,clipping,focus,sharp,exif;
         // tour=<decisions L/R>;measure=x0:y0:x1:y1" – once the comparison has its photos (screenshots of V2/V3)
         if let Some(spec) = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_COMPARE_TEST").ok()) {
             static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -788,6 +791,7 @@ impl App {
                                     "peaking" => c.checks.peaking = true,
                                     "clipping" => c.checks.clipping = true,
                                     "focus" => c.checks.focus_point = true,
+                                    "sharp" => c.checks.sharp_spot = true,
                                     "exif" => c.checks.exif = true,
                                     _ => {}
                                 }
@@ -1040,7 +1044,7 @@ impl App {
                 let dup = same.contains(&a);
                 let name = arrange_name(a, t, c.images.len());
                 let text = if dup { format!("{name} – {}", crate::tr("wie jetzt")) } else { name };
-                if lr::menu_item(ui, &check_text(c.arrange == a, &text), "", !dup) {
+                if lr::menu_item_checked(ui, c.arrange == a, &text, "", !dup) {
                     c.arrange = a;
                 }
             }
@@ -1113,7 +1117,7 @@ impl App {
         let anchor = Rect::from_min_size(rect.min + Vec2::new(30.0, 0.0), Vec2::new(30.0, rect.height()));
         popup_above(ui, id, anchor, |ui| {
             for (v, t, k) in [(RefView::SideBySide, "Nebeneinander", ""), (RefView::Blink, "Blinken", "cmp_blink"), (RefView::Wipe, "Wischer", "cmp_wipe"), (RefView::Difference, "Differenz (Prüfhilfe)", "cmp_difference")] {
-                if lr::menu_item(ui, &check_text(c.ref_view == v, crate::tr(t)), &crate::shortcuts::display(k), true) {
+                if lr::menu_item_checked(ui, c.ref_view == v, crate::tr(t), &crate::shortcuts::display(k), true) {
                     c.ref_view = v;
                     self.cmp.blink_start = ui.input(|i| i.time);
                 }
@@ -1193,7 +1197,7 @@ impl App {
                         let on = [c.checks.focus_point, c.checks.peaking, c.checks.clipping, c.checks.exif, c.checks.measure, c.faces_bar];
                         let state = self.check_states(c);
                         for (i, (t, k)) in names.iter().enumerate() {
-                            if lr::menu_item(ui, &check_text(on[i] && state[i].0, crate::tr(t)), &key(k), state[i].0) {
+                            if lr::menu_item_checked(ui, on[i] && state[i].0, crate::tr(t), &key(k), state[i].0) {
                                 toggle_check(c, i);
                             }
                         }
@@ -1206,7 +1210,7 @@ impl App {
                             }
                         }
                         for (v, t, k) in [(RefView::SideBySide, "Nebeneinander", ""), (RefView::Blink, "Blinken", "cmp_blink"), (RefView::Wipe, "Wischer", "cmp_wipe"), (RefView::Difference, "Differenz (Prüfhilfe)", "cmp_difference")] {
-                            if lr::menu_item(ui, &check_text(c.ref_view == v, crate::tr(t)), &key(k), c.reference.is_some() && c.mode == Mode::Compare) {
+                            if lr::menu_item_checked(ui, c.ref_view == v, crate::tr(t), &key(k), c.reference.is_some() && c.mode == Mode::Compare) {
                                 c.ref_view = v;
                             }
                         }
@@ -1214,18 +1218,18 @@ impl App {
                     Tool::View => {
                         let state = view_states(c, &self.cmp.same_layout);
                         for (a, t) in ARRANGEMENTS {
-                            if lr::menu_item(ui, &check_text(c.arrange == a, &arrange_name(a, t, c.images.len())), &key("cmp_arrange"), state[0].0 && !self.cmp.same_layout.contains(&a)) {
+                            if lr::menu_item_checked(ui, c.arrange == a, &arrange_name(a, t, c.images.len()), &key("cmp_arrange"), state[0].0 && !self.cmp.same_layout.contains(&a)) {
                                 c.arrange = a;
                             }
                         }
-                        if lr::menu_item(ui, &check_text(c.coupled, crate::tr("Gekoppelt")), &key("cmp_coupled"), state[1].0) {
+                        if lr::menu_item_checked(ui, c.coupled, crate::tr("Gekoppelt"), &key("cmp_coupled"), state[1].0) {
                             c.coupled = !c.coupled;
                         }
                         if lr::menu_item(ui, crate::tr("Ausrichten"), &key("cmp_align"), state[2].0) {
                             c.offsets.clear();
                         }
                         for (f, t) in [(Fit::Fill, "Füllen"), (Fit::Whole, "Ganz zeigen")] {
-                            if lr::menu_item(ui, &check_text(c.fit == f, crate::tr(t)), &key("cmp_fit"), state[3].0) {
+                            if lr::menu_item_checked(ui, c.fit == f, crate::tr(t), &key("cmp_fit"), state[3].0) {
                                 c.fit = f;
                             }
                         }
@@ -1269,7 +1273,7 @@ impl App {
                     }
                     Tool::Mode => {
                         for (m, t, k) in [(Mode::Compare, "Vergleich", "cmp_mode_compare"), (Mode::Tournament, "Turnier", "cmp_mode_tournament")] {
-                            if lr::menu_item(ui, &check_text(c.mode == m, crate::tr(t)), &key(k), true) {
+                            if lr::menu_item_checked(ui, c.mode == m, crate::tr(t), &key(k), true) {
                                 if m == Mode::Tournament {
                                     start_tournament(c);
                                 } else {
@@ -1462,7 +1466,7 @@ impl App {
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.cmp.base_pending = Some((image, cancel.clone(), now));
         crate::log(&format!("compare: exact base for {} (fast preview withheld)", e.name));
-        self.worker.send(crate::jobs::Job::Spp { index, path: e.path.clone(), session: Some(session), mode: e.settings.spp_key(&e.path), cancel, prefetch: true });
+        self.worker.send(crate::jobs::Job::Spp { index, path: e.path.clone(), session: Some(session), mode: e.settings.spp_key(&e.path), cancel, prefetch: true, only: None });
     }
 
     /// The exact base of a photo arrived or failed (`JobResult::SppReady` / `SppFailed`, asked for by the comparison
@@ -1820,6 +1824,16 @@ impl App {
                     if let Some([x, y, w, hh]) = h.focus_area.or(h.focus.map(|[x, y]| [x - 0.02, y - 0.02, 0.04, 0.04])) {
                         let fr = Rect::from_min_size(r.min + Vec2::new(x * r.width(), y * r.height()), Vec2::new(w * r.width(), hh * r.height()));
                         clip.rect_stroke(fr, 0.0, egui::Stroke::new(1.5, crate::lr::TEXT_STRONG()), egui::StrokeKind::Outside);
+                    }
+                }
+            }
+            // where the sharpness value comes from: the sharpest tile (⇧K, or while its bars are under the pointer)
+            let hovered = ui.ctx().data(|d| d.get_temp::<i64>(egui::Id::new(SHARP_HOVER))) == Some(f.image);
+            if c.checks.sharp_spot || hovered {
+                if let Some(t) = self.lib.compare_hint(f.image).and_then(|h| h.quality).map(|q| sharp_tile(q.sharp_x, q.sharp_y)) {
+                    let tr = Rect::from_min_size(r.min + Vec2::new(t[0] * r.width(), t[1] * r.height()), Vec2::new(t[2] * r.width(), t[3] * r.height()));
+                    for (a, b) in [(tr.left_top(), tr.right_top()), (tr.right_top(), tr.right_bottom()), (tr.right_bottom(), tr.left_bottom()), (tr.left_bottom(), tr.left_top())] {
+                        clip.add(egui::Shape::dashed_line(&[a, b], egui::Stroke::new(1.0, crate::lr::TEXT_STRONG()), 4.0, 3.0));
                     }
                 }
             }
@@ -2241,7 +2255,7 @@ impl App {
     /// The pool: the focused photo, then the photos still missing their crop (zoomed) or their development – at most
     /// four (two in "Saving"); a photo done leaves the pool, so the next one can be opened in its place.
     fn compare_pool(&mut self, visible: &[i64], focus: Option<i64>, need_crop: &[i64], need_dev: &[i64]) {
-        let limit = if crate::perf_mode::plan().cache_limit <= 2 { 2 } else { pc::MAX_FIELDS };
+        let limit = if crate::detail_plan::plan().cache_limit <= 2 { 2 } else { pc::MAX_FIELDS };
         // a photo whose crop or development is on its way stays opened until it is back (its result is only taken
         // while the photo is opened; dropping it made two photos take turns forever – measured with 8 fields at 100 %)
         let busy: Vec<i64> = self.cmp.pending.as_ref().map(|p| p.0).into_iter().chain(self.cmp.develop_pending.as_ref().map(|p| p.0)).chain(self.cmp.base_pending.as_ref().map(|p| p.0)).collect();
@@ -2347,7 +2361,7 @@ impl App {
             }
             let generation = self.cmp.generation.load(Ordering::SeqCst);
             self.cmp.pending = Some((f.image, settings.clone(), req, now));
-            self.worker.send(crate::jobs::Job::RenderRegion { index: i, session, foreign, settings, region: req, factor: 1, generation, current: self.cmp.generation.clone(), edit: crate::jobs::EditStamp::none() });
+            self.worker.send(crate::jobs::Job::RenderRegion { index: i, session, foreign, settings, region: req, factor: 1, generation, current: self.cmp.generation.clone(), edit: crate::jobs::EditStamp::none(), part: None });
             break;
         }
         if busy {
@@ -2618,6 +2632,14 @@ fn blink_repaint_after(view: RefView, elapsed: f64, period: f64) -> Option<std::
 mod overlay_tests {
     use super::*;
 
+    /// The marked tile is the one `series_quality::measure` names by its centre.
+    #[test]
+    fn the_sharp_tile_contains_its_centre() {
+        assert_eq!(sharp_tile(0.0625, 0.0625), [0.0, 0.0, 0.125, 0.125]);
+        assert_eq!(sharp_tile(0.9375, 0.5625), [0.875, 0.5, 0.125, 0.125]);
+        assert_eq!(sharp_tile(1.0, 1.0), [0.875, 0.875, 0.125, 0.125]);
+    }
+
     /// Only blinking repaints by itself, and at the next switch instead of every 50 ms.
     #[test]
     fn repaint_only_for_blink_at_the_next_switch() {
@@ -2703,10 +2725,6 @@ enum Tool {
     View,
     Decide,
     Mode,
-}
-
-fn check_text(on: bool, text: &str) -> String {
-    format!("{}  {text}", if on { "✓" } else { "  " })
 }
 
 fn toggle_check(c: &mut Compare, i: usize) {
@@ -2813,6 +2831,16 @@ fn similar_exposure(a: &[u8], b: &[u8]) -> bool {
     (x - y).abs() <= 0.15 * x.max(y).max(1.0)
 }
 
+/// Key of the photo whose sharpness bars are under the pointer.
+const SHARP_HOVER: &str = "cmp-sharp-hover";
+
+/// The tile of the 8 × 8 grid the sharpness was measured in (`series_quality::measure`): x, y, w, h (0..1).
+fn sharp_tile(cx: f32, cy: f32) -> [f32; 4] {
+    let col = (cx * 8.0).floor().clamp(0.0, 7.0);
+    let row = (cy * 8.0).floor().clamp(0.0, 7.0);
+    [col / 8.0, row / 8.0, 1.0 / 8.0, 1.0 / 8.0]
+}
+
 /// The hints of a photo as small symbols with their value, starting at `at`, never beyond `limit` (explanations in
 /// the tooltips): sharpness as four bars, measured sharpness, eyes, clipped highlights, motion blur, focus beside
 /// the faces.
@@ -2861,7 +2889,15 @@ fn compare_hint_symbols(ui: &egui::Ui, p: &egui::Painter, at: Pos2, limit: f32, 
             }
         }
         let h = ui.interact(bars, egui::Id::unique(("cmp-schaerfe", image)), egui::Sense::hover());
-        lr::hover_tip(ui, &h, &crate::trf!("Schärfe: {a} % des schärfsten Fotos der Auswahl (gemessen an der schärfsten Stelle)", a = (sharp.unwrap_or(0.0) * 100.0).round() as u32));
+        let tip = crate::trf!("Schärfe: {a} % des schärfsten Fotos der Auswahl, gemessen im schärfsten Feld eines 8 × 8-Rasters der Vorschau (gestrichelt; alle zeigen: {k})", a = (sharp.unwrap_or(0.0) * 100.0).round() as u32, k = crate::shortcuts::display("cmp_sharp_spot"));
+        lr::hover_tip(ui, &h, &tip);
+        // the field marks the measuring tile while the bars are under the pointer (drawn next frame)
+        let id = egui::Id::new(SHARP_HOVER);
+        if h.hovered() {
+            ui.ctx().data_mut(|d| d.insert_temp(id, image));
+        } else if ui.ctx().data(|d| d.get_temp::<i64>(id)) == Some(image) {
+            ui.ctx().data_mut(|d| d.remove::<i64>(id));
+        }
         x = bars.right() + 10.0;
     }
     if let (Some(faces), Some(closed)) = (q.faces, q.eyes_closed) {

@@ -364,6 +364,28 @@ impl TileLayout {
         Ok(result)
     }
 
+    /// graineo addition: how far beyond its core a tile changes the image in [`Self::blend`] with `border`
+    /// (pixels): the seams reach `border` pixels into the neighbours, plus the row and column the seam starts from.
+    /// A pixel's blended value depends only on the tiles whose core grown by this reach contains it
+    /// (test `blend_reach_bounds_the_tiles_read`).
+    pub fn blend_reach(border: usize) -> usize {
+        border + 1
+    }
+
+    /// graineo addition: the core of `tile` grown by [`Self::blend_reach`], clipped to the image
+    /// (left, top, right, bottom; right and bottom exclusive).
+    pub fn influence(&self, tile: usize, border: usize) -> [usize; 4] {
+        let r = Self::blend_reach(border);
+        let [w, h] = self.core;
+        let (tx, ty) = (tile % self.grid[0], tile / self.grid[0]);
+        [
+            (tx * w).saturating_sub(r),
+            (ty * h).saturating_sub(r),
+            ((tx + 1) * w + r).min(self.size[0]),
+            ((ty + 1) * h + r).min(self.size[1]),
+        ]
+    }
+
     /// graineo addition: result of [`Self::blend`] for a single target pixel
     /// `(x, y)`, channel `c`. `initial` is the value before blending, `tile_value(i, sx, sy)`
     /// returns channel `c` of tile `i` at tile position `(sx, sy)`. Reproduces the original
@@ -582,6 +604,36 @@ mod tests {
                 .zip(&parallel)
                 .all(|(a, b)| a.to_bits() == b.to_bits());
             assert!(same, "mismatch at {size:?} {grid:?} {halo:?} {border}");
+        }
+    }
+
+    /// graineo: a pixel's blended value reads only tiles whose [`TileLayout::influence`] contains it (the tile noise
+    /// reduction of a part of the image computes only those tiles).
+    #[test]
+    fn blend_reach_bounds_the_tiles_read() {
+        for (size, grid, halo, border) in [
+            ([96, 64], [4, 4], [6, 5], 4),
+            ([60, 40], [3, 2], [20, 20], 2),
+            ([48, 36], [2, 3], [3, 2], 1),
+            ([200, 160], [8, 8], [10, 10], 4),
+        ] {
+            let layout = TileLayout::new(size, grid, halo).unwrap();
+            let inside = |t: usize, x: usize, y: usize| {
+                let r = layout.influence(t, border);
+                x >= r[0] && x < r[2] && y >= r[1] && y < r[3]
+            };
+            for y in 0..size[1] {
+                for x in 0..size[0] {
+                    let read = std::cell::RefCell::new(Vec::new());
+                    layout.blend_pixel(x, y, border, 0.0, |t, _, _| {
+                        read.borrow_mut().push(t);
+                        1.0
+                    });
+                    for t in read.into_inner() {
+                        assert!(inside(t, x, y), "tile {t} read at ({x}, {y}) outside its reach {size:?} {grid:?} {border}");
+                    }
+                }
+            }
         }
     }
 

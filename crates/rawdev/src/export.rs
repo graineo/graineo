@@ -12,6 +12,11 @@ use crate::RawDoc;
 
 /// Develop and write the image. Returns: error text.
 pub fn export(doc: &RawDoc, s: &Settings, format: Format, path: &Path) -> Result<(), String> {
+    export_image(doc, s, format, path).map(|_| ())
+}
+
+/// [`export`], giving back the image written (16 bit, before the 8-bit encoding of a JPEG).
+fn export_image(doc: &RawDoc, s: &Settings, format: Format, path: &Path) -> Result<develop::Rgb16, String> {
     crate::film_profiles::check(s)?;
     let img = doc.render_full_cropped(s)?;
     // border "as print": only when set (otherwise unchanged)
@@ -21,8 +26,13 @@ pub fn export(doc: &RawDoc, s: &Settings, format: Format, path: &Path) -> Result
         Format::Tiff16 => develop::export::write_tiff16(&img, path).map_err(|e| e.to_string()),
         Format::Png16 | Format::Jxl { .. } | Format::Webp { .. } => develop::export::write_finished(&img, path, format, graineo_color::Space::Srgb, &Default::default()).map_err(|e| e.to_string()),
         _ => Err("Dieses Exportformat gibt es nur für Sigma-X3F (hier JPEG, TIFF oder PNG)".into()),
-    }
+    }?;
+    Ok(img)
 }
+
+/// SDR luminance at half size of an exported JPEG ([`gainmap::sdr_luminance_half`] of the 8-bit pixels it was
+/// encoded from), for its gain map without decoding the file again ([`write_gain_map_with`]).
+pub type SdrLuminance = (Vec<f32>, usize, usize);
 
 /// Image frame with which [`export`] derives the image from the original (rotation, crop,
 /// fine angle, perspective) – needed for the gain map.
@@ -46,14 +56,14 @@ pub fn append_gain_map(f: &Frame, original: &Path, dest: &Path, quality: u8) -> 
 /// Is HDR on for this photo when the settings leave it automatic: merged HDR photos and photos with an HDR gain map;
 /// with the setting [`develop::HdrOutput::default_on`] every photo with light above SDR white ([`hdr_source`]).
 pub fn hdr_auto(doc: &RawDoc) -> bool {
-    doc.merged.is_some() || doc.hdr.is_some() || (develop::HdrOutput::default_on() && hdr_source(doc))
+    doc.merged.is_some() || doc.hdr().is_some() || (develop::HdrOutput::default_on() && hdr_source(doc))
 }
 
 /// Does the photo carry light above SDR white, so that the switch "HDR-Leuchtkraft" has an effect of its own: every
 /// RAW (the sensor data reach past white), merged HDR photos, photos with an HDR gain map and finished images with
 /// floating-point values above white. Plain 8/16-bit JPEG/HEIC/TIFF/PNG end at white.
 pub fn hdr_source(doc: &RawDoc) -> bool {
-    !doc.finished || doc.merged.is_some() || doc.hdr.is_some() || doc.above_white
+    !doc.finished || doc.merged.is_some() || doc.above_white || doc.hdr().is_some()
 }
 
 /// Scene luminance of the exported image for the HDR gain map: the development up to the scene-linear stage (exposure,
@@ -88,7 +98,7 @@ fn stage_scene(doc: &RawDoc, s: &Settings, st: &crate::doc::Stage) -> develop::L
     let px: &[[f32; 3]] = prepared.as_deref().unwrap_or(&st.px);
     let mut scene = crate::render::scene_linear(&params, px, w, h, mask);
     drop(prepared);
-    if let Some(m) = doc.hdr.as_ref().filter(|m| m.w > 0 && m.h > 0) {
+    if let Some(m) = doc.hdr().filter(|m| m.w > 0 && m.h > 0) {
         // the original's map (preview size, same orientation as the stage), bilinear to full size
         scene.data.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
             let fy = ((y as f32 + 0.5) * m.h as f32 / h as f32 - 0.5).clamp(0.0, (m.h - 1) as f32);
@@ -151,13 +161,73 @@ pub fn luminance(rgb: &[f32]) -> Vec<f32> {
 /// `scene` = scene luminance of the same framing (see [`hdr_scene`]). Ok(None): nothing above SDR white, the file is
 /// unchanged. The file is rewritten in place (it is the export's side file).
 pub fn write_gain_map(path: &Path, scene: &(Vec<f32>, usize, usize), headroom: f32) -> Result<Option<gainmap::Written>, String> {
+    write_gain_map_with(path, &HdrPlan::Scene(scene.clone()), headroom, None)
+}
+
+/// What the gain map of an export is made from ([`hdr_plan`]).
+pub enum HdrPlan {
+    /// scene luminance of the export's framing ([`hdr_scene`]: a second development to the scene-linear stage)
+    Scene((Vec<f32>, usize, usize)),
+    /// the photo is unchanged in tone and colour: the original's own gain map in the export's framing (log2 gains,
+    /// `w × h`), applied to the SDR luminance of the export – no development at all
+    Original((Vec<f32>, usize, usize)),
+}
+
+/// The gain map of an export with HDR (the photo's own HDR data, see [`hdr_source`]): an unedited photo with a gain
+/// map of its own (exposure, tone and colour as on opening; crop, rotation and output may differ) keeps that map;
+/// otherwise the scene is developed ([`hdr_scene`]). `None` is never answered for a photo without HDR data – the caller
+/// does not ask (`hdr_source`).
+pub fn hdr_plan(doc: &RawDoc, s: &Settings) -> Result<HdrPlan, String> {
+    if let Some(m) = doc.hdr().filter(|m| m.w > 0 && m.h > 0 && doc.finished && doc.merged.is_none() && tone_unchanged(s)) {
+        // the map (preview size, sensor orientation) in the export's geometry, as the scene would be
+        let gains = develop::Linear { width: m.w, height: m.h, data: m.log2.iter().flat_map(|&v| [v, v, v]).collect(), detail: None, haze: None, toneq: None, mono: false };
+        let g = develop::geometry::apply_f32(gains, s, doc.orientation);
+        let log2 = g.data.chunks_exact(3).map(|p| p[0]).collect();
+        return Ok(HdrPlan::Original((log2, g.width, g.height)));
+    }
+    hdr_scene(doc, s).map(HdrPlan::Scene)
+}
+
+/// Tone and colour as a finished image opens (`Settings::finished_start`): everything but the geometry, the output
+/// (size, sharpening), the HDR switch and the view.
+fn tone_unchanged(s: &Settings) -> bool {
+    let n = Settings {
+        process: s.process,
+        crop: s.crop,
+        crop_angle: s.crop_angle,
+        rotate: s.rotate,
+        perspective_v: s.perspective_v,
+        perspective_h: s.perspective_h,
+        perspective_guides: s.perspective_guides.clone(),
+        wide_angle: s.wide_angle.clone(),
+        output_size: s.output_size.clone(),
+        output_filter: s.output_filter.clone(),
+        output_sharpen: s.output_sharpen.clone(),
+        output_upscale: s.output_upscale,
+        hdr: s.hdr.clone(),
+        view: s.view,
+        ..Settings::default().finished_start()
+    };
+    n == *s
+}
+
+/// [`write_gain_map`] from a [`HdrPlan`], with the export's SDR luminance where it is known (`sdr`; otherwise the file
+/// is decoded for it).
+pub fn write_gain_map_with(path: &Path, plan: &HdrPlan, headroom: f32, sdr: Option<SdrLuminance>) -> Result<Option<gainmap::Written>, String> {
     let jpeg = std::fs::read(path).map_err(|e| e.to_string())?;
-    let (lum, sw, sh) = (&scene.0, scene.1, scene.2);
+    let (data, sw, sh) = match plan {
+        HdrPlan::Scene((d, w, h)) | HdrPlan::Original((d, w, h)) => (d, *w, *h),
+    };
     if sw == 0 || sh == 0 {
         return Ok(None);
     }
-    let sample = |mw: usize, mh: usize| Some(gainmap::resample(lum, sw, sh, mw, mh));
-    let Some((out, info)) = gainmap::add_to_jpeg(&jpeg, &sample, headroom, 90)? else { return Ok(None) };
+    let original = matches!(plan, HdrPlan::Original(_));
+    let sample = |mw: usize, mh: usize, sdr: &[f32]| {
+        let v = gainmap::resample(data, sw, sh, mw, mh);
+        // the original's gains on the export's SDR luminance: the scene the original's map describes
+        Some(if original { v.iter().zip(sdr).map(|(g, y)| y * g.exp2()).collect() } else { v })
+    };
+    let Some((out, info)) = gainmap::add_to_jpeg_with(&jpeg, sdr, &sample, headroom, 90)? else { return Ok(None) };
     library::files::write_atomic(path, &out).map_err(|e| e.to_string())?;
     Ok(Some(info))
 }
@@ -170,14 +240,24 @@ pub fn export_color(doc:&RawDoc,s:&Settings,format:Format,path:&Path,space:grain
 /// [`export_color`] with export options (TIFF compression). Finished images (JPEG/TIFF/PNG) and, for RAWs, the
 /// scene-linear formats (TIFF 32 bit, OpenEXR, linear DNG, see [`export_scene_opts`]).
 pub fn export_color_opts(doc:&RawDoc,s:&Settings,format:Format,path:&Path,space:graineo_color::Space,opts:&develop::export::Options)->Result<(),String>{
- if format.is_scene_linear()||format==Format::Dng{return export_scene_opts(doc,s,format,path,opts)}
+ export_color_sdr(doc,s,format,path,space,opts).map(|_|())
+}
+
+/// [`export_color_opts`], giving back a JPEG's SDR luminance at half size for its gain map ([`SdrLuminance`]);
+/// `None` for other formats and for the strip export of very large images (the gain map then decodes the file).
+pub fn export_color_sdr(doc:&RawDoc,s:&Settings,format:Format,path:&Path,space:graineo_color::Space,opts:&develop::export::Options)->Result<Option<SdrLuminance>,String>{
+ if format.is_scene_linear()||format==Format::Dng{return export_scene_opts(doc,s,format,path,opts).map(|_|None)}
  if !format.is_finished_image(){return Err("Dieses Exportformat gibt es nur für Sigma-X3F (hier JPEG, TIFF oder PNG)".into())}
  // very large finished images: in strips straight into the encoder (same pixels, a fraction of the memory)
- if let Some(plan)=crate::strip_export::plan(doc,s,format,space,opts,crate::strip_export::FROM_PIXELS){return plan.write(doc,s,format,path)}
+ if let Some(plan)=crate::strip_export::plan(doc,s,format,space,opts,crate::strip_export::FROM_PIXELS){return plan.write(doc,s,format,path).map(|_|None)}
  let plain=format==Format::Png16||(format==Format::Tiff16&&opts.tiff_compression!=develop::tiffw::Compression::None);
- if space==graineo_color::Space::Srgb&&!plain{return export(doc,s,format,path)}
- let img=render_color(doc,s,space)?;
- develop::export::write_finished(&img,path,format,space,opts).map_err(|e|e.to_string())
+ let img=if space==graineo_color::Space::Srgb&&!plain{export_image(doc,s,format,path)?}else{
+  let img=render_color(doc,s,space)?;
+  develop::export::write_finished(&img,path,format,space,opts).map_err(|e|e.to_string())?;
+  img
+ };
+ // the JPEG holds exactly these 8-bit values (`develop::export::write_jpeg_bytes`)
+ Ok(matches!(format,Format::Jpeg{..}).then(||gainmap::sdr_luminance_half(&img.to_rgb8(),img.width,img.height)))
 }
 
 /// Is this a format only the scene-linear path ([`export_scene_opts`]) writes?

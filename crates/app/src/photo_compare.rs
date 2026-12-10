@@ -119,6 +119,8 @@ pub enum RefView {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Checks {
     pub focus_point: bool,
+    /// where the sharpness value was measured (the sharpest tile of the preview)
+    pub sharp_spot: bool,
     pub peaking: bool,
     pub clipping: bool,
     pub exif: bool,

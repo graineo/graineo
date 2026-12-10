@@ -149,6 +149,86 @@ pub fn linear_full(path: &Path) -> Option<(usize, usize, Vec<[f32; 3]>, u32)> {
     Some((w, h, px, o))
 }
 
+/// The file read once into memory, for [`linear_reduced_from`] now and [`linear_full_from`] later (a photo on a slow
+/// drive is not read twice).
+pub fn read_encoded(path: &Path) -> Option<std::sync::Arc<Vec<u8>>> {
+    std::fs::read(path).ok().map(std::sync::Arc::new)
+}
+
+/// The 8-bit sRGB → linear table of [`linear_full`].
+fn linear_table() -> [f32; 256] {
+    let lin = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+    std::array::from_fn(|v| lin(v as f32 / 255.0))
+}
+
+/// [`linear_full`] of a JPEG, PNG or TIFF read with [`read_encoded`] (the same decoder, the same values); without the
+/// orientation. HEIC: `None` (then [`linear_full`]).
+pub fn linear_full_from(bytes: &[u8]) -> Option<(usize, usize, Vec<[f32; 3]>)> {
+    let r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let (w, h) = r.into_dimensions().ok()?;
+    if u64::from(w) * u64::from(h) > MAX_DECODE_PIXELS {
+        return None;
+    }
+    let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::no_limits();
+    limits.max_alloc = Some(MAX_DECODE_PIXELS * 8 + (64 << 20));
+    r.limits(limits);
+    let img = over_white(&r.decode().ok()?);
+    let table = linear_table();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    Some((w, h, img.pixels().map(|p| p.0.map(|v| table[v as usize])).collect()))
+}
+
+/// A JPEG decoded at a reduced size as linear RGB (as [`linear_full`]): the largest DCT scaling 1/2, 1/4 or 1/8 that
+/// still leaves at least `min_edge` pixels on the long edge (`jpeg-decoder`: the scaled IDCT, the whole image is never
+/// built). `None` for other formats, CMYK, images too small to be reduced (then [`linear_full`]).
+pub fn linear_reduced_from(bytes: &[u8], min_edge: usize) -> Option<Reduced> {
+    linear_scaled_with(bytes, |w, h| {
+        let edge = w.max(h);
+        [8, 4, 2].into_iter().find(|k| edge / k >= min_edge && w % k == 0 && h % k == 0)
+    })
+}
+
+/// A JPEG decoded at exactly 1/`scale` (2, 4 or 8) of its size by DCT scaling, as [`linear_reduced_from`]; `None`
+/// where the size is not divisible or the decoder gives another size.
+pub fn linear_scaled_from(bytes: &[u8], scale: usize) -> Option<Reduced> {
+    linear_scaled_with(bytes, |w, h| (matches!(scale, 2 | 4 | 8) && w % scale == 0 && h % scale == 0).then_some(scale))
+}
+
+fn linear_scaled_with(bytes: &[u8], pick: impl Fn(usize, usize) -> Option<usize>) -> Option<Reduced> {
+    if bytes.len() < 3 || bytes[..3] != [0xff, 0xd8, 0xff] {
+        return None;
+    }
+    let mut d = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
+    d.read_info().ok()?;
+    let info = d.info()?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    let scale = pick(w, h)?;
+    let (rw, rh) = d.scale((w / scale) as u16, (h / scale) as u16).ok()?;
+    if (rw as usize, rh as usize) != (w / scale, h / scale) {
+        return None;
+    }
+    let data = d.decode().ok()?;
+    let table = linear_table();
+    let px: Vec<[f32; 3]> = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => data.chunks_exact(3).map(|p| [table[p[0] as usize], table[p[1] as usize], table[p[2] as usize]]).collect(),
+        jpeg_decoder::PixelFormat::L8 => data.iter().map(|&v| [table[v as usize]; 3]).collect(),
+        _ => return None,
+    };
+    Some(Reduced { full: [w, h], scale, size: [rw as usize, rh as usize], px })
+}
+
+/// A JPEG decoded at a reduced size ([`linear_reduced_from`]).
+pub struct Reduced {
+    /// size of the whole image
+    pub full: [usize; 2],
+    /// the DCT scale (2, 4 or 8)
+    pub scale: usize,
+    /// size of `px`
+    pub size: [usize; 2],
+    pub px: Vec<[f32; 3]>,
+}
+
 /// Write metadata into an exported file: without ImageIO with the own writer (shooting data from
 /// `fields.shot`; the original itself is not read here, see [`crate::export_meta::write`]).
 pub fn write_metadata(target: &Path, _original: &Path, width: u32, height: u32, fields: &ExportFields) -> Result<String, String> {

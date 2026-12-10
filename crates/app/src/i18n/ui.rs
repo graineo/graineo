@@ -109,6 +109,20 @@ pub fn tr<'a>(de: &'a str) -> &'a str {
     platform_symbols(text)
 }
 
+/// A text in every interface language (German key first, then English, Japanese, French, Spanish; duplicates
+/// once). For readers that must recognise a name whatever language wrote it.
+pub fn tr_every(de: &str) -> Vec<String> {
+    let mut out = vec![de.to_string()];
+    for lang in [Language::En, Language::Ja, Language::Fr, Language::Es] {
+        if let Some(t) = dictionary_of(lang).get(de) {
+            if !out.contains(t) {
+                out.push(t.clone());
+            }
+        }
+    }
+    out
+}
+
 /// Windows and Linux: modifier symbols (⌘ ⌥ ⇧) of a shown text spelled out (`shortcuts::platform_text`). The converted
 /// texts are kept per language, so `tr` can go on handing out borrowed text.
 fn platform_symbols(text: &str) -> &str {

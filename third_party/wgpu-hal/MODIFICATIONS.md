@@ -1,6 +1,7 @@
 # Changes relative to wgpu-hal 30.0.1 (MIT OR Apache-2.0)
 
-Made for graineo (December 2026). Only the Metal backend is changed; everything else is unchanged.
+Made for graineo (December 2026). The Metal backend is changed (failed command buffers, below); the Metal, Vulkan and
+Direct3D 12 devices also report their card memory (last section); everything else is unchanged.
 
 Problem: when the driver aborts a Metal command buffer (out of GPU memory, watchdog, page fault), its status is
 `MTLCommandBufferStatus::Error`. Upstream treats it like a completed one (`Fence::get_latest`, completion handler):
@@ -22,3 +23,14 @@ so a job could deliver the previous job's data as its result.
 
 graineo reads the count in `pools::gpu_errors()` (crates/pools/src/gpu.rs), which every GPU job compares before and
 after its work.
+
+## Card memory of a device (graineo 1.9.1)
+
+- `src/lib.rs`: new `LocalMemory { budget, usage }`.
+- `src/metal/device.rs`, `src/vulkan/device.rs`, `src/dx12/device.rs`: `Device::local_memory()` – the budget the system
+  gives the process for the card's own memory and its current usage, as the native API reports them (Metal
+  `recommendedMaxWorkingSetSize`/`currentAllocatedSize`; Vulkan the device-local heaps with `VK_EXT_memory_budget`
+  budget and usage, else the heap sizes; Direct3D 12 `QueryVideoMemoryInfo` of the local segment group). Read only.
+
+graineo reads it in `pools::gpu_device` (crates/pools/src/gpu_device.rs, `card_memory`): the budget of the memory book
+(`pools::gpu_ledger`, wgpu reports no memory size) and the usage in the log line of every card event.

@@ -79,6 +79,10 @@ pub(super) enum Undo {
     Pair { label: String, before: Vec<(i64, library::pair_version::Shown)> },
     /// a descriptive text set in METADATEN (library_text_edit.rs): the values before
     Texts { label: String, field: library::meta_fields::FieldId, before: Vec<(i64, Option<String>)>, viewed: Vec<(std::path::PathBuf, Option<String>)> },
+    /// "Metadaten einfügen" (metadata_copy_ui.rs): the targets' values before
+    Metadata { label: String, undo: library::metadata_copy::Undo },
+    /// keywords or pasted metadata of viewed photos (view_folder_meta.rs): their sidecars before
+    Viewed { label: String, images: Vec<i64>, before: Vec<library::viewed_meta::Before> },
 }
 
 #[derive(Default)]
@@ -128,6 +132,8 @@ impl Undo {
             Undo::Stack { .. } | Undo::Faces { .. } | Undo::Merge { .. } => 1,
             Undo::MergeBatch { items, .. } => items.len(),
             Undo::Reread { undo, .. } => undo.size(),
+            Undo::Metadata { undo, .. } => undo.size(),
+            Undo::Viewed { before, .. } => before.len(),
             Undo::Pair { before, .. } => before.len(),
             Undo::Texts { before, viewed, .. } => before.len() + viewed.len(),
         }
@@ -811,6 +817,8 @@ impl LibraryView {
                     },
                 );
             }
+            Undo::Metadata { label, undo } => self.undo_metadata_paste(label, undo),
+            Undo::Viewed { label, images, before } => self.undo_viewed(label, images, before),
             Undo::Reread { label, undo } => {
                 self.in_background(
                     move |db| library::metadata_reread::undo(db, &undo),

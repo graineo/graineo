@@ -486,15 +486,19 @@ fn crs(ui: &mut egui::Ui, label: &str, v: &mut f32, default: f32, hint: &str, on
 fn raw_default() -> develop::settings::RawAdjust {
     develop::settings::RawAdjust::default()
 }
-fn nr_luma_raw(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
-    crs(ui, "Luminanz", &mut s.raw.nr_luma, raw_default().nr_luma, "Glättet das Helligkeitsrauschen (Körnigkeit)", true)
+/// The noise reduction's neutral values of this photo (finished images: none, `camera_defaults::neutral`).
+fn nr_default(doc: Option<&RawDoc>) -> develop::settings::RawAdjust {
+    crate::camera_defaults::neutral(doc.is_some_and(|d| d.finished)).raw
+}
+fn nr_luma_raw(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
+    crs(ui, "Luminanz", &mut s.raw.nr_luma, nr_default(doc).nr_luma, "Glättet das Helligkeitsrauschen (Körnigkeit)", true)
 }
 fn nr_luma_detail_raw(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
     let on = s.raw.nr_luma > 0.0;
     crs(ui, "Luminanz-Detail", &mut s.raw.nr_luma_detail, raw_default().nr_luma_detail, "Höher = feine Strukturen bleiben, etwas mehr Restrauschen", on)
 }
-fn nr_color_raw(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
-    crs(ui, "Farbe", &mut s.raw.nr_color, raw_default().nr_color, "Entfernt farbige Flecken im Rauschen", true)
+fn nr_color_raw(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
+    crs(ui, "Farbe", &mut s.raw.nr_color, nr_default(doc).nr_color, "Entfernt farbige Flecken im Rauschen", true)
 }
 fn nr_color_detail_raw(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
     let on = s.raw.nr_color > 0.0;
@@ -650,7 +654,7 @@ pub static ENTRIES: &[Entry] = &[
     Entry { id: "noise.color", label: "Farbe", section: "Rauschen", kind: For::Sigma, draw: nr_chroma_sigma, reset: reset_field!(nr_chroma), group: Some("Rauschen"), when: always },
     Entry { id: "noise.raw_luminance", label: "Luminanz", section: "Rauschen", kind: For::Raw, draw: nr_luma_raw, reset: reset_field!(raw.nr_luma), group: Some("Rauschen"), when: always },
     Entry { id: "noise.raw_luminance_detail", label: "Luminanz-Detail", section: "Rauschen", kind: For::Raw, draw: nr_luma_detail_raw, reset: reset_field!(raw.nr_luma_detail), group: None, when: always },
-    Entry { id: "noise.raw_color", label: "Farbe", section: "Rauschen", kind: For::Raw, draw: nr_color_raw, reset: reset_field!(raw.nr_color), group: Some("Rauschen"), when: always },
+    Entry { id: "noise.raw_color", label: "Farbe", section: "Rauschen", kind: For::Raw, draw: nr_color_raw, reset: |s: &mut Settings, doc: Option<&RawDoc>| s.raw.nr_color = nr_default(doc).nr_color, group: Some("Rauschen"), when: always },
     Entry { id: "noise.raw_color_detail", label: "Farb-Detail", section: "Rauschen", kind: For::Raw, draw: nr_color_detail_raw, reset: reset_field!(raw.nr_color_detail), group: None, when: always },
     Entry { id: "noise.false_color", label: "Falschfarben", section: "Rauschen", kind: For::Raw, draw: false_color, reset: reset_field!(raw.false_color), group: None, when: xtrans },
     Entry { id: "noise.ai_strength", label: "Stärke", section: "Rauschen", kind: For::Raw, draw: ai_denoise, reset: |s, _| if s.raw.ai_denoise > 0.0 { s.raw.ai_denoise = rawdev::ai_denoise::DEFAULT_STRENGTH }, group: Some("KI-Entrauschen"), when: always },

@@ -288,6 +288,7 @@ impl crate::App {
         if let Some(d) = c.detail.take() {
             c.detail_prev = Some(d);
         }
+        c.detail_kept.clear();
         c.detail_grain = None;
         c.detail_hover = None;
         c.detail_left = None;

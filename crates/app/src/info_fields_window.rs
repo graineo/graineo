@@ -165,13 +165,10 @@ fn body(ui: &mut egui::Ui, st: &mut State, height: f32) -> bool {
     done
 }
 
-/// Does the field match the search (display name, German name, tag names, value)?
+/// Does the field match the search (name in the user's language, German name, IPTC name, tag names, other names
+/// – `FieldDef::matches` – or the active photo's value)?
 fn matches(d: &meta_fields::FieldDef, value: Option<&str>, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    let hit = |s: &str| s.to_lowercase().contains(needle);
-    hit(crate::tr(d.label)) || hit(d.label) || hit(d.key) || d.sources.iter().any(|s| hit(s)) || value.is_some_and(hit)
+    d.matches(&crate::tr(d.label).to_lowercase(), needle) || value.is_some_and(|v| v.to_lowercase().contains(needle))
 }
 
 /// A row of the field list: tick and name, the active photo's value in grey; tooltip: where the value comes from.
@@ -201,7 +198,7 @@ fn field_row(ui: &mut egui::Ui, d: &meta_fields::FieldDef, value: Option<&str>, 
     let shown = value.unwrap_or(info_fields::EMPTY);
     let val = elided(ui, shown, font, lr::TEXT_DIM(), (rect.right() - vx - 4.0).max(10.0));
     p.galley(egui::pos2(vx, rect.center().y - val.size().y / 2.0), val, lr::TEXT_DIM());
-    let mut tip = d.sources.join(" · ");
+    let mut tip = d.tooltip();
     if let Some(v) = value.filter(|v| v.chars().count() > 30) {
         tip = format!("{v}\n{tip}");
     }

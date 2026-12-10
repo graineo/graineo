@@ -40,6 +40,7 @@ use anyhow::{bail, Context, Result};
 use tiff::encoder::{colortype, TiffEncoder};
 use x3f::{CamfEntry, MatrixData, X3fFile};
 
+mod preview_delta;
 mod preview_probe;
 mod wide_card_cmd;
 mod false_color_cmd;
@@ -89,6 +90,7 @@ mod camera_color;
 mod focus_cmd;
 mod lr_handover;
 mod gpu_measure;
+mod gpu_memory_test;
 mod sigma_out_cmd;
 mod classic_gpu_cmd;
 mod qa;
@@ -228,6 +230,10 @@ fn main() -> Result<()> {
     if args.first().map(String::as_str) == Some("sigma-out") {
         return sigma_out_cmd::run(&args[1..]);
     }
+    // the card's budget, its losses and the recovery on the real device (Windows test package), see gpu_memory_test.rs
+    if args.first().map(String::as_str) == Some("gpu-memory-test") {
+        return gpu_memory_test::run(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("gpu-measure") {
         return gpu_measure::run(&args[1..]);
     }
@@ -258,6 +264,7 @@ fn main() -> Result<()> {
     if cmd == "visual-eq" { return visual_eq::run(&args[1..]); }
     if cmd == "perf-reference" { return baseline_compare::reference(&args[1..]); }
     if cmd == "hl-speed" { return hl_speed::run(&args[1..]); }
+    if cmd == "preview-delta" { return preview_delta::run(args.get(1).context("file missing")?, args.get(2).context("output folder missing")?, &args[3..]); }
     if cmd == "preview-probe" { return preview_probe::run(args.get(1).context("file missing")?, args.get(2).context("output prefix missing")?, &args[3..]); }
     if matches!(cmd, "lens") { return lens_measure::run(&args[1..]); }
     if matches!(cmd, "masks") { return { #[path = "masks.rs"] mod masks_cmd; masks_cmd::run(file, &args[2..]) }; }

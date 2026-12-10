@@ -843,6 +843,26 @@ impl super::Device {
         &self.shared.instance
     }
 
+    /// Card memory of the device (graineo, see MODIFICATIONS.md): the device-local heaps, with budget and usage when
+    /// `VK_EXT_memory_budget` is enabled, else their sizes.
+    pub fn local_memory(&self) -> Option<crate::LocalMemory> {
+        let local = |flags: vk::MemoryHeapFlags| flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL);
+        if let Some(m) = self.get_memory_properties() {
+            let heaps = &m.base.memory_heaps[..m.base.memory_heap_count as usize];
+            let (mut budget, mut usage) = (0u64, 0u64);
+            for (i, h) in heaps.iter().enumerate() {
+                if local(h.flags) {
+                    budget += m.heap_budget.get(i).copied().unwrap_or(h.size);
+                    usage += m.heap_usage.get(i).copied().unwrap_or(0);
+                }
+            }
+            return (budget > 0).then_some(crate::LocalMemory { budget, usage: Some(usage) });
+        }
+        let props = unsafe { self.shared.instance.raw.get_physical_device_memory_properties(self.shared.physical_device) };
+        let budget: u64 = props.memory_heaps[..props.memory_heap_count as usize].iter().filter(|h| local(h.flags)).map(|h| h.size).sum();
+        (budget > 0).then_some(crate::LocalMemory { budget, usage: None })
+    }
+
     fn get_memory_properties(&self) -> Option<MemoryProperties> {
         if !self
             .shared

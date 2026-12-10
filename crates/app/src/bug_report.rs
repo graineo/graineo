@@ -188,6 +188,9 @@ impl Report {
             }
             let start = lines.len().saturating_sub(LOG_LINES);
             log = lines[start..].iter().map(|l| redact.line(l)).collect();
+            // the card's last events of this run (losses, timeouts, out of memory, devices opened), also when the
+            // trace log has moved on since
+            log.extend(pools::gpu_health::recent_events().iter().map(|l| redact.line(&format!("gpu event {l}"))));
             // the last exports from the timing log (no names in it); last, so a shortened report keeps them longest
             log.extend(export_lines(&crate::timing_log::last_lines(&dir, 400)).into_iter().map(|l| redact.line(&format!("timings: {l}"))));
         }
@@ -324,10 +327,38 @@ fn system_info() -> Vec<(String, String)> {
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = out;
-    let gpu = if pools::gpu_allowed() { rawdev::gpu::gpu().map_or_else(|| "none usable (CPU)".to_string(), |g| g.name.clone()) } else if pools::software_render() { "off (without graphics card, software renderer)".to_string() } else if pools::no_safe_adapter() { "off (only Mesa NVK on a pre-Turing NVIDIA card)".to_string() } else { "off (setting)".to_string() };
-    v.push(("GPU".into(), gpu));
+    v.push(("GPU".into(), gpu_line()));
     v.push(("Language".into(), format!("{:?}", crate::menu::i18n::language())));
     v
+}
+
+/// The state of the graphics card for the report: why it is off, or its state from the card's own book
+/// (`pools::gpu_health`: active, lost and opened again, moved to the other adapter, given up), with adapter, backend
+/// and budget. Before 1.9.1 a lost card showed as "off (setting)".
+fn gpu_line() -> String {
+    let health = pools::gpu_health::summary();
+    let with = |head: &str| match &health {
+        Some(h) => format!("{head}; last state: {h}"),
+        None => head.to_string(),
+    };
+    if pools::software_render() {
+        "off (without graphics card, software renderer)".to_string()
+    } else if pools::no_safe_adapter() {
+        "off (only Mesa NVK on a pre-Turing NVIDIA card)".to_string()
+    } else if pools::gpu::lost() {
+        with("off for this session (the card was lost again and again on every adapter)")
+    } else if !pools::gpu_allowed() {
+        let by = crate::gpu_guard::off_by().unwrap_or_else(|| "unknown".into());
+        with(&format!("off (setting \"Grafikkarte verwenden\", switched off by: {by})"))
+    } else {
+        // opens the device when no job did yet (as before 1.9.1), so the line names the card
+        match (rawdev::gpu::gpu().is_some(), pools::gpu_health::summary()) {
+            (true, Some(h)) => h,
+            (false, Some(h)) => format!("none usable (CPU); {h}"),
+            (true, None) => "active".to_string(),
+            (false, None) => "none usable (CPU)".to_string(),
+        }
+    }
 }
 
 // ─────────────────────────────────────────────── anonymising

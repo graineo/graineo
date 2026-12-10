@@ -95,7 +95,7 @@ fn parallel_x3f_offline_copies_and_foreground_never_lock_up() {
         parts += 1;
         crate::threads::spawn(crate::threads::Lane::Front, move || {
             let mode = Settings::default().spp_key(&spp_file);
-            run_inner(Job::Spp { index: 1, path: spp_file.clone(), session: None, mode, cancel: Arc::new(AtomicBool::new(false)), prefetch: false }, &|_| {});
+            run_inner(Job::Spp { index: 1, path: spp_file.clone(), session: None, mode, cancel: Arc::new(AtomicBool::new(false)), prefetch: false, only: None }, &|_| {});
             let _ = tx.send(format!("spp base {}", spp_file.display()));
         });
     }
@@ -194,11 +194,11 @@ fn measure_write_load_while_paging() {
         if !old {
             develop::diskcache::set_current(p);
         }
-        run_inner(Job::Spp { index: i, path: p.clone(), session: None, mode: mode.clone(), cancel: Arc::new(AtomicBool::new(false)), prefetch: false }, &|_| {});
+        run_inner(Job::Spp { index: i, path: p.clone(), session: None, mode: mode.clone(), cancel: Arc::new(AtomicBool::new(false)), prefetch: false, only: None }, &|_| {});
         if let Some(next) = views.get(i + 1).cloned() {
             let mode = mode.clone();
             crate::threads::spawn(crate::threads::Lane::Ahead, move || {
-                run_inner(Job::Spp { index: i + 1, path: next, session: None, mode, cancel: Arc::new(AtomicBool::new(false)), prefetch: true }, &|_| {});
+                run_inner(Job::Spp { index: i + 1, path: next, session: None, mode, cancel: Arc::new(AtomicBool::new(false)), prefetch: true, only: None }, &|_| {});
             });
         }
         std::thread::sleep(Duration::from_millis(if i % 5 == 4 { 4000 } else { 300 }));

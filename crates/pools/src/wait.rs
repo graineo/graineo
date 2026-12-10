@@ -67,6 +67,16 @@ fn test_delay() -> Option<Duration> {
     })
 }
 
+/// Marks a GPU setup (`label`) until the returned [`Mark`] is dropped, with the test delay
+/// `GRAINEO_TEST_GPU_SETUP_DELAY_MS` (a device opened again after a loss is marked the same way).
+pub fn enter_setup(label: &'static str) -> Mark {
+    let mark = enter(Wait::GpuSetup(label));
+    if let Some(d) = test_delay() {
+        std::thread::sleep(d);
+    }
+    mark
+}
+
 /// `cell.get_or_init(init)` for a GPU path: while `init` sets up the device and its shaders, the wait is marked
 /// ([`Wait::GpuSetup`]) – the first use of a GPU path can take tens of seconds when the shaders are compiled.
 pub fn gpu_setup<'a, T>(cell: &'a OnceLock<T>, label: &'static str, init: impl FnOnce() -> T) -> &'a T {

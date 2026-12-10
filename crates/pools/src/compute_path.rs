@@ -21,8 +21,10 @@ pub enum Reason {
     Software,
     /// no adapter is safe to compute on
     NoSafeAdapter,
-    /// a GPU device was lost this session (driver reset, sleep, timeout detection)
+    /// the session gave up the card: lost again and again on every adapter it may use ([`crate::gpu_health`])
     DeviceLost,
+    /// the card was lost (or did not answer) during this job; the next job opens a new device
+    CardReset,
     /// setting "use graphics card" off (or `GRAINEO_GPU=0`)
     SettingOff,
     /// no usable graphics card (no adapter, or the device could not be opened)
@@ -45,6 +47,7 @@ impl Reason {
             Reason::Software => "software-renderer",
             Reason::NoSafeAdapter => "no-safe-adapter",
             Reason::DeviceLost => "device-lost",
+            Reason::CardReset => "card-reset",
             Reason::SettingOff => "setting-off",
             Reason::NoCard => "no-card",
             Reason::CardBusy => "card-busy-20s",
@@ -59,11 +62,12 @@ impl Reason {
         !matches!(self, Reason::Reference | Reason::SettingOff | Reason::NoCardStage | Reason::Software)
     }
 
-    const ALL: [Reason; 10] = [
+    const ALL: [Reason; 11] = [
         Reason::Reference,
         Reason::Software,
         Reason::NoSafeAdapter,
         Reason::DeviceLost,
+        Reason::CardReset,
         Reason::SettingOff,
         Reason::NoCard,
         Reason::CardBusy,
@@ -74,7 +78,7 @@ impl Reason {
 }
 
 /// Per-job processor fallbacks of export work, counted by reason (index = position in [`Reason::ALL`]).
-static FALLBACKS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+static FALLBACKS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
 /// Card turns granted to export work.
 static CARD_TURNS: AtomicU64 = AtomicU64::new(0);
 
@@ -165,22 +169,26 @@ impl Outcome {
 
 /// Watches one export job (see the module documentation).
 pub struct Watch {
-    fallbacks: [u64; 10],
+    fallbacks: [u64; 11],
     turns: u64,
     errors: u64,
+    losses: u64,
 }
 
 impl Watch {
     pub fn start() -> Watch {
-        Watch { fallbacks: std::array::from_fn(|i| FALLBACKS[i].load(Ordering::Relaxed)), turns: CARD_TURNS.load(Ordering::Relaxed), errors: crate::gpu_errors() }
+        Watch { fallbacks: std::array::from_fn(|i| FALLBACKS[i].load(Ordering::Relaxed)), turns: CARD_TURNS.load(Ordering::Relaxed), errors: crate::gpu_errors(), losses: crate::gpu_health::losses() }
     }
 
     /// Where the job computed since [`Watch::start`].
     pub fn finish(&self) -> Outcome {
         let turns = CARD_TURNS.load(Ordering::Relaxed) - self.turns;
         let mut reasons: Vec<Reason> = Reason::ALL.iter().copied().filter(|r| FALLBACKS[index(*r)].load(Ordering::Relaxed) > self.fallbacks[index(*r)]).collect();
-        // caught GPU errors (any purpose: they are global; a lost device is named by the session reason)
-        if crate::gpu_errors() > self.errors && !crate::gpu::lost() && !reasons.contains(&Reason::GpuError) {
+        // a loss or a timeout during the job (the card came back for the next one; given up: the session reason)
+        if crate::gpu_health::losses() > self.losses && !crate::gpu::lost() {
+            reasons.push(Reason::CardReset);
+        } else if crate::gpu_errors() > self.errors && !crate::gpu::lost() && !reasons.contains(&Reason::GpuError) {
+            // caught GPU errors (any purpose: they are global)
             reasons.push(Reason::GpuError);
         }
         combine(turns > 0, session_reason(), reasons)
@@ -219,7 +227,7 @@ mod tests {
 
     #[test]
     fn only_export_work_counts() {
-        let w = Watch { fallbacks: std::array::from_fn(|i| FALLBACKS[i].load(Ordering::Relaxed)), turns: CARD_TURNS.load(Ordering::Relaxed), errors: u64::MAX };
+        let w = Watch { fallbacks: std::array::from_fn(|i| FALLBACKS[i].load(Ordering::Relaxed)), turns: CARD_TURNS.load(Ordering::Relaxed), errors: u64::MAX, losses: u64::MAX };
         note_fallback_for(Purpose::Display, Reason::CardBusy);
         note_card(Purpose::Display);
         assert!(FALLBACKS[index(Reason::CardBusy)].load(Ordering::Relaxed) == w.fallbacks[index(Reason::CardBusy)]);

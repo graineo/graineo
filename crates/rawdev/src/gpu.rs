@@ -970,6 +970,13 @@ pub struct Resident {
     _booking: Option<pools::gpu_ledger::Booking>,
 }
 
+impl Resident {
+    /// Card memory it holds.
+    pub fn bytes(&self) -> u64 {
+        self.buf.size()
+    }
+}
+
 /// Books a resident stage of `buf`'s size in the memory book: `refuse` = only when it fits (a new upload; else the
 /// processor computes), otherwise a stage that is on the card already is booked as it is.
 fn book_resident(buf: &wgpu::Buffer, refuse: bool) -> Option<Option<pools::gpu_ledger::Booking>> {

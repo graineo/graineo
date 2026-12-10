@@ -1,5 +1,13 @@
 //! The memory book of the compute device: every image-sized buffer that lives longer than one stage books its bytes
-//! here, against one budget ([`crate::GpuDevice::budget`]).
+//! here, against one budget – the one owner of the card's budget ([`Ledger::budget`]).
+//!
+//! **The budget** is what the card gives the process, as the native API reports it when the device opens (patched
+//! wgpu-hal, [`crate::gpu_device::card_memory`]; wgpu itself reports no memory size), [`NATIVE_SHARE`] of it (the
+//! window's textures and the driver need the rest); integrated cards share the physical memory and keep the share
+//! [`crate::GPU_MEMORY_SHARE`] of it ([`card_budget`]). An out-of-memory error lowers it for the session
+//! ([`Ledger::learn_out_of_memory`]): jobs that no longer fit compute on the processor one by one, the card stays on.
+//! There is one book for the process ([`process_book`]); a device opened again after a loss ([`crate::gpu_health`])
+//! sets its own card's budget in the same book, so owners stay registered across devices.
 //!
 //! Before, five places kept their own accounts next to [`crate::GpuDevice::fits`], which only checked one request
 //! against the budget: the resident images of the Sigma output (4 images / 1 GB), the inputs of the Quattro chain,
@@ -9,16 +17,51 @@
 //!
 //! Now:
 //! - A buffer books its bytes in a [`Class`] and gets a [`Booking`]; dropping the booking gives the bytes back.
-//! - [`Ledger::book`] (and `fits`) make room first: owners of resting buffers (resident images, idle pool buffers)
-//!   register an [`Evict`] and give back their least recently used buffer, across all owners, until the request fits.
-//! - What does not fit even then is refused: the caller computes on the processor instead of the card running out of
-//!   memory.
-//! - `GRAINEO_GPU_TIMING=1` writes the state after every eviction and refusal (`gpu memory: …`); [`Ledger::report`]
-//!   gives it as text.
+//! - Owners of resting buffers (kept for a later job: resident images, idle pool buffers, the cached work buffers and
+//!   the prepared images of the Sigma noise reduction) register an [`Evict`]: they list what rests ([`Resting`]) and
+//!   give one back on request. The book is their one clearing owner:
+//!   - [`Ledger::book`] (and `fits`) make room first, least recently used first across all owners, until the request
+//!     fits; what does not fit even then is refused (the caller computes on the processor instead of the card running
+//!     out of memory);
+//!   - after [`KEEP`] without use a resting buffer is given back (one sweeper thread per book): on Apple Silicon the
+//!     card's memory is the machine's memory, on small graphics cards every byte left lying counts. Not a costly one
+//!     ([`Resting::costly`]: it would have to be computed again), which goes only under pressure or for room;
+//!   - under memory pressure ([`relieve`]): "warn" gives back what was kept only for work ahead (neighbour photos) and
+//!     what rested [`WARN_KEEP`]; "critical" everything resting.
+//! - The state goes to stderr as one line (`gpu memory: …`) whenever buffers are given back (unused, pressure), and –
+//!   with `GRAINEO_GPU_TIMING=1` – after every eviction and refusal and whenever it changed after a job or while idle. [`Ledger::state`] gives
+//!   it to tests, [`Ledger::report`] as text.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How long a resting buffer stays unused before the book gives it back. A series of slider steps or exports reuses
+/// it; a photo looked at for longer than this pays one new allocation (tens of milliseconds) at its next change.
+pub const KEEP: Duration = Duration::from_secs(20);
+
+/// Under memory pressure "warn": resting buffers unused this long go at once (a slider drag in progress keeps its own).
+pub const WARN_KEEP: Duration = Duration::from_secs(5);
+
+/// Share of the native card budget the computing paths plan with: the window's textures (the photo at full size as
+/// f16, 8 bytes per pixel) and the driver need the rest.
+pub const NATIVE_SHARE: f64 = 0.75;
+
+/// A learnt budget never goes below this (previews and small jobs stay on the card).
+pub const FLOOR: u64 = 128 << 20;
+
+/// Budget of a compute device when it opens: `native` is the card's own budget as the native API reports it
+/// ([`crate::gpu_device::card_memory`]). Integrated cards share the physical memory (a share of it, as before);
+/// a discrete card [`NATIVE_SHARE`] of its own memory; unknown: a share of the physical memory, at most 4 GB (2 GB
+/// when that is unknown too). Pure for the test.
+pub fn card_budget(kind: wgpu::DeviceType, physical: Option<u64>, native: Option<u64>) -> u64 {
+    let share = physical.map(|m| (m as f64 * crate::GPU_MEMORY_SHARE) as u64).unwrap_or(2 << 30);
+    match (kind, native) {
+        (wgpu::DeviceType::IntegratedGpu, _) => share,
+        (_, Some(n)) if n > 0 => ((n as f64 * NATIVE_SHARE) as u64).max(FLOOR),
+        _ => share.min(4 << 30),
+    }
+}
 
 /// What a booked buffer is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,19 +70,53 @@ pub enum Class {
     Resident = 0,
     /// images of a running chain ([`crate::GpuImage`])
     Work = 1,
-    /// idle buffers of the buffer pools
+    /// idle buffers of the buffer pools and cached work buffers
     Pool = 2,
 }
 
 const CLASSES: usize = 3;
 const NAMES: [&str; CLASSES] = ["resident", "work", "pool"];
 
+/// One resting buffer (or set of buffers given back together) of an owner.
+#[derive(Clone, Copy, Debug)]
+pub struct Resting {
+    /// the owner's name for it, handed back to [`Evict::evict`]
+    pub id: u64,
+    /// when a job used it last
+    pub used: Instant,
+    /// kept only for work ahead (a neighbour photo computed ahead, see [`crate::card::ahead`])
+    pub ahead: bool,
+    pub bytes: u64,
+    /// giving it back means computing it again (not just a new allocation or an upload): it stays while unused and
+    /// goes only as work ahead, under memory pressure "critical" or when another owner needs the room
+    pub costly: bool,
+}
+
 /// An owner of resting buffers that can give them back.
 pub trait Evict: Send + Sync {
-    /// When its least recently used resting buffer was used last (`None`: nothing to give back right now).
-    fn oldest(&self) -> Option<Instant>;
-    /// Gives back that buffer; the bytes it freed (0 when it was busy meanwhile).
-    fn evict_oldest(&self) -> u64;
+    /// Its resting buffers that could be given back right now (busy ones are left out). Must not wait for a lock a
+    /// job holds: the book asks while a job books its buffers.
+    fn resting(&self) -> Vec<Resting>;
+    /// Gives back the resting buffer `id`; the bytes freed (0 when it is busy or gone meanwhile). Must not wait either.
+    fn evict(&self, id: u64) -> u64;
+}
+
+/// Which resting buffers [`Ledger::release`] gives back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Release {
+    /// unused for at least this long
+    Unused(Duration),
+    /// kept only for work ahead, of any age
+    Ahead,
+    /// all
+    All,
+}
+
+/// Memory pressure of the system, for [`relieve`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Relief {
+    Warn,
+    Critical,
 }
 
 /// The bytes of one buffer in the book; given back on drop.
@@ -67,27 +144,102 @@ impl std::fmt::Debug for Booking {
     }
 }
 
+type Owners = Vec<(&'static str, Weak<dyn Evict>)>;
+
 struct Inner {
-    budget: u64,
+    /// the card's budget ([`card_budget`] of the device in use)
+    budget: AtomicU64,
+    /// lowered by out-of-memory errors (`u64::MAX`: nothing learnt), see [`Ledger::learn_out_of_memory`]
+    learnt: AtomicU64,
     used: [AtomicU64; CLASSES],
-    owners: Mutex<Vec<(&'static str, Weak<dyn Evict>)>>,
-    /// one eviction round at a time (an owner's `evict_oldest` may book again)
+    owners: Mutex<Owners>,
+    /// one eviction round at a time (an owner's `evict` may book again)
     evicting: Mutex<()>,
     refused: AtomicU64,
     evicted: AtomicU64,
+    /// bytes given back by [`Ledger::release`] (unused, pressure)
+    released: AtomicU64,
+    /// the sweeper thread runs
+    sweeping: std::sync::Once,
+    /// the state written last (`log_if_changed`)
+    logged: Mutex<String>,
 }
 
-/// The book of one device.
+/// The state of a book, for tests and measurements.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    pub resident: u64,
+    pub work: u64,
+    pub pool: u64,
+    pub evicted: u64,
+    pub refused: u64,
+    pub released: u64,
+}
+
+/// Test hook `GRAINEO_GPU_BUDGET_MB=<n>` (with `GRAINEO_DATA_DIR`, or in a cargo test program): the card's budget,
+/// whatever the card reports (a small card on a large one).
+pub fn test_budget() -> Option<u64> {
+    static B: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *B.get_or_init(|| {
+        if std::env::var_os("GRAINEO_DATA_DIR").is_none() && sysdirs::test_program_dir().is_none() {
+            return None;
+        }
+        let mb: u64 = std::env::var("GRAINEO_GPU_BUDGET_MB").ok()?.trim().parse().ok()?;
+        (mb > 0).then_some(mb << 20)
+    })
+}
+
+/// A memory book (the process has one, [`process_book`]; tests make their own).
 #[derive(Clone)]
 pub struct Ledger(Arc<Inner>);
 
+/// The one book of the process: every compute device books here, also one opened again after a loss.
+pub fn process_book() -> &'static Ledger {
+    static BOOK: std::sync::OnceLock<Ledger> = std::sync::OnceLock::new();
+    BOOK.get_or_init(|| Ledger::new(card_budget(wgpu::DeviceType::Other, crate::physical_memory(), None)))
+}
+
 impl Ledger {
     pub fn new(budget: u64) -> Ledger {
-        Ledger(Arc::new(Inner { budget, used: Default::default(), owners: Mutex::new(Vec::new()), evicting: Mutex::new(()), refused: AtomicU64::new(0), evicted: AtomicU64::new(0) }))
+        Ledger(Arc::new(Inner {
+            budget: AtomicU64::new(budget),
+            learnt: AtomicU64::new(u64::MAX),
+            used: Default::default(),
+            owners: Mutex::new(Vec::new()),
+            evicting: Mutex::new(()),
+            refused: AtomicU64::new(0),
+            evicted: AtomicU64::new(0),
+            released: AtomicU64::new(0),
+            sweeping: std::sync::Once::new(),
+            logged: Mutex::new(String::new()),
+        }))
     }
 
+    /// The bytes all booked buffers may take together: the card's budget, lowered by what out-of-memory errors taught.
     pub fn budget(&self) -> u64 {
-        self.0.budget
+        self.0.budget.load(Ordering::Relaxed).min(self.0.learnt.load(Ordering::Relaxed))
+    }
+
+    /// The card's budget (a device opened, also again after a loss). `same_card`: the card did not change, so what an
+    /// out-of-memory error taught stays; on another card it is forgotten.
+    pub fn set_card_budget(&self, bytes: u64, same_card: bool) {
+        self.0.budget.store(bytes, Ordering::Relaxed);
+        if !same_card {
+            self.0.learnt.store(u64::MAX, Ordering::Relaxed);
+        }
+    }
+
+    /// A job that tried to take `tried` more bytes (besides what is booked) ran out of card memory: the budget goes
+    /// below what was booked plus that (three quarters of it, at least [`FLOOR`]), and every resting buffer is given
+    /// back. Jobs that no longer fit then compute on the processor one by one instead of the card being switched off.
+    /// The new budget.
+    pub fn learn_out_of_memory(&self, tried: u64) -> u64 {
+        let before = self.budget();
+        let at = self.used().saturating_add(tried).min(before);
+        let lowered = (at / 4 * 3).max(FLOOR).min(before);
+        self.0.learnt.fetch_min(lowered, Ordering::AcqRel);
+        self.release(Release::All, "out of card memory");
+        lowered
     }
 
     /// Bytes booked in all classes.
@@ -100,38 +252,65 @@ impl Ledger {
         self.0.used[class as usize].load(Ordering::Relaxed)
     }
 
-    /// Registers an owner of resting buffers (kept as long as the caller keeps its `Arc`).
+    /// Is there room for `bytes` more without giving anything back (a look, no booking)?
+    pub fn has_room(&self, bytes: u64) -> bool {
+        self.used().saturating_add(bytes) <= self.budget()
+    }
+
+    /// Registers an owner of resting buffers (kept as long as the caller keeps its `Arc`); the first one starts the
+    /// sweeper that gives back what rested [`KEEP`].
     pub fn register(&self, name: &'static str, owner: &Arc<dyn Evict>) {
         let mut o = self.0.owners.lock().unwrap_or_else(|e| e.into_inner());
         o.retain(|(_, w)| w.strong_count() > 0);
         o.push((name, Arc::downgrade(owner)));
+        drop(o);
+        self.0.sweeping.call_once(|| {
+            let book = Arc::downgrade(&self.0);
+            let _ = std::thread::Builder::new().name("gpu memory sweeper".into()).spawn(move || loop {
+                std::thread::sleep(KEEP / 4);
+                let Some(inner) = book.upgrade() else { return };
+                let ledger = Ledger(inner);
+                if ledger.release(Release::Unused(KEEP), "unused 20 s") == 0 {
+                    ledger.log_if_changed();
+                }
+            });
+        });
+    }
+
+    /// The resting buffers of all owners, least recently used first.
+    fn resting(&self) -> Vec<(&'static str, Arc<dyn Evict>, Resting)> {
+        let owners: Vec<(&'static str, Arc<dyn Evict>)> = self.0.owners.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(|(n, w)| w.upgrade().map(|o| (*n, o))).collect();
+        let mut all: Vec<(&'static str, Arc<dyn Evict>, Resting)> = owners.iter().flat_map(|(n, o)| o.resting().into_iter().map(move |r| (*n, o.clone(), r))).collect();
+        all.sort_by_key(|(_, _, r)| r.used);
+        all
     }
 
     /// Makes room for `bytes` more by giving back resting buffers, least recently used first across all owners;
     /// `true` when they fit then.
     pub fn make_room(&self, bytes: u64) -> bool {
-        if self.used().saturating_add(bytes) <= self.0.budget {
+        let budget = self.budget();
+        if self.used().saturating_add(bytes) <= budget {
             return true;
         }
-        if bytes > self.0.budget {
+        if bytes > budget {
             return false;
         }
         // an owner evicting books nothing, but a nested request (from an owner's lock) must not wait for this round
-        let Ok(_round) = self.0.evicting.try_lock() else { return self.used().saturating_add(bytes) <= self.0.budget };
-        while self.used().saturating_add(bytes) > self.0.budget {
-            let owners: Vec<(&'static str, Arc<dyn Evict>)> = self.0.owners.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(|(n, w)| w.upgrade().map(|o| (*n, o))).collect();
-            let Some((name, oldest)) = owners.iter().filter_map(|(n, o)| o.oldest().map(|t| (*n, t, o))).min_by_key(|(_, t, _)| *t).map(|(n, _, o)| (n, o.clone())) else { break };
-            let freed = oldest.evict_oldest();
-            if freed == 0 {
-                // busy right now: nothing else of it this round
+        let Ok(_round) = self.0.evicting.try_lock() else { return self.used().saturating_add(bytes) <= budget };
+        for (name, owner, r) in self.resting() {
+            if self.used().saturating_add(bytes) <= budget {
                 break;
             }
-            self.0.evicted.fetch_add(1, Ordering::Relaxed);
-            if crate::gpu_timing::enabled() {
-                eprintln!("[{}] gpu memory: evicted {} MB of {name}; {}", crate::gpu_timing::stamp(), freed >> 20, self.report());
+            // busy right now: the next one
+            let freed = owner.evict(r.id);
+            if freed > 0 {
+                self.0.evicted.fetch_add(1, Ordering::Relaxed);
+                if crate::gpu_timing::enabled() {
+                    eprintln!("[{}] gpu memory: evicted {} MB of {name}; {}", crate::gpu_timing::stamp(), freed >> 20, self.report());
+                }
             }
         }
-        self.used().saturating_add(bytes) <= self.0.budget
+        self.used().saturating_add(bytes) <= budget
     }
 
     /// Books `bytes` in `class` after making room; `None` when they do not fit (the caller computes on the processor).
@@ -153,19 +332,117 @@ impl Ledger {
         Booking { ledger: self.0.clone(), class, bytes }
     }
 
-    /// The state as one line: `used/budget MB (resident …, work …, pool …), evicted n, refused n`.
+    /// Gives back the resting buffers `what` names, across all owners; writes one line (`why`) when it gave back any.
+    /// The bytes freed.
+    pub fn release(&self, what: Release, why: &str) -> u64 {
+        let now = Instant::now();
+        let Ok(_round) = self.0.evicting.try_lock() else { return 0 };
+        let mut freed = 0;
+        let mut names: Vec<&'static str> = Vec::new();
+        for (name, owner, r) in self.resting() {
+            let take = match what {
+                Release::Unused(d) => !r.costly && now.saturating_duration_since(r.used) >= d,
+                Release::Ahead => r.ahead,
+                Release::All => true,
+            };
+            if !take {
+                continue;
+            }
+            let f = owner.evict(r.id);
+            if f > 0 {
+                freed += f;
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        self.0.released.fetch_add(freed, Ordering::Relaxed);
+        // one line per release of at least 1 MB (small idle pool buffers come and go all the time)
+        if freed >= 1 << 20 {
+            let line = self.report();
+            eprintln!("[{}] gpu memory: gave back {:.1} MB ({why}: {}); {line}", crate::gpu_timing::stamp(), freed as f64 / (1 << 20) as f64, names.join(", "));
+            *self.0.logged.lock().unwrap_or_else(|e| e.into_inner()) = line;
+        }
+        freed
+    }
+
+    /// The state for tests and measurements.
+    pub fn state(&self) -> State {
+        let u = |c: Class| self.used_in(c);
+        State {
+            resident: u(Class::Resident),
+            work: u(Class::Work),
+            pool: u(Class::Pool),
+            evicted: self.0.evicted.load(Ordering::Relaxed),
+            refused: self.0.refused.load(Ordering::Relaxed),
+            released: self.0.released.load(Ordering::Relaxed),
+        }
+    }
+
+    /// The resting buffers per owner right now: (name, count, bytes), for tests and measurements.
+    pub fn owners(&self) -> Vec<(&'static str, usize, u64)> {
+        let mut out: Vec<(&'static str, usize, u64)> = Vec::new();
+        for (name, _, r) in self.resting() {
+            match out.iter_mut().find(|(n, _, _)| *n == name) {
+                Some(e) => {
+                    e.1 += 1;
+                    e.2 += r.bytes;
+                }
+                None => out.push((name, 1, r.bytes)),
+            }
+        }
+        out
+    }
+
+    /// The state as one line: `used/budget MB (resident …, work …, pool …), evicted n, refused n, released n MB`.
     pub fn report(&self) -> String {
         let mb = |c: usize| self.0.used[c].load(Ordering::Relaxed) >> 20;
         format!(
-            "{}/{} MB (resident {}, work {}, pool {}), evicted {}, refused {}",
+            "{}/{} MB (resident {}, work {}, pool {}), evicted {}, refused {}, given back {} MB",
             self.used() >> 20,
-            self.0.budget >> 20,
+            self.budget() >> 20,
             mb(0),
             mb(1),
             mb(2),
             self.0.evicted.load(Ordering::Relaxed),
-            self.0.refused.load(Ordering::Relaxed)
+            self.0.refused.load(Ordering::Relaxed),
+            self.0.released.load(Ordering::Relaxed) >> 20
         )
+    }
+
+    /// With `GRAINEO_GPU_TIMING=1`: the state as one line when it changed since the last one (after a job, while idle).
+    pub fn log_if_changed(&self) {
+        if !crate::gpu_timing::enabled() {
+            return;
+        }
+        let now = self.report();
+        let mut last = self.0.logged.lock().unwrap_or_else(|e| e.into_inner());
+        if *last != now {
+            eprintln!("[{}] gpu memory: {now}", crate::gpu_timing::stamp());
+            *last = now;
+        }
+    }
+}
+
+/// Memory pressure of the system: gives back resting card buffers of the shared device (never opens it). "Warn": what
+/// was kept only for work ahead, and what rested [`WARN_KEEP`]; "critical": everything resting, also the idle buffers
+/// of pools outside the book. The photo's work in progress is never touched: only resting buffers go.
+pub fn relieve(level: Relief) -> u64 {
+    if crate::gpu_device::opened().is_none() {
+        return 0;
+    }
+    let freed = relieve_on(process_book(), level);
+    if level == Relief::Critical {
+        crate::gpu_buffers::release_idle_buffers();
+    }
+    freed
+}
+
+/// [`relieve`] for one book.
+fn relieve_on(ledger: &Ledger, level: Relief) -> u64 {
+    match level {
+        Relief::Warn => ledger.release(Release::Ahead, "memory pressure warn") + ledger.release(Release::Unused(WARN_KEEP), "memory pressure warn"),
+        Relief::Critical => ledger.release(Release::All, "memory pressure critical"),
     }
 }
 
@@ -175,43 +452,135 @@ mod tests {
 
     struct Owner {
         ledger: Ledger,
-        kept: Mutex<Vec<(Instant, Booking)>>,
+        kept: Mutex<Vec<(Instant, bool, Booking)>>,
     }
 
     impl Evict for Owner {
-        fn oldest(&self) -> Option<Instant> {
-            self.kept.lock().unwrap().iter().map(|(t, _)| *t).min()
+        fn resting(&self) -> Vec<Resting> {
+            self.kept.lock().unwrap().iter().enumerate().map(|(i, (t, ahead, b))| Resting { id: i as u64, used: *t, ahead: *ahead, bytes: b.bytes(), costly: false }).collect()
         }
-        fn evict_oldest(&self) -> u64 {
+        fn evict(&self, id: u64) -> u64 {
             let mut k = self.kept.lock().unwrap();
-            let Some(i) = k.iter().enumerate().min_by_key(|(_, (t, _))| *t).map(|(i, _)| i) else { return 0 };
-            k.remove(i).1.bytes()
+            if id as usize >= k.len() {
+                return 0;
+            }
+            // the ids are positions: leave a hole instead of shifting the others
+            let b = std::mem::replace(&mut k[id as usize].2, self.ledger.book_anyway(Class::Work, 0));
+            k[id as usize].0 = Instant::now() + Duration::from_secs(3600);
+            b.bytes()
         }
+    }
+
+    fn owner(l: &Ledger) -> Arc<Owner> {
+        Arc::new(Owner { ledger: l.clone(), kept: Mutex::new(Vec::new()) })
     }
 
     #[test]
     fn books_evicts_least_recent_across_owners_and_refuses() {
         let l = Ledger::new(100);
-        let a = Arc::new(Owner { ledger: l.clone(), kept: Mutex::new(Vec::new()) });
-        let b = Arc::new(Owner { ledger: l.clone(), kept: Mutex::new(Vec::new()) });
+        let a = owner(&l);
+        let b = owner(&l);
         let (ad, bd): (Arc<dyn Evict>, Arc<dyn Evict>) = (a.clone(), b.clone());
         l.register("a", &ad);
         l.register("b", &bd);
         let t0 = Instant::now();
-        a.kept.lock().unwrap().push((t0, a.ledger.book(Class::Resident, 40).unwrap()));
-        b.kept.lock().unwrap().push((t0 + std::time::Duration::from_millis(1), b.ledger.book(Class::Pool, 40).unwrap()));
+        a.kept.lock().unwrap().push((t0, false, a.ledger.book(Class::Resident, 40).unwrap()));
+        b.kept.lock().unwrap().push((t0 + Duration::from_millis(1), false, b.ledger.book(Class::Pool, 40).unwrap()));
         assert_eq!(l.used(), 80);
         // 30 more: the oldest (a's) goes
         let w = l.book(Class::Work, 30).unwrap();
-        assert_eq!((a.kept.lock().unwrap().len(), b.kept.lock().unwrap().len()), (0, 1));
         assert_eq!(l.used(), 70);
+        assert_eq!(l.used_in(Class::Resident), 0);
         // more than the budget: refused, nothing evicted for it
         assert!(l.book(Class::Work, 101).is_none());
-        // 60 more: b's goes, then still too much → refused
+        // 80 more: b's goes, then still too much → refused
         assert!(l.book(Class::Work, 80).is_none());
-        assert_eq!(b.kept.lock().unwrap().len(), 0);
+        assert_eq!(l.used_in(Class::Pool), 0);
         drop(w);
         assert_eq!(l.used(), 0);
         assert!(l.report().contains("refused 2"));
+        assert_eq!(l.state().evicted, 2);
+    }
+
+    #[test]
+    fn release_takes_unused_ahead_or_all() {
+        let l = Ledger::new(1000);
+        let a = owner(&l);
+        let ad: Arc<dyn Evict> = a.clone();
+        l.register("a", &ad);
+        let now = Instant::now();
+        let old = now - Duration::from_secs(30);
+        {
+            let mut k = a.kept.lock().unwrap();
+            k.push((old, false, l.book(Class::Pool, 100).unwrap()));
+            k.push((now, true, l.book(Class::Resident, 200).unwrap()));
+            k.push((now, false, l.book(Class::Resident, 300).unwrap()));
+        }
+        assert_eq!(l.owners(), vec![("a", 3, 600)]);
+        // unused 20 s: only the old one
+        assert_eq!(l.release(Release::Unused(KEEP), "test"), 100);
+        // ahead: the neighbour's
+        assert_eq!(l.release(Release::Ahead, "test"), 200);
+        assert_eq!(l.state().resident, 300);
+        // all: the rest
+        l.release(Release::All, "test");
+        assert_eq!(l.used(), 0);
+        assert_eq!(l.state().released, 600);
+    }
+
+    #[test]
+    fn costly_buffers_stay_while_unused() {
+        struct Costly(Mutex<Option<Booking>>, Instant);
+        impl Evict for Costly {
+            fn resting(&self) -> Vec<Resting> {
+                self.0.lock().unwrap().as_ref().map(|b| vec![Resting { id: 0, used: self.1, ahead: false, bytes: b.bytes(), costly: true }]).unwrap_or_default()
+            }
+            fn evict(&self, _: u64) -> u64 {
+                self.0.lock().unwrap().take().map_or(0, |b| b.bytes())
+            }
+        }
+        let l = Ledger::new(1000);
+        let c = Arc::new(Costly(Mutex::new(l.book(Class::Resident, 300)), Instant::now() - Duration::from_secs(60)));
+        let cd: Arc<dyn Evict> = c.clone();
+        l.register("c", &cd);
+        assert_eq!(l.release(Release::Unused(KEEP), "test"), 0);
+        assert_eq!(relieve_on(&l, Relief::Warn), 0);
+        assert_eq!(l.release(Release::All, "test"), 300);
+    }
+
+    /// A 2-GB card (GTX 1050 under Vulkan/Direct3D 12) gets three quarters of what the system gives the process, not
+    /// a share of the machine's memory (before 1.9.1: 4 GB on a 16-GB notebook, twice the card).
+    #[test]
+    fn the_budget_comes_from_the_card() {
+        const GB: u64 = 1 << 30;
+        let discrete = wgpu::DeviceType::DiscreteGpu;
+        assert_eq!(card_budget(discrete, Some(16 * GB), Some(2 * GB)), 3 * GB / 2);
+        assert_eq!(card_budget(discrete, Some(64 * GB), None), 4 * GB, "unknown card memory: capped share of the machine");
+        assert_eq!(card_budget(wgpu::DeviceType::IntegratedGpu, Some(16 * GB), Some(GB)), 4 * GB, "integrated: share of the machine");
+        assert_eq!(card_budget(discrete, None, Some(64 << 20)), FLOOR);
+        assert_eq!(card_budget(wgpu::DeviceType::IntegratedGpu, None, None), 2 * GB);
+    }
+
+    /// An out-of-memory error lowers the budget below what was booked plus the job, gives back what rests, and a
+    /// device opened again on the same card keeps the lesson (another card forgets it).
+    #[test]
+    fn out_of_memory_lowers_the_budget_once_per_lesson() {
+        let l = Ledger::new(2000 << 20);
+        let o = owner(&l);
+        o.kept.lock().unwrap().push((Instant::now(), false, l.book(Class::Resident, 400 << 20).unwrap()));
+        let od: Arc<dyn Evict> = o.clone();
+        l.register("o", &od);
+        let held = l.book(Class::Work, 600 << 20).unwrap();
+        // 400 resting + 600 work + 800 tried = 1800 → 1350
+        assert_eq!(l.learn_out_of_memory(800 << 20), 1350 << 20);
+        assert_eq!(l.budget(), 1350 << 20);
+        assert_eq!(l.used_in(Class::Resident), 0, "resting buffers given back");
+        drop(held);
+        l.set_card_budget(2000 << 20, true);
+        assert_eq!(l.budget(), 1350 << 20, "same card: the lesson stays");
+        l.set_card_budget(3000 << 20, false);
+        assert_eq!(l.budget(), 3000 << 20, "another card: forgotten");
+        assert_eq!(Ledger::new(256 << 20).learn_out_of_memory(1 << 30), 192 << 20);
+        assert_eq!(Ledger::new(100 << 20).learn_out_of_memory(1 << 30), 100 << 20, "never above the budget");
     }
 }

@@ -2698,6 +2698,55 @@ pub fn kv_row_tip(ui: &mut egui::Ui, key: &str, value: &str, clickable: bool, ti
     response
 }
 
+/// Row of a text of several lines (description): label column like [`kv_row_tip`], the whole value wrapped below
+/// each other with its own line breaks, up to `max_lines` lines high; a longer text scrolls inside the value. The value
+/// is clickable (`tip` on hover). Returns the value's response.
+pub fn kv_row_lines(ui: &mut egui::Ui, key: &str, value: &str, max_lines: usize, tip: &str) -> egui::Response {
+    let width = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left()).max(0.0);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let key_galley = caps(ui.painter(), key, egui::FontId::proportional(SMALL_SIZE), TEXT_DIM());
+    let key_w = key_galley.size().x;
+    let key_col = kv_key_column(ui, key_w, width).max(KV_KEY_MIN.min(width * KV_KEY_SHARE)).floor();
+    // room for the scroll bar, so the wrapping does not change when it appears
+    let value_width = (width - key_col - KV_GAP - 8.0).max(0.0);
+    let text_h = ui.painter().layout(value.to_owned(), font.clone(), TEXT(), value_width).size().y;
+    let line_h = ui.painter().layout_no_wrap("Ag".to_owned(), font.clone(), TEXT()).size().y;
+    let max_h = line_h * max_lines as f32;
+    let shown_h = text_h.min(max_h).max(line_h);
+    let top = (20.0 - line_h).max(0.0) / 2.0;
+    let row_h = (shown_h + 2.0 * top).max(20.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::hover());
+    let key_rect = egui::Rect::from_min_size(rect.min, egui::vec2(key_col, 20.0));
+    let key_response = ui.interact(key_rect, ui.scope_id().with(("kv-key", key)), egui::Sense::hover());
+    ui.painter().with_clip_rect(key_rect.intersect(ui.clip_rect())).galley(egui::pos2(key_rect.left(), key_rect.center().y - key_galley.size().y / 2.0), key_galley, TEXT_DIM());
+    if key_w > key_col + 0.5 {
+        hover_tip(ui, &key_response, key);
+    }
+    // the first line sits where a one-line value would (centred in the 20 pt row)
+    let value_rect = egui::Rect::from_min_max(egui::pos2(rect.left() + key_col + KV_GAP, rect.top() + top), rect.max);
+    let response = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(value_rect).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("kv-lines", key))
+                .max_height(max_h)
+                .min_scrolled_height(max_h)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let hot = ui.rect_contains_pointer(value_rect);
+                    let text = egui::RichText::new(value).color(if hot { TEXT_STRONG() } else { TEXT() });
+                    let text = if hot { text.underline() } else { text };
+                    ui.set_width(value_width);
+                    ui.add(egui::Label::new(text).wrap().sense(egui::Sense::click()))
+                })
+                .inner
+        })
+        .inner;
+    if !tip.is_empty() {
+        hover_tip(ui, &response, tip);
+    }
+    response
+}
+
 /// Size of the on/off switch: square-cornered rocker, about as high as the slider text.
 pub const SWITCH_SIZE: egui::Vec2 = egui::vec2(24.0, 12.0);
 /// Operating area of a switch that stands in a row of icon buttons (section header, slider name line): as high as
@@ -4214,8 +4263,10 @@ pub fn quick_badge(painter: &egui::Painter, image: egui::Rect, inside: bool, hov
 
 /// Grid of aspect ratios (crop): per cell a rectangle in that ratio and the
 /// label below. `ratios[i]` is landscape (≥ 1) or `None` for "Free"; `landscape` determines
-/// the orientation of the rectangles. Returns: clicked entry.
-pub fn aspect_grid(ui: &mut egui::Ui, items: &[(Option<f32>, &str)], selected: Option<usize>, landscape: bool) -> Option<usize> {
+/// the orientation of the rectangles. Cells from `removable_from` on (own formats)
+/// have a context menu "Format entfernen". Returns (clicked, removed).
+pub fn aspect_grid(ui: &mut egui::Ui, items: &[(Option<f32>, &str)], selected: Option<usize>, landscape: bool, removable_from: usize) -> (Option<usize>, Option<usize>) {
+    let mut removed = None;
     let cols = 5;
     let w = ui.available_width();
     let gap = 4.0;
@@ -4263,8 +4314,16 @@ pub fn aspect_grid(ui: &mut egui::Ui, items: &[(Option<f32>, &str)], selected: O
         if resp.clicked() {
             clicked = Some(i);
         }
+        if i >= removable_from {
+            resp.context_menu(|ui| {
+                if ui.button(crate::tr("Format entfernen")).clicked() {
+                    removed = Some(i);
+                    ui.close();
+                }
+            });
+        }
     }
-    clicked
+    (clicked, removed)
 }
 
 /// Two small icon buttons landscape/portrait (lying and standing rectangle). Returns: toggled?
@@ -5925,6 +5984,96 @@ pub fn drawn_icon_button_tip(ui: &mut egui::Ui, rect: egui::Rect, salt: &str, ic
 /// Commands that open a dialog end with "…" in their text. Closes the menu when clicked. Returns: clicked.
 pub fn menu_item(ui: &mut egui::Ui, text: &str, shortcut: &str, enabled: bool) -> bool {
     let mut b = egui::Button::new(text);
+    if !shortcut.is_empty() {
+        b = b.shortcut_text(egui::RichText::new(shortcut).color(TEXT_DIM()));
+    }
+    let clicked = ui.add_enabled(enabled, b).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+/// A tool menu (the ⋯ menus of the photo toolbars) of [`ToolMenu::row`]s with a fixed width: `body` first runs
+/// in an invisible sizing pass that measures the widest row (symbol, name, gap, widest shortcut, check column),
+/// then once for real with exactly that width (at most the window width minus a margin), so the menu fits its
+/// content and never changes width between frames. Taller than `max_height`: the rows scroll inside the menu.
+/// `body` must not act in the sizing pass: [`ToolMenu::row`] returns `false` there.
+pub fn tool_menu(ui: &mut egui::Ui, max_height: f32, mut body: impl FnMut(&mut egui::Ui, &ToolMenu)) {
+    let sizing = ToolMenu { measuring: true, width: std::cell::Cell::new(0.0), name_w: std::cell::Cell::new(0.0), key_w: std::cell::Cell::new(0.0) };
+    let mut hidden = ui.new_child(egui::UiBuilder::new().invisible().sizing_pass());
+    body(&mut hidden, &sizing);
+    let gap = if sizing.key_w.get() > 0.0 { MENU_KEY_GAP } else { 0.0 };
+    let needed = MENU_TEXT_X + sizing.name_w.get() + gap + sizing.key_w.get() + MENU_CHECK_W;
+    let width = needed.max(MENU_MIN_W).min(ui.ctx().content_rect().width() - 32.0);
+    let real = ToolMenu { measuring: false, width: std::cell::Cell::new(width), name_w: sizing.name_w, key_w: sizing.key_w };
+    ui.set_width(width);
+    egui::ScrollArea::vertical().max_height(max_height.max(120.0)).auto_shrink([true, true]).show(ui, |ui| {
+        ui.set_width(width);
+        body(ui, &real);
+    });
+}
+
+const MENU_TEXT_X: f32 = 30.0;
+const MENU_KEY_GAP: f32 = 24.0;
+const MENU_CHECK_W: f32 = 26.0;
+const MENU_MIN_W: f32 = 200.0;
+
+/// Rows of a [`tool_menu`].
+pub struct ToolMenu {
+    measuring: bool,
+    width: std::cell::Cell<f32>,
+    name_w: std::cell::Cell<f32>,
+    key_w: std::cell::Cell<f32>,
+}
+
+impl ToolMenu {
+    /// One row: symbol or colour swatch, name, the keyboard shortcut right-aligned and dimmed (`key`, display text
+    /// from [`crate::shortcuts`], empty = none) and a check symbol in a fixed column for switched-on toggles.
+    /// Returns: clicked (never in the sizing pass).
+    pub fn row(&self, ui: &mut egui::Ui, icon: Option<Icon>, swatch: Option<Color32>, name: &str, key: &str, on: bool) -> bool {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let painter = ui.painter().clone();
+        let name_g = painter.layout_no_wrap(name.to_string(), font.clone(), TEXT());
+        let key_g = painter.layout_no_wrap(key.to_string(), font, TEXT_DIM());
+        if self.measuring {
+            self.name_w.set(self.name_w.get().max(name_g.size().x));
+            self.key_w.set(self.key_w.get().max(key_g.size().x));
+            ui.allocate_exact_size(egui::vec2(1.0, 24.0), egui::Sense::hover());
+            return false;
+        }
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(self.width.get(), 24.0), egui::Sense::click());
+        if resp.hovered() {
+            painter.rect_filled(r, 0.0, gray(0x36));
+        }
+        let icon_rect = egui::Rect::from_center_size(egui::pos2(r.left() + 14.0, r.center().y), egui::vec2(15.0, 15.0));
+        if let Some(ic) = icon {
+            paint_icon(&painter, icon_rect, ic, TEXT());
+        }
+        if let Some(c) = swatch {
+            painter.rect_filled(icon_rect.shrink(2.0), 0.0, c);
+        }
+        painter.galley(egui::pos2(r.left() + MENU_TEXT_X, r.center().y - name_g.size().y / 2.0), name_g, TEXT());
+        if !key.is_empty() {
+            painter.galley(egui::pos2(r.right() - MENU_CHECK_W - key_g.size().x, r.center().y - key_g.size().y / 2.0), key_g, TEXT_DIM());
+        }
+        if on {
+            let c = egui::pos2(r.right() - MENU_CHECK_W / 2.0, r.center().y);
+            paint_icon(&painter, egui::Rect::from_center_size(c, egui::vec2(14.0, 14.0)), Icon::Check, TEXT());
+        }
+        resp.clicked()
+    }
+}
+
+/// [`menu_item`] of a toggle: the check symbol ([`Icon::Check`]) in a fixed column before the text while on,
+/// the same room empty while off. Closes the menu when clicked. Returns: clicked.
+pub fn menu_item_checked(ui: &mut egui::Ui, on: bool, text: &str, shortcut: &str, enabled: bool) -> bool {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::default();
+    let mark = if on { TEXT_DIM() } else { Color32::TRANSPARENT };
+    job.append(&Icon::Check.glyph().to_string(), 0.0, egui::TextFormat { font_id: icon_font(font.size), color: mark, valign: egui::Align::Center, ..Default::default() });
+    job.append(text, 8.0, egui::TextFormat { font_id: font, color: Color32::PLACEHOLDER, valign: egui::Align::Center, ..Default::default() });
+    let mut b = egui::Button::new(job);
     if !shortcut.is_empty() {
         b = b.shortcut_text(egui::RichText::new(shortcut).color(TEXT_DIM()));
     }

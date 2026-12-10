@@ -73,7 +73,8 @@ fn file_values(r: &rusqlite::Row, at: usize) -> rusqlite::Result<FileValues> {
 
 fn write_values(c: &rusqlite::Connection, file: i64, v: &FileValues, exif: i64) -> rusqlite::Result<()> {
     c.execute(
-        "UPDATE file SET camera=?2, capture_time=?3, lens=?4, aperture=?5, focal_length=?6, iso=?7, time=?8, width=?9, height=?10, orientation=?11, exif=?12 WHERE id=?1",
+        // the texts of the file (search words, IPTC fields: `crate::text_fields`) are read again by the next header pass
+        "UPDATE file SET camera=?2, capture_time=?3, lens=?4, aperture=?5, focal_length=?6, iso=?7, time=?8, width=?9, height=?10, orientation=?11, exif=?12, text_read=0 WHERE id=?1",
         params![file, v.camera, v.capture, v.lens, v.aperture, v.focal, v.iso, v.time, v.width, v.height, v.orientation, exif],
     )?;
     Ok(())

@@ -20,7 +20,8 @@ const TILE_BORDER: usize = 9;
 /// Border (pixels) that RCD leaves to the mean demosaic.
 pub const RCD_BORDER: usize = 9;
 const TS: usize = 194;
-const TSN: usize = TS - 2 * TILE_BORDER;
+/// Tile step: tiles start every `TSN` rows/columns from the image origin (`crate::bands` aligns its slices to it).
+pub(crate) const TSN: usize = TS - 2 * TILE_BORDER;
 const EPS: f32 = 1e-5;
 const EPSSQ: f32 = 1e-10;
 

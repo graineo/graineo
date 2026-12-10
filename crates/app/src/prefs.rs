@@ -1137,6 +1137,18 @@ fn interface_section(ui: &mut egui::Ui, ctx: &egui::Context) {
             }
         });
         separator(ui);
+        // the spinner of the photo on screen (work_step.rs): only for a longer wait (default) or always, also ⌃⌥I
+        let tip = crate::trf!("Kreisel und Rechenschritt am Foto. Bei längerem Warten: erst nach {n} s, dann mit dem Grund. Kurze Arbeit bleibt still", n = crate::perf_mode::tuning().spinner_after);
+        row(ui, &crate::tr("Rechenanzeige"), Some(&tip), |ui| {
+            use crate::work_step::Indicator;
+            let mut v = crate::work_step::indicator();
+            let r = lr::segmented(ui, &mut v, &[(Indicator::Long, crate::tr("Bei längerem Warten")), (Indicator::Always, crate::tr("Immer"))]);
+            if r {
+                crate::work_step::set_indicator(v);
+            }
+            ui.label(egui::RichText::new(crate::shortcuts::display("spinner_info")).color(lr::TEXT_DIM()));
+        });
+        separator(ui);
         // info lines below the photos of the grid (cell_info.rs), default off
         row(ui, crate::tr("Infozeilen"), None, |ui| {
             let lines = crate::cell_info::lines();
@@ -1259,6 +1271,7 @@ fn library(ui: &mut egui::Ui) {
         show_work(ui, "einlesen");
         show_blocked(ui, &["einlesen"], false);
     });
+    crate::label_names_ui::prefs_group(ui);
     // series and stacks (library_series.rs, series_job.rs): detection, collapsing, what ⇧X does in the review
     group(ui, crate::tr("Serien und Stapel"), |ui| {
         row(ui, crate::tr("Serien automatisch erkennen"), Some(crate::tr("Fotos derselben Kamera, kurz nacheinander und mit gleichem Motiv, leise im Hintergrund.")), |ui| {
@@ -1642,7 +1655,7 @@ fn develop_section(ui: &mut egui::Ui) {
     });
     // Operating mode for slower computers (`perf_mode`), everything on the processor, timing log and report
     group(ui, crate::tr("Leistung"), |ui| {
-        row(ui, crate::tr("Betriebsart"), Some(crate::tr("Sparsam wartet auf einem Foto etwas länger, bevor die genaue Ansicht gerechnet wird, rechnet nichts im Voraus und hält weniger Fotos im Speicher. Das Ergebnis bleibt gleich: Zoom, Rauschregler und Export rechnen sofort genau. Automatisch wählt nach den gemessenen Rechenzeiten dieses Rechners und rechnet bei Akku, Stromsparmodus, Wärme oder knappem Speicher vorübergehend sparsam")), |ui| {
+        row(ui, crate::tr("Betriebsart"), Some(crate::tr("Sparsam schont schwache Rechner: Eingepasst zeigt graineo die Vorschau; die volle Auflösung anderer Formate entsteht erst beim Hineinzoomen, die genaue Ansicht von Sigma-Fotos nach kurzer Wartezeit (beim Zoomen und an den Rauschreglern sofort). Nichts wird im Voraus gerechnet, weniger Fotos bleiben im Speicher. Genau bereitet in Ruhepausen auch die volle Auflösung vor, damit Hineinzoomen sofort scharf ist. Zoom auf 100 % und Export sind in beiden immer genau. Automatisch wählt nach den gemessenen Rechenzeiten dieses Rechners. Akku, Stromsparmodus, Wärme oder knapper Speicher ändern nie die Ansicht, sie sparen nur im Hintergrund: nichts im Voraus, weniger Fotos im Speicher")), |ui| {
             let mut c = crate::perf_mode::choice();
             crate::lr::combo("prefs-perf-mode").selected_text(c.name()).width(150.0).show_ui(ui, |ui| {
                 for k in crate::perf_mode::Choice::ALL {
@@ -1653,7 +1666,11 @@ fn develop_section(ui: &mut egui::Ui) {
             });
         });
         let st = crate::perf_mode::status();
-        let why = st.cause.text();
+        // the saving state beside the class: it saves only in the background
+        let why = match st.saving {
+            Some(c) => format!("{} · {}", st.cause.text(), c.text()),
+            None => st.cause.text(),
+        };
         row(ui, crate::tr("Rechnet jetzt"), Some(why.as_str()), |ui| {
             if !st.factors.is_empty() && lr::secondary_button(ui, None, "Neu messen").clicked() {
                 crate::perf_mode::reset_measurements();
@@ -1682,7 +1699,7 @@ fn develop_section(ui: &mut egui::Ui) {
         separator(ui);
         if crate::graphics_api::offered() {
             let auto = crate::graphics_api::current_backend().map_or(String::new(), |b| format!(" ({})", crate::trf!("jetzt {api}", api = crate::tr(crate::graphics_api::label_now(b)))));
-            row(ui, crate::tr("Grafikschnittstelle"), Some(crate::tr("Wirkt beim nächsten Start. Ohne Grafikkarte zeichnet und rechnet graineo nur auf dem Prozessor: langsamer, aber unabhängig vom Grafiktreiber")), |ui| {
+            row(ui, crate::tr("Grafikschnittstelle"), Some(crate::tr("Wirkt beim nächsten Start, mit Rückfrage und Rückkehr nach 15 s ohne Antwort. Ohne Grafikkarte zeichnet und rechnet graineo nur auf dem Prozessor: langsamer, aber unabhängig vom Grafiktreiber. ⇧ beim Start halten setzt auf Automatisch zurück")), |ui| {
                 let now = crate::graphics_api::setting();
                 let shown = format!("{}{}", crate::tr(crate::graphics_api::label(&now)), if now == "auto" { auto.as_str() } else { "" });
                 crate::lr::combo("prefs-graphics-api").selected_text(shown).width(230.0).show_ui(ui, |ui| {

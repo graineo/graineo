@@ -1,9 +1,10 @@
 //! Photos of a folder only being viewed ("Ordner ansehen", `Source::Browse`) have no library entry. Functions that
-//! need one (collections, keywords, stacks, virtual copies, capture time, similar photos, rename and move with their
+//! need one (collections, stacks, virtual copies, capture time, similar photos, rename and move with their
 //! journal, "show in library folder", removing from the library) refuse them the same way: the entry is greyed with
 //! the reason as a tooltip, a key or a drop puts the reason in the status line; nothing is written, there is no undo
-//! step and no error dialog. Exporting, printing, developing (sidecar next to the photo), "Show in Finder" and moving
-//! to the Trash keep working.
+//! step and no error dialog. Exporting, printing, developing, rating, keywords, texts and copying/pasting metadata
+//! (always into the XMP sidecar next to the photo, `view_folder_meta.rs`), "Show in Finder" and moving to the Trash
+//! keep working.
 //!
 //! New functions that act on library photos: check [`needs_library`] (or [`Menu::needs_library`] for a context menu
 //! entry) before writing and show [`NEEDS_LIBRARY`].
@@ -64,7 +65,7 @@ mod tests {
     #[test]
     fn which_commands_need_the_library() {
         let need = [Menu::Quick, Menu::VirtualCopy, Menu::Similar, Menu::Time, Menu::Reread, Menu::Rename, Menu::Move, Menu::ShowFolder, Menu::RemoveFromLibrary, Menu::RemoveFromCollection];
-        let free = [Menu::Export, Menu::Print, Menu::Finder, Menu::Delete, Menu::CopySettings, Menu::PasteSettings, Menu::Auto(0), Menu::UpdateProcess];
+        let free = [Menu::CopyMetadata, Menu::PasteMetadata, Menu::Export, Menu::Print, Menu::Finder, Menu::Delete, Menu::CopySettings, Menu::PasteSettings, Menu::Auto(0), Menu::UpdateProcess];
         assert!(need.iter().all(|m| m.needs_library()));
         assert!(free.iter().all(|m| !m.needs_library()));
         assert!(needs_library(&[3, -2]) && !needs_library(&[3, 4]) && !needs_library(&[]));

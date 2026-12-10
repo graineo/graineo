@@ -10,22 +10,28 @@ use rusqlite::params;
 
 use crate::db::Db;
 
-/// All text fields of a file, deduplicated and separated by spaces.
-pub fn read(path: &Path, format: &str) -> String {
-    #[cfg(target_os = "macos")]
-    let header = if uses_imageio(format) { crate::imageio::text_fields(path) } else { Vec::new() };
-    #[cfg(not(target_os = "macos"))]
-    let header = if uses_imageio(format) { header_texts(path) } else { Vec::new() };
-    read_with(path, format, header)
+/// What one look at a file gives: the words for the search and the fields of the catalogue
+/// (`crate::text_fields::store_read`).
+pub struct Read {
+    pub search: String,
+    pub fields: crate::meta_read::FileMeta,
 }
 
-/// Without ImageIO: the texts of the file header the own reader finds (IPTC, EXIF description, artist, copyright).
-#[cfg(not(target_os = "macos"))]
-fn header_texts(path: &Path) -> Vec<String> {
-    let Some(h) = crate::exif_header::read(path) else { return Vec::new() };
-    let mut out: Vec<String> = h.iptc.as_deref().map(crate::meta_read::iptc_fields).unwrap_or_default().into_iter().map(|(_, t)| t).collect();
-    out.extend([h.texts.description, h.texts.artist, h.texts.copyright].into_iter().flatten());
-    out
+/// The text fields of a file: the own header reader on every platform ([`crate::meta_read`]: XMP of the sidecar
+/// and the file, IPTC-IIM, EXIF), plus the texts ImageIO found when it looked at the header anyway (`header`, macOS:
+/// `crate::header_pass`; PNG texts, HEIF).
+pub fn read_with(path: &Path, header: Vec<String>) -> Read {
+    let fields = crate::meta_read::read(path);
+    Read { search: search_text(&fields, header), fields }
+}
+
+/// [`read_with`]; on the Mac with ImageIO's texts (as the header pass).
+pub fn read(path: &Path) -> Read {
+    #[cfg(target_os = "macos")]
+    let header = crate::imageio::text_fields(path);
+    #[cfg(not(target_os = "macos"))]
+    let header = Vec::new();
+    read_with(path, header)
 }
 
 /// Formats whose text fields ImageIO reads.
@@ -33,19 +39,13 @@ pub(crate) fn uses_imageio(format: &str) -> bool {
     format != "X3F" && format != "X3I" && format != "VIDEO"
 }
 
-/// [`read`] with the text fields of the file header already read (`crate::header_pass`); adds embedded XMP and the
-/// sidecar.
-pub fn read_with(path: &Path, format: &str, header: Vec<String>) -> String {
+/// The words for the search: deduplicated, without the texts cameras insert by themselves; serial numbers and
+/// software are no search words.
+pub fn search_text(m: &crate::meta_read::FileMeta, header: Vec<String>) -> String {
+    use crate::meta_fields::FieldId as F;
     let mut parts: Vec<String> = header;
-    // embedded XMP (JPEG) and sidecar (also next to RAWs)
-    if format == "JPG" {
-        if let Some(x) = crate::xmp::jpeg_xmp(path) {
-            parts.extend(crate::xmp::text_fields(&x));
-        }
-    }
-    if let Some(x) = crate::xmp::text(&crate::xmp::path_to(path)) {
-        parts.extend(crate::xmp::text_fields(&x));
-    }
+    parts.extend(m.texts.iter().filter(|(id, _)| !matches!(id, F::CameraSerial | F::LensSerial | F::Software | F::DateCreated)).map(|(_, v)| v.clone()));
+    parts.extend(m.search.iter().cloned());
     let mut seen = HashSet::new();
     parts.retain(|t| !filler_text(t) && seen.insert(crate::search::fold_text(t)));
     parts.join(" ")
@@ -71,11 +71,14 @@ pub(crate) fn retry_unreadable_once(db: &Db) {
     });
 }
 
-/// Store the texts read from one file.
-pub(crate) fn store(c: &rusqlite::Connection, id: i64, t: String, readable: bool) -> rusqlite::Result<()> {
+/// Store the texts read from one file: the search words and the fields.
+pub(crate) fn store(c: &rusqlite::Connection, id: i64, t: Read, readable: bool) -> rusqlite::Result<()> {
     // not readable right now: -1 (again at the next start) instead of "read, no text"
-    let state = if t.is_empty() && !readable { -1 } else { 1 };
-    c.execute("UPDATE file SET text_read=?3, textmeta=?2 WHERE id=?1", params![id, Some(t).filter(|t| !t.is_empty()), state])?;
+    let state = if t.search.is_empty() && !readable { -1 } else { 1 };
+    c.execute("UPDATE file SET text_read=?3, textmeta=?2 WHERE id=?1", params![id, Some(t.search).filter(|t| !t.is_empty()), state])?;
+    if readable {
+        crate::text_fields::store_read(c, id, &t.fields)?;
+    }
     Ok(())
 }
 
@@ -83,6 +86,7 @@ pub(crate) fn store(c: &rusqlite::Connection, id: i64, t: String, readable: bool
 pub fn backfill(db: &Db, max: usize, cancel: &AtomicBool) -> Result<usize, String> {
     let f = |e: rusqlite::Error| e.to_string();
     retry_unreadable_once(db);
+    crate::text_fields::mark_reread_once(db);
     let open_set: Vec<(i64, String, String)> = {
         let mut st = db
             .conn
@@ -96,7 +100,7 @@ pub fn backfill(db: &Db, max: usize, cancel: &AtomicBool) -> Result<usize, Strin
     };
     let mut n = 0;
     for chunk in open_set.chunks(64) {
-        let read_result: Vec<(i64, String, bool)> = chunk.iter().map(|(id, p, fm)| (*id, read(Path::new(p), fm), std::fs::File::open(p).is_ok())).collect();
+        let read_result: Vec<(i64, Read, bool)> = chunk.iter().map(|(id, p, _)| (*id, read(Path::new(p)), std::fs::File::open(p).is_ok())).collect();
         let tx = db.conn.unchecked_transaction().map_err(f)?;
         for (id, t, readable) in read_result {
             store(&tx, id, t, readable).map_err(f)?;
@@ -135,8 +139,44 @@ mod tests {
         std::fs::write(&p, &j).unwrap();
         let x = crate::xmp::jpeg_xmp(&p).expect("XMP found");
         assert!(crate::xmp::text_fields(&x).iter().any(|w| w == "Santorini"));
-        let all = read(&p, "JPG");
-        assert!(all.contains("Sonnenuntergang") && all.contains("Oia"));
+        let all = read(&p).search;
+        assert!(all.contains("Sonnenuntergang") && all.contains("Oia"), "{all}");
         std::fs::remove_file(p).unwrap();
+    }
+}
+
+/// 1.9.1: reading the texts again (once per library) never finds fewer search words than before: on the Mac the
+/// texts ImageIO knows (here a PNG description, which the own reader does not read) stay in the search.
+#[cfg(all(test, target_os = "macos"))]
+mod imageio_tests {
+    #[test]
+    fn png_text_stays_searchable() {
+        let p = std::env::temp_dir().join(format!("graineo-textmeta-png-{}.png", std::process::id()));
+        image::RgbImage::from_pixel(4, 4, image::Rgb([10, 200, 30])).save(&p).unwrap();
+        // a tEXt chunk "Description" right after IHDR
+        let mut b = std::fs::read(&p).unwrap();
+        let data = b"Description\0Leuchtturm am Deich".to_vec();
+        let mut chunk = (data.len() as u32).to_be_bytes().to_vec();
+        let mut crc_in = b"tEXt".to_vec();
+        crc_in.extend_from_slice(&data);
+        chunk.extend_from_slice(&crc_in);
+        chunk.extend_from_slice(&crc32(&crc_in).to_be_bytes());
+        let at = 8 + 25;
+        b.splice(at..at, chunk);
+        std::fs::write(&p, &b).unwrap();
+        let r = super::read(&p);
+        assert!(r.search.contains("Leuchtturm am Deich"), "{:?}", r.search);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    fn crc32(b: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for &x in b {
+            c ^= x as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
     }
 }

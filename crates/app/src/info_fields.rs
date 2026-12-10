@@ -188,15 +188,36 @@ pub fn set_window_open(open: bool) {
     WINDOW.store(open, Ordering::Relaxed);
 }
 
-/// Fields whose values come from reading the file (not stored in the library): only these need the background read.
+/// Fields whose values come from the file (read into the library, or read when shown): the texts and codes of the
+/// catalogue and the GPS position.
 pub fn from_file(id: FieldId) -> bool {
-    use FieldId as F;
-    matches!(
-        id,
-        F::Headline | F::Description | F::Creator | F::UsageTerms | F::Credit | F::Source | F::Instructions | F::City | F::State | F::Country
-            | F::Program | F::Metering | F::Flash | F::WhiteBalance | F::Focal35 | F::CameraSerial | F::LensSerial | F::Software
-            | F::Title | F::Copyright | F::Gps
-    )
+    use meta_fields::Kind;
+    id == FieldId::Gps || matches!(meta_fields::def(id).kind, Kind::Text | Kind::List | Kind::Code)
+}
+
+/// Does the panel or the chooser need a field that is only read when shown (program, metering …, `Kind::Code`)?
+pub fn needs_codes() -> bool {
+    window_open() || choice().fields().into_iter().any(|id| meta_fields::def(id).kind == meta_fields::Kind::Code || id == FieldId::Gps)
+}
+
+/// A stored value as the panel shows it: the date created like the capture time (the order uses the raw value).
+pub fn shown_value(id: FieldId, v: &str) -> String {
+    if id == FieldId::DateCreated {
+        if let Some(t) = crate::cell_info::capture_text(v, crate::menu::i18n::language()) {
+            return t;
+        }
+    }
+    v.to_string()
+}
+
+/// Add the texts the library stored for the photo (`library::text_fields::values`) where `v` has none; those read
+/// from the file are marked "Datei".
+pub fn add_stored_values(v: &mut Values, s: &library::text_fields::Stored) {
+    for (id, val, origin) in &s.fields {
+        if v.put(*id, Some(shown_value(*id, val))) && *origin == library::text_fields::Origin::File && library::text_fields::editable(*id) {
+            v.from_file.push(*id);
+        }
+    }
 }
 
 /// Does the panel or the chooser need the file fields of the active photo? `Title`, `Copyright` and `Gps` are read
@@ -242,7 +263,7 @@ impl Values {
 
     /// Every value as (shown label, value): the keys of the comparison of a multiple selection.
     pub fn labelled(&self) -> Vec<(&'static str, String)> {
-        let mut out: Vec<(&'static str, String)> = self.fields.iter().map(|(f, v)| (crate::tr(meta_fields::def(*f).label), v.clone())).collect();
+        let mut out: Vec<(&'static str, String)> = self.fields.iter().map(|(f, v)| (crate::tr(meta_fields::def(*f).panel_label()), v.clone())).collect();
         if let Some(k) = &self.copy {
             out.push(("Kopie", k.clone()));
         }
@@ -272,7 +293,13 @@ pub fn lines(v: &Values, c: &Choice) -> Vec<Line> {
     let chosen = c.fields();
     // an empty editable field stays as "—" where the user chose it expressly (own list, "Urheber & Rechte"): otherwise
     // it could not be filled in
-    let express = matches!(c.preset, Preset::Custom | Preset::Rights);
+    // the own list: every editable field; the sets "Urheber & Rechte" and "IPTC": only the four texts of 1.9.0 (no
+    // wall of empty rows)
+    let express = |id: FieldId| match c.preset {
+        Preset::Custom => library::text_fields::editable(id),
+        Preset::Rights | Preset::Iptc => matches!(id, FieldId::Title | FieldId::Caption | FieldId::Description | FieldId::Creator | FieldId::Copyright),
+        _ => false,
+    };
     for id in chosen.iter().copied() {
         // "Bildtext" is the description under its Lightroom name: once is enough
         if id == FieldId::Caption && chosen.contains(&FieldId::Description) {
@@ -280,7 +307,7 @@ pub fn lines(v: &Values, c: &Choice) -> Vec<Line> {
         }
         match v.get(id) {
             Some(s) => rows.push((id, s.to_string())),
-            None if c.show_empty || express && library::text_fields::editable(id) => rows.push((id, EMPTY.to_string())),
+            None if c.show_empty || express(id) => rows.push((id, EMPTY.to_string())),
             None => {}
         }
     }
@@ -298,7 +325,7 @@ pub fn lines(v: &Values, c: &Choice) -> Vec<Line> {
             out.push(Line::Heading(group.label()));
         }
         for (k, (id, s)) in rows[i..i + run].iter().enumerate() {
-            out.push(Line::Row(crate::tr(meta_fields::def(*id).label), s.clone(), Some(*id)));
+            out.push(Line::Row(crate::tr(meta_fields::def(*id).panel_label()), s.clone(), Some(*id)));
             if i + k == 0 {
                 if let Some(copy) = &v.copy {
                     out.push(Line::Row("Kopie", copy.clone(), None));
@@ -378,7 +405,7 @@ pub fn white_balance_text(v: u16) -> Option<&'static str> {
 pub fn add_file_values(v: &mut Values, m: &library::meta_read::FileMeta) {
     use FieldId as F;
     for (id, s) in &m.texts {
-        if v.put(*id, Some(s.clone())) && library::text_fields::editable(*id) {
+        if v.put(*id, Some(shown_value(*id, s))) && library::text_fields::editable(*id) {
             v.from_file.push(*id);
         }
     }
@@ -434,6 +461,8 @@ pub struct TestHook {
     pub edit: Option<(FieldId, String, f64)>,
     /// ⌘Z of the management stack this many seconds after the start
     pub undo: Option<f64>,
+    /// open this field's editor once, as a click on its value does
+    pub open: Option<FieldId>,
 }
 
 impl TestHook {
@@ -456,6 +485,7 @@ impl TestHook {
                     }
                 }
                 "undo" => t.undo = v.trim().parse().ok(),
+                "open" => t.open = meta_fields::by_key(v.trim()),
                 _ => {}
             }
         }
@@ -569,4 +599,41 @@ mod tests {
         assert_eq!(program_text(3), Some("Zeitautomatik"));
         assert_eq!(metering_text(0), None);
     }
+}
+
+/// Every name of the catalogue (fields, groups, sets) is translated in every language of the app.
+#[cfg(test)]
+mod catalogue_i18n_tests {
+    use library::meta_fields::{Group, Preset, FIELDS};
+
+    #[test]
+    fn every_language_names_every_field() {
+        let files = [
+            ("en", include_str!("../locales/en-ui.tsv")),
+            ("fr", include_str!("../locales/fr-ui.tsv")),
+            ("es", include_str!("../locales/es-ui.tsv")),
+            ("ja", include_str!("../locales/ja-ui.tsv")),
+        ];
+        let mut names: Vec<&str> = FIELDS.iter().map(|d| d.label).collect();
+        names.extend(Group::ALL.iter().map(|g| g.label()));
+        names.extend(Preset::FIXED.iter().chain(&[Preset::Custom]).map(|p| p.label()));
+        names.extend(FIELDS.iter().map(|d| d.panel_label()));
+        for (lang, text) in files {
+            let map: std::collections::HashMap<&str, &str> = text.lines().filter_map(|l| l.split_once('\t')).collect();
+            for n in &names {
+                assert!(map.contains_key(n), "{lang}: no translation of {n:?}");
+            }
+            // the panel's label column: every name fits (spaced capitals, wide characters count twice)
+            for d in FIELDS {
+                for shown in [d.panel_label(), map.get(d.panel_label()).copied().unwrap_or(d.panel_label())] {
+                    let w: usize = shown.chars().map(|c| if (c as u32) >= 0x1100 && !matches!(c, '×' | '–' | '’') { 2 } else { 1 }).sum();
+                    assert!(w <= PANEL_LABEL_MAX, "{lang}: {shown:?} ({}) too wide for the label column: {w}", d.key);
+                }
+            }
+        }
+    }
+
+    /// Characters (wide ones count twice) that fit the Info panel's label column at the panel's standard width
+    /// (`lr::kv_row`, 40 % of the panel; "ERSTELLUNGSDAT" with 14 was cut).
+    const PANEL_LABEL_MAX: usize = 13;
 }

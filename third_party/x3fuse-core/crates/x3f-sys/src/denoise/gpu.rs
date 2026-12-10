@@ -15,6 +15,8 @@ const LUT_BYTES: u64 = 196_609 * 16;
 
 type SharedGpu = Mutex<Option<std::result::Result<Gpu, String>>>;
 static GPU: SharedGpu = Mutex::new(None);
+/// graineo: generation of the host's device the cached `GPU` was built on (`x3f_base::shared_device::generation`)
+static BUILT_ON: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 struct Gpu {
     device: wgpu::Device,
@@ -444,6 +446,11 @@ fn with_gpu<T>(
     // can cancel while a driver is creating the first device/pipeline.
     // graineo: not kept when refused only because the host had no device right now
     if matches!(&*guard, Some(Err(e)) if e == x3f_base::shared_device::NO_HOST_DEVICE) {
+        *guard = None;
+    }
+    // graineo: the host replaced its device after a loss: build again on the new one
+    let generation = x3f_base::shared_device::generation();
+    if BUILT_ON.swap(generation, std::sync::atomic::Ordering::AcqRel) != generation {
         *guard = None;
     }
     let gpu = guard

@@ -267,13 +267,9 @@ impl App {
 
     fn toolbar_labels(&mut self, ui: &mut egui::Ui, i: usize) {
         let label = self.entries[i].meta.label;
-        let names: Vec<String> = [crate::tr("Etikett Rot"), crate::tr("Etikett Gelb"), crate::tr("Etikett Grün"), crate::tr("Etikett Blau"), crate::tr("Etikett Lila")]
-            .iter()
-            .enumerate()
-            .map(|(i, n)| if i < 4 { format!("{n} ({})", i + 6) } else { n.to_string() })
-            .collect();
+        let names = crate::label_names_ui::tips(true);
         let cells: Vec<_> = (1..=5u8).map(|e| (Cell::Color(lr::LABEL(e)), label == e, names[e as usize - 1].as_str())).collect();
-        if let Some(k) = lr::bar_cells(ui, "etiketten", &cells, &[], SMALL_CELL, CellOn::Fill).0 {
+        if let Some(k) = crate::label_names_ui::cells(ui, "toolbar", |ui| lr::bar_cells(ui, "etiketten", &cells, &[], SMALL_CELL, CellOn::Fill).0) {
             let e = k as u8 + 1;
             self.rate(crate::rating::Change::Label(if label == e { 0 } else { e }), false);
         }

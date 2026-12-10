@@ -443,9 +443,18 @@ impl DevelopTurn {
     }
 }
 
-/// Turned previews finished by the helper thread since the last call.
-pub(crate) fn take_turned() -> Vec<(i64, Option<image::RgbImage>)> {
-    std::mem::take(&mut *TURNED.lock().unwrap_or_else(|e| e.into_inner()))
+/// Leftovers nobody took (photos no longer shown) kept at most: the oldest go.
+const TURNED_KEEP: usize = 64;
+
+/// Turned previews of the photos `mine` owns, finished by the helper thread since the last call. The others stay for
+/// their owner (in tests several app instances run side by side and must not take each other's results).
+pub(crate) fn take_turned(mine: impl Fn(i64) -> bool) -> Vec<(i64, Option<image::RgbImage>)> {
+    let mut all = TURNED.lock().unwrap_or_else(|e| e.into_inner());
+    let (taken, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *all).into_iter().partition(|(image, _)| mine(*image));
+    *all = rest;
+    let over = all.len().saturating_sub(TURNED_KEEP);
+    all.drain(..over);
+    taken
 }
 
 impl App {
@@ -549,7 +558,7 @@ impl App {
     /// Every frame: take over previews turned in the helper thread (tile and filmstrip show them, the overlay turn
     /// ends); a photo with nothing to turn is developed instead.
     pub(crate) fn take_turned_previews(&mut self, ctx: &egui::Context) {
-        let done = take_turned();
+        let done = take_turned(|image| self.entries.iter().any(|e| e.image == image && e.copy.is_none()));
         if done.is_empty() {
             return;
         }
@@ -719,11 +728,9 @@ mod tests {
         send(Job::Previews(PreviewTurn { image, file, key: 79u64 << 56, path: dir.join("C.DNG"), quarters: 1, before: (s0, true), after: s1, cache: std::sync::Arc::new(cache), ctx: None }));
         let t = std::time::Instant::now();
         let got = loop {
-            let mut done = take_turned();
-            if let Some(i) = done.iter().position(|d| d.0 == image) {
-                break done.swap_remove(i).1;
+            if let Some(d) = take_turned(|i| i == image).pop() {
+                break d.1;
             }
-            TURNED.lock().unwrap().extend(done);
             assert!(t.elapsed().as_secs() < 30, "turn not done");
             std::thread::sleep(std::time::Duration::from_millis(20));
         };

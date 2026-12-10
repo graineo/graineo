@@ -139,24 +139,24 @@ impl App {
     }
 
     /// The darkroom switches as rows of the menu "MEHR".
-    pub(crate) fn darkroom_tools_menu(&mut self, ui: &mut egui::Ui, item: &dyn Fn(&mut egui::Ui, Option<lr::Icon>, Option<Color32>, &str, bool) -> bool) {
+    pub(crate) fn darkroom_tools_menu(&mut self, ui: &mut egui::Ui, item: &dyn Fn(&mut egui::Ui, Option<lr::Icon>, Option<Color32>, &str, &str, bool) -> bool) {
         if let Some(index) = self.current.as_ref().map(|c| c.index) {
             let on = self.entries[index].settings.film.negative;
-            if item(ui, Some(lr::Icon::Film), None, crate::tr("Negativ"), on) {
+            if item(ui, Some(lr::Icon::Film), None, crate::tr("Negativ"), "", on) {
                 self.entries[index].settings.film.negative = !on;
             }
         }
-        if item(ui, Some(lr::Icon::ImageSquare), None, crate::tr("Auf Papier"), self.darkroom.on_paper) {
+        if item(ui, Some(lr::Icon::ImageSquare), None, crate::tr("Auf Papier"), "", self.darkroom.on_paper) {
             self.darkroom.on_paper = !self.darkroom.on_paper;
         }
-        if item(ui, Some(lr::Icon::CircleHalf), None, crate::tr("Zonen"), self.darkroom.zones.an) {
+        if item(ui, Some(lr::Icon::CircleHalf), None, crate::tr("Zonen"), "", self.darkroom.zones.an) {
             self.darkroom.zones.an = !self.darkroom.zones.an;
             self.rendered_for = None;
         }
-        if item(ui, Some(lr::Icon::Target), None, crate::tr("Korn prüfen"), self.darkroom.grain_check) {
+        if item(ui, Some(lr::Icon::Target), None, crate::tr("Korn prüfen"), "", self.darkroom.grain_check) {
             self.darkroom.grain_check = !self.darkroom.grain_check;
         }
-        if item(ui, Some(lr::Icon::CopySimple), None, crate::tr("Neue Kopie"), false) {
+        if item(ui, Some(lr::Icon::CopySimple), None, crate::tr("Neue Kopie"), &crate::shortcuts::display("virtual_copy"), false) {
             self.create_virtual_copy(None);
         }
     }

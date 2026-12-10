@@ -349,8 +349,15 @@ pub fn window_device_lost(reason: &str) {
     advance("the window's graphics device was lost", Problem::Lost(reason.to_string()));
 }
 
-/// Changed in the settings: the automatic mode starts again from wgpu's choice; takes effect at the next start.
+/// Changed in the settings: the automatic mode starts again from wgpu's choice; takes effect at the next start, on
+/// trial until confirmed there (`graphics_trial`).
 pub fn set(choice: &str) {
+    crate::graphics_trial::note_change(&setting(), choice);
+    apply(choice);
+}
+
+/// Save the setting and reset the automatic chain, without a trial (settings, trial revert, emergency exit).
+pub fn apply(choice: &str) {
     library::settings::set("graphicsApi", serde_json::json!(choice));
     library::settings::set("graphicsApiAuto", serde_json::json!(""));
     library::settings::set("graphicsApiAutoSkip", serde_json::json!(""));

@@ -23,16 +23,11 @@ use rayon::prelude::*;
 pub type Capture = x3f_core::HighlightCapture;
 
 /// The weight of a capture in the coordinates of a working image of `width × height` (the active area: the valid
-/// rectangle shrunk evenly on both sides). `None`: the hook did not run (rebuild off).
+/// rectangle shrunk evenly on both sides): the capture's own values, shared (not copied). `None`: the hook did not run
+/// (rebuild off).
 pub fn weight_of(capture: &Capture, width: usize, height: usize) -> Option<Option<crate::highlight_post::Weight>> {
     let c = capture.as_ref()?;
-    Some(c.as_ref().and_then(|x3f_core::HighlightWeight { width: w, height: h, data: v }| {
-        let (w, h) = (*w, *h);
-        let (ox, oy) = (w.checked_sub(width)? / 2, h.checked_sub(height)? / 2);
-        let mut data = vec![0f32; width * height];
-        data.par_chunks_mut(width).enumerate().for_each(|(y, row)| row.copy_from_slice(&v[(y + oy) * w + ox..(y + oy) * w + ox + width]));
-        Some(crate::highlight_post::Weight { width, height, data })
-    }))
+    Some(c.as_ref().and_then(|x3f_core::HighlightWeight { width: w, height: h, data: v }| crate::highlight_post::Weight::centred_in(v.clone(), *w, *h, width, height)))
 }
 
 /// Percentile of the marked values taken as the clip level of a layer.

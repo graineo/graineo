@@ -74,6 +74,12 @@ pub fn purpose() -> Purpose {
     PURPOSE.with(Cell::get).unwrap_or_else(|| Purpose::from_intent(crate::intent()))
 }
 
+/// Is this thread's GPU work only ahead of the user ([`Purpose::Preload`], [`Purpose::Background`])? Card buffers kept
+/// by such work go first under memory pressure ([`crate::gpu_ledger::relieve`]).
+pub fn ahead() -> bool {
+    purpose() <= Purpose::Preload
+}
+
 /// Runs `f` with `p` as the purpose of this thread's GPU jobs (the previous one comes back afterwards, also on a panic).
 pub fn with_purpose<R>(p: Purpose, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<Purpose>);
@@ -183,6 +189,8 @@ pub fn turn_as(p: Purpose, what: &'static str) -> Option<Turn> {
         HELD.with(|h| h.set(h.get() + 1));
         return Some(Turn { outer: false, purpose: p });
     }
+    // test hook GRAINEO_GPU_FAIL (lost@…, oom-once …): every job asks, also those that need no room check
+    crate::gpu::test_faults();
     let t = Instant::now();
     let got = acquire(p, PATIENCE);
     log_wait(what, p, t, "waited");
@@ -194,7 +202,19 @@ pub fn turn_as(p: Purpose, what: &'static str) -> Option<Turn> {
     HELD.with(|h| h.set(1));
     crate::compute_path::note_card(p);
     OUTER.with(|o| o.set(Some((p, what, true))));
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((what, p));
     Some(Turn { outer: true, purpose: p })
+}
+
+/// The job that got the card last (name, purpose), for the log line of a card event ([`crate::gpu_health`]).
+static LAST: Mutex<Option<(&'static str, Purpose)>> = Mutex::new(None);
+
+/// The job that got the card last: `name (purpose)`, `-` before the first one.
+pub fn last_job() -> String {
+    match *LAST.lock().unwrap_or_else(|e| e.into_inner()) {
+        Some((what, p)) => format!("{what} ({p:?})"),
+        None => "-".into(),
+    }
 }
 
 fn log_wait(what: &str, p: Purpose, since: Instant, verb: &str) {
@@ -260,16 +280,8 @@ impl Drop for Turn {
 
 /// With `GRAINEO_GPU_TIMING=1`: the state of the device's memory book after a job, when it changed.
 fn report_memory() {
-    if !crate::gpu_timing::enabled() {
-        return;
-    }
-    let Some(dev) = crate::gpu_device::opened() else { return };
-    static LAST: Mutex<String> = Mutex::new(String::new());
-    let now = dev.ledger.report();
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if *last != now {
-        eprintln!("[{}] gpu memory: {now}", crate::gpu_timing::stamp());
-        *last = now;
+    if let Some(dev) = crate::gpu_device::opened() {
+        dev.ledger.log_if_changed();
     }
 }
 

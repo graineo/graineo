@@ -662,7 +662,9 @@ pub fn to_settings(w: &Values, b: &ImageContext, base: &Settings) -> Settings {
         s.sharpen_noise = 0.0;
         s.raw.nr_luma = z("LuminanceSmoothing").unwrap_or(0.0) as f32;
         s.raw.nr_luma_detail = z("LuminanceNoiseReductionDetail").unwrap_or(50.0) as f32;
-        s.raw.nr_color = z("ColorNoiseReduction").unwrap_or(25.0) as f32;
+        // Lightroom's own default when the catalogue has no value: 25 for RAWs, 0 for finished images (as graineo's
+        // start values of finished images, `Settings::finished_start`)
+        s.raw.nr_color = z("ColorNoiseReduction").unwrap_or(if b.finished { Settings::default().finished_start().raw.nr_color as f64 } else { 25.0 }) as f32;
         s.raw.nr_color_detail = z("ColorNoiseReductionDetail").unwrap_or(50.0) as f32;
     }
     // lens correction
@@ -893,7 +895,9 @@ fn start_settings(doc: &crate::RawDoc, lightroom_text: impl FnOnce() -> Option<S
     if values.is_empty() {
         return None;
     }
-    Some(to_settings(&values, &img, &Settings::default()))
+    // finished images start from their own start values (no noise reduction, `Settings::finished_start`)
+    let base = if img.finished { Settings::default().finished_start() } else { Settings::default() };
+    Some(to_settings(&values, &img, &base))
 }
 
 #[cfg(test)]

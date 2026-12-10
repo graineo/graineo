@@ -30,7 +30,7 @@ impl App {
                     .unwrap_or_default()
                     .parse::<f32>()
                 {
-                    self.set_zoom(self.one_to_one * z.clamp(1., 12.));
+                    self.set_zoom(self.one_to_one * z.clamp(1., 12.), crate::detail_plan::ZoomWay::Key);
                     ui.ctx().data_mut(|d| d.insert_temp(id, true));
                 }
             }
@@ -75,14 +75,14 @@ impl App {
         let z = self.zoom / self.one_to_one.max(0.001);
         if up {
             if let Some(s) = STEPS.iter().find(|s| **s > z * 1.01) {
-                self.set_zoom(self.one_to_one * *s)
+                self.set_zoom(self.one_to_one * *s, crate::detail_plan::ZoomWay::Key)
             }
         }
         if down {
             match STEPS.iter().rev().find(|s| **s < z * 0.99) {
-                Some(s) => self.set_zoom(self.one_to_one * *s),
+                Some(s) => self.set_zoom(self.one_to_one * *s, crate::detail_plan::ZoomWay::Key),
                 None => {
-                    self.set_zoom(1.);
+                    self.set_zoom(1., crate::detail_plan::ZoomWay::Key);
                     self.pan = egui::Vec2::ZERO;
                 }
             }
@@ -144,7 +144,7 @@ mod window_tests {
         let mut a = App::new(&cc);
         a.darkroom.active = true;
         for z in STEPS {
-            a.set_zoom(a.one_to_one * z);
+            a.set_zoom(a.one_to_one * z, crate::detail_plan::ZoomWay::Key);
             assert!((a.zoom / a.one_to_one - z).abs() < 0.001);
         }
         let out = crate::ui_test::run(

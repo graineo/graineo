@@ -687,7 +687,7 @@ fn xmp_packet(f: &OwnFields) -> Option<String> {
     let copyright = f.fields.copyright.as_deref().map(str::trim).filter(|c| !c.is_empty());
     let creator = f.fields.creator.as_deref().map(str::trim).filter(|c| !c.is_empty());
     let personal = f.fields.personal.then_some(&f.fields);
-    if copyright.is_none() && creator.is_none() && personal.is_none() {
+    if copyright.is_none() && creator.is_none() && personal.is_none() && f.fields.texts.is_empty() {
         return None;
     }
     let mut attrs = format!(" xmp:CreatorTool=\"{}\"", xml(&software()));
@@ -725,8 +725,23 @@ fn xmp_packet(f: &OwnFields) -> Option<String> {
     if let Some(c) = creator {
         body.push_str(&format!("<dc:creator><rdf:Seq><rdf:li>{}</rdf:li></rdf:Seq></dc:creator>", xml(c)));
     }
+    // the further IPTC texts (contact parts in their struct)
+    let mut contact = String::new();
+    for (name, v) in &f.fields.texts {
+        let v = xml(&shortened(v.trim(), MAX_TEXT_CHARS));
+        if name.starts_with("Iptc4xmpCore:Ci") {
+            contact.push_str(&format!("<{name}>{v}</{name}>"));
+        } else if *name == "xmpRights:UsageTerms" {
+            body.push_str(&format!("<{name}><rdf:Alt><rdf:li xml:lang=\"x-default\">{v}</rdf:li></rdf:Alt></{name}>"));
+        } else {
+            body.push_str(&format!("<{name}>{v}</{name}>"));
+        }
+    }
+    if !contact.is_empty() {
+        body.push_str(&format!("<Iptc4xmpCore:CreatorContactInfo rdf:parseType=\"Resource\">{contact}</Iptc4xmpCore:CreatorContactInfo>"));
+    }
     Some(format!(
-        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\"{attrs}>{body}</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
+        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\" xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\" xmlns:Iptc4xmpCore=\"http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/\" xmlns:xmpRights=\"http://ns.adobe.com/xap/1.0/rights/\"{attrs}>{body}</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
     ))
 }
 
@@ -2026,4 +2041,10 @@ mod tests {
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// The XMP packet of the own writer (tests of other modules).
+#[cfg(test)]
+pub(crate) fn xmp_packet_for_tests(f: &OwnFields) -> Option<String> {
+    xmp_packet(f)
 }
