@@ -744,6 +744,11 @@ fn set_show_sliders(on: bool) {
     library::settings::set(SLIDERS_KEY, serde_json::json!(on));
 }
 
+/// Hints of the sharpening options (also the keys of their help cards, [`crate::help::for_slider`]).
+pub const RADIUS_HINT: &str = "Klein = feine Details (Foveon-typisch), groß = gröbere Kanten";
+pub const MASK_HINT: &str = "Schärft nur Kanten, glatte Flächen (Himmel, Haut) bleiben ruhig";
+pub const NOISE_HINT: &str = "Schärft nur Details über dem Rauschen des Fotos. Auto (100) = gemessenes Rauschen, 0 = aus, höher = strenger";
+
 /// The extras of the sharpening under the graph in a fold "Schärfe-Optionen" (closed by default, kept): radius and
 /// masking (while sharpening is on), method and noise threshold (also for the lens deblur); closed, a summary such as
 /// "r 1,0 · Klassisch · Auto".
@@ -764,14 +769,20 @@ pub fn sharpen_fold(ui: &mut egui::Ui, s: &mut Settings) {
     let changed = s.sharpen_radius != d.sharpen_radius || s.sharpen_mask != d.sharpen_mask || s.sharpen_method != d.sharpen_method || s.sharpen_noise != d.sharpen_noise;
     lr::fold_summary(ui, "sharpen-options", "Schärfe-Optionen", &summary, changed, |ui| {
         ui.add_enabled_ui(s.sharpen > 0.0, |ui| {
-            let mut r = s.sharpen_radius as f64;
-            if lr::slider_hint(ui, "Radius", &mut r, 0.5..=3.0, 1.0, 0.05, "Klein = feine Details (Foveon-typisch), groß = gröbere Kanten") {
-                s.sharpen_radius = r as f32;
-            }
-            let mut m = s.sharpen_mask as f64;
-            if lr::slider_hint(ui, "Maskieren", &mut m, 0.0..=1.0, 0.0, 0.01, "Schärft nur Kanten, glatte Flächen (Himmel, Haut) bleiben ruhig") {
-                s.sharpen_mask = m as f32;
-            }
+            // ⌥ while dragging: radius the photo in luminance, masking the edge mask ([`crate::slider_reveal`])
+            use develop::reveal::Reveal;
+            crate::slider_reveal::row(ui, Reveal::Luminance, s, |ui, s| {
+                let mut r = s.sharpen_radius as f64;
+                if lr::slider_hint(ui, "Radius", &mut r, 0.5..=3.0, 1.0, 0.05, RADIUS_HINT) {
+                    s.sharpen_radius = r as f32;
+                }
+            });
+            crate::slider_reveal::row(ui, Reveal::SharpenMask, s, |ui, s| {
+                let mut m = s.sharpen_mask as f64;
+                if lr::slider_hint(ui, "Maskieren", &mut m, 0.0..=1.0, 0.0, 0.01, MASK_HINT) {
+                    s.sharpen_mask = m as f32;
+                }
+            });
         });
         // method and noise threshold (develop::detail_sharpen); the threshold also guards the lens deblur
         ui.add_enabled_ui(s.sharpen > 0.0 || s.lens_deblur > 0.0, |ui| sharpen_rows(ui, s));
@@ -793,8 +804,9 @@ pub fn sharpen_rows(ui: &mut egui::Ui, s: &mut Settings) {
     );
     let mut v = (f64::from(s.sharpen_noise) * 100.0).round();
     let auto = f64::from(develop::detail_sharpen::NOISE_AUTO) * 100.0;
+    // ⌥ while dragging: the details above the threshold in white ([`crate::slider_reveal`])
     let row = ui.scope(|ui| {
-        lr::slider_hint(ui, "Rauschschwelle", &mut v, 0.0..=f64::from(NOISE_MAX) * 100.0, auto, 5.0, "Schärft nur Details über dem Rauschen des Fotos. Auto (100) = gemessenes Rauschen, 0 = aus, höher = strenger")
+        crate::slider_reveal::row(ui, develop::reveal::Reveal::NoiseThreshold, s, |ui, _| lr::slider_hint(ui, "Rauschschwelle", &mut v, 0.0..=f64::from(NOISE_MAX) * 100.0, auto, 5.0, NOISE_HINT))
     });
     if row.inner {
         s.sharpen_noise = (v / 100.0) as f32;

@@ -13,7 +13,7 @@ gpu = ["dep:wgpu", "dep:pollster"]
 serde = ["dep:serde"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-wgpu = { version = "30", optional = true, default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
+wgpu = { version = "31", optional = true, default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
 pollster = { version = "0.4", optional = true }
 
 [dependencies]

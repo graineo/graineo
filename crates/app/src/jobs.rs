@@ -123,7 +123,14 @@ pub enum Job {
     /// New previews after a multi-edit: develop each photo (image ID, file ID, path, settings)
     /// with crop and rotation; a newer job (`valid` ≠ `key`) supersedes this one
     /// `large`: also renew the large preview of photos on other drives (a few edited photos; not for thousands)
-    Thumbnails { images: Vec<(i64, i64, PathBuf, Settings)>, key: u64, valid: Arc<std::sync::atomic::AtomicU64>, large: bool },
+    /// The fifth field: the photo as it is opened already (on screen or preloaded), rendered instead of the file.
+    Thumbnails { images: Vec<(i64, i64, PathBuf, Settings, Option<Opened>)>, key: u64, valid: Arc<std::sync::atomic::AtomicU64>, large: bool },
+}
+
+/// A photo opened by graineo's own chain (`Previews::foreign`), handed to a job so that it does not open the file again.
+pub struct Opened {
+    pub previews: Previews,
+    pub cal: Arc<develop::Calibration>,
 }
 
 /// Preview of the denoised image and of the unprocessed sensor image.
@@ -272,6 +279,16 @@ pub(crate) fn auto_for_file(autos: &[crate::hist_block::Auto], path: &PathBuf, s
         // one setting that cannot act, or none of several: the reason; otherwise what could act
         Some(e) if !acted => Err(e),
         _ => Ok(s),
+    }
+}
+
+/// [`load`] for a tile (grid, filmstrip): a RAW or finished image of a file of its own opens with a large JPEG decoded
+/// at a reduced size ([`crate::raw_app::load_for_tile`]); everything else as [`load`].
+fn load_for_tile(path: &PathBuf, settings: &Settings, keep_going: impl Fn() -> bool) -> Result<Option<Loaded>, String> {
+    let own_file = !library::apple_photos::in_photos_library(path) && path.is_file();
+    match crate::image_kind::of(path) {
+        crate::image_kind::ImageKind::Raw | crate::image_kind::ImageKind::Done if own_file => crate::raw_app::load_for_tile(path, settings, &keep_going),
+        _ => load(path, settings, keep_going),
     }
 }
 
@@ -857,7 +874,7 @@ fn card_purpose(job: &Job) -> Option<pools::card::Purpose> {
 /// [`Job::RenderDetailWide`]: the zoomed view with preserved gamut, gates and answers as the plain jobs; where
 /// there is no wide output the plain job runs instead.
 #[allow(clippy::too_many_arguments)]
-fn render_detail_wide(index: usize, session: Option<Arc<Mutex<Session>>>, foreign: Option<Arc<rawdev::RawDoc>>, settings: Settings, region: Option<[usize; 4]>, generation: usize, current: Arc<AtomicUsize>, edit: EditStamp, part: Option<[usize; 4]>, send: &dyn Fn(JobResult)) {
+fn render_detail_wide(index: usize, session: Option<Arc<Mutex<Session>>>, foreign: Option<Arc<rawdev::RawDoc>>, settings: Settings, region: Option<[usize; 4]>, generation: usize, current: Arc<AtomicUsize>, edit: EditStamp, part: Option<[usize; 4]>, send: &(dyn Fn(JobResult) + Sync)) {
     let plain = |session, foreign, settings| match region {
         Some(r) => Job::RenderRegion { index, session, foreign, settings, region: r, factor: 1, generation, current: current.clone(), edit: edit.clone(), part },
         None => Job::RenderFull { index, session, foreign, settings, generation, current: current.clone(), edit: edit.clone() },
@@ -1082,6 +1099,10 @@ fn embedded_rgb(path: &PathBuf, largest: bool, max_edge: u32) -> Option<(usize, 
 /// The job for the wide-gamut version of the preview of `loaded` (display layer), `None` where there is none (film,
 /// Sigma monochrome, Classic cameras, sensor and pipeline views: their output is defined in sRGB or has no colour beyond it).
 pub fn wide_job(index: usize, loaded: &Loaded, settings: &Settings) -> Option<Job> {
+    // ⌥ on a slider: its picture only in the 8-bit view (slider_reveal.rs)
+    if !settings.reveal.is_off() {
+        return None;
+    }
     match &loaded.previews.foreign {
         Some(doc) => Some(Job::RenderWide { index, doc: doc.clone(), settings: settings.clone(), region: None }),
         None if loaded.session.is_some() && settings.view == View::Developed && !settings.film.is_active() && !settings.monochrome && !loaded.cal.is_classic() => {
@@ -1117,6 +1138,10 @@ pub(crate) fn developed_preview<'a>(previews: &'a Previews, settings: &Settings)
 
 /// Is there a wide-gamut version of the zoomed view of `loaded` with these settings ([`Job::RenderDetailWide`])?
 pub fn wide_detail_possible(loaded: &Loaded, settings: &Settings) -> bool {
+    // ⌥ on a slider: its picture only in the 8-bit crops (slider_reveal.rs)
+    if !settings.reveal.is_off() {
+        return false;
+    }
     match &loaded.previews.foreign {
         Some(doc) => !settings.film.is_active() && doc.hdr().is_none(),
         None => loaded.session.is_some() && develop::session::wide_display_possible(&loaded.cal, &settings.effective()),
@@ -1200,7 +1225,7 @@ fn classic_exact_preview(session: &Session, settings: &Settings) -> Option<Arc<P
     }
 }
 
-fn run(job: Job, send: &dyn Fn(JobResult)) {
+fn run(job: Job, send: &(dyn Fn(JobResult) + Sync)) {
     // Log the run time per job kind (with GRAINEO_LOG) to detect congestion
     static RUNNING: AtomicUsize = AtomicUsize::new(0);
     let kind = job_kind(&job);
@@ -1304,11 +1329,11 @@ pub(crate) fn log_gate_wait(name: &str, since: std::time::Instant) {
     }
 }
 
-fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
+fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
     // the tone equalizer mask is a screen view: files, prints, thumbnails and comparison tiles never show it
     match &mut job {
         Job::Export { items, .. } => items.iter_mut().for_each(|(_, s, ..)| crate::tone_eq_ui::without_mask(s)),
-        Job::Thumbnails { images, .. } => images.iter_mut().for_each(|(.., s)| crate::tone_eq_ui::without_mask(s)),
+        Job::Thumbnails { images, .. } => images.iter_mut().for_each(|(_, _, _, s, _)| crate::tone_eq_ui::without_mask(s)),
         Job::Variants { list, .. } => list.iter_mut().for_each(|(_, s)| crate::tone_eq_ui::without_mask(s)),
         Job::Contact { rows, .. } => rows.iter_mut().flat_map(|(_, r)| r.iter_mut()).for_each(|(_, s)| crate::tone_eq_ui::without_mask(s)),
         Job::FilmThumbs { settings, .. } => crate::tone_eq_ui::without_mask(settings),
@@ -1362,7 +1387,7 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                     };
                     let img = doc.render_preview(&render_settings);
                     let frame = develop::geometry::Frame::from_settings(&render_settings, loaded.full_size[0], loaded.full_size[1], loaded.cal.orientation);
-                    let shown = crate::render_display::DisplayRender::build(img.to_rgb8(), img.width, img.height, &frame, false);
+                    let shown = crate::render_display::DisplayRender::build(img.to_rgb8(), img.width, img.height, &frame, false, develop::reveal::effective(&render_settings));
                     loaded.prerendered = Some((render_settings, Box::new(shown)));
                 }
                 send(JobResult::Opened { index, loaded, prefetch: true });
@@ -1375,7 +1400,8 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
         }
         Job::Render { index, previews, cal, settings, before, full_size, live_thumb } => {
             let frame = develop::geometry::Frame::from_settings(&settings, full_size[0], full_size[1], cal.orientation);
-            let display = |w: usize, h: usize, rgb: Vec<u8>| Box::new(crate::render_display::DisplayRender::build(rgb, w, h, &frame, live_thumb));
+            let reveal = develop::reveal::effective(&settings);
+            let display = |w: usize, h: usize, rgb: Vec<u8>| Box::new(crate::render_display::DisplayRender::build(rgb, w, h, &frame, live_thumb, reveal));
             // where the RAW is clipped: once per photo, in the background (raw_clip.rs)
             if previews.foreign.as_ref().is_some_and(|d| d.finished) {
                 crate::raw_clip::shown_finished(&previews.path);
@@ -1389,7 +1415,7 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 let graph = !before && crate::tone_eq_ui::graph_wanted();
                 let hist_settings = graph.then(|| settings.clone());
                 let rgb = rgb8_for(doc, &img);
-                let band = (!before && crate::color_band::wanted()).then(|| (settings.clone(), rgb.clone()));
+                let band = (!before && settings.reveal.is_off() && crate::color_band::wanted()).then(|| (settings.clone(), rgb.clone()));
                 send(JobResult::Rendered { index, settings, before, shown: display(img.width, img.height, rgb) });
                 // colours before the colour mixer for its band (only when something before the mixer changed)
                 if let Some((s, rgb)) = band {
@@ -1414,7 +1440,7 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 let (img, hist, map) = develop::tone_eq::collect_map(|| sigma_preview(&previews, &settings).render(&cal, &settings));
                 crate::tone_eq_ui::store_hist(index, hist, map);
                 let rgb = img.to_rgb8();
-                let band = (!before && crate::color_band::wanted()).then(|| (settings.clone(), rgb.clone()));
+                let band = (!before && settings.reveal.is_off() && crate::color_band::wanted()).then(|| (settings.clone(), rgb.clone()));
                 send(JobResult::Rendered { index, settings, before, shown: display(img.width, img.height, rgb) });
                 if let Some((s, rgb)) = band {
                     sigma_band(index, &previews, &cal, &s, &rgb);
@@ -1425,7 +1451,7 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
             let rgb = img.to_rgb8();
             // colours before the colour mixer for its band, after the result went out (only when something before
             // the mixer changed)
-            let band = (!before && crate::color_band::wanted()).then(|| (settings.clone(), rgb.clone()));
+            let band = (!before && settings.reveal.is_off() && crate::color_band::wanted()).then(|| (settings.clone(), rgb.clone()));
             send(JobResult::Rendered { index, settings, before, shown: display(img.width, img.height, rgb) });
             if let Some((s, rgb)) = band {
                 sigma_band(index, &previews, &cal, &s, &rgb);
@@ -1526,7 +1552,8 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
             }
             match foreign.render_half(&settings) {
                 Ok(img) => {
-                    let rgb = rgb8_for(&foreign, &img);
+                    let mut rgb = rgb8_for(&foreign, &img);
+                    develop::reveal::display_rgb8_in_place(&settings, &mut rgb);
                     send(JobResult::HalfRendered { index, settings, width: img.width, height: img.height, rgb });
                 }
                 Err(e) => {
@@ -1604,10 +1631,12 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                 return;
             }
             let region = [region[0], region[1], img.width/actual_factor, img.height/actual_factor];
-            let rgb = match &foreign {
+            let mut rgb = match &foreign {
                 Some(d) => rgb8_for(d, &img),
                 None => img.to_rgb8(),
             };
+            // ⌥ on a slider: the crop shows its picture as the preview does (slider_reveal.rs)
+            develop::reveal::display_rgb8_in_place(&settings, &mut rgb);
             send(JobResult::RegionRendered { index, settings, region, factor, width: img.width, height: img.height, rgb });
         }
         Job::RenderFull { index, session, foreign, settings, generation, current, edit } => {
@@ -1678,11 +1707,13 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
             }
             note_full_rendered(&origin, generation, &settings);
             let seconds = t.elapsed().as_secs_f32();
-            let half = half_size(&img);
-            let rgb = match &foreign {
+            let mut half = half_size(&img);
+            let mut rgb = match &foreign {
                 Some(d) => rgb8_for(d, &img),
                 None => img.to_rgb8(),
             };
+            develop::reveal::display_rgb8_in_place(&settings, &mut rgb);
+            develop::reveal::display_rgb8_in_place(&settings, &mut half.2);
             send(JobResult::FullRendered { index, settings, width: img.width, height: img.height, rgb, half, seconds });
         }
         Job::RenderDetailWide { index, session, foreign, settings, region, generation, current, edit, part } => {
@@ -1901,12 +1932,27 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
             }
         }
         Job::Thumbnails { images, key, valid, large } => {
-            for (image, file, path, s) in images {
+            let tile = |previews: &Previews, cal: &develop::Calibration, s: &Settings| {
+                let edge = library::preview::small() as usize;
+                let r = render_cached(&mut StageCache::default(), previews, cal, s, edge, true);
+                let img = develop::geometry::apply(r.img, s, r.orientation);
+                THUMBS_RENDERED.fetch_add(1, Ordering::Relaxed);
+                shrink_to_target(&img, r.ratio, edge)
+            };
+            for (image, file, path, s, opened) in images {
                 let is_current = || valid.load(Ordering::SeqCst) == key;
                 if !is_current() {
                     return;
                 }
-                match load(&path, &s, is_current) {
+                // opened already (the photo on screen, a preloaded neighbour): its document, not the file again
+                if let Some(o) = opened {
+                    send(JobResult::Thumbnail { image, file, rgb: tile(&o.previews, &o.cal, &s) });
+                    if large {
+                        crate::large_preview::schedule(file, &path, &s, crate::browse::settings_fp(&s), || false);
+                    }
+                    continue;
+                }
+                match load_for_tile(&path, &s, is_current) {
                     // a merged photo that is not computed yet (its reference frame stands in): no picture – the grid
                     // preview of a merged photo is never made from a single exposure
                     Ok(Some(l)) if l.previews.foreign.as_ref().is_some_and(|d| d.stands_in()) => send(JobResult::Thumbnail { image, file, rgb: (0, 0, Vec::new()) }),
@@ -1918,12 +1964,7 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
                             send(JobResult::Thumbnail { image, file, rgb: (0, 0, Vec::new()) });
                             continue;
                         }
-                        let edge = library::preview::small() as usize;
-                        let r = render_cached(&mut StageCache::default(), &l.previews, &l.cal, &s, edge, true);
-                        let img = develop::geometry::apply(r.img, &s, r.orientation);
-                        let rgb = shrink_to_target(&img, r.ratio, edge);
-                        THUMBS_RENDERED.fetch_add(1, Ordering::Relaxed);
-                        send(JobResult::Thumbnail { image, file, rgb });
+                        send(JobResult::Thumbnail { image, file, rgb: tile(&l.previews, &l.cal, &s) });
                         if large {
                             crate::large_preview::schedule(file, &path, &s, crate::browse::settings_fp(&s), || false);
                         }
@@ -2038,305 +2079,14 @@ fn run_inner(mut job: Job, send: &dyn Fn(JobResult)) {
             }
         }
         Job::Export { items, format, engine, dir, gain_map, allow_missing_profiles, as_print, color_space, options, names } => {
-            let total = items.len();
-            // never into an Apple Photos library or another program's package
-            if let Err(e) = library::write_target::check(&dir) {
-                send(JobResult::ExportProgress { done: total, total, message: crate::menu::i18n::tr_msg(&e).into_owned(), failed: Some(PathBuf::new()) });
-                return;
-            }
-            if let Err(e) = std::fs::create_dir_all(&dir) {
-                send(JobResult::ExportProgress { done: total, total, message: crate::trf!("Zielordner: {e}", e = e), failed: Some(PathBuf::new()) });
-                return;
-            }
-            let mut errors = 0;
-            let mut skipped = 0;
-            let db = library::db::Db::standard().ok();
-            // "Dateigröße begrenzen" (lossy formats only): the limit in bytes, the metadata size measured on the previous
-            // photo, and how many photos stayed above the limit (`export_size_limit`)
-            let size_limit = options.file_size_limit.for_format(format);
-            let mut meta_overhead: Option<u64> = None;
-            let mut over_limit = 0usize;
-            // where each photo was computed and how long it took (`timings.log`, note in the closing message)
-            let mut diagnosis = crate::export_diagnosis::Batch::default();
-            for (i, (path, settings, image, meta)) in items.into_iter().enumerate() {
-                if EXPORT_CANCEL.load(Ordering::SeqCst) {
-                    diagnosis.log_summary();
-                    send(JobResult::ExportProgress { done: total, total, message: crate::trf!("abgebrochen nach {i} von {total}", i = i, total = total), failed: None });
-                    return;
-                }
-                let source = path.clone();
-                let OutputSource { path, stem, settings: s } = match output_source(&path, settings, image, db.as_ref(), as_print, allow_missing_profiles) {
-                    Ok(o) => o,
-                    Err(message) => {
-                        errors += 1;
-                        send(JobResult::ExportProgress { done: i + 1, total, message, failed: Some(source.clone()) });
-                        continue;
-                    }
-                };
-                let ending = format!("{}.{}", format.name_suffix(), format.extension());
-                let out = match names.get(i) {
-                    // the planned name (pattern, subfolder)
-                    Some(rel) => {
-                        let mut p = dir.join(rel).into_os_string();
-                        p.push(&ending);
-                        PathBuf::from(p)
-                    }
-                    None => dir.join(format!("{stem}{}{ending}", if s.monochrome { "_mono" } else { "" })),
-                };
-                // "next to the original" plans absolute names: each folder is checked like the export folder
-                if let Some(Err(e)) = names.get(i).filter(|r| r.is_absolute()).and_then(|_| out.parent()).map(library::write_target::check) {
-                    errors += 1;
-                    send(JobResult::ExportProgress { done: i + 1, total, message: crate::menu::i18n::tr_msg(&e).into_owned(), failed: Some(source.clone()) });
-                    continue;
-                }
-                if let Some(parent) = out.parent().filter(|p| *p != dir.as_path()) {
-                    if let Err(e) = std::fs::create_dir_all(parent) {
-                        errors += 1;
-                        send(JobResult::ExportProgress { done: i + 1, total, message: crate::trf!("Zielordner: {e}", e = e), failed: Some(source.clone()) });
-                        continue;
-                    }
-                }
-                // the path of a merged photo without a file (HDR, shown as "<name>-HDR") is never an export target: a
-                // file there would be taken for the photo itself. It counts as taken and is never replaced.
-                let virtual_photo = |p: &std::path::Path| library::merge::is_virtual_path(p);
-                let reserved = virtual_photo(&out);
-                let taken = reserved || std::fs::symlink_metadata(&out).is_ok();
-                if taken && names.collision == crate::export_names::Collision::Skip {
-                    skipped += 1;
-                    let done = i + 1;
-                    if done == total {
-                        diagnosis.log_summary();
-                    }
-                    let message = if done == total && errors == 0 { finished_message(total, skipped, &dir) + &diagnosis.note() } else { crate::trf!("{a} übersprungen: gibt es schon", a = out.file_name().unwrap_or_default().to_string_lossy()) };
-                    send(JobResult::ExportProgress { done, total, message, failed: None });
-                    continue;
-                }
-                // "Overwrite" (asked before the export): the existing file is replaced once the new one is finished –
-                // never the original of this photo itself (JPEG/TIFF exported into its own folder).
-                let replace = taken && !reserved && names.collision == crate::export_names::Collision::Overwrite && !same_file(&out, &path) && !same_file(&out, &source) && library::export_link::may_replace(db.as_ref(), &out, image);
-                // Existing files do not belong to the export job: in particular, for JPEG/TIFF in the original folder
-                // the destination can be the original itself. Instead of overwriting, the new file
-                // gets a free name ("Name-2.jpg").
-                let out = match if replace { Ok(out) } else { free_target_name_where(&out, &virtual_photo) } {
-                    Ok(p) => p,
-                    Err(reason) => {
-                        errors += 1;
-                        send(JobResult::ExportProgress { done: i + 1, total, message: crate::trf!("Fehler bei {stem}: {reason}", stem = stem, reason = reason), failed: Some(source.clone()) });
-                        continue;
-                    }
-                };
-                // HDR gain map: gets the same geometry as the image (rotation, crop, fine angle,
-                // perspective); `hdr_geo` = image crop of the export if the original has a map
-                // Writing goes to a side file next to the destination; only the finished file (with metadata and
-                // gain map) gets the destination name, without overwriting anything. An abort leaves no half-written file.
-                let target_name = out;
-                let out = match library::files::side_path(&target_name) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        errors += 1;
-                        send(JobResult::ExportProgress { done: i + 1, total, message: crate::trf!("Fehler bei {stem}: {e}", stem = stem, e = e), failed: Some(source.clone()) });
-                        continue;
-                    }
-                };
-                // HDR (gain map): the photo has HDR on (`hdr_on`); for a JPEG in sRGB/Display P3 without border and with
-                // the export option on, the scene luminance of the exported framing is kept for the map (`hdr_scene`)
-                let mut hdr_on = false;
-                let mut hdr_scene: Option<(rawdev::export::HdrPlan, f32)> = None;
-                // the export's SDR luminance for the gain map (no second decoding of the written JPEG), and HDR on for a
-                // photo without HDR data of its own (no map then, whatever the switch says)
-                let mut export_sdr: Option<rawdev::export::SdrLuminance> = None;
-                let mut no_hdr_data = false;
-                // shooting data as the RAW decoder reads it (complements the original's metadata, see write_export_metadata)
-                let mut decoder_shot: Option<library::export_meta::Shot> = None;
-                // Output color space only applies to finished images (JPEG/TIFF); sRGB takes the existing, unchanged path
-                let color_space = if format.is_finished_image() { color_space } else { graineo_color::Space::Srgb };
-                // (no gain map with a size limit: it would not fit into the limit's search)
-                let hdr_possible = gain_map && size_limit.is_none() && matches!(format, Format::Jpeg { .. }) && matches!(color_space, graineo_color::Space::Srgb | graineo_color::Space::DisplayP3) && develop::film::border_fractions(&s.film).is_none();
-                let t_export = std::time::Instant::now();
-                let mut photo = crate::export_diagnosis::Photo::start(i + 1, total, &source, format, s.output_size.as_ref());
-                let metadata_on = options.metadata != develop::export::Metadata::None;
-                let mut limited: Option<crate::export_size_limit::Outcome> = None;
-                let result = if crate::image_kind::of(&path) != crate::image_kind::ImageKind::Foveon {
-                    // (a merged photo not computed yet is merged first: never its stand-in)
-                    rawdev::RawDoc::open_for_output(&path, &s, &|| true)
-                        .and_then(|d| d.ok_or_else(|| "abgebrochen".to_string()))
-                        .and_then(|mut doc| {
-                            // oriented as on opening (also rotated by hand in Lightroom): crop and rotation refer to it
-                            rawdev::lightroom::apply_orientation(&mut doc);
-                            photo.open = Some(photo.elapsed());
-                            photo.family = crate::timing_log::raw_family(&doc);
-                            photo.megapixels = Some((doc.info.width * doc.info.height) as f64 / 1e6);
-                            decoder_shot = Some(rawdev::export::shot(&doc.info)).filter(|s| !s.is_empty());
-                            if let Some(limit) = size_limit {
-                                let base = crate::export_size_limit::render_raw(&doc, &s, color_space)?;
-                                let shot = decoder_shot.clone();
-                                let mut add = |p: &std::path::Path| write_export_metadata(p, &path, image, &meta, &options, shot.clone());
-                                limited = Some(crate::export_size_limit::write(&base, &s, format, color_space, limit, &out, metadata_on, &mut meta_overhead, &mut add)?);
-                            } else {
-                                export_sdr = rawdev::export::export_color_sdr(&doc, &s, format, &out, color_space, &options)?;
-                            }
-                            photo.develop_encode = photo.open.map(|o| photo.elapsed().saturating_sub(o));
-                            let t_hdr = std::time::Instant::now();
-                            let headroom = s.hdr.effective(rawdev::export::hdr_auto(&doc), s.film.is_active());
-                            hdr_on = headroom.is_some();
-                            // a finished image without HDR data (no gain map, nothing above white) gets no map, also
-                            // with HDR switched on by hand: it would only stretch highlights the file already clipped
-                            no_hdr_data = hdr_on && !rawdev::export::hdr_source(&doc);
-                            if let (Some(h), true) = (headroom, hdr_possible && !no_hdr_data) {
-                                match rawdev::export::hdr_plan(&doc, &s) {
-                                    Ok(plan) => hdr_scene = Some((plan, h)),
-                                    Err(e) => eprintln!("export {}: HDR scene: {e}", out.display()),
-                                }
-                            }
-                            photo.gain_map += t_hdr.elapsed();
-                            Ok(())
-                        })
-                        .map(|_| true)
-                } else {
-                    Session::open_for(&path, &s).map_err(|e| e.to_string()).and_then(|mut sess| {
-                        photo.open = Some(photo.elapsed());
-                        photo.family = if sess.cal.is_quattro() { "Quattro" } else if sess.cal.is_classic() { "Classic" } else { "Merrill" }.into();
-                        let [w, h] = sess.cal.full_size();
-                        photo.megapixels = Some((w * h) as f64 / 1e6);
-                        // 2×: checked with the size actually written, crop and border included
-                        // (`develop::export::finish_output`, message `upscale::TOO_LARGE`)
-                        let spp = if let Some(limit) = size_limit {
-                            let (base, spp) = crate::export_size_limit::render_sigma(&mut sess, &s, engine, color_space)?;
-                            let mut add = |p: &std::path::Path| write_export_metadata(p, &path, image, &meta, &options, None);
-                            limited = Some(crate::export_size_limit::write(&base, &s, format, color_space, limit, &out, metadata_on, &mut meta_overhead, &mut add)?);
-                            spp
-                        } else {
-                            develop::export::color::export(&mut sess, &s, format, engine, &out, color_space, &options).map_err(|e| e.to_string())?
-                        };
-                        photo.develop_encode = photo.open.map(|o| photo.elapsed().saturating_sub(o));
-                        let t_hdr = std::time::Instant::now();
-                        // Foveon: the scene-linear stage of the same development; the Sigma image itself is untouched
-                        let headroom = s.hdr.effective(develop::HdrOutput::default_on(), s.film.is_active());
-                        hdr_on = headroom.is_some();
-                        if let (Some(h), true) = (headroom, hdr_possible) {
-                            match sess.render_full_scene(&s, engine == Engine::Spp) {
-                                Ok(scene) => {
-                                    let scene = develop::geometry::apply_f32(scene, &s, sess.cal.orientation);
-                                    hdr_scene = Some((rawdev::export::HdrPlan::Scene((rawdev::export::luminance(&scene.data), scene.width, scene.height)), h));
-                                }
-                                Err(e) => eprintln!("export {}: HDR scene: {e}", out.display()),
-                            }
-                        }
-                        photo.gain_map += t_hdr.elapsed();
-                        Ok(spp)
-                    })
-                };
-                // Metadata (shooting data of the original, copyright; personal fields as chosen) without recompressing
-                let t_meta = std::time::Instant::now();
-                let (meta_report, meta_note) = match (&result, format) {
-                    // the limited export wrote them already (they count towards the size)
-                    (Ok(_), _) if limited.is_some() => limited.as_mut().map(|l| std::mem::take(&mut l.meta)).unwrap_or_default(),
-                    (Ok(_), Format::Jpeg { .. } | Format::Jxl { .. } | Format::Webp { .. } | Format::Tiff16 | Format::Png16) => write_export_metadata(&out, &path, image, &meta, &options, decoder_shot.take()),
-                    _ => (String::new(), String::new()),
-                };
-                photo.metadata = t_meta.elapsed();
-                if crate::env::var_os("GRAINEO_LOG").is_some() && !meta_report.is_empty() {
-                    eprintln!("export {}: metadata {meta_report}", out.display());
-                }
-                // HDR gain map last: it only appends to the finished file, the SDR image stays byte for byte
-                let t_map = std::time::Instant::now();
-                let hdr_note = match (&result, format, hdr_scene.take()) {
-                    (Ok(_), _, Some((plan, headroom))) => match rawdev::export::write_gain_map_with(&out, &plan, headroom, export_sdr.take()) {
-                        Ok(Some(w)) => {
-                            if crate::env::var_os("GRAINEO_LOG").is_some() {
-                                eprintln!("export {}: gain map {}×{}, max {:.2} EV, {} bytes, total {:.0?}", out.display(), w.w, w.h, w.max, w.bytes, t_export.elapsed());
-                            }
-                            crate::tr(" · mit HDR-Gain-Map")
-                        }
-                        Ok(None) => crate::tr(" · HDR: nichts heller als Weiß"),
-                        Err(e) => {
-                            eprintln!("export {}: gain map: {e}", out.display());
-                            crate::tr(" · HDR-Gain-Map nicht geschrieben")
-                        }
-                    },
-                    (Ok(_), Format::Jpeg { .. }, None) if hdr_on && !gain_map => crate::tr(" · ohne HDR-Gain-Map (Option aus)"),
-                    (Ok(_), Format::Jpeg { .. }, None) if no_hdr_data && hdr_possible => crate::tr(" · HDR: nichts heller als Weiß"),
-                    (Ok(_), Format::Jpeg { .. }, None) if hdr_on && size_limit.is_some() => crate::tr(" · ohne HDR-Gain-Map (Dateigröße begrenzt)"),
-                    (Ok(_), Format::Jpeg { .. }, None) if hdr_on && !hdr_possible => crate::tr(" · HDR nur bei sRGB oder Display P3 ohne Rand"),
-                    (Ok(_), Format::Tiff16, None) if hdr_on => crate::tr(" · TIFF ohne HDR-Gain-Map"),
-                    (Ok(_), Format::Jxl { .. }, None) if hdr_on => crate::tr(" · JPEG XL ohne HDR-Gain-Map"),
-                    (Ok(_), Format::Webp { .. }, None) if hdr_on => crate::tr(" · WebP ohne HDR-Gain-Map"),
-                    _ => "",
-                };
-                photo.gain_map += t_map.elapsed();
-                // Move the finished side file to the destination name. If the name has been taken in the meantime,
-                // the next free one is used.
-                let t_publish = std::time::Instant::now();
-                let result = result.and_then(|spp| if replace { replace_with_side_file(&out, &target_name, &trash_one) } else { publish_side_file(&out, &target_name) }.map(|p| (spp, p)));
-                // Quattro sensor layers: the full-resolution top layer is a second file next to the first
-                let companion = |p: &std::path::Path| p.with_file_name(format!("{}_top.tif", p.file_stem().unwrap_or_default().to_string_lossy()));
-                let side_top = companion(&out);
-                if side_top.exists() {
-                    match &result {
-                        Ok((_, published)) => {
-                            let _ = publish_side_file(&side_top, &companion(published));
-                        }
-                        Err(_) => {
-                            let _ = library::files::remove_file(&side_top);
-                        }
-                    }
-                }
-                if result.is_err() {
-                    let _ = library::files::remove_file(&out);
-                }
-                photo.publish = t_publish.elapsed();
-                let written = result.as_ref().ok().and_then(|(_, t)| std::fs::metadata(t).ok()).map(|m| m.len());
-                photo.finish(result.is_ok(), written, &mut diagnosis);
-                if let Ok((_, target)) = &result {
-                    take_in_library(db.as_ref(), Some(target), image);
-                }
-                // the size reached (or not) by the limit
-                let limit_note = limited.as_ref().map(|l| format!(" · {}", l.summary())).unwrap_or_default();
-                if result.is_ok() && limited.as_ref().is_some_and(|l| !l.fits()) {
-                    over_limit += 1;
-                }
-                let (message, failed) = match result {
-                    Ok((spp, target)) => (
-                        format!(
-                            "{}{}{limit_note}{hdr_note}{meta_note}",
-                            crate::trf!("{a} gespeichert", a = target.file_name().unwrap_or_default().to_string_lossy()),
-                            if engine == Engine::Spp && !spp { crate::tr(" (eigene Pipeline: Regler/Monochrom aktiv)") } else { "" }
-                        ),
-                        None,
-                    ),
-                    Err(e) => {
-                        errors += 1;
-                        (crate::trf!("Fehler bei {stem}: {e}", stem = stem, e = crate::menu::i18n::tr_msg(&e)), Some(source.clone()))
-                    }
-                };
-                let done = i + 1;
-                if done == total {
-                    diagnosis.log_summary();
-                }
-                let message = if done == total && errors == 0 {
-                    // one photo: its size and quality stay in the closing message; a batch names those above the limit
-                    let tail = if total == 1 {
-                        limit_note
-                    } else if over_limit > 0 {
-                        crate::trf!(" · {a} über der Größengrenze", a = over_limit)
-                    } else {
-                        String::new()
-                    };
-                    finished_message(total, skipped, &dir) + &tail + &diagnosis.note()
-                } else if done == total {
-                    message + &diagnosis.note()
-                } else {
-                    message
-                };
-                send(JobResult::ExportProgress { done, total, message, failed });
-            }
+            crate::export_job::run(crate::export_job::Batch { items, format, engine, dir, gain_map, allow_missing_profiles, as_print, color_space, options, names }, send);
         }
     }
 }
 
 /// An export written into a folder of the library joins it, stacked with its original (`library::export_link`);
 /// outside the library nothing happens. A failure only costs the stacking (the sync still finds the file).
-fn take_in_library(db: Option<&library::db::Db>, written: Option<&PathBuf>, image: i64) {
+pub(crate) fn take_in_library(db: Option<&library::db::Db>, written: Option<&PathBuf>, image: i64) {
     let (Some(db), Some(p)) = (db, written) else { return };
     if image <= 0 || library::backup_view::active().is_some() {
         return;
@@ -2347,7 +2097,7 @@ fn take_in_library(db: Option<&library::db::Db>, written: Option<&PathBuf>, imag
 }
 
 /// Closing message of an export without errors.
-fn finished_message(total: usize, skipped: usize, dir: &std::path::Path) -> String {
+pub(crate) fn finished_message(total: usize, skipped: usize, dir: &std::path::Path) -> String {
     if skipped == 0 {
         crate::trf!("fertig – {total} Foto(s) in {a}", total = total, a = dir.display())
     } else {
@@ -2356,7 +2106,7 @@ fn finished_message(total: usize, skipped: usize, dir: &std::path::Path) -> Stri
 }
 
 /// Do two paths name the same file (also through links or a different spelling)?
-fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+pub(crate) fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => false,
@@ -2364,7 +2114,7 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
 }
 
 /// The existing file `target` goes to the trash (system trash, on network drives the drive's own trash folder).
-fn trash_one(target: &std::path::Path) -> Result<(), String> {
+pub(crate) fn trash_one(target: &std::path::Path) -> Result<(), String> {
     let local = |files: &[PathBuf]| trash::delete_all(files).map_err(|e| e.to_string());
     let db = library::db::Db::standard().ok();
     let root_of = |p: &std::path::Path| db.as_ref().and_then(|d| library::pairs::root_of(d, p));
@@ -2374,7 +2124,7 @@ fn trash_one(target: &std::path::Path) -> Result<(), String> {
 
 /// "Overwrite": the finished side file `finished` takes the name `target`; an existing file there is handed to
 /// `discard` first (the trash) – never deleted. If that fails, the old file stays and the export gets a free name.
-fn replace_with_side_file(finished: &std::path::Path, target: &std::path::Path, discard: &dyn Fn(&std::path::Path) -> Result<(), String>) -> Result<PathBuf, String> {
+pub(crate) fn replace_with_side_file(finished: &std::path::Path, target: &std::path::Path, discard: &dyn Fn(&std::path::Path) -> Result<(), String>) -> Result<PathBuf, String> {
     if std::fs::symlink_metadata(target).is_ok() {
         // failed: the old file stays, `publish_side_file` takes the next free name
         let _ = discard(target);
@@ -2425,7 +2175,7 @@ pub(crate) fn render_for_output(src: &OutputSource, engine: Engine, space: grain
 
 /// Renames the finished side file `finished` to the destination name without overwriting anything. If the name
 /// is taken in the meantime, the next free one is used ("Name-2.jpg" …). Returns: the final path.
-fn publish_side_file(finished: &std::path::Path, desired: &std::path::Path) -> Result<PathBuf, String> {
+pub(crate) fn publish_side_file(finished: &std::path::Path, desired: &std::path::Path) -> Result<PathBuf, String> {
     for _ in 0..50 {
         let target = free_target_name(desired)?;
         match library::files::rename_no_replace(finished, &target) {
@@ -2521,65 +2271,6 @@ fn upright(k: String, w: usize, h: usize, rgb: Vec<u8>, q: u8) -> (String, usize
 /// the location only with `options.gps`. Never serial numbers.
 /// Returns the report (log) and a note for the export message when something chosen could not go into the file (the
 /// export itself goes on).
-fn write_export_metadata(out: &std::path::Path, original: &std::path::Path, image: i64, meta: &crate::sidecar::Meta, options: &develop::export::Options, shot: Option<library::export_meta::Shot>) -> (String, String) {
-    use develop::export::Metadata;
-    if options.metadata == Metadata::None {
-        return (String::new(), String::new());
-    }
-    let mut note = String::new();
-    let mut f = export_fields(meta, options, shot);
-    let db = library::db::Db::standard().ok();
-    // creator, copyright (and with "Alles" title and description): graineo's value, else the original's – also for
-    // photos of a viewed folder (GitHub #5)
-    let texts = library::text_fields::for_export(db.as_ref().map(|d| &d.conn), image, original, f.personal);
-    f.creator = texts.creator;
-    f.copyright = texts.copyright;
-    f.texts = texts.extra;
-    if f.personal {
-        f.title = texts.title;
-        f.description = texts.description;
-    }
-    if image > 0 {
-        if let Some(db) = db.as_ref() {
-            if f.personal {
-                // leaves (and parent terms, as chosen), never people, nothing of a branch marked "never export"
-                let (parents, hierarchy) = library::keywords::export_choices();
-                let (subject, paths) = match library::keywords::export_lists(&db.conn, image, parents) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        // the file is still exported, but the message says that its keywords are missing
-                        eprintln!("export {}: keywords not read: {e}", out.display());
-                        note.push_str(crate::tr(" · ohne Stichwörter (Bibliothek nicht lesbar)"));
-                        Default::default()
-                    }
-                };
-                f.keywords = subject;
-                if hierarchy {
-                    f.hierarchy = paths;
-                }
-            }
-        }
-    }
-    let report = library::export_meta::write(out, original, &f).unwrap_or_else(|e| {
-        note.push_str(crate::tr(" · Metadaten nicht geschrieben"));
-        format!("not written: {e}")
-    });
-    (report, note)
-}
-
-/// The export fields of the chosen metadata level without the library (stars and label from `meta`).
-fn export_fields(meta: &crate::sidecar::Meta, options: &develop::export::Options, shot: Option<library::export_meta::Shot>) -> library::imageio::ExportFields {
-    let personal = options.metadata == develop::export::Metadata::All;
-    let mut f = library::imageio::ExportFields { personal, gps: options.gps, shot, ..Default::default() };
-    if personal {
-        f.stars = meta.rating;
-        if meta.label > 0 {
-            f.label = library::label_names::active().xmp_text(meta.label).to_string();
-        }
-    }
-    f
-}
-
 /// The contact sheet shows the same crop, angle and orientation as the large photo.
 /// Focal length of an X3F/X3I for the summary line: the real one (property FLENGTH, "50" or "50.0"), the 35 mm
 /// equivalent only when that is missing.

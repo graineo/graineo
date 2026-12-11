@@ -25,8 +25,15 @@ pub struct Photo {
     watch: pools::compute_path::Watch,
     /// time until the original was decoded and ready (RAW: `open_for_output`; Sigma: the session)
     pub open: Option<Duration>,
-    /// time of development, scaling and encoding together (one call without a split)
+    /// time of development and scaling (with the encoding where it is not split off, see [`Self::write`])
     pub develop_encode: Option<Duration>,
+    /// encoding and writing the file beside the next photo's development (`export_job`)
+    pub write: Duration,
+    /// the original was opened while the previous photo developed (open = waiting for it)
+    pub ahead: bool,
+    /// where the development computed, taken when it ended ([`Self::developed`]): the stages after it run beside the
+    /// next photo, whose card work must not count for this one
+    outcome: Option<Outcome>,
     /// HDR gain map (scene + map)
     pub gain_map: Duration,
     /// metadata written into the file
@@ -48,6 +55,9 @@ impl Photo {
             watch: pools::compute_path::Watch::start(),
             open: None,
             develop_encode: None,
+            write: Duration::ZERO,
+            ahead: false,
+            outcome: None,
             gain_map: Duration::ZERO,
             metadata: Duration::ZERO,
             publish: Duration::ZERO,
@@ -59,9 +69,14 @@ impl Photo {
         self.started.elapsed()
     }
 
+    /// The development ended: where it computed is taken now (the rest runs beside the next photo).
+    pub fn developed(&mut self) {
+        self.outcome = Some(self.watch.finish());
+    }
+
     /// The photo is finished (written or failed): its line goes to the log, its outcome into `batch`.
     pub fn finish(self, ok: bool, bytes: Option<u64>, batch: &mut Batch) {
-        let outcome = self.watch.finish();
+        let outcome = self.outcome.clone().unwrap_or_else(|| self.watch.finish());
         let total = self.started.elapsed();
         crate::timing_log::export(line(&self, ok, bytes, total, &outcome));
         batch.add(ok, total, &outcome);
@@ -102,7 +117,7 @@ fn ms(d: Option<Duration>) -> String {
 fn line(p: &Photo, ok: bool, bytes: Option<u64>, total: Duration, o: &Outcome) -> String {
     let family: String = p.family.chars().map(|c| if c.is_whitespace() { '_' } else { c }).collect();
     format!(
-        "export photo={}/{} type={} family={family} mp={} target={} ok={} total_ms={} open_ms={} develop_encode_ms={} gain_map_ms={} metadata_ms={} publish_ms={} out_kb={} path={} reason={}",
+        "export photo={}/{} type={} family={family} mp={} target={} ok={} total_ms={} open_ms={} ahead={} develop_encode_ms={} write_ms={} gain_map_ms={} metadata_ms={} publish_ms={} out_kb={} path={} reason={}",
         p.index,
         p.total,
         p.file_type,
@@ -111,7 +126,9 @@ fn line(p: &Photo, ok: bool, bytes: Option<u64>, total: Duration, o: &Outcome) -
         u8::from(ok),
         ms(Some(total)),
         ms(p.open),
+        u8::from(p.ahead),
         ms(p.develop_encode),
+        ms(Some(p.write)),
         ms(Some(p.gain_map)),
         ms(Some(p.metadata)),
         ms(Some(p.publish)),
@@ -124,6 +141,8 @@ fn line(p: &Photo, ok: bool, bytes: Option<u64>, total: Duration, o: &Outcome) -
 /// The whole batch.
 #[derive(Default)]
 pub struct Batch {
+    /// wall time from the first photo to the last (photos overlap: their totals add up to more)
+    wall: Option<Instant>,
     photos: usize,
     failed: usize,
     total: Duration,
@@ -136,6 +155,11 @@ pub struct Batch {
 }
 
 impl Batch {
+    /// The batch starts (wall time from here).
+    pub fn start(&mut self) {
+        self.wall = Some(Instant::now());
+    }
+
     fn add(&mut self, ok: bool, total: Duration, o: &Outcome) {
         self.photos += 1;
         self.failed += usize::from(!ok);
@@ -161,11 +185,12 @@ impl Batch {
     fn summary_line(&self) -> String {
         let total = self.total.as_secs_f64() * 1e3;
         format!(
-            "export batch photos={} failed={} total_ms={:.0} mean_ms={:.0} card={} cpu={} card+cpu={} unexpected_cpu={}",
+            "export batch photos={} failed={} total_ms={:.0} mean_ms={:.0} wall_ms={} card={} cpu={} card+cpu={} unexpected_cpu={}",
             self.photos,
             self.failed,
             total,
             total / self.photos.max(1) as f64,
+            self.wall.map_or("-".into(), |t| format!("{:.0}", t.elapsed().as_secs_f64() * 1e3)),
             self.card,
             self.cpu,
             self.mixed,
@@ -214,13 +239,13 @@ mod tests {
         p.open = Some(Duration::from_millis(812));
         let o = pools::compute_path::combine(false, Some(Reason::DeviceLost), vec![]);
         let l = line(&p, true, Some(4_200_000), Duration::from_millis(3000), &o);
-        assert!(l.starts_with("export photo=2/4 type=RAF family=X-Trans_RAF mp=26.1 target=JPEG-q90/long-edge-2048 ok=1 total_ms=3000 open_ms=812 develop_encode_ms=- "), "{l}");
+        assert!(l.starts_with("export photo=2/4 type=RAF family=X-Trans_RAF mp=26.1 target=JPEG-q90/long-edge-2048 ok=1 total_ms=3000 open_ms=812 ahead=0 develop_encode_ms=- write_ms=0 "), "{l}");
         assert!(l.ends_with("out_kb=4101 path=cpu reason=device-lost"), "{l}");
         assert!(!l.contains("DSCF7106"));
         let mut b = Batch::default();
         b.add(true, Duration::from_millis(3000), &o);
         b.add(true, Duration::from_millis(1000), &pools::compute_path::combine(true, None, vec![]));
-        assert_eq!(b.summary_line(), "export batch photos=2 failed=0 total_ms=4000 mean_ms=2000 card=1 cpu=1 card+cpu=0 unexpected_cpu=1xdevice-lost");
+        assert_eq!(b.summary_line(), "export batch photos=2 failed=0 total_ms=4000 mean_ms=2000 wall_ms=- card=1 cpu=1 card+cpu=0 unexpected_cpu=1xdevice-lost");
         assert!(b.note().contains("1 von 2"));
         let mut quiet = Batch::default();
         quiet.add(true, Duration::from_millis(1), &pools::compute_path::combine(false, Some(Reason::SettingOff), vec![]));

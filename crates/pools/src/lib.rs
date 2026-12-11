@@ -40,7 +40,7 @@ pub mod wait;
 pub use adapter_select::{choose_adapter, AdapterDecision, AdapterFacts, AdapterPick};
 pub mod exec;
 pub use exec::{Exec, Stage};
-pub use gpu::{adapter_choice, apply_compute_decision, check_adapters_at_start, no_safe_adapter, pick_adapter, pick_chosen_adapter, request_adapter, set_adapter_choice, set_software_render, software_render, AdapterChoice, buffer_init, gpu_allowed, gpu_error, gpu_errors, gpu_fits_memory, other_adapter, physical_memory, set_discard_gpu_work, set_gpu_allowed, take_gpu_lost_notice, trusted_shader, GPU_BYTES_PER_PIXEL, GPU_MEMORY_SHARE};
+pub use gpu::{adapter_choice, apply_compute_decision, check_adapters_at_start, no_safe_adapter, pick_adapter, pick_chosen_adapter, request_adapter, set_adapter_choice, set_software_render, software_render, AdapterChoice, buffer_init, gpu_allowed, gpu_error, gpu_errors, gpu_fits_memory, gpu_job_fits, gpu_job_pixels, other_adapter, physical_memory, set_discard_gpu_work, set_gpu_allowed, take_gpu_lost_notice, trusted_shader, GPU_BYTES_PER_PIXEL, GPU_MEMORY_SHARE};
 pub use gpu_device::{pipeline_cache, shared as shared_gpu, GpuDevice, GpuPath, NoDevice};
 pub use gpu_warm::{Format as WarmFormat, Warm};
 pub use gpu_image::{read_buffer, Format as GpuFormat, GpuError, GpuImage, Readback};

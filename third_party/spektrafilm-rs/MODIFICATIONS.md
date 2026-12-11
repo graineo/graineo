@@ -22,7 +22,8 @@ graineo (GPL-3.0-only) on 2026-10-27; used by `crates/develop/src/film.rs`.
 
 ## Code changes
 
-1. **wgpu 24 → 30** (same as egui in the main project, no third wgpu version in the build):
+1. **wgpu 24 → 31** (same as egui in the main project, no third wgpu version in the build; 30 → 31 on
+   2026-12-10: `DeviceDescriptor::default_queue`):
    `spektrafilm-gpu/src/wgpu_backend.rs`: `InstanceDescriptor::new_without_display_handle()` +
    `Instance::new(desc)`; `RequestAdapterOptions::apply_limit_buckets`, `request_adapter`
    returns `Result`; `DeviceDescriptor` with `experimental_features`/`trace`, `request_device`

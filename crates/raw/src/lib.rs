@@ -96,7 +96,7 @@ pub const NIKON_HE: &str = "Nikon High Efficiency (HE/HE*): this NEF compression
 /// Text of the error for sensor data the decoder returned but that cannot be right: most values far above the white
 /// level (seen with the 3-channel lossless-JPEG DNG of the Galaxy S23 Ultra, which came out as stripes). The app opens
 /// such files with the system engine instead, as for [`NIKON_HE`].
-pub const DECODE_IMPLAUSIBLE: &str = "decoded sensor data is implausible (values far above the white level)";
+pub const DECODE_IMPLAUSIBLE: &str = "decoded sensor data is implausible (values far above the white level, or white level not above black)";
 
 /// Start of the error text for a camera the decoder does not know (yet): followed by ": <make> <model>". English
 /// (developer text); the app finds it with [`unknown_camera`] and shows its own translated message.
@@ -180,6 +180,37 @@ fn implausible(data: &[f32], white: &[f32]) -> bool {
     let step = (data.len() / 100_000).max(1);
     let (n, over) = data.iter().step_by(step).fold((0usize, 0usize), |(n, o), &v| (n + 1, o + usize::from(v > 2.0 * w)));
     over * 4 > n
+}
+
+/// Plausible range of a white balance multiplier relative to green ([`shot_white_balance`]).
+const WB_RANGE: (f32, f32) = (0.05, 20.0);
+
+/// The shot's white balance from the decoder's coefficients (R, G, B, …), relative to green: `None` unless all three
+/// are finite, positive and within [`WB_RANGE`] of green. A broken or unknown maker note (a NaN or 0 in red or blue)
+/// otherwise made a channel count as blown everywhere or turned the whole image NaN; without it the white balance
+/// comes from the colour matrix.
+fn shot_white_balance(c: [f32; 4]) -> Option<[f32; 3]> {
+    let g = c[1];
+    if !(g.is_finite() && g > 0.0) {
+        return None;
+    }
+    let wb = [c[0] / g, 1.0, c[2] / g];
+    wb.iter().all(|v| v.is_finite() && (WB_RANGE.0..=WB_RANGE.1).contains(v)).then_some(wb)
+}
+
+/// Largest DNG `BaselineExposure` taken (EV, either sign).
+const BASELINE_EXPOSURE_MAX: f32 = 4.0;
+
+/// Smallest span between black and white level of a usable file, as a share of the white level
+/// ([`levels_implausible`]; a share, since float DNGs have a white level of 1).
+const MIN_LEVEL_SPAN: f32 = 0.01;
+
+/// White level not clearly above the black level in some channel (broken file or wrong black level): the
+/// normalisation `(v − black) / (white − black)` would divide by zero or a negative span (a black or inverted image).
+fn levels_implausible(white: &[f32], black: &[f32]) -> bool {
+    let black = black.iter().copied().fold(0.0f32, f32::max);
+    // no white level at all: the normalisation falls back to the full 16-bit range
+    white.iter().any(|w| !(w - black > 0.0 && w - black >= MIN_LEVEL_SPAN * w))
 }
 
 /// Can our decoder read this file? Reads the header only (no pixel data); the error says why not (e.g. [`NIKON_HE`]).
@@ -351,7 +382,7 @@ impl RawFile {
         let meta = decoder.raw_metadata(&source, &params).ok();
         let mut info = make_info(&*decoder, &image, meta.as_ref());
         // integer data only: floating-point DNGs (HDR merges) may hold values above the white level on purpose
-        if matches!(image.data, rawler::rawimage::RawImageData::Integer(_)) && implausible(&image.data.as_f32(), &info.white) {
+        if levels_implausible(&info.white, &info.black) || matches!(image.data, rawler::rawimage::RawImageData::Integer(_)) && implausible(&image.data.as_f32(), &info.white) {
             return Err(Error::Unsupported(DECODE_IMPLAUSIBLE.into()));
         }
         let mut image = image;
@@ -813,8 +844,7 @@ fn make_info(dec: &dyn Decoder, img: &RawImage, meta: Option<&rawler::decoders::
         RawPhotometricInterpretation::BlackIsZero => (Sensor::Mono, String::new(), (0, 0)),
     };
     let (sensor, cfa) = if img.cpp == 3 && sensor != Sensor::Linear { (Sensor::Linear, String::new()) } else { (sensor, cfa) };
-    let wb = (!img.wb_coeffs[0].is_nan() && img.wb_coeffs[1] > 0.0)
-        .then(|| [img.wb_coeffs[0] / img.wb_coeffs[1], 1.0, img.wb_coeffs[2] / img.wb_coeffs[1]]);
+    let wb = shot_white_balance(img.wb_coeffs);
     let order = [
         Illuminant::D65,
         Illuminant::D55,
@@ -842,7 +872,9 @@ fn make_info(dec: &dyn Decoder, img: &RawImage, meta: Option<&rawler::decoders::
         .as_ref()
         .and_then(|i| i.get_entry(DngTag::BaselineExposure))
         .map(|e| e.value.force_f32(0))
-        .unwrap_or(0.0);
+        // a rational with denominator 0 gives NaN or infinity: no shift; real files stay within a few EV
+        .filter(|v| v.is_finite())
+        .map_or(0.0, |v| v.clamp(-BASELINE_EXPOSURE_MAX, BASELINE_EXPOSURE_MAX));
     let mut dng_profile = Vec::new();
     for (tag, name) in [
         (DngTag::ProfileHueSatMapData1, "HueSatMap"),
@@ -977,6 +1009,34 @@ fn make_info(dec: &dyn Decoder, img: &RawImage, meta: Option<&rawler::decoders::
         calibration,
         analog_balance,
         fuji_dr: None,
+    }
+}
+
+#[cfg(test)]
+mod plausibility_tests {
+    use super::*;
+
+    #[test]
+    fn white_balance_needs_three_plausible_channels() {
+        assert_eq!(shot_white_balance([2.0, 1.0, 1.5, f32::NAN]), Some([2.0, 1.0, 1.5]));
+        // relative to green, whatever its scale
+        assert_eq!(shot_white_balance([1024.0, 512.0, 768.0, 512.0]), Some([2.0, 1.0, 1.5]));
+        for c in [[f32::NAN; 4], [2.0, 1.0, f32::NAN, 0.0], [0.0, 1.0, 1.5, 0.0], [2.0, 0.0, 1.5, 0.0], [2.0, 1.0, f32::INFINITY, 0.0], [2.0, 1.0, -1.0, 0.0], [100.0, 1.0, 1.5, 0.0]] {
+            assert_eq!(shot_white_balance(c), None, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn white_must_lie_above_black() {
+        assert!(!levels_implausible(&[16383.0], &[1024.0; 4]));
+        assert!(levels_implausible(&[1024.0], &[1024.0]));
+        assert!(levels_implausible(&[16383.0, 1000.0, 16383.0], &[1024.0]));
+        assert!(!levels_implausible(&[], &[0.0]));
+        assert!(levels_implausible(&[f32::NAN], &[0.0]));
+        assert!(!levels_implausible(&[65535.0], &[]));
+        // float DNG (merged photo): white level 1
+        assert!(!levels_implausible(&[1.0], &[0.0]));
+        assert!(levels_implausible(&[1.0], &[0.995]));
     }
 }
 

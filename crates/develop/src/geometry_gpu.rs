@@ -115,20 +115,29 @@ impl Crop {
     /// ([`OUTSIDE`] twice outside the image). Computed by the processor with the very function its own path uses, so
     /// the card reads the same pixels with the same weights; only the summation order may differ.
     fn map(&self, w: usize, h: usize) -> Vec<u32> {
-        use rayon::prelude::*;
         let (ow, oh) = crate::geometry::output_size(&self.frame);
-        let mut m = vec![0u32; ow * oh * 2];
-        m.par_chunks_mut(ow * 2).enumerate().for_each(|(y, line)| {
-            for x in 0..ow {
-                let v = match crate::geometry::tap(&self.frame, x, y, ow, oh, w, h) {
-                    Some((x0, y0, kx, ky)) => [(x0 as u32) << 6 | kx as u32, (y0 as u32) << 6 | ky as u32],
-                    None => [OUTSIDE; 2],
-                };
-                line[x * 2..x * 2 + 2].copy_from_slice(&v);
-            }
-        });
-        m
+        map_rect(&self.frame, [w, h], [0, 0, ow, oh], [0, 0])
     }
+}
+
+/// [`Crop::map`] for the output rectangle `rect` (x, y, w, h) of an image of `full` source pixels, the taps relative
+/// to a source window whose first pixel is `origin` (the window must hold [`crate::geometry::source_rect`] of `rect`:
+/// then clamping to the window's edges is clamping to the image's, as in [`crate::geometry::resample_rect`]).
+fn map_rect(f: &Frame, full: [usize; 2], rect: [usize; 4], origin: [usize; 2]) -> Vec<u32> {
+    use rayon::prelude::*;
+    let (ow, oh) = crate::geometry::output_size(f);
+    let [ox, oy, cw, ch] = rect;
+    let mut m = vec![0u32; cw * ch * 2];
+    m.par_chunks_mut(cw * 2).enumerate().for_each(|(i, line)| {
+        for j in 0..cw {
+            let v = match crate::geometry::tap(f, ox + j, oy + i, ow, oh, full[0], full[1]) {
+                Some((x0, y0, kx, ky)) => [((x0 as usize - origin[0]) as u32) << 6 | kx as u32, ((y0 as usize - origin[1]) as u32) << 6 | ky as u32],
+                None => [OUTSIDE; 2],
+            };
+            line[j * 2..j * 2 + 2].copy_from_slice(&v);
+        }
+    });
+    m
 }
 
 impl GpuStage for Crop {
@@ -200,6 +209,10 @@ pub(crate) fn crop_u16(f: &Frame, img: &crate::Rgb16) -> Option<crate::Rgb16> {
     let stage = Crop { frame: *f };
     let (w, h) = (img.width as u32, img.height as u32);
     let in_bytes = GpuImage::bytes_for(w, h, 3, pools::GpuFormat::U16);
+    // the whole image does not fit the card's budget (a small card): in bands on the card ([`crop_u16_bands`])
+    if !dev.would_fit(in_bytes + stage.footprint(w, h, 3), in_bytes, img.width * img.height) {
+        return crop_u16_bands(f, img);
+    }
     if !dev.fits(in_bytes + stage.footprint(w, h, 3), in_bytes, img.width * img.height) {
         return None;
     }
@@ -235,6 +248,97 @@ pub(crate) fn crop_u16(f: &Frame, img: &crate::Rgb16) -> Option<crate::Rgb16> {
             None
         }
     }
+}
+
+/// [`crate::geometry::resample_rect`] on the card: the output rectangle `rect` (x, y, w, h) of frame `f`, read from the
+/// source window `src` (which holds the rectangle's [`crate::geometry::source_rect`]), rounded like the processor
+/// (the same taps and weights from [`map_rect`]; only the summation order may differ). For an image whose whole
+/// geometry does not fit the card ([`crop_u16`] refused: a small card's budget) in bands, and for the tiles of the
+/// export ([`crate::geometry::render_rect`]). `None`: not allowed, no card, too large or failed – the processor computes.
+pub(crate) fn resample_rect_u16(f: &Frame, src: &crate::geometry::Window, rect: [usize; 4]) -> Option<Vec<u16>> {
+    let [rx, ry, sw, sh] = src.rect;
+    let [_, _, cw, ch] = rect;
+    if !pools::gpu_allowed() || pipes().is_err() || src.data.len() != sw * sh * 3 || cw * ch == 0 {
+        return None;
+    }
+    let dev = pools::shared_gpu().ok()?;
+    let in_bytes = GpuImage::bytes_for(sw as u32, sh as u32, 3, pools::GpuFormat::U16);
+    let out_bytes = GpuImage::bytes_for(cw as u32, ch as u32, 3, pools::GpuFormat::U16);
+    let map_bytes = (cw * ch * 8) as u64;
+    if !dev.fits(in_bytes + out_bytes + map_bytes, in_bytes.max(out_bytes).max(map_bytes), cw * ch) {
+        return None;
+    }
+    let _turn = pools::card::turn("geometry")?;
+    let p = pipes().ok()?;
+    let run = || -> Result<Vec<u16>, GpuError> {
+        let up = GpuImage::new(dev, sw as u32, sh as u32, 3, pools::GpuFormat::U16, 0)?;
+        {
+            let _t = pools::gpu_timing::Span::start("upload");
+            let bytes: &[u8] = bytemuck::cast_slice(src.data);
+            let whole = bytes.len() / 4 * 4;
+            dev.queue.write_buffer(&up.buffer, 0, &bytes[..whole]);
+            if whole < bytes.len() {
+                dev.queue.write_buffer(&up.buffer, whole as u64, &[bytes[whole], bytes[whole + 1], 0, 0]);
+            }
+        }
+        let out = GpuImage::new(dev, cw as u32, ch as u32, 3, pools::GpuFormat::U16, 0)?;
+        let map = map_rect(f, src.full, rect, [rx, ry]);
+        let map = pools::buffer_init(&dev.device, Some("geometry map"), bytemuck::cast_slice(&map), wgpu::BufferUsages::STORAGE);
+        let table: Vec<f32> = crate::geometry::lanczos_table().into_iter().flatten().collect();
+        let table = storage(dev, "geometry weights", &table);
+        let errors_before = pools::gpu_errors();
+        let pairs = (cw * ch).div_ceil(2);
+        let band = BAND_PIXELS / 2;
+        for first in (0..pairs).step_by(band) {
+            let pb = storage(dev, "geometry parameters", &[cw as f32, ch as f32, sw as f32, sh as f32, 0.0, 0.0, 0.0, f32::from(crate::geometry::OUTSIDE_U16), first as f32]);
+            dispatch(dev, p, &p.crop_u16, [&pb, &up.buffer, &map, &out.buffer, &table], (band.min(pairs - first).div_ceil(256) as u32, 1));
+        }
+        if pools::gpu_errors() != errors_before {
+            return Err(GpuError::Failed("geometry: GPU error".into()));
+        }
+        let bytes = {
+            let _t = pools::gpu_timing::Span::start("read back");
+            out.read_back(dev).wait(dev, pools::gpu_stage::PATIENCE)?
+        };
+        Ok(bytemuck::pod_collect_to_vec::<u8, u16>(&bytes[..cw * ch * 6]))
+    };
+    match run() {
+        Ok(o) => Some(o),
+        Err(GpuError::Unavailable | GpuError::TooLarge) => None,
+        Err(e) => {
+            eprintln!("geometry: GPU failed, the processor computes: {e:?}");
+            None
+        }
+    }
+}
+
+/// [`crop_u16`] in bands of output rows for an image whose whole geometry does not fit the card's budget: each band
+/// reads the full-width rows of the source it needs ([`crate::geometry::source_rect`]) and goes through
+/// [`resample_rect_u16`]; the same pixels as the whole image on the card. Bands are sized for half the budget of one
+/// job ([`pools::gpu_job_pixels`]). `None` when a band cannot run on the card (the processor computes the whole image).
+fn crop_u16_bands(f: &Frame, img: &crate::Rgb16) -> Option<crate::Rgb16> {
+    if !pools::gpu_allowed() || pipes().is_err() || img.data.len() != img.width * img.height * 3 {
+        return None;
+    }
+    let (ow, oh) = crate::geometry::output_size(f);
+    let full = [img.width, img.height];
+    // a band's own pixels plus its source rows (about as many for a crop or a turn) and the map: ≈ 20 bytes per output
+    // pixel against the 44 of a whole job; at least 16 rows
+    let rows = (pools::gpu_job_pixels() / 2 / ow.max(1)).clamp(16, oh);
+    let mut data = Vec::with_capacity(ow * oh * 3);
+    for y in (0..oh).step_by(rows) {
+        let rect = [0, y, ow, rows.min(oh - y)];
+        let band = match crate::geometry::source_rect(f, full, rect) {
+            Some([_, sy, _, sh]) => {
+                let src = crate::geometry::Window { data: &img.data[sy * img.width * 3..(sy + sh) * img.width * 3], rect: [0, sy, img.width, sh], full };
+                resample_rect_u16(f, &src, rect)?
+            }
+            // the band lies wholly outside the image (perspective): the outside colour
+            None => vec![crate::geometry::OUTSIDE_U16; rect[2] * rect[3] * 3],
+        };
+        data.extend_from_slice(&band);
+    }
+    Some(crate::Rgb16 { width: ow, height: oh, data })
 }
 
 /// Lens correction of the base (see the module head); `grid` from `correction.grid(…)`.
@@ -393,6 +497,54 @@ mod tests {
 
             eprintln!("{name} (guided: {}): {}×{}, {differing} values differ, at most by {worst}", f.hom.is_some(), gpu.width, gpu.height);
             assert!(worst <= tolerance, "{name}: {worst}");
+        }
+    }
+
+    /// The bands of an image whose whole geometry does not fit the card ([`crop_u16_bands`]) and single rectangles from a
+    /// source window ([`resample_rect_u16`], the tiles of the export) against the processor: at most 1 in 65535, band and
+    /// tile borders included (rows of 16 and odd rectangles, windows at the image's edges and inside it).
+    #[test]
+    fn bands_and_rectangles_match_cpu() {
+        let (w, h) = (641usize, 481usize);
+        let data: Vec<u16> = (0..w * h * 3).map(|i| ((i * 7919) % 65536) as u16).collect();
+        let img = crate::Rgb16 { width: w, height: h, data };
+        let cases = [
+            ("angle", Settings { crop: [0.5, 0.5, 0.8, 0.85], crop_angle: 1.7, ..Settings::default() }, 0u8),
+            ("perspective", Settings { crop: [0.5, 0.5, 0.8, 0.8], crop_angle: -2.0, perspective_v: 0.4, perspective_h: -0.2, ..Settings::default() }, 2),
+            ("quarter", Settings { crop: [0.5, 0.5, 0.7, 0.6], ..Settings::default() }, 1),
+        ];
+        for (name, s, camera) in cases {
+            let f = Frame::from_settings(&s, w, h, camera);
+            let cpu = crate::geometry::crop_cpu(&f, &img);
+            let (ow, oh) = crate::geometry::output_size(&f);
+            let full = [w, h];
+            // bands of 37 rows, each from the full-width source rows it reads
+            let mut banded = Vec::new();
+            for y in (0..oh).step_by(37) {
+                let rect = [0, y, ow, 37.min(oh - y)];
+                let Some([_, sy, _, sh]) = crate::geometry::source_rect(&f, full, rect) else { panic!("{name}: band outside") };
+                let src = crate::geometry::Window { data: &img.data[sy * w * 3..(sy + sh) * w * 3], rect: [0, sy, w, sh], full };
+                let Some(band) = resample_rect_u16(&f, &src, rect) else {
+                    eprintln!("no GPU, test skipped");
+                    return;
+                };
+                banded.extend_from_slice(&band);
+            }
+            let worst = banded.iter().zip(&cpu.data).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+            assert_eq!(banded.len(), cpu.data.len(), "{name}");
+            assert!(worst <= 1, "{name} bands: {worst}");
+            // odd rectangles inside and at the edges, each from its own source rectangle
+            for rect in [[0, 0, 101, 57], [ow / 3, oh / 4, 77, 91], [ow - 63, oh - 45, 63, 45]] {
+                let Some(sr) = crate::geometry::source_rect(&f, full, rect) else { continue };
+                let window: Vec<u16> = (sr[1]..sr[1] + sr[3]).flat_map(|y| img.data[(y * w + sr[0]) * 3..(y * w + sr[0] + sr[2]) * 3].iter().copied()).collect();
+                let src = crate::geometry::Window { data: &window, rect: sr, full };
+                let gpu = resample_rect_u16(&f, &src, rect).expect("card");
+                let mut cpu_rect = vec![0u16; rect[2] * rect[3] * 3];
+                crate::geometry::resample_rect(&f, &src, rect, &mut cpu_rect);
+                let worst = gpu.iter().zip(&cpu_rect).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+                assert!(worst <= 1, "{name} rectangle {rect:?}: {worst}");
+            }
+            eprintln!("{name}: bands and rectangles within 1 of the processor");
         }
     }
 

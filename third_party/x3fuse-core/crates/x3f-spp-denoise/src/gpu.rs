@@ -1857,11 +1857,13 @@ fn run(
                     count as u64 * tile_bytes,
                 );
             }
-            in_flight.push_back(queue.submit([std::mem::replace(
+            // wgpu 31: `None` when the submission never reached the driver (graineo)
+            let submitted = queue.submit([std::mem::replace(
                 &mut encoder,
                 device.create_command_encoder(&Default::default()),
             )
-            .finish()]));
+            .finish()]);
+            in_flight.push_back(submitted.ok_or_else(|| gpu_error("GPU submission failed"))?);
             while in_flight.len() > BATCHES_IN_FLIGHT {
                 let oldest = in_flight.pop_front().expect("in flight");
                 wait_submission(device, &oldest, || {

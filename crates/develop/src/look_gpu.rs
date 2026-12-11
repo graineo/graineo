@@ -339,6 +339,11 @@ pub fn cpu_disabled() -> bool {
     CPU_ONLY.with(|c| c.get()) || !pools::exec::stage(pools::Stage::Look)
 }
 
+/// May the look stage compute on the card now (allowed, and its device opened, which sets the card's budget)?
+pub(crate) fn card_ready() -> bool {
+    gpu().is_some()
+}
+
 fn gpu() -> Option<&'static Gpu> {
     if !pools::gpu_allowed() || cpu_disabled() {
         return None;
@@ -441,8 +446,9 @@ impl<'a> Batch<'a> {
             // measurement only: every dispatch alone, waited for
             let t = Instant::now();
             let enc = std::mem::replace(&mut self.enc, self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look stage") }));
-            let index = self.g.queue.submit([enc.finish()]);
-            let _ = pools::gpu_queue::wait_for(&self.g.device, &index, PATIENCE, "look stage dispatch");
+            if let Some(index) = self.g.queue.submit([enc.finish()]) {
+                let _ = pools::gpu_queue::wait_for(&self.g.device, &index, PATIENCE, "look stage dispatch");
+            }
             eprintln!("look gpu:   {entry} {gx}×{gy} groups {:.2} ms", t.elapsed().as_secs_f64() * 1000.0);
         }
     }
@@ -466,8 +472,9 @@ impl<'a> Batch<'a> {
         self.flush();
         let enc = std::mem::replace(&mut self.enc, self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look stage") }));
         let t = Instant::now();
+        // a submission that did not reach the card (wgpu 31: no index) is an error of the device and fails the job
         let index = self.g.queue.submit([enc.finish()]);
-        if pools::gpu_queue::wait_for(&self.g.device, &index, PATIENCE, "look stage slice").is_ok() {
+        if index.is_some_and(|index| pools::gpu_queue::wait_for(&self.g.device, &index, PATIENCE, "look stage slice").is_ok()) {
             PACER.learn(self.units, t.elapsed());
         }
         self.units = 0;
@@ -492,7 +499,7 @@ impl<'a> Batch<'a> {
         self.flush();
         let t = Instant::now();
         let index = self.g.queue.submit([self.enc.finish()]);
-        if timing() {
+        if let (true, Some(index)) = (timing(), index) {
             // measurement only: wait for this submit to see how long the card works on it
             let _ = pools::gpu_queue::wait_for(&self.g.device, &index, PATIENCE, "look stage submit");
             eprintln!("look gpu: submit of {} dispatches: recorded in {:.1} ms, GPU {:.1} ms", self.keep.len(), (t - self.created).as_secs_f64() * 1000.0, t.elapsed().as_secs_f64() * 1000.0);
@@ -605,8 +612,11 @@ impl Job {
         let rb = self.readback(out.len());
         let mut enc = self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look readback") });
         enc.copy_buffer_to_buffer(src, 0, &rb, 0, (out.len() as u64).div_ceil(4) * 4);
-        let index = self.g.queue.submit([enc.finish()]);
-        self.finish_after(&rb, out, &index)
+        match self.g.queue.submit([enc.finish()]) {
+            Some(index) => self.finish_after(&rb, out, &index),
+            // the copy did not reach the card: give the buffers back as after a failed mapping
+            None => self.copy_out(&rb, out, false),
+        }
     }
 
     /// [`Job::finish`] after submission `index` (the one that copied into `rb`).

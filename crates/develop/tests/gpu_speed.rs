@@ -80,7 +80,7 @@ fn drawing_waits_beside_a_look_job() {
         let mut enc = device.create_command_encoder(&Default::default());
         enc.clear_buffer(&buf, 0, None);
         let i = queue.submit([enc.finish()]);
-        let _ = device.poll(wgpu::PollType::Wait { submission_index: Some(i), timeout: None });
+        let _ = device.poll(wgpu::PollType::Wait { submission_index: i, timeout: None });
         waits.push(t.elapsed().as_secs_f64() * 1000.0);
         std::thread::sleep(std::time::Duration::from_millis(16));
     }

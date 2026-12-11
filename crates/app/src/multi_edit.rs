@@ -421,9 +421,31 @@ impl App {
             self.queue_thumbnail(i);
         }
         if !dropped.is_empty() {
-            self.cache.retain(|(ci, _)| !dropped.contains(ci));
+            // a photo opened by graineo's own chain (RAW or finished image) keeps its document: it does not depend on
+            // the settings, only on the engine chosen for a RAW. Only its picture developed ahead goes; its tile below
+            // renders from it instead of opening the file again (50 MP JPEG: 1.4–1.8 s each, Issue #20)
+            let entries = &self.entries;
+            self.cache.retain_mut(|(ci, l)| {
+                if !dropped.contains(ci) {
+                    return true;
+                }
+                let keep = entries.get(*ci).is_some_and(|e| opened_document(l, &e.settings).is_some());
+                l.prerendered = None;
+                keep
+            });
         }
         self.compute_thumbnails();
+    }
+
+    /// What is opened of photo `image` already (the photo on screen or one preloaded), for its tile after an edit:
+    /// only a document of graineo's own chain for these settings ([`opened_document`]).
+    fn opened_for_tile(&self, image: i64) -> Option<crate::jobs::Opened> {
+        let e = self.entries.iter().find(|e| e.image == image)?;
+        let loaded = match self.current.as_ref().filter(|c| c.image == image) {
+            Some(c) => &c.loaded,
+            None => &self.cache.iter().find(|(i, _)| self.entries.get(*i).is_some_and(|x| x.image == image))?.1,
+        };
+        (loaded.path == e.path).then(|| opened_document(loaded, &e.settings)).flatten()
     }
 
     /// Mark a photo for new previews (virtual copies share the file preview, they are left out).
@@ -463,6 +485,7 @@ impl App {
             .iter()
             .filter_map(|b| self.entries.iter().find(|e| e.image == *b))
             .map(|e| (e.image, e.file, e.path.clone(), Settings { view: develop::View::Developed, ..e.settings.clone() }))
+            .map(|(image, file, path, s)| (image, file, path, s, self.opened_for_tile(image)))
             .collect();
         self.thumbnails_running.extend(images.iter().map(|x| x.0));
         if images.is_empty() {
@@ -744,4 +767,12 @@ mod tests {
         transfer(&n, &a, &mut z2);
         assert_eq!(z2["binning"], json!("off"));
     }
+}
+
+/// The opened document of `loaded` as a tile can use it with `settings`: graineo's own chain (RAW or finished image,
+/// never a Sigma session, whose previews depend on the noise reduction they were made with), not a merged photo's
+/// stand-in, opened with the engine these settings ask for.
+fn opened_document(loaded: &crate::jobs::Loaded, settings: &Settings) -> Option<crate::jobs::Opened> {
+    let doc = loaded.previews.foreign.as_ref()?;
+    (!doc.stands_in() && doc.engine_request == settings.raw.engine).then(|| crate::jobs::Opened { previews: loaded.previews.clone(), cal: loaded.cal.clone() })
 }

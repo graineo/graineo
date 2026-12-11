@@ -321,10 +321,11 @@ impl Params {
     }
 
     /// Everything for the GPU output stage ([`crate::gpu::full`]); `camera_lum` = `RawDoc::lum()` (luminance map).
-    /// None: this slider state needs features only the CPU has (finished image without sigmoid).
+    /// None: this slider state needs features only the CPU has (camera profile tables, shadow tint, the black & white
+    /// mixer, the tone equalizer of processes 1 and 2 or its mask view).
     pub fn gpu_data(&self, camera_lum: [f32; 3]) -> Option<crate::gpu::OutputData> {
         // the black & white mixer only exists in the CPU stage
-        if self.finished.is_some() || self.dcp.is_some() || self.shadow_tint != 0.0 || self.tone_eq || (self.mono && self.gray_mix.iter().any(|v| *v != 0.0)) {
+        if self.dcp.is_some() || self.shadow_tint != 0.0 || self.tone_eq || (self.mono && self.gray_mix.iter().any(|v| *v != 0.0)) {
             return None;
         }
         let flatten_table = |t: &[[f32; 3]]| -> Vec<f32> { t.iter().flatten().copied().collect() };
@@ -361,6 +362,7 @@ impl Params {
             kind: crate::gpu::OutKind::Encoded,
             keep: false,
             false_color: None,
+            finished: self.finished,
         })
     }
 

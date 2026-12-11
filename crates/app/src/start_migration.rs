@@ -55,6 +55,8 @@ pub struct Start {
 
 impl Start {
     pub fn new(cc: &eframe::CreationContext, run: Option<Run>) -> Box<dyn eframe::App> {
+        // the UI watchdog wakes a window whose event loop slept through a frame asked for
+        crate::ui_watchdog::set_window(cc);
         let Some(run) = run else {
             return Box::new(crate::App::new(cc));
         };

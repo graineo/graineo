@@ -69,7 +69,7 @@
 # 05.12.2026 (claude/merrill-momente): row offset fits of the Merrill fast way over row moments (no acceptance decision
 # changed on five files, row offsets within 0.001 counts); stored bases of the fast way change, hence version 29.
 # spphash and color/mono (the reference) unchanged.
-# compute-path-version: 29 digest: fba23f0505b1b4e0
+# compute-path-version: 30 digest: fba23f0505b1b4e0
 
 # Merrill
 spphash DP2M5418.X3F eec84657f928a2db

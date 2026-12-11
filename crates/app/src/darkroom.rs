@@ -610,15 +610,26 @@ impl App {
         // while a section is dragged Escape belongs to the drag (it cancels it, `section_dock`): leaving the darkroom
         // then took the tray away under the held section and the drag never ended (monkey test, section_fuzz.rs)
         let drag = crate::sections::interact::consumes_escape();
-        if self.crop_mode.is_none() && !self.measure && !self.wb_picker && !drag && ctx.input_mut(|i| i.consume_key(none_mods, egui::Key::Escape)) {
-            // first the drawer and the contact sheet, then the darkroom
-            if self.darkroom.recipes.drawer {
+        // Esc that a text field, popup or card took (escape_guard.rs) ends nothing else
+        let widget = crate::escape_guard::widget_took(ctx);
+        if self.crop_mode.is_none() && !self.measure && !self.wb_picker && !drag && !widget && ctx.input_mut(|i| i.consume_key(none_mods, egui::Key::Escape)) {
+            // one layer per Esc: drawer, contact sheet, A | B / without film, the dodge brush, only then the darkroom
+            let layer = if self.darkroom.recipes.drawer {
                 self.darkroom.recipes.drawer = false;
+                "darkroom recipe drawer"
             } else if self.darkroom.contact.an {
                 self.contact_view(false);
+                "darkroom paper comparison"
+            } else if self.darkroom.compare.mode != crate::darkroom_compare::Mode::Off {
+                self.darkroom_choose_view(0);
+                "darkroom comparison (A | B / without film)"
+            } else if crate::masks_ui::finish(ctx) {
+                "darkroom dodge brush"
             } else {
                 self.leave_darkroom();
-            }
+                "darkroom → develop"
+            };
+            crate::escape_guard::trace(layer);
         }
     }
 

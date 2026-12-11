@@ -1,6 +1,7 @@
 //! "Lines" tool in Crop & Straighten: up to four guide lines (or one quadrilateral) drawn in the image determine the
 //! perspective (see `develop::guides`). While a line is dragged the settings stay as they were (the image does not move
-//! under the pointer); on release the new guides are committed as one step (⌘Z).
+//! under the pointer); on release the new guides are committed as one step (⌘Z). An end point moves that end, the
+//! line between them moves the whole line.
 
 use develop::geometry::Frame;
 use develop::guides::{Guides, Line, Role, MAX_LINES};
@@ -9,6 +10,8 @@ use egui::Color32;
 
 /// Grip radius of an end point or corner (screen points).
 const GRIP: f32 = 9.0;
+/// Distance from a line within which it is grabbed or clicked (screen points).
+const LINE_GRIP: f32 = 6.0;
 /// Snap distance with ⇧ (screen points).
 const SNAP: f32 = 12.0;
 /// Side of the loupe (points) and its magnification relative to the view.
@@ -23,6 +26,8 @@ enum Drag {
     End { line: usize, end: usize },
     /// Corner of the quadrilateral
     Corner { i: usize },
+    /// Whole line `line`, grabbed between its end points at `from` (upright pixels): moved, the angle stays
+    Line { line: usize, from: [f32; 2] },
 }
 
 /// State of the tool (not saved).
@@ -165,7 +170,7 @@ impl GuidesUi {
             if self.quad_mode {
                 return None;
             }
-            guides.lines.iter().position(|l| dist_seg(p, scr_u(to_px(l.p0)), scr_u(to_px(l.p1))).0 < 6.0)
+            guides.lines.iter().position(|l| dist_seg(p, scr_u(to_px(l.p0)), scr_u(to_px(l.p1))).0 < LINE_GRIP)
         };
         let hovered_grip = pointer.filter(|_| self.drag.is_none()).and_then(hit_grip);
 
@@ -177,6 +182,7 @@ impl GuidesUi {
             let origin = ui.input(|i| i.pointer.press_origin()).or(pointer);
             if let Some(o) = origin {
                 match hit_grip(o) {
+                    Some(Drag::Line { line, .. }) => self.drag = Some(Drag::Line { line, from: src_u(o) }),
                     Some(d) => self.drag = Some(d),
                     None if self.quad_mode => {}
                     None if guides.lines.len() >= MAX_LINES => {
@@ -187,7 +193,7 @@ impl GuidesUi {
                         self.drag = Some(Drag::New { a });
                     }
                 }
-                self.at = src_u(snap(o, &self.segments));
+                self.at = if matches!(self.drag, Some(Drag::Line { .. })) { src_u(o) } else { src_u(snap(o, &self.segments)) };
             }
         } else if resp.clicked() {
             if let Some(k) = pointer.and_then(hit_line) {
@@ -196,8 +202,9 @@ impl GuidesUi {
                 out = Some(g);
             }
         }
-        if let (Some(_), Some(p)) = (self.drag, pointer.filter(|_| resp.dragged() || resp.drag_stopped())) {
-            self.at = src_u(snap(p, &self.segments));
+        if let (Some(d), Some(p)) = (self.drag, pointer.filter(|_| resp.dragged() || resp.drag_stopped())) {
+            // a moved line follows the pointer unsnapped (snapping is for points)
+            self.at = if matches!(d, Drag::Line { .. }) { src_u(p) } else { src_u(snap(p, &self.segments)) };
         }
 
         // the guides as they would be with the drag applied (drawn), committed on release
@@ -211,6 +218,15 @@ impl GuidesUi {
                 if let Some(q) = shown.quad.as_mut() {
                     q[i] = to_n(self.at);
                 }
+            }
+            Some(Drag::Line { line, from }) if line < shown.lines.len() => {
+                let d = [self.at[0] - from[0], self.at[1] - from[1]];
+                let l = &mut shown.lines[line];
+                let shift = |p: [f32; 2]| {
+                    let q = to_px(p);
+                    to_n([q[0] + d[0], q[1] + d[1]])
+                };
+                (l.p0, l.p1) = (shift(l.p0), shift(l.p1));
             }
             _ => {}
         }
@@ -255,7 +271,7 @@ impl GuidesUi {
         } else {
             let hover_line = pointer.filter(|_| self.drag.is_none()).and_then(hit_line);
             for (k, l) in shown.lines.iter().enumerate() {
-                draw_line(l, hover_line == Some(k) || matches!(self.drag, Some(Drag::End { line, .. }) if line == k));
+                draw_line(l, hover_line == Some(k) || matches!(self.drag, Some(Drag::End { line, .. } | Drag::Line { line, .. }) if line == k));
             }
             if let Some(l) = &new_line {
                 draw_line(l, true);
@@ -263,14 +279,18 @@ impl GuidesUi {
         }
         if passive {
             // the crop frame sets its own pointer (resize arrows)
-        } else if hovered_grip.is_some() || self.drag.is_some() {
+        } else if matches!(self.drag.or(hovered_grip), Some(Drag::Line { .. })) {
+            // the whole line is grabbed or under the pointer: it moves
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+        } else if hovered_grip.is_some() || self.drag.is_some() || resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-        } else if resp.hovered() {
-            ui.ctx().set_cursor_icon(if pointer.and_then(hit_line).is_some() { egui::CursorIcon::Default } else { egui::CursorIcon::Crosshair });
         }
 
-        // loupe in a fixed corner (away from the pointer) while dragging
+        // loupe in a fixed corner (away from the pointer) while a point is dragged
         if self.drag.is_some() {
+            ui.ctx().request_repaint();
+        }
+        if self.drag.is_some_and(|d| !matches!(d, Drag::Line { .. })) {
             if let Some(p) = pointer {
                 let left = p.x > rect.center().x;
                 let corner = if left { rect.left_top() + egui::vec2(12.0, 12.0) } else { rect.right_top() + egui::vec2(-12.0 - LOUPE, 12.0) };
@@ -290,6 +310,8 @@ impl GuidesUi {
                     }
                 }
                 Some(Drag::End { .. } | Drag::Corner { .. }) => out = Some(shown),
+                // a line only pressed and released in place is no step
+                Some(Drag::Line { from, .. }) => out = (self.at != from).then_some(shown),
                 None => {}
             }
         }
@@ -346,10 +368,11 @@ fn grip_hit(quad_mode: bool, view: &View, frame: &Frame, guides: &Guides, p: egu
             }
         }
     }
-    None
+    // end points win over the line between them (of any line)
+    guides.lines.iter().position(|l| dist_seg(p, scr(l.p0), scr(l.p1)).0 < LINE_GRIP).map(|line| Drag::Line { line, from: [0.0; 2] })
 }
 
-/// Does a press at `p` take a guide (an end point or corner lies there)? Guides lie on top of the crop frame.
+/// Does a press at `p` take a guide (an end point, a corner or a line lies there)? Guides lie on top of the crop frame.
 pub fn grip_at(quad_mode: bool, view: &View, frame: &Frame, guides: &Guides, p: egui::Pos2) -> bool {
     grip_hit(quad_mode, view, frame, guides, p).is_some()
 }

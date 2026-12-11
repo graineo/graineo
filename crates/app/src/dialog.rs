@@ -452,6 +452,15 @@ pub fn count(n: usize, one: &str, many: &str) -> String {
 impl crate::App {
     /// Export dialog: title with count; two columns when the window is wide enough, the body scrolls, the footer
     /// (name preview, conflicts, progress) and "Export" (↩) stay at the bottom.
+    /// The export dialog and its follow-up steps (folder, "overwrite?"), the same in every module.
+    pub(crate) fn export_windows(&mut self, ctx: &egui::Context) {
+        if self.show_export {
+            self.export_dialog(ctx);
+        }
+        // folder chosen for a waiting export, "overwrite?" (export_naming_ui.rs)
+        self.export_naming_step(ctx);
+    }
+
     pub(crate) fn export_dialog(&mut self, ctx: &egui::Context) {
         let n = self.export_count;
         let title = if n == 1 { crate::tr("1 Foto exportieren").to_string() } else { crate::trf!("{a} exportieren", a = count(n, crate::tr("Foto"), crate::tr("Fotos"))) };

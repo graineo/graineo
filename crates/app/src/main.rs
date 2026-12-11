@@ -12,6 +12,8 @@
 //! Neighbouring images are preloaded, visited images are cached.
 
 mod wait_reason;
+mod escape_guard;
+mod crop_format_menu;
 mod crop_formats;
 mod detail_kept;
 mod work_step;
@@ -28,6 +30,7 @@ mod filter_notice;
 mod strip_filter;
 mod favorites;
 mod slider_registry;
+mod slider_reveal;
 mod guides_ui;
 mod wide_angle_ui;
 mod ui_overlap;
@@ -101,6 +104,7 @@ mod test_delay;
 mod open_request;
 mod frame_watch;
 mod ui_watchdog;
+mod wake_trace;
 mod surface_recovery;
 mod grid_scroll_test;
 mod grid_bench;
@@ -316,6 +320,7 @@ mod perf_report;
 mod perf_text;
 mod timing_log;
 mod export_diagnosis;
+mod export_job;
 
 use crate::menu::i18n::DeComma as _;
 use std::collections::HashMap;
@@ -464,6 +469,8 @@ fn main() -> eframe::Result {
     photo_display::prefer_float_surface();
     // files opened with graineo at launch arrive before the first frame (dock_open.rs)
     dock_open::install();
+    // GRAINEO_WAKE_TRACE=1: eframe's frame scheduling into the log (diagnosis of a window that sleeps, wake_trace.rs)
+    wake_trace::install();
     let result = eframe::run_native("graineo", options, Box::new(move |cc| Ok(start_migration::Start::new(cc, migration))));
     match &result {
         Ok(()) => crash_log::start_note("ended normally"),
@@ -484,6 +491,8 @@ fn start_library_background() {
     library::sidecar_import::start_background_import(library::db_path(), || {
         crate::jobs::wait_for_foreground(std::time::Duration::from_secs(30));
     });
+    // develop settings also as Camera Raw settings in the sidecars (option, `library::xmp_crs`): the mapping lives in rawdev
+    library::xmp_crs::register(rawdev::crs_out::mapper);
     library::store::start_sidecar_writer(library::db_path(), || {
         crate::jobs::wait_for_foreground(std::time::Duration::from_secs(30));
     });
@@ -2452,37 +2461,42 @@ impl App {
         let _t = frame_watch::section("apply render");
         // prepared on the worker (render_display.rs): only textures are uploaded here
         let render_display::DisplayRender { width, height, rgb, image: img, clip, shown, hist, thumb } = *shown;
-        if self.darkroom.active && self.darkroom.zones.an && self.current.as_ref().is_some_and(|c| c.index == index) {
+        // ⌥ on a slider with a grey picture of a step inside the pipeline (slider_reveal.rs): only the photo texture
+        // takes it; histogram, scopes, ⌘C, grounds and the clipping mask keep the last real render
+        let real = !develop::reveal::in_look(&settings);
+        if real && self.darkroom.active && self.darkroom.zones.an && self.current.as_ref().is_some_and(|c| c.index == index) {
             self.darkroom.zones.remember(width, height, &rgb);
         }
         // the view of the open photo for ⌘C (photo_copy.rs) and the blurred copy for the grounds of floating surfaces
         // (float_backdrop.rs), off the frame
-        if let Some(e) = self.entries.get(index).filter(|_| self.current.as_ref().is_some_and(|c| c.index == index)) {
+        if let Some(e) = self.entries.get(index).filter(|_| real && self.current.as_ref().is_some_and(|c| c.index == index)) {
             photo_copy::remember_view(e.image, e.copy.clone(), width, height, rgb.clone());
             float_backdrop::request(ctx, index, width, height, rgb.clone());
         }
         if let Some(c) = self.current.as_mut().filter(|c| c.index == index) {
             // histogram and scopes evaluate only what the photo shows: upright, straightened, cropped (the render holds
             // the whole unturned frame)
-            c.out_hist = Some(hist);
-            // compute parade/waveform only in the Sensor module (a few ms)
-            if self.tab == Tab::Sensor {
-                let img = lr::scope_image(&shown, self.scope);
-                match &mut c.scope_tex {
-                    Some(t) => t.set(img, TextureOptions::LINEAR),
-                    None => c.scope_tex = Some(ctx.load_texture("scope", img, TextureOptions::LINEAR)),
+            if real {
+                c.out_hist = Some(hist);
+                // compute parade/waveform only in the Sensor module (a few ms)
+                if self.tab == Tab::Sensor {
+                    let img = lr::scope_image(&shown, self.scope);
+                    match &mut c.scope_tex {
+                        Some(t) => t.set(img, TextureOptions::LINEAR),
+                        None => c.scope_tex = Some(ctx.load_texture("scope", img, TextureOptions::LINEAR)),
+                    }
+                } else {
+                    c.scope_tex = None;
                 }
-            } else {
-                c.scope_tex = None;
-            }
-            // parade, waveform or vectorscope in the header of the Develop panel: on a worker (histogram_pin::request)
-            if self.tab == Tab::Develop && self.dev_scope > 0 {
-                histogram_pin::request(ctx, index, self.dev_scope, shown.clone());
-            }
-            c.shown = Some(shown);
-            match &mut c.clip_tex {
-                Some(t) => t.set(clip, TextureOptions::NEAREST),
-                None => c.clip_tex = Some(ctx.load_texture("clip", clip, TextureOptions::NEAREST)),
+                // parade, waveform or vectorscope in the header of the Develop panel: on a worker (histogram_pin::request)
+                if self.tab == Tab::Develop && self.dev_scope > 0 {
+                    histogram_pin::request(ctx, index, self.dev_scope, shown.clone());
+                }
+                c.shown = Some(shown);
+                match &mut c.clip_tex {
+                    Some(t) => t.set(clip, TextureOptions::NEAREST),
+                    None => c.clip_tex = Some(ctx.load_texture("clip", clip, TextureOptions::NEAREST)),
+                }
             }
             if crate::env::var_os("GRAINEO_LOG").is_some() {
                 log(&format!("render {index} applied ({width}×{height})"));
@@ -2509,6 +2523,9 @@ impl App {
             // as photo texture on an HDR display or as "Leuchtende Bereiche" (hdr_output_ui.rs)
             let hdr_doc = c.loaded.previews.foreign.as_ref().filter(|d| settings.hdr.effective(rawdev::export::hdr_auto(d), settings.film.is_active()).is_some());
             match hdr_doc {
+                // ⌥ on a slider: its picture only in the 8-bit texture (the HDR and wide versions of the last real
+                // render belong to other settings and stay hidden, slider_reveal.rs)
+                _ if !settings.reveal.is_off() => {}
                 Some(d) => self.hdr_out.request(ctx, index, &settings, d, width, height, &rgb),
                 None => {
                     self.hdr_out.clear();
@@ -2530,7 +2547,7 @@ impl App {
             // The thumbnail shows the development, not just the camera JPEG. While a slider
             // is being dragged, only remember the last result and apply it on release: the last result
             // usually arrives while still dragging; nothing is computed afterwards (otherwise the preview would stay stale).
-            if settings.view == View::Developed && !settings.tone_eq_mask && !develop::glow::previewing(&settings) {
+            if settings.view == View::Developed && !settings.tone_eq_mask && settings.reveal.is_off() {
                 if ctx.input(|i| i.pointer.any_down()) {
                     // make it visible while dragging (display only, without saving)
                     if let Some(thumb) = thumb {
@@ -4567,11 +4584,31 @@ impl App {
         (tone_eq_ui::adjust_on() || color_adjust::on() || self.wb_picker) && !self.scroll_trackpad
     }
 
+    /// End the innermost view layer that Esc can take away (loupe, measuring field, before/after comparison,
+    /// "before", camera JPEG). Returns its name, or None if none is on.
+    fn end_view_layer(&mut self) -> Option<&'static str> {
+        use escape_guard::ViewLayer;
+        let flags = escape_guard::ViewFlags { loupe: self.loupe, measure: self.measure, compare: self.compare, before: self.show_before, camera_jpeg: self.show_camera_jpeg };
+        let layer = ViewLayer::top(flags)?;
+        match layer {
+            ViewLayer::Loupe => self.loupe = false,
+            ViewLayer::Measure => self.measure = false,
+            ViewLayer::Compare => self.compare = false,
+            ViewLayer::Before => self.show_before = false,
+            ViewLayer::CameraJpeg => self.show_camera_jpeg = false,
+        }
+        Some(layer.name())
+    }
+
     /// Keyboard shortcuts as in common photo apps (only when no input field has focus).
     fn shortcuts(&mut self, ctx: &egui::Context) {
         self.end_wb_if_asked();
         let typing = ctx.memory(|m| m.focused().is_some()) && ctx.egui_wants_keyboard_input();
         if typing {
+            return;
+        }
+        // Esc that a text field, popup, "?" card or the filmstrip filter took (escape_guard.rs) ends nothing else
+        if escape_guard::widget_took(ctx) {
             return;
         }
         self.darkroom_loupe_shortcuts(ctx);
@@ -4633,15 +4670,25 @@ impl App {
             self.end_look_compare();
             return;
         }
-        let esc_free = !masks_ui::painting(ctx) && !retouch_ui::has_selection(ctx) && self.crop_mode.is_none() && !self.wb_picker && !self.measure && self.preview_full.is_none() && !self.loupe && !self.compare && !self.profile_browser && !crate::sections::interact::consumes_escape();
+        let tool_takes_esc = masks_ui::painting(ctx) || retouch_ui::has_selection(ctx) || self.crop_mode.is_some() || self.wb_picker || self.profile_browser || crate::sections::interact::consumes_escape();
+        // Esc ends one view layer at a time, innermost first; its own key (O, M, Y, ⇧V, ⇧R) still toggles it
+        if !tool_takes_esc && pressed(egui::Key::Escape) {
+            if let Some(layer) = self.end_view_layer() {
+                escape_guard::trace(layer);
+                return;
+            }
+        }
+        let esc_free = !tool_takes_esc && self.preview_full.is_none();
         // Esc only ever leaves the outermost temporary layer: first the app fullscreen (F), only
         // then (next Esc) the single view. Hidden panels (Tab/⇧Tab) stay as they are.
         if esc_free && pressed(egui::Key::Escape) {
             if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                 self.screen_mode = 0;
+                escape_guard::trace("app fullscreen");
             } else {
                 self.to_grid();
+                escape_guard::trace("single view → grid");
             }
             return;
         }
@@ -5245,6 +5292,8 @@ impl eframe::App for App {
     /// uses it to jump through the controls (except when typing in a text field).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         test_image::input(ctx, raw_input); // Test hook: GRAINEO_INPUT
+        // before egui takes the focus away: Esc that belongs to a text field, popup, card or filter (escape_guard.rs)
+        escape_guard::note(ctx, raw_input);
         section_fuzz::input(self, ctx, raw_input); // Test hook: GRAINEO_SECTION_FUZZ (monkey test of the sections)
         // ⇧ + wheel over a brush: its size or hardness, not zoom (brush_wheel.rs)
         brush_wheel::filter(ctx, raw_input);
@@ -5305,12 +5354,23 @@ impl eframe::App for App {
         });
     }
 
+    /// Every pass of the event loop, also while the window is hidden (then eframe runs no frame): the UI watchdog sees
+    /// that the loop is alive (`start_migration::Start::logic` does the same while a library is converted; normal
+    /// starts hand eframe this `App` directly – until 1.9.1 the watchdog then never saw a pass and took an idle window
+    /// for a hang, issues #19/#21).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        ui_watchdog::beat(ctx);
+        section_fuzz::beat(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         ui_watchdog::frame_begin(ui.ctx()); // a UI thread that stops answering is reported with its stack
+        surface_recovery::frame_begin(); // the window draws again after skipped frames (log)
         frame_watch::begin(ui.ctx()); // Test hook: frame times with GRAINEO_FRAME_LOG
         frame_watch::repaint_causes(ui.ctx()); // Test hook: GRAINEO_REPAINT_LOG
         close_popups_when_focus_lost(ui.ctx());
         ui_watchdog::test_hang(ui.ctx()); // Test hook: GRAINEO_HANG_TEST
+        ui_watchdog::test_watchdog(ui.ctx()); // Test hook: GRAINEO_WATCHDOG_TEST
         // automatic settings for a selection (auto_multi.rs): also in the library, where the edit tray is not drawn
         self.auto_selection_follow(ui.input(|i| i.time));
         // the background writer it hands its results to reports here too (the library draws no edit tray)
@@ -5638,6 +5698,8 @@ impl eframe::App for App {
             self.slideshow_ui(ui);
             return;
         }
+        // the export dialog belongs to no module: drawn here once, before Print takes its own early return
+        self.export_windows(&ctx);
         // the module Print (print_room.rs): its own top bar, panels and filmstrip
         if self.print_room.open {
             self.print_room_ui(ui);
@@ -6102,13 +6164,8 @@ impl eframe::App for App {
         let mut open = self.show_shortcuts;
         shortcuts::window(&ctx, &mut open);
         self.show_shortcuts = open;
-        if self.show_export {
-            self.export_dialog(&ctx);
-        }
         // "HDR zusammenfügen …": dialog, finished previews and results of the merge jobs (hdr_ui.rs)
         self.hdr_step(&ctx);
-        // folder chosen for a waiting export, "overwrite?" (export_naming_ui.rs)
-        self.export_naming_step(&ctx);
         if self.confirm_delete {
             self.delete_dialog(&ctx);
         } else {
@@ -6131,7 +6188,7 @@ impl eframe::App for App {
         stack::test_helper();
         crash_log::test_panic(&ctx);
         crash_log::test_gpu_failures(&ctx);
-        surface_recovery::test_invalid_surface(&ctx);
+        surface_recovery::test_surface_status(&ctx);
         crash_log::check_device_lost();
         graphics_api::frame_drawn();
         bug_report::frame(&ctx);
@@ -8215,7 +8272,7 @@ impl App {
                 let age = now - self.loupe_hint_at;
                 if age < 3.5 {
                     let a = (1.0 - ((age - 2.5) / 1.0).clamp(0.0, 1.0)) as f32;
-                    pill(lens.center_bottom() + egui::vec2(0.0, 12.0), egui::Align2::CENTER_TOP, crate::tr("Scrollen: 100 · 200 · 400 %   ·   O schließt die Lupe"), a);
+                    pill(lens.center_bottom() + egui::vec2(0.0, 12.0), egui::Align2::CENTER_TOP, crate::tr("Scrollen: 100 · 200 · 400 %   ·   Esc beendet (O)"), a);
                 }
                 ui.ctx().set_cursor_icon(egui::CursorIcon::None);
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
@@ -8264,7 +8321,7 @@ impl App {
         // Refinement indicator at the bottom right
         if self.show_camera_jpeg {
             let pair_jpeg = self.current.as_ref().is_some_and(|c| self.lib.is_pair_jpeg(self.entries[c.index].image));
-            badge(&painter, area, if pair_jpeg { crate::tr("Referenz: RAW – ⇧R zum Umschalten") } else { crate::tr("Referenz: Kamera-JPEG – ⇧R zum Umschalten") }, None);
+            badge(&painter, area, if pair_jpeg { crate::tr("Referenz: RAW · Esc beendet (⇧R)") } else { crate::tr("Referenz: Kamera-JPEG · Esc beendet (⇧R)") }, None);
         } else if self.look_compare.on {
             badge(&painter, area, crate::tr("Looks zum Vergleichen anklicken (bis zu drei) · Esc beendet"), None);
         } else {
@@ -8390,7 +8447,7 @@ impl App {
             let text = if wb_adjust::tint_step() {
                 crate::tr("Tönung · Klick: neutral · Rad: ändern · Esc beendet")
             } else {
-                crate::tr("Temperatur · Klick: neutral · Rad: ändern · W: Tönung")
+                crate::tr("Temperatur · Klick: neutral · Rad: ändern · W: Tönung · Esc beendet")
             };
             badge(&painter, avail, text, None);
             // white balance on the photo (wb_adjust.rs): wheel and drag change the temperature, after W again the tint
@@ -9430,7 +9487,7 @@ impl App {
                     }
                 }
             }
-            badge(painter, rect.intersect(ui.clip_rect()), crate::tr("Messfeld: Rechteck aufziehen · M beendet"), None);
+            badge(painter, rect.intersect(ui.clip_rect()), crate::tr("Messfeld: Rechteck aufziehen · Esc beendet (M)"), None);
         }
         if let Some((i, [x, y, w, h])) = self.measure_rect {
             // only while the tool is active (the values stay in the sensor section)
@@ -9817,9 +9874,9 @@ impl App {
         let near_handle = hovered_grip.is_some();
         if !guides_tool && (self.straighten_from.is_some() || ((self.straighten || cmd) && self.crop_drag.is_none() && !near_handle)) {
             let text = if self.straighten_from.is_some() {
-                crate::tr("Zweiten Punkt anklicken (oder Maustaste loslassen) · Esc verwirft die Linie")
+                crate::tr("Zweiten Punkt anklicken (oder Maustaste loslassen) · Esc verwirft")
             } else {
-                crate::tr("Ausrichten: Punkt am Horizont oder an einer Kante anklicken, dann den zweiten (oder ziehen) · Esc bricht ab")
+                crate::tr("Ausrichten: Punkt am Horizont oder an einer Kante anklicken, dann den zweiten (oder ziehen) · ↩ übernimmt · Esc verwirft")
             };
             badge(painter, rect, text, None);
             if resp.hovered() {
@@ -9928,7 +9985,9 @@ impl App {
         }
         let q = src(p);
         let whole = self.guides_ui.whole;
-        let aspect = self.crop_aspect.or_else(|| match drag {
+        // ⌥ while resizing loosens a fixed ratio for this drag (the chosen format stays)
+        let loose = matches!(drag, CropDrag::Resize { .. }) && ui.input(|i| i.modifiers.alt);
+        let aspect = if loose { None } else { self.crop_aspect }.or_else(|| match drag {
             // Shift while resizing: aspect ratio is kept
             CropDrag::Resize { start, .. } if ui.input(|i| i.modifiers.shift) => Some(start.w / start.h),
             _ => None,
@@ -9965,7 +10024,7 @@ impl App {
                 let mut h = if sy != 0.0 { (sy * (ly - fy)).max(32.0) } else { start.h };
                 if let Some(mut r) = aspect {
                     // fixed ratio: dragging a corner beyond the square flips between landscape and portrait
-                    if self.crop_aspect.is_some() && sx != 0.0 && sy != 0.0 {
+                    if self.crop_aspect.is_some() && !loose && sx != 0.0 && sy != 0.0 {
                         r = if w >= h { r.max(1.0 / r) } else { r.min(1.0 / r) };
                         new_format = Some(r);
                     }
@@ -10235,6 +10294,7 @@ impl App {
         let (ow, oh) = Frame::full(fw, fh, geometry::quarters(s, cam)).oriented();
         let original = ow / oh;
         let current_aspect = self.crop_aspect;
+        let original_on = self.crop_memory.original;
         let reset_hit = lr::panel(ui, |ui| {
             // Tools as an icon row, like the white balance presets; a click opens it and shows its settings below
             let tools = [GeoTool::Crop, GeoTool::Align, GeoTool::Perspective, GeoTool::Guides, GeoTool::Wide];
@@ -10267,73 +10327,35 @@ impl App {
                     ui.add_space(4.0);
                 }
                 GeoTool::Crop => {
-                    // Aspect ratios as a grid (given in landscape), orientation via landscape/portrait
-                    let norm = |r: f32| if r >= 1.0 { r } else { 1.0 / r };
+                    // Format as one menu row (`crop_format_menu`), landscape/portrait and lock next to it
                     let landscape = current_aspect.map_or(original >= 1.0, |a| a >= 1.0);
-                    // own formats that equal a built-in ratio (e.g. written into settings.json by hand or before the
-                    // check in `crop_formats::add`) are not shown twice; `own_index` keeps their place for "remove"
-                    let built_in_ratios = [1.0, 5.0 / 4.0, 4.0 / 3.0, 7.0 / 6.0, 7.0 / 5.0, 3.0 / 2.0, 16.0 / 9.0, 21.0 / 9.0, 65.0 / 24.0f32];
-                    let (own_index, own): (Vec<usize>, Vec<(u32, u32)>) = crop_formats::list()
-                        .into_iter()
-                        .enumerate()
-                        .filter(|(_, (a, b))| !built_in_ratios.iter().any(|r| (r - *a as f32 / *b as f32).abs() < 1e-3))
-                        .unzip();
-                    let own_labels: Vec<String> = own.iter().map(|(a, b)| format!("{a}:{b}")).collect();
-                    let mut presets: Vec<(Option<f32>, &str)> = vec![
-                        (Some(norm(original)), crate::tr("Original")),
-                        (None, crate::tr("Frei")),
-                        (Some(1.0), "1:1"),
-                        (Some(5.0 / 4.0), "5:4"),
-                        (Some(4.0 / 3.0), "4:3"),
-                        (Some(7.0 / 6.0), "7:6"),
-                        (Some(7.0 / 5.0), "7:5"),
-                        (Some(3.0 / 2.0), "3:2"),
-                        (Some(16.0 / 9.0), "16:9"),
-                        (Some(21.0 / 9.0), "21:9"),
-                        (Some(65.0 / 24.0), "XPan"),
-                    ];
-                    let built_in = presets.len();
-                    presets.extend(own.iter().zip(&own_labels).map(|((a, b), l)| (Some(*a as f32 / *b as f32), l.as_str())));
-                    let selected = presets.iter().position(|(r, _)| match (r, current_aspect) {
-                        (None, None) => true,
-                        (Some(a), Some(b)) => (a - norm(b)).abs() < 1e-3,
-                        _ => false,
-                    });
-                    ui.horizontal(|ui| {
-                        lr::field_label(ui, crate::tr("Format"));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let mut l = landscape;
-                            if lr::orientation_toggle(ui, &mut l) {
-                                if let Some(r) = current_aspect.or(Some(original)) {
-                                    aspect = Some(Some(1.0 / r));
-                                }
-                            }
-                            // Lock: hold the current aspect ratio or release it again
-                            let locked = current_aspect.is_some();
-                            let (icon, tip) = if locked { (lr::Icon::Lock, "Format gesperrt – klicken zum Freigeben") } else { (lr::Icon::LockOpen, "Format frei – klicken zum Sperren") };
-                            if lr::icon_button_hint(ui, icon, locked, tip) {
-                                original_pick = Some(false);
-                                aspect = Some(if locked {
-                                    None
-                                } else {
-                                    let f = Frame::from_settings(s, fw, fh, cam);
-                                    Some(f.w / f.h)
-                                });
+                    let turn = |r: f32| if landscape || r == 1.0 { r } else { 1.0 / r };
+                    let row = crop_format_menu::row(ui, current_aspect, original, original_on);
+                    match row.pick {
+                        Some(crop_format_menu::Pick::Preset { ratio, original }) => {
+                            aspect = Some(ratio.map(turn));
+                            original_pick = Some(original);
+                        }
+                        Some(crop_format_menu::Pick::Exact(r)) => {
+                            aspect = Some(Some(r));
+                            original_pick = Some(false);
+                        }
+                        None => {}
+                    }
+                    if row.flip {
+                        if let Some(r) = current_aspect.or(Some(original)) {
+                            aspect = Some(Some(1.0 / r));
+                        }
+                    }
+                    if row.lock {
+                        original_pick = Some(false);
+                        aspect = Some(match current_aspect {
+                            Some(_) => None,
+                            None => {
+                                let f = Frame::from_settings(s, fw, fh, cam);
+                                Some(f.w / f.h)
                             }
                         });
-                    });
-                    let (picked, removed) = lr::aspect_grid(ui, &presets, selected, landscape, built_in);
-                    if let Some(i) = picked {
-                        aspect = Some(presets[i].0.map(|r| if landscape || r == 1.0 { r } else { 1.0 / r }));
-                        original_pick = Some(i == 0);
-                    }
-                    if let Some(i) = removed {
-                        crop_formats::remove(own_index[i - built_in]);
-                    }
-                    let fixed: Vec<f32> = presets[2..built_in].iter().filter_map(|p| p.0).collect();
-                    if let Some(r) = crop_formats::editor(ui, &fixed) {
-                        aspect = Some(Some(if landscape || r == 1.0 { r } else { 1.0 / r }));
-                        original_pick = Some(false);
                     }
                     lr::labeled_segmented(ui, "Raster", &mut raster, &align::Raster::ALL, lr::SegRow { pad: 4.0, ..lr::SegRow::DEFAULT });
                     ui.add_space(4.0);

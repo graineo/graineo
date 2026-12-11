@@ -42,6 +42,7 @@ use x3f::{CamfEntry, MatrixData, X3fFile};
 
 mod preview_delta;
 mod preview_probe;
+mod display_probe;
 mod wide_card_cmd;
 mod false_color_cmd;
 mod look_kernels;
@@ -265,6 +266,8 @@ fn main() -> Result<()> {
     if cmd == "perf-reference" { return baseline_compare::reference(&args[1..]); }
     if cmd == "hl-speed" { return hl_speed::run(&args[1..]); }
     if cmd == "preview-delta" { return preview_delta::run(args.get(1).context("file missing")?, args.get(2).context("output folder missing")?, &args[3..]); }
+    if cmd == "display-probe" { return display_probe::run(&args[1..]); }
+    if cmd == "display-gamut" { return display_probe::gamut(&args[1..]); }
     if cmd == "preview-probe" { return preview_probe::run(args.get(1).context("file missing")?, args.get(2).context("output prefix missing")?, &args[3..]); }
     if matches!(cmd, "lens") { return lens_measure::run(&args[1..]); }
     if matches!(cmd, "masks") { return { #[path = "masks.rs"] mod masks_cmd; masks_cmd::run(file, &args[2..]) }; }

@@ -152,7 +152,11 @@ impl LibraryView {
                 }
             });
         });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || area.response.clicked_elsewhere() {
+        // closes on a press outside, not on a click: the release of the click on "Weiteres Feld …" that opened it
+        // arrives in the frame it first shows, outside its area (in the menu, which has just closed) – a click
+        // outside (`clicked_elsewhere`) closed it again at once (1.9.1). The press of that click came before it existed.
+        let pressed_outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || pressed_outside {
             keep = false;
         }
         if let Some(id) = pick {

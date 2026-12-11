@@ -16,7 +16,7 @@
 //!    by one V-cycle of an aggregation multigrid (2 × 2 blocks, Galerkin coarse levels, red-black Gauss–Seidel, single
 //!    precision; module `highlight_solver`; the first solver stays as the reference, [`set_reference_solver`]).
 //!    [`Variant::Log`] solves the same equation for `ln u` with `ln G`. The measured value is a lower bound, and with the white balance
-//!    given ([`rebuild_layer_with`]) so is grey at the level of guide layers that near their own clip.
+//!    given ([`Options::neutral`]) so is grey at the level of guide layers that near their own clip.
 //! 4. The rebuilt values reach above the clip level. A soft knee compresses the brightness of the rebuilt areas and
 //!    a seam of [`SEAM`] pixels around them into the range up to the clip level, by one factor for all three layers
 //!    (the colour of the pixel stays), so the later stages, which cap at the common white point, keep the structure.
@@ -130,9 +130,17 @@ pub fn enabled_for(prepared: bool) -> bool {
     if prepared { enabled_quattro() } else { enabled_merrill() }
 }
 
-/// Mark of the switch state for the disk cache: the value of [`ENV`], or `setting`.
+/// Revision of the rebuild's results, part of [`tag`]: counted up when the same photo and settings give another
+/// rebuilt base, so that bases and notes of the earlier rebuild in the disk cache are no longer used (2 = Merrill clip
+/// level without stray marks of the clip map, 3 = Merrill: no fit floor on measured top layers, neutral by the density
+/// of multiple clipping, [`crate::merrill_highlights`]).
+const REVISION: u32 = 3;
+
+/// Mark of the switch state and the rebuild's revision for the disk cache: the value of [`ENV`], or `setting`, then
+/// [`REVISION`].
 pub fn tag() -> String {
-    std::env::var(ENV).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "setting".into())
+    let switch = std::env::var(ENV).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "setting".into());
+    format!("{switch}/r{REVISION}")
 }
 
 /// Solver variant ([`ENV`]): logarithms (default) or linear values.
@@ -149,6 +157,25 @@ pub fn variant() -> Variant {
         Ok(v) if v == "linear" => Variant::Linear,
         _ => Variant::Log,
     }
+}
+
+/// Fewest samples of the fit: this share of the pixels, at least [`FIT_MIN_SAMPLES`] (64 fixed until 1.9.1: a few dozen
+/// pixels of one coloured surface decided the colour of every rebuilt area).
+const FIT_MIN_SHARE: f64 = 1e-4;
+const FIT_MIN_SAMPLES: f64 = 64.0;
+/// Plausibility of the fit: the target it predicts for grey guide layers lies within this factor of grey, either way;
+/// beyond, the weights are scaled to the edge of the band (their mix, the structure the guides give, stays).
+pub const FIT_BAND: f64 = 1.5;
+
+/// The fit `(wa, wb)` of the guides scaled into [`FIT_BAND`] around grey (`grey`: the layer values of a grey surface).
+fn grey_band((wa, wb): (f64, f64), grey: [f32; 3], guides: [usize; 2], target: usize) -> (f64, f64) {
+    let want = grey[target] as f64;
+    let got = wa * grey[guides[0]] as f64 + wb * grey[guides[1]] as f64;
+    if !(want > 0.0 && got > 0.0) {
+        return (wa, wb);
+    }
+    let f = (got / want).clamp(1.0 / FIT_BAND, FIT_BAND) * want / got;
+    (wa * f, wb * f)
 }
 
 /// Share of the saturation level from which a value counts as clipped.
@@ -198,15 +225,29 @@ pub struct Outcome {
 /// `sat`: saturation level per layer in the units of `layers`. Returns `None` (nothing changed) when no pixel
 /// qualifies or the fit has too few samples.
 pub fn rebuild_layer(layers: &mut [Vec<f32>; 3], w: usize, h: usize, sat: [f32; 3], target: usize, variant: Variant) -> Option<Outcome> {
-    rebuild_layer_with(layers, w, h, sat, target, variant, true, None)
+    rebuild_layer_with(layers, w, h, sat, target, variant, Options { knee: true, ..Default::default() })
 }
 
-/// [`rebuild_layer`]; `knee`: compress the rebuilt brightness into the clip level (step 4). Without it the rebuilt
-/// values stay above the clip level (for stages that take values above it, Merrill's float frontend).
-/// `neutral`: the layer values of a grey surface (relative); with it, a rebuilt pixel whose guide layers near their
-/// own clip level does not fall below grey at the guides' level ([`neutral_floor`]).
-#[allow(clippy::too_many_arguments)]
-pub fn rebuild_layer_with(layers: &mut [Vec<f32>; 3], w: usize, h: usize, sat: [f32; 3], target: usize, variant: Variant, knee: bool, neutral: Option<[f32; 3]>) -> Option<Outcome> {
+/// Choices of [`rebuild_layer_with`].
+#[derive(Clone, Copy, Default)]
+pub struct Options<'a> {
+    /// Compress the rebuilt brightness into the clip level (step 4). Without it the rebuilt values stay above the
+    /// clip level (for stages that take values above it, Merrill's float frontend).
+    pub knee: bool,
+    /// The layer values of a grey surface (relative); with it, a rebuilt pixel whose guide layers near their own clip
+    /// level does not fall below grey at the guides' level ([`neutral_floor`]).
+    pub neutral: Option<[f32; 3]>,
+    /// The layer values of a grey surface for the plausibility of the fit ([`FIT_BAND`]); `None`: the fit is taken as
+    /// it is. Merrill's frontend hands white-balanced layers (grey = 1, 1, 1).
+    pub grey: Option<[f32; 3]>,
+    /// Pixels (`w × h`, `true`) that are no colour evidence: left out of the fit (values the camera's defect lists
+    /// repaired are interpolated, not measured).
+    pub no_evidence: Option<&'a [bool]>,
+}
+
+/// [`rebuild_layer`] with [`Options`].
+pub fn rebuild_layer_with(layers: &mut [Vec<f32>; 3], w: usize, h: usize, sat: [f32; 3], target: usize, variant: Variant, options: Options<'_>) -> Option<Outcome> {
+    let Options { knee, neutral, grey, no_evidence } = options;
     let n = w * h;
     if target > 2 || w < 3 || h < 3 || layers.iter().any(|l| l.len() < n) || sat.iter().any(|s| !(*s > 0.0)) {
         return None;
@@ -239,7 +280,7 @@ pub fn rebuild_layer_with(layers: &mut [Vec<f32>; 3], w: usize, h: usize, sat: [
             || [0f64; 6],
             |mut s, i| {
                 let t = layers[target][i];
-                if t >= FIT_RANGE.0 * clip[target] && t <= FIT_RANGE.1 * clip[target] && layers[g0][i] < clip[g0] && layers[g1][i] < clip[g1] {
+                if t >= FIT_RANGE.0 * clip[target] && t <= FIT_RANGE.1 * clip[target] && layers[g0][i] < clip[g0] && layers[g1][i] < clip[g1] && !no_evidence.is_some_and(|e| e[i]) {
                     let (a, b, t) = (layers[g0][i] as f64, layers[g1][i] as f64, t as f64);
                     s[0] += a * a;
                     s[1] += a * b;
@@ -253,21 +294,34 @@ pub fn rebuild_layer_with(layers: &mut [Vec<f32>; 3], w: usize, h: usize, sat: [
         )
         .reduce(|| [0f64; 6], |a, b| std::array::from_fn(|k| a[k] + b[k]));
     let [s00, s01, s11, s0t, s1t, m] = sums;
-    if m < 64.0 {
+    // too few samples for a fit of the whole image (a small bright area in a dark photo: the samples come from one
+    // surface and carry its colour): the grey solution, without a grey nothing
+    let enough = m >= (FIT_MIN_SHARE * n as f64).max(FIT_MIN_SAMPLES);
+    let ((wa, wb), single) = if enough {
+        let det = s00 * s11 - s01 * s01;
+        let (mut wa, mut wb) = if det.abs() > 1e-9 * (s00 * s11).max(1e-30) {
+            ((s0t * s11 - s1t * s01) / det, (s1t * s00 - s0t * s01) / det)
+        } else {
+            (if s00 > 0.0 { s0t / s00 } else { 0.0 }, 0.0)
+        };
+        // a negative weight turns the gradients of that layer around: then the better single fit
+        if wa < 0.0 || wb < 0.0 {
+            let (ea, eb) = (if s00 > 0.0 { s0t * s0t / s00 } else { 0.0 }, if s11 > 0.0 { s1t * s1t / s11 } else { 0.0 });
+            (wa, wb) = if ea >= eb { (s0t / s00, 0.0) } else { (0.0, s1t / s11) };
+        }
+        let single = [if s00 > 0.0 { s0t / s00 } else { 0.0 }, if s11 > 0.0 { s1t / s11 } else { 0.0 }];
+        match grey {
+            Some(g) => (grey_band((wa, wb), g, guides, target), [grey_band((single[0], 0.0), g, guides, target).0, grey_band((0.0, single[1]), g, guides, target).1]),
+            None => ((wa, wb), single),
+        }
+    } else {
+        let g = grey?;
+        let (g, t) = (guides.map(|c| g[c] as f64), g[target] as f64);
+        ((0.5 * t / g[0], 0.5 * t / g[1]), [t / g[0], t / g[1]])
+    };
+    if !(wa.is_finite() && wb.is_finite() && single.iter().all(|v| v.is_finite())) {
         return None;
     }
-    let det = s00 * s11 - s01 * s01;
-    let (mut wa, mut wb) = if det.abs() > 1e-9 * (s00 * s11).max(1e-30) {
-        ((s0t * s11 - s1t * s01) / det, (s1t * s00 - s0t * s01) / det)
-    } else {
-        (if s00 > 0.0 { s0t / s00 } else { 0.0 }, 0.0)
-    };
-    // a negative weight turns the gradients of that layer around: then the better single fit
-    if wa < 0.0 || wb < 0.0 {
-        let (ea, eb) = (if s00 > 0.0 { s0t * s0t / s00 } else { 0.0 }, if s11 > 0.0 { s1t * s1t / s11 } else { 0.0 });
-        (wa, wb) = if ea >= eb { (s0t / s00, 0.0) } else { (0.0, s1t / s11) };
-    }
-    let single = [if s00 > 0.0 { s0t / s00 } else { 0.0 }, if s11 > 0.0 { s1t / s11 } else { 0.0 }];
     // 3. connected areas of the mask (4-neighbourhood), solved one by one
     let t_fit = t0.elapsed();
     let mut areas = components(&mask, w, h);
@@ -1191,6 +1245,66 @@ mod tests {
     }
 
     #[test]
+    fn fit_stays_within_a_band_around_grey() {
+        let grey = [1.0f32, 1.0, 1.0];
+        // a yellow surface taught top ≈ 0.2 · middle: lifted to the band's edge (grey · 1/1.5), mix kept
+        let (a, b) = grey_band((0.0, 0.2), grey, [0, 1], 2);
+        assert!(a == 0.0 && (b - 1.0 / FIT_BAND).abs() < 1e-9, "{a} {b}");
+        let (a, b) = grey_band((1.5, 1.5), grey, [0, 1], 2);
+        assert!((a + b - FIT_BAND).abs() < 1e-9 && (a - b).abs() < 1e-12);
+        // inside the band: unchanged
+        assert_eq!(grey_band((0.19, 0.8), grey, [0, 2], 1), (0.19, 0.8));
+        // Quattro-like grey (layers not white-balanced)
+        let (a, b) = grey_band((0.1, 0.1), [2.0, 1.5, 1.0], [0, 1], 2);
+        assert!(((a * 2.0 + b * 1.5) - 1.0 / FIT_BAND).abs() < 1e-9);
+    }
+
+    /// Too few fit samples for the size of the image: the grey solution instead of the colour of a few pixels.
+    #[test]
+    fn too_few_samples_take_grey() {
+        let (w, h) = (48, 48);
+        let (mut l, _) = scene(w, h);
+        let sat = [10.0, 10.0, 1.0 / CLIP_SHARE];
+        // only the 4 brightest unclipped pixels are in the fit range: keep the range empty by raising the floor
+        for v in l[2].iter_mut() {
+            if *v < 0.9 {
+                *v *= 0.2;
+            }
+        }
+        let mut no_grey = l.clone();
+        assert!(rebuild_layer(&mut no_grey, w, h, sat, 2, Variant::Linear).is_none());
+        let o = rebuild_layer_with(&mut l, w, h, sat, 2, Variant::Linear, Options { knee: true, grey: Some([1.0, 2.0, 4.0]), ..Default::default() }).expect("rebuild");
+        assert_eq!(o.stats.weights, [2.0, 1.0, 0.0]);
+    }
+
+    /// Values the camera's defect lists repaired are no colour evidence: the fit ignores them.
+    #[test]
+    fn repaired_pixels_do_not_steer_the_fit() {
+        let (w, h) = (48, 48);
+        let (mut clean, _) = scene(w, h);
+        let sat = [10.0, 10.0, 1.0 / CLIP_SHARE];
+        let want = rebuild_layer(&mut clean, w, h, sat, 2, Variant::Linear).expect("rebuild").stats.weights;
+        // a column of repaired pixels inside the fit range with a wrong colour (bottom far too high)
+        let (mut l, _) = scene(w, h);
+        let mut no = vec![false; w * h];
+        for y in 0..h {
+            let i = y * w + 4;
+            // inside the fit range of the target (its clip level is 1)
+            if (FIT_RANGE.0..=FIT_RANGE.1).contains(&l[2][i]) {
+                l[0][i] *= 3.0;
+                no[i] = true;
+            }
+        }
+        assert!(no.iter().any(|v| *v));
+        let mut skewed = l.clone();
+        let got = rebuild_layer_with(&mut skewed, w, h, sat, 2, Variant::Linear, Options { knee: true, ..Default::default() }).expect("rebuild").stats.weights;
+        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4);
+        assert!(!close(got, want), "the corrupted pixels must matter without the mask");
+        let got = rebuild_layer_with(&mut l, w, h, sat, 2, Variant::Linear, Options { knee: true, no_evidence: Some(&no), ..Default::default() }).expect("rebuild").stats.weights;
+        assert!(close(got, want), "{got:?} {want:?}");
+    }
+
+    #[test]
     fn far_pixels_are_untouched() {
         let (w, h) = (64, 64);
         let (mut l, _) = scene(w, h);
@@ -1257,7 +1371,7 @@ mod tests {
         let run = |reference: bool| {
             let mut c = l.clone();
             set_reference_solver(reference);
-            let o = rebuild_layer_with(&mut c, w, h, [2.0, 2.0, 1.0 / CLIP_SHARE], 2, Variant::Log, false, None).expect("rebuild");
+            let o = rebuild_layer_with(&mut c, w, h, [2.0, 2.0, 1.0 / CLIP_SHARE], 2, Variant::Log, Options::default()).expect("rebuild");
             set_reference_solver(false);
             assert_eq!(o.stats.unconverged, 0);
             c

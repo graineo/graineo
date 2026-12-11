@@ -357,7 +357,7 @@ impl Card {
             if first + rows >= h {
                 encoder.copy_buffer_to_buffer(&result, 0, &readback, 0, bytes);
             }
-            let index = self.queue.submit([encoder.finish()]);
+            let index = self.queue.submit([encoder.finish()])?;
             if timed {
                 let started = std::time::Instant::now();
                 let _ = pools::gpu_queue::poll_until(&self.device, &index, PATIENCE, "quattro range filter (timing)");
@@ -414,7 +414,7 @@ impl Card {
         }
         encoder.copy_buffer_to_buffer(&result, 0, &readback, 0, bytes);
         encoder.copy_buffer_to_buffer(&counter, 0, &readback, bytes, 16);
-        let index = self.queue.submit([encoder.finish()]);
+        let index = self.queue.submit([encoder.finish()])?;
         let slice = readback.slice(..bytes + 16);
         self.wait_for(&slice, index, scope, errors_before)?;
         let view = slice.get_mapped_range().ok()?;
@@ -511,7 +511,7 @@ impl Card {
         if lattice.is_some() {
             encoder.copy_buffer_to_buffer(&filled_means, 0, &readback, 16 + cell_bytes, cell_bytes);
         }
-        let index = self.queue.submit([encoder.finish()]);
+        let index = self.queue.submit([encoder.finish()])?;
         let slice = readback.slice(..read_bytes);
         self.wait_for(&slice, index, scope, errors_before)?;
         let view = slice.get_mapped_range().ok()?;
@@ -543,7 +543,7 @@ pub(super) fn read_floats(exec: Exec, buffer: &wgpu::Buffer, floats: usize) -> O
     let readback = c.device.create_buffer(&wgpu::BufferDescriptor { label: Some("quattro readback"), size: bytes, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     let mut encoder = c.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
     encoder.copy_buffer_to_buffer(buffer, 0, &readback, 0, bytes);
-    let index = c.queue.submit([encoder.finish()]);
+    let index = c.queue.submit([encoder.finish()])?;
     let slice = readback.slice(..bytes);
     wait_for(&c.device, &slice, index, scope, errors_before)?;
     let view = slice.get_mapped_range().ok()?;
@@ -765,7 +765,8 @@ pub(super) fn upscale(exec: Exec, denoised: Data<Px>, plain: Data<Px>, colour: C
         let (x, y) = groups(rows);
         pass.dispatch_workgroups(x, y, 1);
     };
-    let submit = |record: &dyn Fn(&mut wgpu::CommandEncoder)| -> wgpu::SubmissionIndex {
+    // `None` when the submission did not reach the card (wgpu 31): the job stops, the processor computes
+    let submit = |record: &dyn Fn(&mut wgpu::CommandEncoder)| -> Option<wgpu::SubmissionIndex> {
         let mut encoder = c.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         record(&mut encoder);
         c.queue.submit([encoder.finish()])
@@ -801,7 +802,7 @@ pub(super) fn upscale(exec: Exec, denoised: Data<Px>, plain: Data<Px>, colour: C
                 }
             }
             dispatch(encoder, &bind, &c.upscale[step], rows);
-        }));
+        })?);
         in_flight.extend(last.clone());
     }
     let timed = super::timing();
@@ -817,7 +818,7 @@ pub(super) fn upscale(exec: Exec, denoised: Data<Px>, plain: Data<Px>, colour: C
     last = Some(submit(&|encoder| {
         dispatch(encoder, &finish_bind, &c.finish[DETAIL_LUMA], h);
         dispatch(encoder, &finish_bind, &c.finish[DETAIL_RATIO], h);
-    }));
+    })?);
     // with step 4 on the card: the finished colour packed as counts into a buffer of its own (not pooled), which
     // stays on the card for the Sigma output stage
     let mut packed = None;
@@ -832,7 +833,7 @@ pub(super) fn upscale(exec: Exec, denoised: Data<Px>, plain: Data<Px>, colour: C
                 for step in [CONTRAST_LUMA, CONTRAST_ROWS, CONTRAST_APPLY] {
                     dispatch(encoder, &finish_bind, &c.finish[step], h);
                 }
-            });
+            })?;
         }
         let packed_bytes = (pixels * 12) as u64;
         let out = c.device.create_buffer(&wgpu::BufferDescriptor { label: Some("quattro counts"), size: packed_bytes, usage: storage | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
@@ -841,7 +842,7 @@ pub(super) fn upscale(exec: Exec, denoised: Data<Px>, plain: Data<Px>, colour: C
         last = Some(submit(&|encoder| {
             dispatch(encoder, &finish_bind, &c.finish[SHARPEN], h);
             dispatch(encoder, &pack_bind, &c.pack, h);
-        }));
+        })?);
         packed = Some(out);
     }
     settle(&mut clock, "upscale on the card: detail, contrast, sharpening", &last);
@@ -856,7 +857,7 @@ pub(super) fn upscale(exec: Exec, denoised: Data<Px>, plain: Data<Px>, colour: C
             Some(out) => (out, (band * w * BAND_ROWS * 12) as u64, (band_pixels * 12) as u64),
             None => (buffers[6], (band * w * BAND_ROWS * 16) as u64, (band_pixels * 16) as u64),
         };
-        let index = submit(&|encoder| encoder.copy_buffer_to_buffer(source, offset, &readback, 0, bytes));
+        let index = submit(&|encoder| encoder.copy_buffer_to_buffer(source, offset, &readback, 0, bytes))?;
         let slice = readback.slice(..bytes);
         // the error scope covers all the work above; it is checked with the first band
         match scope.take() {
@@ -1017,7 +1018,7 @@ pub(super) fn tint_for_test(grid: &[Px], w: usize, h: usize, numbers: &[f32]) ->
         pass.dispatch_workgroups((w as u32).div_ceil(GROUP), (h as u32).div_ceil(GROUP), 1);
     }
     encoder.copy_buffer_to_buffer(&out, 0, &readback, 0, bytes);
-    let index = c.queue.submit([encoder.finish()]);
+    let index = c.queue.submit([encoder.finish()])?;
     let slice = readback.slice(..bytes);
     c.wait_for(&slice, index, scope, errors_before)?;
     let v = bytemuck::cast_slice::<u8, Px>(&slice.get_mapped_range().ok()?).to_vec();

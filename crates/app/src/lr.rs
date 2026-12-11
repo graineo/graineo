@@ -1445,6 +1445,8 @@ thread_local! {
     static SLIDER_LOG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set by [`slider_detents`] for the next slider: it takes its steps only (ticks on the track, no fine ⌥ steps).
     static SLIDER_DETENTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by [`with_slider_controls`] around a slider: the controls line of its help card instead of [`SLIDER_CONTROLS`].
+    static CONTROLS: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
     /// Set by [`slider_gradient_multi`] for the next slider: colour stops of its track (evenly spaced).
     static SLIDER_STOPS: std::cell::RefCell<Vec<Color32>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -1455,6 +1457,15 @@ pub fn slider_hint_switch(ui: &mut egui::Ui, label: &str, value: &mut f64, range
     NAME_END.with(|c| c.set(Some(cell.left())));
     let r = slider_full(ui, label, value, range, default, step, hint, None, 0.0);
     NAME_END.with(|c| c.set(None));
+    r
+}
+
+/// Draws the sliders of `add` with `controls` as the last line of their help card (a translation key, e.g. what ⌥
+/// shows while dragging, [`crate::slider_reveal`]); `None`: the usual line.
+pub fn with_slider_controls<R>(controls: Option<&'static str>, add: impl FnOnce() -> R) -> R {
+    let before = CONTROLS.with(|c| c.replace(controls));
+    let r = add();
+    CONTROLS.with(|c| c.set(before));
     r
 }
 
@@ -1870,7 +1881,7 @@ fn slider_full(
     // the field's background as egui paints it on hover (widget rect grown by the hover expansion)
     crate::ui_overlap::fill(ui.layer_id(), field.rect.expand(child.visuals().widgets.hovered.expansion).intersect(child.clip_rect()), field.id);
     crate::favorites::on_name(&name);
-    name_hover(ui, name, name_text, id, hot, label, hint, SLIDER_CONTROLS);
+    name_hover(ui, name, name_text, id, hot, label, hint, CONTROLS.with(|c| c.get()).unwrap_or(SLIDER_CONTROLS));
 
     if enabled && hot {
         let (up, down, shift) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.modifiers.shift));
@@ -4259,71 +4270,6 @@ pub fn quick_badge(painter: &egui::Painter, image: egui::Rect, inside: bool, hov
     } else {
         painter.circle_stroke(c, 4.0, egui::Stroke::new(1.2, if hovered { TEXT_STRONG() } else { gray(0xb0) }));
     }
-}
-
-/// Grid of aspect ratios (crop): per cell a rectangle in that ratio and the
-/// label below. `ratios[i]` is landscape (≥ 1) or `None` for "Free"; `landscape` determines
-/// the orientation of the rectangles. Cells from `removable_from` on (own formats)
-/// have a context menu "Format entfernen". Returns (clicked, removed).
-pub fn aspect_grid(ui: &mut egui::Ui, items: &[(Option<f32>, &str)], selected: Option<usize>, landscape: bool, removable_from: usize) -> (Option<usize>, Option<usize>) {
-    let mut removed = None;
-    let cols = 5;
-    let w = ui.available_width();
-    let gap = 4.0;
-    let cell_w = (w - gap * (cols as f32 - 1.0)) / cols as f32;
-    let cell_h = 40.0;
-    let rows = items.len().div_ceil(cols);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, rows as f32 * cell_h + (rows as f32 - 1.0) * gap), egui::Sense::hover());
-    let mut clicked = None;
-    for (i, (ratio, label)) in items.iter().enumerate() {
-        let (r, c) = (i / cols, i % cols);
-        let cell = egui::Rect::from_min_size(rect.min + egui::vec2(c as f32 * (cell_w + gap), r as f32 * (cell_h + gap)), egui::vec2(cell_w, cell_h));
-        let resp = ui.interact(cell, ui.scope_id().with(("aspect", i)), egui::Sense::click());
-        let on = selected == Some(i);
-        let painter = ui.painter();
-        if on {
-            painter.rect_filled(cell, 0.0, gray(0x2c));
-            painter.rect_stroke(cell, 0.0, Stroke::new(1.0, gray(0x8a)), egui::StrokeKind::Inside);
-        } else if resp.hovered() {
-            painter.rect_filled(cell, 0.0, gray(0x22));
-        }
-        let color = if on { TEXT_STRONG() } else if resp.hovered() { gray(0xe0) } else { gray(0x9a) };
-        // Icon: rectangle in the ratio, at most 18 × 12 pt; "Free" dashed
-        let center = cell.center_top() + egui::vec2(0.0, 14.0);
-        let q = ratio.map(|q| if landscape { q } else { 1.0 / q });
-        let (bw, bh) = match q {
-            Some(q) if q >= 1.5 => (18.0, 18.0 / q),
-            Some(q) => ((12.0 * q).min(18.0), 12.0_f32.min(18.0 / q.max(1e-3))),
-            None => (16.0, 11.0),
-        };
-        let b = egui::Rect::from_center_size(center, egui::vec2(bw, bh.max(4.0)));
-        if ratio.is_some() {
-            painter.rect_stroke(b, 0.0, Stroke::new(1.2, color), egui::StrokeKind::Middle);
-        } else {
-            for (p0, p1) in [(b.left_top(), b.right_top()), (b.right_top(), b.right_bottom()), (b.right_bottom(), b.left_bottom()), (b.left_bottom(), b.left_top())] {
-                painter.add(egui::Shape::dashed_line(&[p0, p1], Stroke::new(1.2, color), 2.5, 2.0));
-            }
-        }
-        // Portrait: label the ratio in portrait as well ("3:2" → "2:3")
-        let label = match label.split_once(':') {
-            Some((a, b)) if !landscape && a != b => format!("{b}:{a}"),
-            _ => label.to_string(),
-        };
-        let g = caps_spaced(painter, &label, egui::FontId::proportional(10.0), color, 0.4);
-        painter.galley(egui::pos2(cell.center().x - g.size().x / 2.0, cell.bottom() - 4.0 - g.size().y), g, color);
-        if resp.clicked() {
-            clicked = Some(i);
-        }
-        if i >= removable_from {
-            resp.context_menu(|ui| {
-                if ui.button(crate::tr("Format entfernen")).clicked() {
-                    removed = Some(i);
-                    ui.close();
-                }
-            });
-        }
-    }
-    (clicked, removed)
 }
 
 /// Two small icon buttons landscape/portrait (lying and standing rectangle). Returns: toggled?

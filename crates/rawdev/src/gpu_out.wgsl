@@ -396,6 +396,8 @@ fn kamera_look(cc: vec3<f32>) -> vec3<f32> {
 // 51 white point, 52 signed strength, 53 lower bound of the transmission, 84..86 white renormalisation, 87 exponent of the haze share,
 // 54 noise brake on, 55/56 exponents of luminance/colour detail, 57 exposure slider (EV), 58 factor of the base
 // layer (1 or 2), 59/60 its width/height, 61 offset of the camera look in d, 88 narrow shadows/highlights zones (process 3).
+// 42 contrast of a finished image (with 93), 93 finished image: contrast around middle gray instead of the tone curve
+// (render.rs contrast_finished), 94 input a holds only the rectangle the kernel covers (a window of the stage, see `at`).
 // a = RGB (camera), b = map (grid; for the _teq entry points the packed tone equalizer), c = tone curve, d = standard look + camera look, e = noise-brake base layer,
 // f = output
 
@@ -669,8 +671,8 @@ fn scene_m(cam: vec3<f32>) -> vec3<f32> {
 }
 // Scene-linear pixel in the working space (render.rs Params::scene): dehaze, luminance map, noise brake, matrix,
 // exposure and equalizer. Shared by the encoded output (aus_pixel) and the scene output for the film (aus_szene).
-fn scene_pixel(x: i32, y: i32, w: i32, h: i32, teq: bool) -> vec3<f32> {
-    let i = u32(y * w + x);
+fn scene_pixel(x: i32, y: i32, w: i32, h: i32, src: u32, teq: bool) -> vec3<f32> {
+    let i = src;
     let cam0 = vec3<f32>(a[3u * i], a[3u * i + 1u], a[3u * i + 2u]);
     var cam = cam0;
     let brake = p[54] > 0.0;
@@ -754,13 +756,19 @@ fn roll_pull(t: f32, reach: f32) -> f32 {
 // The pixel kernels run over a rectangle of the stage: work size p[0] × p[1] (output index), offset p[89], p[90] in a
 // stage of p[91] × p[92] (input buffer a, luminance map, noise brake, tone equalizer); the whole stage is the
 // rectangle at 0, 0 of its own size.
-struct At { x: i32, y: i32, w: i32, h: i32, i: u32, ok: bool }
+// The input pixel is read at `src`: in the whole stage, or – with p[94] (a window, `gpu::output_window`) – in the
+// rectangle's own pixels, at the output index.
+struct At { x: i32, y: i32, w: i32, h: i32, i: u32, src: u32, ok: bool }
 fn at(g: vec3<u32>) -> At {
     let rw = i32(p[0]);
     let rh = i32(p[1]);
     let x = i32(g.x);
     let y = i32(g.y);
-    return At(x + i32(p[89]), y + i32(p[90]), i32(p[91]), i32(p[92]), u32(y * rw + x), x < rw && y < rh);
+    let sx = x + i32(p[89]);
+    let sy = y + i32(p[90]);
+    let sw = i32(p[91]);
+    let i = u32(y * rw + x);
+    return At(sx, sy, sw, i32(p[92]), i, select(u32(sy * sw + sx), i, p[94] > 0.5), x < rw && y < rh);
 }
 
 // Film (render.rs scene_linear): linear sRGB of the scene, negative parts cut, as f32 bits in f (three per pixel)
@@ -772,7 +780,7 @@ fn scene_out(g: vec3<u32>, teq: bool) {
     let q = at(g);
     if (!q.ok) { return; }
     let i = q.i;
-    let v = scene_pixel(q.x, q.y, q.w, q.h, teq);
+    let v = scene_pixel(q.x, q.y, q.w, q.h, q.src, teq);
     let s = vec3<f32>(
         p[33] * v.x + p[34] * v.y + p[35] * v.z,
         p[36] * v.x + p[37] * v.y + p[38] * v.z,
@@ -785,6 +793,42 @@ fn scene_out(g: vec3<u32>, teq: bool) {
 // Tone and colour of a scene pixel up to linear sRGB (render.rs Params::pixel before the gamut step): tone curve per
 // channel with hue preservation, primaries, curve saturation, sRGB, standard look, presence.
 fn tone_color(v: vec3<f32>) -> vec3<f32> {
+    var t = v;
+    if (p[93] > 0.5) { t = contrast_finished(v); } else { t = tone_curve(v); }
+    var s = vec3<f32>(
+        p[33] * t.x + p[34] * t.y + p[35] * t.z,
+        p[36] * t.x + p[37] * t.y + p[38] * t.z,
+        p[39] * t.x + p[40] * t.y + p[41] * t.z);
+    if (p[18] > 0.5) { s = std_look(s); }
+    if (p[13] != 0.0 || p[14] != 0.0) {
+        let y2 = 0.2126 * s.x + 0.7152 * s.y + 0.0722 * s.z;
+        let mx = max(s.x, max(s.y, s.z));
+        let mn = min(s.x, min(s.y, s.z));
+        var cur = 0.0;
+        if (mx > 1e-6) { cur = clamp((mx - mn) / mx, 0.0, 1.0); }
+        var vv = 0.0;
+        if (p[14] > 0.0) { vv = p[14] * (1.0 - cur) * (1.0 - cur); } else { vv = p[14] * cur; }
+        let kk = max((1.0 + p[13]) * (1.0 + vv), 0.0);
+        s = vec3<f32>(y2) + (s - vec3<f32>(y2)) * kk;
+    }
+    return s;
+}
+
+// Contrast of a finished image (render.rs contrast_finished): slope in log space around middle gray with the
+// contrast p[42], softly limited towards white; one factor on all channels.
+fn contrast_finished(v: vec3<f32>) -> vec3<f32> {
+    let c = p[42];
+    if (c == 0.0) { return v; }
+    let y = max(p[21] * v.x + p[22] * v.y + p[23] * v.z, 1e-6);
+    let k = 1.0 + 0.6 * c;
+    var y2 = MITTELGRAU * pow(y / MITTELGRAU, k);
+    if (y2 > 1.0 && y <= 1.0) { y2 = 1.0 - max(1.0 - y, 0.0) * 0.5; }
+    return v * (y2 / y);
+}
+
+// The tone curve of a RAW (raw/src/tone.rs ToneCurve::pixel): per channel with hue preservation, primaries, curve
+// saturation.
+fn tone_curve(v: vec3<f32>) -> vec3<f32> {
     var pd = desaturate_negative(v);
     // primaries handling (process 2): working → rendering in p[66..75], back in p[75..84]
     if (p[65] > 0.5) {
@@ -805,23 +849,7 @@ fn tone_color(v: vec3<f32>) -> vec3<f32> {
         let yy = p[21] * t.x + p[22] * t.y + p[23] * t.z;
         t = vec3<f32>(yy) + p[20] * (t - vec3<f32>(yy));
     }
-    var s = vec3<f32>(
-        p[33] * t.x + p[34] * t.y + p[35] * t.z,
-        p[36] * t.x + p[37] * t.y + p[38] * t.z,
-        p[39] * t.x + p[40] * t.y + p[41] * t.z);
-    if (p[18] > 0.5) { s = std_look(s); }
-    if (p[13] != 0.0 || p[14] != 0.0) {
-        let y2 = 0.2126 * s.x + 0.7152 * s.y + 0.0722 * s.z;
-        let mx = max(s.x, max(s.y, s.z));
-        let mn = min(s.x, min(s.y, s.z));
-        var cur = 0.0;
-        if (mx > 1e-6) { cur = clamp((mx - mn) / mx, 0.0, 1.0); }
-        var vv = 0.0;
-        if (p[14] > 0.0) { vv = p[14] * (1.0 - cur) * (1.0 - cur); } else { vv = p[14] * cur; }
-        let kk = max((1.0 + p[13]) * (1.0 + vv), 0.0);
-        s = vec3<f32>(y2) + (s - vec3<f32>(y2)) * kk;
-    }
-    return s;
+    return t;
 }
 
 // The rest of render.rs Params::pixel: gamut (negative components desaturated towards the luminance), black & white,
@@ -851,7 +879,7 @@ fn pixel_out(g: vec3<u32>, teq: bool) {
     let q = at(g);
     if (!q.ok) { return; }
     let i = q.i;
-    let enc = encoded_srgb(tone_color(scene_pixel(q.x, q.y, q.w, q.h, teq)));
+    let enc = encoded_srgb(tone_color(scene_pixel(q.x, q.y, q.w, q.h, q.src, teq)));
     let u = vec3<u32>(u32(clamp(enc.x, 0.0, 1.0) * 65535.0 + 0.5), u32(clamp(enc.y, 0.0, 1.0) * 65535.0 + 0.5), u32(clamp(enc.z, 0.0, 1.0) * 65535.0 + 0.5));
     // 16-bit values, two per word (index 3·i + channel)
     for (var ch = 0u; ch < 3u; ch++) {
@@ -870,7 +898,7 @@ fn wide_out(g: vec3<u32>, teq: bool) {
     let q = at(g);
     if (!q.ok) { return; }
     let i = q.i;
-    let s = tone_color(scene_pixel(q.x, q.y, q.w, q.h, teq));
+    let s = tone_color(scene_pixel(q.x, q.y, q.w, q.h, q.src, teq));
     var enc = vec3<f32>(0.0);
     if (p[16] > 0.5) {
         enc = encoded_srgb(s);

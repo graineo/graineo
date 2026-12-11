@@ -583,8 +583,19 @@ pub fn apply(img: Rgb16, s: &Settings, camera: u8) -> Rgb16 {
     if f.is_identity() {
         return img;
     }
-    // the card when it may and can (rounded like the processor), else the processor
+    // the card when it may and can (rounded like the processor; in bands when the whole image does not fit its budget),
+    // else the processor
     crate::geometry_gpu::crop_u16(&f, &img).unwrap_or_else(|| crop_cpu(&f, &img))
+}
+
+/// The output rectangle `rect` (x, y, w, h) of [`apply`] from the source window `src` (holding the rectangle's
+/// [`source_rect`]): on the card when it may and can (rounded like the processor), else [`resample_rect`].
+pub fn render_rect(f: &Frame, src: &Window, rect: [usize; 4]) -> Vec<u16> {
+    crate::geometry_gpu::resample_rect_u16(f, src, rect).unwrap_or_else(|| {
+        let mut out = vec![0u16; rect[2] * rect[3] * 3];
+        resample_rect(f, src, rect, &mut out);
+        out
+    })
 }
 
 /// The processor version of [`apply`] for frame `f` (reference of `geometry_gpu::crop_u16`).
@@ -698,38 +709,54 @@ pub fn apply_f32(img: crate::Linear, s: &Settings, camera: u8) -> crate::Linear 
     crate::Linear { mono: false, haze: None, toneq: None, width: out.width as usize, height: out.height as usize, data: out.data, detail: None }
 }
 
+/// [`apply_f32`] for a single plane of `w` × `h` values (the scene luminance of an HDR gain map): the same taps and
+/// weights per value as the colour image, on the processor (a third of the work of three channels, no upload). Returns
+/// the plane and its size. Resampling is linear, so the plane equals the same weighted sum of the colour image's
+/// resampled channels up to float rounding.
+pub fn apply_plane(data: Vec<f32>, w: usize, h: usize, s: &Settings, camera: u8) -> (Vec<f32>, usize, usize) {
+    let f = Frame::from_settings(s, w, h, camera);
+    if f.is_identity() {
+        return (data, w, h);
+    }
+    let (ow, oh, out) = resample_planes::<1>(&f, &data, w, h);
+    (out, ow, oh)
+}
+
 /// The processor version of [`apply_f32`] (reference of the GPU stage `geometry_gpu::Crop`): `src` is `w` × `h`
 /// interleaved RGB; returns the output size and pixels.
 pub(crate) fn resample_f32(f: &Frame, src: &[f32], w: usize, h: usize) -> (usize, usize, Vec<f32>) {
+    resample_planes::<3>(f, src, w, h)
+}
+
+/// [`resample_f32`] for `C` interleaved channels.
+fn resample_planes<const C: usize>(f: &Frame, src: &[f32], w: usize, h: usize) -> (usize, usize, Vec<f32>) {
     let (ow, oh) = output_size(f);
     let table = lanczos_table();
-    let mut data = vec![0f32; ow * oh * 3];
-    data.par_chunks_mut(ow * 3).enumerate().for_each(|(y, line)| {
+    let mut data = vec![0f32; ow * oh * C];
+    data.par_chunks_mut(ow * C).enumerate().for_each(|(y, line)| {
         for x in 0..ow {
             let Some((x0, y0, kx, ky)) = tap(f, x, y, ow, oh, w, h) else {
-                line[x * 3..x * 3 + 3].fill(OUTSIDE_F32);
+                line[x * C..x * C + C].fill(OUTSIDE_F32);
                 continue;
             };
             let (wx, wy) = (&table[kx], &table[ky]);
-            let mut acc = [0.0f32; 3];
+            let mut acc = [0.0f32; C];
             for (j, wyj) in wy.iter().enumerate() {
                 let yy = (y0 + j as isize - 2).clamp(0, h as isize - 1) as usize;
-                let row = &src[yy * w * 3..(yy + 1) * w * 3];
-                let mut r = [0.0f32; 3];
+                let row = &src[yy * w * C..(yy + 1) * w * C];
+                let mut r = [0.0f32; C];
                 for (i, wxi) in wx.iter().enumerate() {
                     let xx = (x0 + i as isize - 2).clamp(0, w as isize - 1) as usize;
-                    let q = &row[xx * 3..xx * 3 + 3];
-                    r[0] += wxi * q[0];
-                    r[1] += wxi * q[1];
-                    r[2] += wxi * q[2];
+                    let q = &row[xx * C..xx * C + C];
+                    for c in 0..C {
+                        r[c] += wxi * q[c];
+                    }
                 }
-                for c in 0..3 {
+                for c in 0..C {
                     acc[c] += wyj * r[c];
                 }
             }
-            for c in 0..3 {
-                line[x * 3 + c] = acc[c];
-            }
+            line[x * C..x * C + C].copy_from_slice(&acc);
         }
     });
     (ow, oh, data)
@@ -739,6 +766,23 @@ pub(crate) fn resample_f32(f: &Frame, src: &[f32], w: usize, h: usize) -> (usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The geometry of one plane (the gain map's scene luminance) equals the luminance of the resampled colour image up
+    /// to float rounding: resampling is linear.
+    #[test]
+    fn plane_equals_luminance_of_the_colour_image() {
+        let (w, h) = (300usize, 200usize);
+        let rgb: Vec<f32> = (0..w * h * 3).map(|i| ((i * 2654435761usize) % 1000) as f32 / 400.0).collect();
+        let y = |p: &[f32]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+        let s = Settings { crop: [0.5, 0.5, 0.8, 0.8], crop_angle: 2.3, perspective_v: 0.3, ..Settings::default() };
+        let f = Frame::from_settings(&s, w, h, 1);
+        let (ow, oh, colour) = resample_f32(&f, &rgb, w, h);
+        let lum: Vec<f32> = rgb.chunks_exact(3).map(y).collect();
+        let (plane, pw, ph) = apply_plane(lum, w, h, &s, 1);
+        assert_eq!((pw, ph), (ow, oh));
+        let worst = colour.chunks_exact(3).map(y).zip(&plane).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(worst < 1e-5, "{worst}");
+    }
 
     /// The filter at phase 0 in both directions gives back the centre pixel of any 6 × 6 neighbourhood of 16-bit
     /// values: the off-centre weights are too small to move the rounded result (copy in `resample_rect`).

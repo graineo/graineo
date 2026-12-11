@@ -200,7 +200,7 @@ impl BufferPool {
             }
             // the memory book of the device: room for it beside resident images, or it goes
             let booking = match ledger {
-                Some(l) => match l.book(crate::gpu_ledger::Class::Pool, size) {
+                Some(l) => match l.book_idle(crate::gpu_ledger::Class::Pool, size) {
                     Some(bk) => Some(bk),
                     None => {
                         b.destroy();

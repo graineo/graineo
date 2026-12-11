@@ -39,6 +39,13 @@ fn local_contrast(data: &mut [f32], w:usize, h:usize, clarity: f32, s: &Settings
     // statistics of the whole photo, shared by preview, crops and export ([`crate::detail_stats`])
     let sharpen = crate::detail_sharpen::Params::from_settings(s, geo.scale);
     let stats = sharpen.uses_stats().then(|| crate::detail_stats::resolve(&target, w, h, s, sharpen.scale, geo.detail));
+    if crate::reveal::after_sharpening(s) {
+        let stats = stats.or_else(|| Some(crate::detail_stats::resolve(&target, w, h, s, sharpen.scale, geo.detail)));
+        if let Some(grey) = crate::detail_sharpen::reveal(&target, w, h, sharpen, blur, stats, crate::reveal::effective(s)) {
+            data.par_chunks_mut(3).zip(grey.par_iter()).for_each(|(p, &g)| p.fill(g.clamp(0.0, 1.0)));
+        }
+        return;
+    }
     crate::detail_sharpen::apply(&mut target, w, h, sharpen, blur, stats);
     data.par_chunks_mut(3).zip(luma.par_iter().zip(target.par_iter())).for_each(|(p, (&l, &t))| {
         if l <= 1e-5 {
@@ -74,13 +81,16 @@ pub fn apply(data: &mut [f32], width:usize, height:usize, s: &Settings, geo: Geo
         crate::local_contrast::apply(data, width, height, s.clarity, texture, geo.full_w.max(geo.full_h) as f32, geo.scale, crate::process::mid_texture(s), geo.origin());
     }
     let clarity = if modern { 0.0 } else { s.clarity };
-    if clarity != 0.0 || s.sharpen > 0.0 || s.lens_deblur > 0.0 {
+    if clarity != 0.0 || s.sharpen > 0.0 || s.lens_deblur > 0.0 || crate::reveal::after_sharpening(s) {
         local_contrast(data,width,height,clarity,s,geo);
+    }
+    if crate::reveal::after_sharpening(s) {
+        return Ok(());
     }
     // glow of bright areas (1.8, linear light, [`crate::glow`]) before the tone curve
     crate::glow::apply_encoded(data, width, height, s, &geo);
     // ⌥ on a glow slider: its grey preview is shown as it is
-    if crate::glow::previewing(s) {
+    if crate::reveal::after_glow(s) {
         return Ok(());
     }
     // Tone curve as a table (None = diagonal, step skipped). It acts as the first

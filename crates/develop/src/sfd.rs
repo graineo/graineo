@@ -559,6 +559,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn clip_level_ignores_a_scene_pile_up_far_below_the_others() {
+        // SDQH1649: the 0 EV exposure piled up the bottom layer at 0.30 (a bright area of the scene), the others
+        // saturate at 0.4525; the minimum over all took 0.30 and clipped real values below the saturation
+        let l = combined_level(&[0.4525, 0.30, 0.4525, 0.46]).unwrap();
+        assert!((l - 0.4525).abs() < 1e-6, "{l}");
+        // the spread of real levels is kept: the lowest of them counts
+        assert!((combined_level(&[0.5325, 0.54, 0.535]).unwrap() - 0.5325).abs() < 1e-6);
+        // nothing found: no level
+        assert_eq!(combined_level(&[]), None);
+        assert_eq!(combined_level(&[f32::NAN, 0.0]), None);
+    }
+
+    #[test]
     fn lattice_repair_hits_the_asked_column() {
         // lattice at column phase 0 (period 4), row 1 (period 4): column 0 itself has no left neighbour, the others
         // of the phase are replaced; the column next to them stays
@@ -637,6 +650,9 @@ pub struct FrameInput {
     pub gains: [f32; 3],
     /// top of the stored range per grid channel (units of the grid)
     pub range: [f32; 3],
+    /// level at which each layer is expected to saturate, as a share of `range` (from the digital gain per layer,
+    /// [`crate::quattro::expected_saturation`])
+    pub expect: [f32; 3],
 }
 
 fn camf_scalar(camf: &x3f::Camf, name: &str) -> Option<f64> {
@@ -658,7 +674,8 @@ pub fn read_frame(camf: &x3f::Camf, reader: x3f_core::Reader) -> Result<FrameInp
     // (divided by the digital gain once more, grey came out with the lower layers at twice the top layer's level)
     let gains: [f32; 3] = std::array::from_fn(|c| g[c] as f32);
     let range: [f32; 3] = std::array::from_fn(|c| white * unit[c]);
-    Ok(FrameInput { grid, time, clip, gains, range })
+    let expect = crate::quattro::expected_saturation(Some(&digital));
+    Ok(FrameInput { grid, time, clip, gains, range, expect })
 }
 
 /// Share of the measured saturation level from which a value counts as clipped.
@@ -666,25 +683,38 @@ const CLIP_SHARE: f32 = 0.97;
 
 /// Clip level per grid channel from the exposures themselves. The top of the stored range is not where every sensor
 /// saturates: the sd Quattro H (digital gain per layer) reaches only about half of it, at another level per layer.
-/// A saturated layer shows as a pile-up at the top of its histogram ([`crate::quattro::layer_saturation`]); the lowest
-/// level found in any exposure counts (the long exposures of a bracket always saturate somewhere). Channels without a
-/// pile-up keep infinity (the level from the stored range applies).
+/// A saturated layer shows as a pile-up at the top of its histogram ([`crate::quattro::layer_saturation`]), searched
+/// only near the level the digital gain of the layer gives; the levels of all exposures are combined by
+/// [`combined_level`] (the long exposures of a bracket always saturate somewhere). Channels without a pile-up keep
+/// infinity (the level from the stored range applies).
 pub fn measured_clip(frames: &[FrameInput]) -> [f32; 3] {
-    let mut clip = [f32::INFINITY; 3];
-    for f in frames {
-        for c in 0..3 {
-            let level = if c == 2 {
-                crate::quattro::saturation_of_values(&f.grid.top, 1.0 / f.range[2])
-            } else {
-                let plane: Vec<f32> = f.grid.grid.par_iter().map(|p| p[c]).collect();
-                crate::quattro::saturation_of_values(&plane, 1.0 / f.range[c])
-            };
-            if let Some(l) = level {
-                clip[c] = clip[c].min(CLIP_SHARE * l * f.range[c]);
-            }
-        }
-    }
-    clip
+    std::array::from_fn(|c| {
+        let levels: Vec<f32> = frames
+            .iter()
+            .filter_map(|f| {
+                let level = if c == 2 {
+                    crate::quattro::saturation_of_values(&f.grid.top, 1.0 / f.range[2], f.expect[2])
+                } else {
+                    let plane: Vec<f32> = f.grid.grid.par_iter().map(|p| p[c]).collect();
+                    crate::quattro::saturation_of_values(&plane, 1.0 / f.range[c], f.expect[c])
+                }?;
+                Some(level * f.range[c])
+            })
+            .collect();
+        combined_level(&levels).map_or(f32::INFINITY, |l| CLIP_SHARE * l)
+    })
+}
+
+/// Largest spread of the saturation levels of one layer over the exposures of a bracket (share of the highest).
+/// Measured: 1.5 % (bottom 0.4525–0.46, middle 0.4225–0.4275, top 0.5325–0.54 on SDQH1644/1649).
+const LEVEL_SPREAD: f32 = 0.1;
+
+/// One saturation level of a layer from the levels found in the exposures (units of the grid): the lowest of those
+/// within [`LEVEL_SPREAD`] of the highest. A pile-up of the scene in one exposure lies below the real saturation
+/// (no value of a layer exceeds its saturation), so a level far below the others is not taken; `None` without any.
+pub fn combined_level(levels: &[f32]) -> Option<f32> {
+    let top = levels.iter().copied().filter(|l| l.is_finite() && *l > 0.0).fold(None, |m: Option<f32>, l| Some(m.map_or(l, |m| m.max(l))))?;
+    levels.iter().copied().filter(|l| l.is_finite() && *l >= (1.0 - LEVEL_SPREAD) * top).fold(None, |m: Option<f32>, l| Some(m.map_or(l, |m| m.min(l))))
 }
 
 /// Error text of a cancelled merge.

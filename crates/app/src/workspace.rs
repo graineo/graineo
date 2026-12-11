@@ -497,7 +497,29 @@ impl App {
         // Test hook: GRAINEO_EXPORT_TEST=<folder>[@jpg|tif|png|jxl|jxl-lossless] exports all images there 3 s after start (default JPEG)
         static EXPORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if let Ok(dir) = crate::env::var("GRAINEO_EXPORT_TEST") {
-            if !EXPORT.load(std::sync::atomic::Ordering::Relaxed) && ctx.input(|i| i.time) > 3.0 && !self.entries.is_empty() {
+            // GRAINEO_EXPORT_TEST_AT=<s>: start later than 3 s (after other test hooks changed the settings)
+            let at = crate::env::var("GRAINEO_EXPORT_TEST_AT").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(3.0);
+            // In the grid the photo list follows the library only on demand (keys, menu commands): a folder opened by
+            // `GRAINEO_DIR_LATER` is listed in the background and never reached `entries`, so the export did not start.
+            // Like any action of the grid, the hook brings the list up to date first, and waits until the list has
+            // rested for a second (a folder still being listed is not exported in part).
+            static LIST: std::sync::Mutex<Option<(u64, f64)>> = std::sync::Mutex::new(None);
+            let now = ctx.input(|i| i.time);
+            if !EXPORT.load(std::sync::atomic::Ordering::Relaxed) && now > at {
+                self.sync_source(false);
+            }
+            let rested = {
+                let mut l = LIST.lock().unwrap();
+                let v = self.lib.list_version();
+                match *l {
+                    Some((seen, since)) if seen == v => now - since >= 1.0,
+                    _ => {
+                        *l = Some((v, now));
+                        false
+                    }
+                }
+            };
+            if !EXPORT.load(std::sync::atomic::Ordering::Relaxed) && now > at && rested && !self.entries.is_empty() {
                 EXPORT.store(true, std::sync::atomic::Ordering::Relaxed);
                 let (dir, kind) = dir.rsplit_once('@').unwrap_or((dir.as_str(), "jpg"));
                 self.export_format = match kind {
@@ -857,7 +879,7 @@ impl App {
                     self.lib.show_folder(image);
                 }
                 // import with a preset: previews in the background, with their own key (a multi-edit does not cancel them)
-                library_ui::Action::Redevelop(images) => self.worker.send(crate::jobs::Job::Thumbnails { images, key: 1, valid: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)), large: true }),
+                library_ui::Action::Redevelop(images) => self.worker.send(crate::jobs::Job::Thumbnails { images: images.into_iter().map(|(i, f, p, s)| (i, f, p, s, None)).collect(), key: 1, valid: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)), large: true }),
             }
         }
     }

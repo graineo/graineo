@@ -252,6 +252,7 @@ pub fn write_sidecar_from_library(db: &Db, file: i64, sync: bool) -> R<bool> {
             crate::xmp::compose(None, &w, orig.settings.as_deref(), &orig.lightroom)?
         }
     };
+    let text = camera_raw(db, file, &path, &format, text, &orig);
     if old.as_deref() == Some(text.as_str()) {
         return Ok(false);
     }
@@ -284,7 +285,24 @@ fn sidecar_values(db: &Db, file: i64) -> R<Option<(crate::xmp::Values, Record)>>
 pub fn sidecar_text(db: &Db, file: i64, old: Option<&str>) -> R<Option<String>> {
     let Some((w, orig)) = sidecar_values(db, file)? else { return Ok(None) };
     let text = crate::xmp::compose(old, &w, orig.settings.as_deref(), &orig.lightroom).or_else(|_| crate::xmp::compose(None, &w, orig.settings.as_deref(), &orig.lightroom))?;
-    Ok(Some(text))
+    let (path, format) = crate::sync::file_info(db, file)?;
+    Ok(Some(camera_raw(db, file, &path, &format, text, &orig)))
+}
+
+/// The sidecar text with the develop settings also as Camera Raw settings ([`crate::xmp_crs`]): written with the
+/// option on and own settings, our block removed otherwise; foreign `crs:` values always stay.
+fn camera_raw(db: &Db, file: i64, path: &Path, format: &str, text: String, orig: &Record) -> String {
+    let crs = match orig.settings.as_deref().filter(|_| crate::xmp_crs::enabled()) {
+        Some(settings) => {
+            let orientation = db.conn.query_row("SELECT orientation FROM file WHERE id = ?1", [file], |r| r.get::<_, Option<i64>>(0)).ok().flatten();
+            crate::xmp_crs::of(&crate::xmp_crs::Source { path, format, orientation, settings })
+        }
+        None => None,
+    };
+    match crate::xmp_crs::apply(&text, crs.as_ref()) {
+        Ok(t) => t,
+        Err(_) => text,
+    }
 }
 
 /// Has the library a RAW with the same name in the same folder as `file`?

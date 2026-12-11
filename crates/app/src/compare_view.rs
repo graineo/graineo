@@ -185,6 +185,12 @@ pub struct BeforeChoice {
     /// settings of the left side last shown: its preview stays cached while no comparison is on screen, so that the
     /// next peek (or ⇧V) shows it at once instead of computing it again
     keep_left: Option<Settings>,
+    /// photo for which the comparison on screen decided its left side (set on entering, cleared when it ends)
+    decided: Option<SnapKey>,
+    /// decided on entering: the remembered "Beim Öffnen" equals the current state there, so the left side shows
+    /// "Standardentwicklung" instead of two equal halves. Fixed while the comparison stays on (no jumping when the
+    /// state changes); a pick in the list ends it.
+    opened_as_unedited: bool,
 }
 
 /// One look in the look comparison.
@@ -658,10 +664,32 @@ impl App {
         v
     }
 
+    /// Does the comparison on screen show "Standardentwicklung" for a remembered "Beim Öffnen" (see `decide_before`)?
+    fn opened_shown_as_unedited(&self) -> bool {
+        let key = self.current.as_ref().map(|c| self.snap_key(c.index));
+        self.before.opened_as_unedited && key.is_some() && self.before.decided == key
+    }
+
+    /// On entering "Unedited | Current" / "Unedited" (or another photo in it): if the remembered left side is
+    /// "Beim Öffnen" and that equals the current state, show "Standardentwicklung" instead. Decided once per entry and
+    /// photo, so the left side does not jump when the state changes later.
+    fn decide_before(&mut self) {
+        let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
+        let key = self.snap_key(index);
+        if self.before.decided.as_ref() == Some(&key) {
+            return;
+        }
+        let same = self.before.source == BeforeSource::Opened
+            && self.before.opened.get(&key).is_some_and(|(s, _)| crate::history::value(s) == crate::history::value(&self.entries[index].settings));
+        self.before.decided = Some(key);
+        self.before.opened_as_unedited = same;
+    }
+
     /// The left side actually shown for the current image (falls back to "Unedited" if the choice does not exist here).
     pub(crate) fn before_pane(&mut self) -> (BeforeSource, Pane) {
         let options = self.before_options();
         let source = if options.iter().any(|(s, _)| *s == self.before.source) { self.before.source.clone() } else { BeforeSource::Unedited };
+        let source = if source == BeforeSource::Opened && self.opened_shown_as_unedited() { BeforeSource::Unedited } else { source };
         let label = options.iter().find(|(s, _)| *s == source).map(|(_, l)| l.clone()).unwrap_or_default();
         let image = match &source {
             BeforeSource::Unedited => PaneImage::Settings(Settings::default()),
@@ -785,6 +813,8 @@ impl App {
         }
         let Some(kind) = self.compare_kind() else {
             self.before.menu_open = false;
+            self.before.decided = None;
+            self.before.opened_as_unedited = false;
             self.before.binning_alt.clear();
             if !self.look_compare.on {
                 // the preview of the left side stays for the next peek (one picture, of this photo only: `show` resets)
@@ -796,6 +826,9 @@ impl App {
         let peeking = kind == Kind::Before && self.before.peek.active();
         if peeking {
             self.before.menu_open = false;
+        }
+        if matches!(kind, Kind::BeforeAfter | Kind::Before) {
+            self.decide_before();
         }
         let mut panes = self.compare_panes(kind);
         if peeking {
@@ -1169,8 +1202,8 @@ impl App {
         }
         // hint at the bottom right
         let hint = match kind {
-            Kind::BeforeAfter => crate::tr("Y beendet den Vergleich").to_string(),
-            Kind::Before => crate::trf!("{k} zum Umschalten", k = crate::shortcuts::display("before")),
+            Kind::BeforeAfter => crate::tr("Esc beendet den Vergleich (Y)").to_string(),
+            Kind::Before => crate::trf!("Vorher · Esc beendet ({k})", k = crate::shortcuts::display("before")),
             Kind::Looks => crate::tr("Klick auf ein Feld übernimmt den Look · Esc beendet").to_string(),
             Kind::Pipeline => crate::tr("Nur zum Vergleichen – ändert die Entwicklung nicht").to_string(),
         };
@@ -1252,7 +1285,9 @@ impl App {
             self.swap_sides();
             self.before.menu_open = false;
         } else if let Some(p) = pick {
+            // a deliberate pick stays, even "Beim Öffnen" equal to the current state
             self.before.source = p;
+            self.before.opened_as_unedited = false;
             self.before.menu_open = false;
         } else if ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !anchor.contains(p))) {
             self.before.menu_open = false;

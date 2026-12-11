@@ -17,17 +17,29 @@ pub fn export(doc: &RawDoc, s: &Settings, format: Format, path: &Path) -> Result
 
 /// [`export`], giving back the image written (16 bit, before the 8-bit encoding of a JPEG).
 fn export_image(doc: &RawDoc, s: &Settings, format: Format, path: &Path) -> Result<develop::Rgb16, String> {
+    let img = finished_srgb(doc, s)?;
+    match format {
+        Format::Jpeg { quality } => develop::export::write_jpeg(&img, path, quality).map_err(|e| e.to_string())?,
+        _ => write_srgb(&img, format, path)?,
+    }
+    Ok(img)
+}
+
+/// The finished sRGB image of the original export path: developed, cropped, border "as print" (only when set) and
+/// output size.
+fn finished_srgb(doc: &RawDoc, s: &Settings) -> Result<develop::Rgb16, String> {
     crate::film_profiles::check(s)?;
     let img = doc.render_full_cropped(s)?;
-    // border "as print": only when set (otherwise unchanged)
-    let img = develop::export::finish_output(develop::film::apply_border(img, &s.film), s, graineo_color::Space::Srgb).map_err(|e| e.to_string())?;
+    develop::export::finish_output(develop::film::apply_border(img, &s.film), s, graineo_color::Space::Srgb).map_err(|e| e.to_string())
+}
+
+/// Write a finished sRGB image of [`finished_srgb`] in a format other than JPEG.
+fn write_srgb(img: &develop::Rgb16, format: Format, path: &Path) -> Result<(), String> {
     match format {
-        Format::Jpeg { quality } => develop::export::write_jpeg(&img, path, quality).map_err(|e| e.to_string()),
-        Format::Tiff16 => develop::export::write_tiff16(&img, path).map_err(|e| e.to_string()),
-        Format::Png16 | Format::Jxl { .. } | Format::Webp { .. } => develop::export::write_finished(&img, path, format, graineo_color::Space::Srgb, &Default::default()).map_err(|e| e.to_string()),
+        Format::Tiff16 => develop::export::write_tiff16(img, path).map_err(|e| e.to_string()),
+        Format::Png16 | Format::Jxl { .. } | Format::Webp { .. } => develop::export::write_finished(img, path, format, graineo_color::Space::Srgb, &Default::default()).map_err(|e| e.to_string()),
         _ => Err("Dieses Exportformat gibt es nur für Sigma-X3F (hier JPEG, TIFF oder PNG)".into()),
-    }?;
-    Ok(img)
+    }
 }
 
 /// SDR luminance at half size of an exported JPEG ([`gainmap::sdr_luminance_half`] of the 8-bit pixels it was
@@ -84,8 +96,13 @@ pub fn hdr_scene(doc: &RawDoc, s: &Settings) -> Result<(Vec<f32>, usize, usize),
         &*st
     };
     let scene = stage_scene(doc, s, st);
-    let scene = develop::geometry::apply_f32(scene, s, doc.orientation);
-    Ok((luminance(&scene.data), scene.width, scene.height))
+    // the luminance first, then the geometry on that one plane: the same weighted sums as resampling the colour image
+    // and taking its luminance afterwards (resampling is linear), a third of the work; the filter's ringing is clamped
+    // as `luminance` clamps
+    let lum = luminance(&scene.data);
+    let (mut lum, w, h) = develop::geometry::apply_plane(lum, scene.width, scene.height, s, doc.orientation);
+    lum.iter_mut().for_each(|v| *v = v.max(0.0));
+    Ok((lum, w, h))
 }
 
 /// Scene-linear sRGB of a stage (full or preview, sensor orientation) with the original's own gain map applied.
@@ -215,6 +232,14 @@ fn tone_unchanged(s: &Settings) -> bool {
 /// is decoded for it).
 pub fn write_gain_map_with(path: &Path, plan: &HdrPlan, headroom: f32, sdr: Option<SdrLuminance>) -> Result<Option<gainmap::Written>, String> {
     let jpeg = std::fs::read(path).map_err(|e| e.to_string())?;
+    let Some((out, info)) = gain_map_bytes(&jpeg, plan, headroom, sdr)? else { return Ok(None) };
+    library::files::write_atomic(path, &out).map_err(|e| e.to_string())?;
+    Ok(Some(info))
+}
+
+/// [`write_gain_map_with`] on a JPEG in memory: the file with the map appended, `None` when there is nothing above
+/// white (the JPEG stays as it is).
+pub fn gain_map_bytes(jpeg: &[u8], plan: &HdrPlan, headroom: f32, sdr: Option<SdrLuminance>) -> Result<Option<(Vec<u8>, gainmap::Written)>, String> {
     let (data, sw, sh) = match plan {
         HdrPlan::Scene((d, w, h)) | HdrPlan::Original((d, w, h)) => (d, *w, *h),
     };
@@ -227,9 +252,7 @@ pub fn write_gain_map_with(path: &Path, plan: &HdrPlan, headroom: f32, sdr: Opti
         // the original's gains on the export's SDR luminance: the scene the original's map describes
         Some(if original { v.iter().zip(sdr).map(|(g, y)| y * g.exp2()).collect() } else { v })
     };
-    let Some((out, info)) = gainmap::add_to_jpeg_with(&jpeg, sdr, &sample, headroom, 90)? else { return Ok(None) };
-    library::files::write_atomic(path, &out).map_err(|e| e.to_string())?;
-    Ok(Some(info))
+    gainmap::add_to_jpeg_with(jpeg, sdr, &sample, headroom, 90)
 }
 
 /// RGB output profile. sRGB remains the original export path; DNG is camera-profiled.
@@ -244,20 +267,74 @@ pub fn export_color_opts(doc:&RawDoc,s:&Settings,format:Format,path:&Path,space:
 }
 
 /// [`export_color_opts`], giving back a JPEG's SDR luminance at half size for its gain map ([`SdrLuminance`]);
-/// `None` for other formats and for the strip export of very large images (the gain map then decodes the file).
+/// `None` for other formats.
 pub fn export_color_sdr(doc:&RawDoc,s:&Settings,format:Format,path:&Path,space:graineo_color::Space,opts:&develop::export::Options)->Result<Option<SdrLuminance>,String>{
- if format.is_scene_linear()||format==Format::Dng{return export_scene_opts(doc,s,format,path,opts).map(|_|None)}
+ match develop_for_file(doc,s,format,path,space,opts)?()?{
+  Encoded::Written(sdr)=>Ok(sdr),
+  Encoded::Jpeg{bytes,sdr}=>{develop::export::write_file(path,&bytes).map_err(|e|e.to_string())?;Ok(Some(sdr))}
+ }
+}
+
+/// What the last step of an export ([`Pending`]) produced.
+pub enum Encoded {
+ /// the file is written (streamed and scene-linear formats, TIFF, PNG …); for a JPEG written in strips its SDR
+ /// luminance for the gain map
+ Written(Option<SdrLuminance>),
+ /// a JPEG encoded in memory, not written yet (metadata and gain map are added before the one write), with the SDR
+ /// luminance of the 8-bit pixels it was encoded from
+ Jpeg{bytes:Vec<u8>,sdr:SdrLuminance},
+}
+
+/// The rest of an export after the development: encoding (and for formats other than JPEG writing to `path`). It
+/// holds only the finished 8- or 16-bit image, never the document, so a batch export runs it on another thread while
+/// the next photo develops (`Job::Export`).
+pub type Pending=Box<dyn FnOnce()->Result<Encoded,String>+Send>;
+
+/// Develop the photo for `format` and give back the rest of the export ([`Pending`]). Formats written while they are
+/// developed (scene-linear, DNG, the strip export of PNG/TIFF) are written here already. The bytes are those of
+/// [`export_color_sdr`] (the same encoders with the same input).
+pub fn develop_for_file(doc:&RawDoc,s:&Settings,format:Format,path:&Path,space:graineo_color::Space,opts:&develop::export::Options)->Result<Pending,String>{
+ let done=|sdr:Option<SdrLuminance>|->Pending{Box::new(move||Ok(Encoded::Written(sdr)))};
+ if format.is_scene_linear()||format==Format::Dng{export_scene_opts(doc,s,format,path,opts)?;return Ok(done(None))}
  if !format.is_finished_image(){return Err("Dieses Exportformat gibt es nur für Sigma-X3F (hier JPEG, TIFF oder PNG)".into())}
  // very large finished images: in strips straight into the encoder (same pixels, a fraction of the memory)
- if let Some(plan)=crate::strip_export::plan(doc,s,format,space,opts,crate::strip_export::FROM_PIXELS){return plan.write(doc,s,format,path).map(|_|None)}
+ if let Some(plan)=crate::strip_export::plan(doc,s,format,space,opts,crate::strip_export::FROM_PIXELS){
+  if let Format::Jpeg{quality}=format{
+   let (w,h)=plan.size();
+   let rgb=plan.render_rgb8(doc,s)?;
+   return Ok(jpeg_pending(rgb,w,h,quality,space));
+  }
+  return plan.write(doc,s,format,path).map(done);
+ }
  let plain=format==Format::Png16||(format==Format::Tiff16&&opts.tiff_compression!=develop::tiffw::Compression::None);
- let img=if space==graineo_color::Space::Srgb&&!plain{export_image(doc,s,format,path)?}else{
-  let img=render_color(doc,s,space)?;
-  develop::export::write_finished(&img,path,format,space,opts).map_err(|e|e.to_string())?;
-  img
- };
- // the JPEG holds exactly these 8-bit values (`develop::export::write_jpeg_bytes`)
- Ok(matches!(format,Format::Jpeg{..}).then(||gainmap::sdr_luminance_half(&img.to_rgb8(),img.width,img.height)))
+ let img=if space==graineo_color::Space::Srgb&&!plain{finished_srgb(doc,s)?}else{render_color(doc,s,space)?};
+ match format{
+  // (the 16-bit image is dropped here: only its 8-bit pixels wait for the encoder)
+  Format::Jpeg{quality}=>{
+   let (w,h)=(img.width,img.height);
+   let rgb=img.to_rgb8();
+   drop(img);
+   Ok(jpeg_pending(rgb,w,h,quality,space))
+  }
+  _=>{
+   let (path,opts)=(path.to_path_buf(),opts.clone());
+   Ok(Box::new(move||{
+    if space==graineo_color::Space::Srgb&&!plain{write_srgb(&img,format,&path)}else{develop::export::write_finished(&img,&path,format,space,&opts).map_err(|e|e.to_string())}?;
+    Ok(Encoded::Written(None))
+   }))
+  }
+ }
+}
+
+/// Encoding of a JPEG from its 8-bit pixels, as the whole-image and strip writers do ([`develop::export::jpeg_icc`],
+/// [`develop::export::encode_jpeg_rgb8`]).
+fn jpeg_pending(rgb:Vec<u8>,w:usize,h:usize,quality:u8,space:graineo_color::Space)->Pending{
+ Box::new(move||{
+  let (jw,jh)=develop::export::jpeg_dimensions(w,h).map_err(|e|e.to_string())?;
+  let icc=develop::export::jpeg_icc(space).map_err(|e|e.to_string())?;
+  let bytes=develop::export::encode_jpeg_rgb8(&rgb,quality,jw,jh,icc.as_deref()).map_err(|e|e.to_string())?;
+  Ok(Encoded::Jpeg{bytes,sdr:gainmap::sdr_luminance_half(&rgb,w,h)})
+ })
 }
 
 /// Is this a format only the scene-linear path ([`export_scene_opts`]) writes?

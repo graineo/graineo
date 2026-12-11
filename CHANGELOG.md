@@ -857,3 +857,36 @@ A maintenance release: graineo now adapts to the computer it runs on, plus sever
 - Lower memory use for Sigma Merrill photos.
 
 Thanks to everyone in the forum and on GitHub who reported issues and ideas.
+
+## 1.9.2 · Sigma Highlights, Saturated Colors, ⌥ Previews, Faster Export
+
+A maintenance release with previews that show where a slider works, faster export of large photos, and many fixes.
+
+### Image
+- **Sigma Merrill: no more pink highlights.** Bright skin, clouds or sand in strong sunlight could turn pink over large areas; the pink fringes around small specular highlights are gone as well. Affected photos are computed again the next time they are opened.
+- **Sigma Quattro: bright areas keep their color.** A light sky no longer turns neutral gray; saturated sensor layers are detected more reliably.
+- **Very saturated colors on the Mac display:** no more dark fringes, dark pixels or blotches around strongly saturated colors, e.g. on a bright blue label. Colors beyond what the display can show are brought to its edge smoothly; wide-gamut exports are treated the same way.
+- Raw files from other cameras: implausible camera values (white balance, white level) are caught instead of producing a broken image.
+
+### Edit
+- **Hold ⌥ while dragging to see where a slider works:** Exposure, Highlights and Whites show the clipped areas, Shadows and Blacks the blocked shadows, Sharpening and Radius a grayscale view, Masking the edge mask, Noise threshold the details above the threshold. ⌥ still adjusts finely at the same time. Bloom shows its preview from Favorites, too.
+- **Crop: aspect ratio as a menu** ("Format 3:2 ▾") with orientation and lock beside it. Type your own ratio and the frame follows; "Save as ratio" adds it to the list. ⌥ while dragging an edge loosens a fixed ratio for that drag.
+- **Guided perspective: move a whole line** by dragging between its end points.
+- **Esc goes back one step at a time:** it first ends Before/After, the loupe, the measuring spot or the camera JPEG reference, then returns to the grid.
+- Compare: with "When opened" and nothing changed yet, the left side shows the default rendering instead of two identical halves.
+
+### Export
+- **Large photos export much faster on graphics cards with little memory:** look and geometry stay on the card, piece by piece, and JPEGs and other finished images are now processed on the card too, even when they do not fit as a whole.
+- **Batch export overlaps its steps:** while one photo is encoded and written, the next one is already developed – noticeably faster for series of large photos.
+- **HDR gain maps** take about half the time for large photos.
+- macOS: Ultra HDR JPEGs with a color gain map are recognized as HDR.
+- After syncing settings to several photos, their thumbnails update sooner.
+
+### Library
+- **XMP sidecars for other programs** (optional, Settings → Library): color labels are written as "Red", "Yellow" …, rejected photos as rating −1, and a new switch also writes the develop settings of raw files as Camera Raw settings that other raw converters can read. Values written by other programs are never overwritten.
+- Sorting by "More fields …" opens the field list again.
+
+### Fixes
+- Export works in the Print module.
+- Darkroom: the left panel can be opened again after collapsing it.
+- No more false "not responding" reports for an idle or minimized window; a window that missed a redraw wakes itself up. Updated graphics layer (wgpu 31) with fixes for rare hangs and crashes in graphics drivers.

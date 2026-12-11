@@ -127,7 +127,7 @@ pub fn resize(img: &Rgb16, nw: usize, nh: usize, filter: crate::resize::ResizeFi
         pass.dispatch_workgroups(hx, hy, 1);
     }
     enc.copy_buffer_to_buffer(&dst, 0, &readback, 0, (dst_words * 4) as u64);
-    let index = g.queue.submit([enc.finish()]);
+    let index = g.queue.submit([enc.finish()])?;
     let sl = readback.slice(..(dst_words * 4) as u64);
     let mapped = pools::gpu_queue::map_read(&g.device, sl, &index, pools::gpu_stage::PATIENCE, "export scaling");
     if let Some(e) = pollster::block_on(scope.pop()) {

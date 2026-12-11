@@ -484,7 +484,7 @@ impl<'a> Run<'a> {
         let new = self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("rawdev") });
         let mut prev = std::mem::replace(&mut self.enc, new);
         prev.copy_buffer_to_buffer(buf, 0, &readback, 0, bytes);
-        let index = self.g.queue.submit([prev.finish()]);
+        let index = self.g.queue.submit([prev.finish()])?;
         let sl = readback.slice(..);
         pools::gpu_queue::map_read(&self.g.device, sl, &index, pools::gpu_stage::PATIENCE, "rawdev").ok()?;
         // a GPU error during the job (caught instead of a panic): the result is not trustworthy
@@ -504,7 +504,7 @@ impl<'a> Run<'a> {
         let log = std::env::var_os("GRAINEO_LOG").is_some();
         let t = std::time::Instant::now();
         let zt = self.resolve_timestamps();
-        let index = self.g.queue.submit([self.enc.finish()]);
+        let index = self.g.queue.submit([self.enc.finish()])?;
         let _ = pools::gpu_queue::wait_for(&self.g.device, &index, pools::gpu_stage::PATIENCE, "rawdev");
         if log {
             eprintln!("gpu: longest submit {:.0?} (last {:.0?})", self.longest_chunk.max(t.elapsed()), t.elapsed());
@@ -522,7 +522,7 @@ impl<'a> Run<'a> {
         let readback = self.g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (n * 4) as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let mut enc = self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
         enc.copy_buffer_to_buffer(rgb, 0, &readback, 0, (n * 4) as u64);
-        let index = self.g.queue.submit([enc.finish()]);
+        let index = self.g.queue.submit([enc.finish()])?;
         let sl = readback.slice(..);
         pools::gpu_queue::map_read(&self.g.device, sl, &index, pools::gpu_stage::PATIENCE, "rawdev").ok()?;
         // a GPU error during the job (caught instead of a panic): the result is not trustworthy
@@ -572,7 +572,7 @@ impl Run<'_> {
     /// `None` after a GPU error during the job.
     fn finish_card(mut self, out: &wgpu::Buffer, w: usize, h: usize, format: pools::GpuFormat) -> Option<pools::GpuImage> {
         let zt = self.resolve_timestamps();
-        let index = self.g.queue.submit([self.enc.finish()]);
+        let index = self.g.queue.submit([self.enc.finish()])?;
         let _ = pools::gpu_queue::wait_for(&self.g.device, &index, pools::gpu_stage::PATIENCE, "rawdev");
         if let Some((l, n)) = zt {
             Run::read_timestamps(self.g, &self.timer_names, l, n, &index);
@@ -591,7 +591,7 @@ impl Run<'_> {
         let log = std::env::var_os("GRAINEO_LOG").is_some();
         let t = std::time::Instant::now();
         let zt = self.resolve_timestamps();
-        let index = self.g.queue.submit([self.enc.finish()]);
+        let index = self.g.queue.submit([self.enc.finish()])?;
         let _ = pools::gpu_queue::wait_for(&self.g.device, &index, pools::gpu_stage::PATIENCE, "rawdev");
         if let Some((l, n)) = zt {
             Run::read_timestamps(self.g, &self.timer_names, l, n, &index);
@@ -606,7 +606,7 @@ impl Run<'_> {
         let readback = self.g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (words * 4) as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let mut enc = self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
         enc.copy_buffer_to_buffer(out, 0, &readback, 0, (words * 4) as u64);
-        let index = self.g.queue.submit([enc.finish()]);
+        let index = self.g.queue.submit([enc.finish()])?;
         let sl = readback.slice(..);
         pools::gpu_queue::map_read(&self.g.device, sl, &index, pools::gpu_stage::PATIENCE, "rawdev").ok()?;
         // a GPU error during the job (caught instead of a panic): the result is not trustworthy
@@ -861,6 +861,9 @@ pub struct OutputData {
     /// job (16-bit and wide output; ignored for the scene, whose film runs on the processor). Only for output pixels
     /// that are image pixels (full resolution or a crop of it), see [`crate::RawDoc::false_color_strength`].
     pub false_color: Option<f32>,
+    /// A finished image (JPEG, HEIC, TIFF, PNG) or the linear rendering of a RAW: instead of the tone curve only the
+    /// contrast around middle gray with this slider value (render.rs `contrast_finished`)
+    pub finished: Option<f32>,
 }
 
 /// The result of the output stage ([`OutputData::kind`]).
@@ -957,6 +960,86 @@ pub fn output(px: &[[f32; 3]], w: usize, h: usize, out_data: &OutputData) -> Opt
     output_from(g, &rgb, w, h, None, out_data, None)
 }
 
+/// The output stage of the rectangle `rect` (x, y, w, h) of a `stage` (w × h) from that rectangle's pixels alone
+/// (`px`, the rectangle's size): the same kernels and pixels as the rectangle of [`output`] on the whole stage, for a
+/// stage that does not fit the card as a whole (the export of a large photo on a small card). Its pixel kernel reads
+/// only the pixel itself; what it reads of the whole stage comes along: `grid`, the smooth part of the stage's
+/// luminance map (`MaskGrid` of the stage, ⌈w/k⌉ × ⌈h/k⌉ cells; `None` when no Shadows/Highlights of processes 1 and 2
+/// read it), the tone equalizer and dehaze in `out_data`. `None`: no GPU, too large, or a slider state that needs the
+/// whole stage on the card (the noise brake's base layer) – the caller computes on the processor. `keep`: leave the
+/// result on the card (in place of [`OutputData::keep`], which belongs to the whole stage).
+pub fn output_window(px: &[[f32; 3]], rect: [usize; 4], stage: [usize; 2], grid: Option<&[f32]>, out_data: &OutputData, keep: bool) -> Option<Developed> {
+    let [x, y, rw, rh] = rect;
+    let [w, h] = stage;
+    if out_data.brake.is_some() || rw == 0 || rh == 0 || x + rw > w || y + rh > h || px.len() != rw * rh {
+        return None;
+    }
+    let g = gpu()?;
+    let n = rw * rh;
+    if (n * 3 * 4) as u64 > g.max_buffer || !pools::gpu_fits_memory(n) {
+        return None;
+    }
+    let t0 = std::time::Instant::now();
+    let buf = g.image_buffer(Some(bytemuck::cast_slice(px)), n * 3);
+    crate::timings::lap("GPU Hochladen (Fenster)", t0.elapsed());
+    let mut l = Run::new(g, rw, rh);
+    l.started = std::time::Instant::now();
+    let out = output_kernels_with(g, &mut l, Source::Window { buf: &buf, grid }, w, h, Some(rect), out_data, None)?;
+    l.finish_out(&out, n, out_data.kind, keep)
+}
+
+/// Does a job on a whole image of `pixels` pixels fit the card now (its largest buffer, three floats per pixel, and
+/// the budget, [`pools::gpu_job_fits`])? A plain question; `false` without a card. Where it does not, the detail and
+/// output stages of large images run on the card in parts ([`detail_in_bands`], [`output_window`]).
+pub fn whole_fits(pixels: usize) -> bool {
+    gpu().is_some_and(|g| (pixels * 3 * 4) as u64 <= g.max_buffer) && pools::gpu_job_fits(pixels)
+}
+
+/// Rows of a band of a `w`-wide image whose job, with `margin` rows above and below, fits the card: `None` when the
+/// band would be thinner than half a margin (the card would compute more than five times the band) or than 16 rows.
+/// The noise reduction reaches 256 rows: a 50-MP photo on a card with 400 MB gets bands of about 320 rows and computes
+/// 2.6 times its pixels, still several times faster than the processor (measured on an M1 Pro with 4 threads:
+/// 6.1 s on the processor).
+pub fn band_rows(w: usize, margin: usize) -> Option<usize> {
+    // three quarters of what one job may hold: room for what is booked besides (resident stages, the pools)
+    let rows = (pools::gpu_job_pixels() / 4 * 3 / w.max(1)).checked_sub(2 * margin)?;
+    (rows >= 16 && 2 * rows >= margin).then_some(rows)
+}
+
+/// [`detail`] without the lens correction (noise reduction and base sharpening, `a.lens` must be `None`) for an image
+/// that does not fit the card as a whole: in bands of rows, each computed with `margin` rows above and below (the reach
+/// of the steps, `raw::bands::Margins`) and kept without them, as `raw::noise::apply_banded` does on the processor.
+/// Every pixel kept sees the same neighbourhood as in the whole image (the mirrored borders of a band lie in its
+/// margin). `None`: no card, a band failed or the bands would be all margin – the caller computes on the processor.
+pub fn detail_in_bands(px: &[[f32; 3]], w: usize, h: usize, a: &Job, margin: usize) -> Option<Vec<[f32; 3]>> {
+    if a.lens.is_some() || px.len() != w * h {
+        return None;
+    }
+    let rows = band_rows(w, margin)?;
+    let t = std::time::Instant::now();
+    let mut out = Vec::with_capacity(w * h);
+    let bands = raw::bands::bands(h, rows);
+    for &(y0, y1) in &bands {
+        let b = raw::bands::grow([0, y0, w, y1 - y0], margin, w, h);
+        let part = detail(&px[b[1] * w..(b[1] + b[3]) * w], w, b[3], a)?;
+        out.extend_from_slice(&part[(y0 - b[1]) * w..(y1 - b[1]) * w]);
+    }
+    crate::timings::lap("GPU Detailstufe in Bändern", t.elapsed());
+    if std::env::var_os("GRAINEO_LOG").is_some() {
+        eprintln!("gpu: detail stage {w}×{h} in {} bands of {rows} rows (margin {margin}): {:.0?}", bands.len(), t.elapsed());
+    }
+    Some(out)
+}
+
+/// Where the output kernels read the detail stage.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    /// the whole stage on the card
+    Stage(&'a wgpu::Buffer),
+    /// only the rectangle the kernels cover ([`output_window`]), with the smooth part of the stage's luminance map
+    Window { buf: &'a wgpu::Buffer, grid: Option<&'a [f32]> },
+}
+
 /// A stage kept on the GPU (the editable preview while sliders move): each slider step then only uploads the
 /// parameters and tables instead of the whole image. The output kernels only read it.
 pub struct Resident {
@@ -1026,7 +1109,7 @@ fn output_from(g: &Gpu, rgb: &wgpu::Buffer, w: usize, h: usize, region: Option<[
     let [_, _, rw, rh] = region.unwrap_or([0, 0, w, h]);
     let mut l = Run::new(g, rw, rh);
     l.started = std::time::Instant::now();
-    let out = output_kernels_with(g, &mut l, rgb, w, h, region, out_data, tone_buf)?;
+    let out = output_kernels_with(g, &mut l, Source::Stage(rgb), w, h, region, out_data, tone_buf)?;
     l.finish_out(&out, rw * rh, out_data.kind, out_data.keep)
 }
 
@@ -1065,7 +1148,7 @@ fn brake_base_kernels(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: usi
 
 /// Luminance map and pixel kernel of the output stage; returns: output buffer (16 bit, two per word).
 fn output_kernels(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: usize, out_data: &OutputData) -> Option<wgpu::Buffer> {
-    output_kernels_with(g, l, rgb, w, h, None, out_data, None)
+    output_kernels_with(g, l, Source::Stage(rgb), w, h, None, out_data, None)
 }
 
 /// [`output_kernels`] with an optional finished tone buffer, for the whole `w` × `h` stage or a rectangle `region`
@@ -1073,16 +1156,26 @@ fn output_kernels(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: usize, 
 /// stage (so a crop shows exactly the pixels of the whole image), only the pixel kernel runs over the rectangle.
 /// `None`: the GPU did not deliver the noise model's readback (device lost) – the CPU computes.
 #[allow(clippy::too_many_arguments)]
-fn output_kernels_with(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: usize, region: Option<[usize; 4]>, out_data: &OutputData, tone_buf: Option<&wgpu::Buffer>) -> Option<wgpu::Buffer> {
+fn output_kernels_with(g: &Gpu, l: &mut Run, src: Source, w: usize, h: usize, region: Option<[usize; 4]>, out_data: &OutputData, tone_buf: Option<&wgpu::Buffer>) -> Option<wgpu::Buffer> {
     let [ox, oy, rw, rh] = region.unwrap_or([0, 0, w, h]);
     let n = rw * rh;
     let k = (w.max(h) / 128).max(1);
     let (sw, sh) = (w.div_ceil(k), h.div_ceil(k));
     let kl = out_data.camera_lum;
-    let g1 = match &out_data.toneq {
+    let (rgb, window) = match src {
+        Source::Stage(b) => (b, None),
+        Source::Window { buf, grid } => (buf, Some(grid)),
+    };
+    let g1 = match (&out_data.toneq, window) {
         // process 3 with the tone equalizer: its packed mask and curves take the place of the luminance map
-        Some(packed) => g.buffer_with(packed),
-        None => {
+        (Some(packed), _) => g.buffer_with(packed),
+        // a window: the stage's grid as the processor made it (zeros when nothing reads it)
+        (None, Some(grid)) => match grid {
+            Some(v) if v.len() == sw * sh => g.buffer_with(v),
+            Some(_) => return None,
+            None => g.buffer_with(&vec![0f32; sw * sh]),
+        },
+        (None, None) => {
             // luminance map (doc.rs: Stufe::maske): block mean of log2(luminance), 3× box filter
             let (g1, g2) = (g.buffer(sw * sh), g.buffer(sw * sh));
             // work size = grid; image width/height are therefore given explicitly in p[0], p[1] (they override the work size)
@@ -1107,6 +1200,8 @@ fn output_kernels_with(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: us
     let looks: Vec<f32> = std_part.iter().chain(out_data.look.as_ref().map(|l| l.1.as_slice()).unwrap_or(&[0.0])).copied().collect();
     let looks = g.buffer_with(&looks);
     let brake = match out_data.brake {
+        // the base layer is made of the whole stage
+        Some(_) if window.is_some() => return None,
         Some(b) => Some((b, brake_base_kernels(g, l, rgb, w, h)?)),
         None => None,
     };
@@ -1145,7 +1240,11 @@ fn output_kernels_with(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: us
         (90, oy as f32),
         (91, w as f32),
         (92, h as f32),
+        (94, window.is_some() as u8 as f32),
     ];
+    if let Some(c) = out_data.finished {
+        e.extend_from_slice(&[(42, c), (93, 1.0)]);
+    }
     if let Some((b, (_, bw, bh, f))) = &brake {
         e.extend_from_slice(&[(54, 1.0), (55, b.luma_exp), (56, b.chroma_exp), (57, b.exposure), (58, *f as f32), (59, *bw as f32), (60, *bh as f32)]);
     }

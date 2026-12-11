@@ -1,10 +1,10 @@
-# Changes relative to wgpu-hal 30.0.1 (MIT OR Apache-2.0)
+# Changes relative to wgpu-hal 31.0.1 (MIT OR Apache-2.0)
 
-Made for graineo (December 2026). The Metal backend is changed (failed command buffers, below); the Metal, Vulkan and
+Made for graineo (December 2026; moved from 30.0.1 to 31.0.1 on 10.12.2026). The Metal backend is changed (failed command buffers, below); the Metal, Vulkan and
 Direct3D 12 devices also report their card memory (last section); everything else is unchanged.
 
 Problem: when the driver aborts a Metal command buffer (out of GPU memory, watchdog, page fault), its status is
-`MTLCommandBufferStatus::Error`. Upstream treats it like a completed one (`Fence::get_latest`, completion handler):
+`MTLCommandBufferStatus::Error`. Upstream treats it like a completed one (completion handler):
 the fence advances, mappings succeed and no wgpu error callback fires. The output buffers keep their old contents,
 so a job could deliver the previous job's data as its result.
 
@@ -14,10 +14,11 @@ so a job could deliver the previous job's data as its result.
   on, submissions with a compute pass are dropped without running and counted as failed (their fence still
   advances), which reproduces the silent case without a driver error.
 - `src/metal/mod.rs`: `Queue::submit` builds a `SubmitCheck` per submission; it is settled in the completion handler
-  of the signalling command buffer before the fence value is stored, and in `Fence::get_latest` before a completed
-  or failed submission's value is taken (whichever runs first), so the count has moved before anyone can see the
-  submission as done. The pending entries of `Fence` carry the check. With the test hook on, the submission's command
-  buffers are not committed and the signal goes on an extra command buffer. Re-exports of the functions above.
+  of the signalling command buffer before the fence value is stored (since wgpu-hal 31 that handler is the only place a
+  Metal fence advances; 30.x also read the command buffer status in `Fence::get_latest`, settled there too). With
+  the test hook on, the submission's command buffers are not committed and the signal goes on an extra command buffer.
+  Re-exports of the functions above. `failed.rs` locks with `wgpu_sync::CondvarMutex` (31 has no direct
+  `parking_lot` dependency).
 - `src/metal/command.rs`, `src/metal/device.rs`: `CommandEncoder`/`CommandBuffer` remember whether a compute pass
   was encoded (`has_compute`, only for the test hook).
 

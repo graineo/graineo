@@ -311,7 +311,7 @@ pub static HISTORY: Card = card(
 );
 pub static SIDECARS: Card = card(
     "Bearbeitungen, Sterne und Stichwörter zusätzlich als XMP-Datei neben jedes Foto schreiben.",
-    "graineo speichert alles in der Bibliothek. Mit diesem Schalter steht zusätzlich eine Kopie als XMP neben dem Foto – für andere Programme, und sie wandert mit dem Foto mit. Die Originale bleiben unverändert.\n• **Begleitdateien einlesen** – holt Änderungen anderer Programme aus diesen Dateien in die Bibliothek",
+    "graineo speichert alles in der Bibliothek. Mit diesem Schalter steht zusätzlich eine Kopie als XMP neben dem Foto – für andere Programme, und sie wandert mit dem Foto mit. Die Originale bleiben unverändert.\n• **Begleitdateien einlesen** – holt Änderungen anderer Programme aus diesen Dateien in die Bibliothek\n• **Camera-Raw-Einstellungen** – schreibt die Entwicklung von RAWs zusätzlich so, dass Lightroom und Camera Raw sie lesen: Grundeinstellungen, Weißabgleich, Präsenz, Farbmischer, Schwarzweiß, Color Grading, Gradationskurve, Details, Objektiv, Effekte, Freistellen. Nicht übertragbar: Looks und Profile, Film, Dunkelkammer, Masken, Retusche, Perspektive und Sigma-Fotos. Werte, die ein anderes Programm geschrieben hat, bleiben unangetastet",
     None,
 );
 pub static METADATA_REREAD: Card = card(
@@ -569,6 +569,9 @@ static LENS_DEBLUR: Card = card("Holt die leichte Unschärfe zurück, die jedes 
 static GLOW: Card = card("Weiches Leuchten um helle Bereiche, wie ein Diffusionsfilter vor dem Objektiv.", "Licht über der Schwelle wird weich gestreut und um die hellen Stellen verteilt. Lampen bekommen einen Hof; große helle Flächen werden nur wenig angehoben, das Foto wird nicht flau. Gerechnet in linearem Licht.\n\n• **Größe** – wie weit das Leuchten reicht, von einem engen Hof bis zu weitem Schimmer\n• **Schwelle** – nur was heller ist, leuchtet; niedriger lässt auch helle Flächen glühen\n\n### Gut zu wissen\nMit einer Filmsimulation wirken stattdessen Diffusionsfilter und Lichthof des Films (Film & Look). ⌥ beim Ziehen von **Größe** oder **Schwelle** zeigt die Ausbreitung bzw. die betroffenen Bereiche in Graustufen, nur solange gezogen wird.", None);
 static SHARPNESS_SIGMA: Card = card("", "Schärfung auf einem Detailbild. Sie ändert nur die Helligkeit, nicht die Farbe, und hebt Foveon-Mikrodetails ohne Farbsäume hervor. Negativ nimmt die Grundschärfung zurück, etwa vor eigenem Schärfen.", example_pair!("sigma_sharpness", "200 %", "+2,0"));
 static SHARPENING: Card = card("", "Unscharfe Maskierung auf der Helligkeit, nach allen Foveon-Schritten – etwa für den Druck oder starke Verkleinerung. Radius klein halten, sonst entstehen Lichthöfe.\n\n• **Radius** – Größere Werte erzeugen an kontrastreichen Kanten schneller helle oder dunkle Lichthöfe.\n• **Maskieren** – Bei 0 wird überall geschärft. Höhere Werte beschränken die Schärfung auf deutliche Helligkeitskanten – Rauschen in glatten Flächen bleibt unangetastet.", example_pair!("sharpening", "200 %", "Schärfen 50"));
+static SHARPEN_RADIUS: Card = card("", "Größe der Details, die geschärft werden, in Pixeln des ganzen Bildes. Bei Foveon-Fotos klein halten; größere Werte bilden an harten Kanten schneller Säume.\n\n### Tipp\n⌥ beim Ziehen zeigt das Foto in Graustufen: so sieht man das Schärfen ohne Farbe, am besten in 100 %.", None);
+static SHARPEN_MASK: Card = card("", "Bei 0 wird überall geschärft. Höhere Werte beschränken das Schärfen auf deutliche Helligkeitskanten; glatte Flächen und ihr Rauschen bleiben ruhig.\n\n### Tipp\n⌥ beim Ziehen zeigt die Maske: Weiß wird geschärft, Schwarz bleibt unberührt.", None);
+static SHARPEN_NOISE: Card = card("", "Schärft je Detailgröße nur, was über dem gemessenen Rauschen des Fotos liegt; gilt auch für „Objektiv-Unschärfe“.\n\n### Tipp\n⌥ beim Ziehen zeigt weiß die Details über der Schwelle (sie werden geschärft), schwarz das Rauschen darunter.", None);
 static NR_LUMA: Card = card("Stärke der Helligkeits-Rauschunterdrückung, in fünf festen Stufen: Nur für sie ist die Kamera vermessen, Zwischenwerte gibt es nicht.", "• **Mitte** – Standard\n• **Weniger** – feinste Struktur mit etwas Korn\n• **Mehr** – glättet Flächen bei hoher ISO oder stark angehobenen Tiefen\n• **Ganz links** – kaum noch Glättung; die Grundschärfe bleibt und verstärkt das Korn\n\nJede Stufe rechnet die Foveon-Basis neu (einige Sekunden).", None);
 static NR_COLOR: Card = card("Stärke der Farbrausch-Unterdrückung, in fünf festen Stufen: Nur für sie ist die Kamera vermessen, Zwischenwerte gibt es nicht.", "Farbrauschen zeigt sich beim Foveon als bunte Flecken in dunklen, gleichmäßigen Flächen. Mehr glättet sie, kann aber feine Farbdetails an Kanten verwischen.\n• **Mitte** – Standard\n• **Ganz links** – schwächste sinnvolle Stufe; ohne Farbglättung zeigen sich schon bei ISO 100 bunte Pünktchen\n\nJede Stufe rechnet die Basis neu.", None);
 
@@ -642,6 +645,9 @@ pub fn for_slider(label: &str, hint: &str) -> Option<&'static Card> {
         "Links" | "Rechts" | "Oben" | "Unten" if hint == crate::wide_angle_ui::SIDE_HINT => &WIDE_SIDES,
         "Senkrecht" if hint.starts_with("Perspektive") => &PERSPECTIVE_V,
         "Waagerecht" if hint.starts_with("Perspektive") => &PERSPECTIVE_H,
+        "Radius" if hint == crate::detail_graph::RADIUS_HINT => &SHARPEN_RADIUS,
+        "Maskieren" if hint == crate::detail_graph::MASK_HINT => &SHARPEN_MASK,
+        "Rauschschwelle" if hint == crate::detail_graph::NOISE_HINT => &SHARPEN_NOISE,
         "Luminanz" => &NR_LUMA,
         "Farbe" => &NR_COLOR,
         _ => return None,

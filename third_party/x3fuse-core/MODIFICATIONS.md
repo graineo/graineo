@@ -795,3 +795,15 @@ leaves the step out):
   the host opens a new device after a loss) and `generation()`. `x3f-spp-denoise/src/gpu.rs` (`Context::get`) and
   `x3f-sys/src/denoise/gpu.rs` (`GPU`) build their cached context again when the generation of the host's device
   changed, instead of using the replaced device for the rest of the session. Kernels, order and results unchanged.
+
+- graineo, 10.12.2026 (wgpu 30 → 31): `crates/x3f-base`, `crates/x3f-sys`, `crates/x3f-spp-denoise` `Cargo.toml`: wgpu 31
+  (the version of the rest of graineo). `x3f-spp-denoise/src/gpu.rs`: `Queue::submit` returns no index when the
+  submission never reached the driver; the tile loop then ends with a GPU error (the host computes on the processor)
+  instead of waiting for an index nothing would signal. Kernels, order and results unchanged.
+
+- graineo, 1.9.2 (repaired pixels are no colour evidence): `x3f-sys/src/float_front.rs` – `HighlightInput::repaired`
+  (pixels the camera's defect lists replace, `None` without the repair). `process.rs` marks them only when a highlight
+  hook is set: the records of the primary, JPEG and detected lists with a channel mask, and the points of the packed
+  clusters (`float_front/repair.rs`: `cluster_points`, the plan of `fill_bad_pixel_clusters` without touching the
+  image). `propagate.rs`: `restore_own` hands the mask to the hook. Nothing else reads it: the reference path and its
+  results are unchanged (`scripts/check.sh`).

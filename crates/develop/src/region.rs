@@ -13,6 +13,13 @@ pub fn margin(s: &Settings, full: [usize; 2]) -> usize {
     crate::local::margin(s, full) + look(s, full) + crate::glow::margin(s, full)
 }
 
+/// Reach of the look stage around a crop of an image of `full` pixels (the stages with a neighbourhood and the glow,
+/// without the local adjustments): the margin of a tile of [`crate::look_tiles`].
+pub fn look_margin(s: &Settings, full: [usize; 2]) -> usize {
+    let e = s.effective();
+    look(&e, full) + crate::glow::margin(&e, full)
+}
+
 /// Reach of the look stages with a neighbourhood ([`crate::look::apply`], without the glow).
 fn look(s: &Settings, full: [usize; 2]) -> usize {
     if s.tone_eq_mask || s.view != crate::View::Developed {

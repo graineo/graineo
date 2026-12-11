@@ -22,8 +22,15 @@ Made for graineo (November 2026). Everything else is unchanged.
   created and configured. Direct3D 12 allows one swap chain per window; with the old one still alive the new
   `CreateSwapChainForHwnd` fails (E_ACCESSDENIED, wgpu: "swapchain creation"), so recreating a lost or invalid surface could not work
   there.
-- `src/lib.rs`, `src/winit.rs` (29.11.2026): test hook `TEST_SURFACE_INVALID` (static flag, clears itself) – the next
-  frame is handled as if `get_current_texture` had returned `CurrentSurfaceTexture::Validation`.
+- `src/lib.rs`, `src/winit.rs` (29.11.2026; 10.12.2026 `TEST_SURFACE_STATUS` with Validation, Timeout or Occluded instead of the flag `TEST_SURFACE_INVALID`): test hook (clears itself) – the next
+  frame is handled as if `get_current_texture` had returned that status.
 - `src/renderer.rs`, `src/egui.wgsl` (07.12.2026): `Renderer::set_display_profile` and `Locals.display_profile` – last
   step of every pixel (`display_transform()`): sRGB → monitor profile (matrix linear sRGB → display RGB, inverse
   transfer curve per channel as a 64-node table). All zero: off (macOS, sRGB monitors).
+- `Cargo.toml`, `src/renderer.rs`, `src/capture.rs`, `src/winit.rs` (10.12.2026): built against wgpu 31 instead of 30
+  (egui-wgpu 0.37/0.38 require wgpu 30): `TextureDescriptor::texture_binding_view_dimension: None` (four textures),
+  `TextureFormat::is_srgb` → `has_srgb_suffix`. Nothing else of egui-wgpu changes.
+- `src/lib.rs`, `src/winit.rs` (10.12.2026): `PAINT_STAGE` (static, the step `paint_and_update_textures` is in:
+  prepare, acquire = `get_current_texture`, submit, present; idle outside) and `FRAMES_PRESENTED` (counter), for
+  graineo's UI watchdog: a UI thread that does not answer is then known to hang in the graphics driver or to wait in the
+  event loop. Nothing else changes.

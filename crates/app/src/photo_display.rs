@@ -188,6 +188,7 @@ impl PhotoTex {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         upload_pixels(rs, &texture, bytemuck::cast_slice(&rgba[..w * h * 4]), w * 8, w, h);
         let view = texture.create_view(&Default::default());
@@ -226,6 +227,7 @@ impl PhotoTex {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         upload_pixels(rs, &texture, &rgba, w * 4, w, h);
         let view = texture.create_view(&Default::default());
@@ -338,15 +340,37 @@ fn srgb_linear(v: f32) -> f32 {
     }
 }
 
+/// The widest colours a window can show: the system converts the surface to the display and clips each channel there
+/// (Display P3 on Apple displays). Colours beyond it are brought onto its edge before the upload
+/// ([`graineo_color::gamut::Limit`]).
+fn display_gamut() -> &'static graineo_color::gamut::Limit {
+    static LIMIT: OnceLock<graineo_color::gamut::Limit> = OnceLock::new();
+    LIMIT.get_or_init(|| graineo_color::gamut::Limit::new(graineo_color::Space::DisplayP3))
+}
+
+/// One pixel of graineo's extended sRGB encoding (negative values on the linear branch, [`graineo_color::srgb_encode`])
+/// for a photo texture on the window surface: inside the display gamut, in the encoding the surface expects (extended
+/// sRGB of macOS: the curve mirrored below 0, [`graineo_color::srgb_encode_mirrored`]), finite, within the range of f16.
+/// Components ≥ 0 pass unchanged. Until 1.9.1 the values went up as they were: the surface read −7.8 (−0.6 linear red
+/// of bright cyan in the Sigma wide output) as −124 linear, and clipping that in P3 took green along – dark rims and
+/// posterised patches in saturated colours that the sRGB export did not have.
+#[inline]
+fn texel(p: &[f32], dither: f32) -> [f16; 3] {
+    let p = [0, 1, 2].map(|c| if p[c].is_finite() { p[c] } else { 0.0 });
+    let out = if p.iter().all(|&v| v >= 0.0) {
+        p
+    } else {
+        let lin = display_gamut().linear(p.map(graineo_color::srgb_decode));
+        std::array::from_fn(|c| if p[c] >= 0.0 { p[c] } else { graineo_color::srgb_encode_mirrored(lin[c]) })
+    };
+    out.map(|v| f16::from_f32((v + dither).clamp(-60000.0, 60000.0)))
+}
+
 /// Extended sRGB-encoded RGB values (f32, as the wide output stages deliver them) → RGBA f16 (alpha 1).
 pub fn rgba_from_encoded(rgb: &[f32]) -> Vec<f16> {
     use rayon::prelude::*;
     let mut rgba = vec![f16::ONE; rgb.len() / 3 * 4];
-    rgba.par_chunks_mut(4).zip(rgb.par_chunks(3)).for_each(|(o, p)| {
-        for c in 0..3 {
-            o[c] = f16::from_f32(if p[c].is_finite() { p[c].clamp(-60000.0, 60000.0) } else { 0.0 });
-        }
-    });
+    rgba.par_chunks_mut(4).zip(rgb.par_chunks(3)).for_each(|(o, p)| o[..3].copy_from_slice(&texel(p, 0.0)));
     rgba
 }
 
@@ -367,9 +391,7 @@ pub fn rgba_from_encoded_dithered(rgb: &[f32]) -> Vec<f16> {
         let a = hash(i as u32 * 2 + 1) as f32 / u32::MAX as f32;
         let b = hash(i as u32 * 2 + 2) as f32 / u32::MAX as f32;
         let d = (a - b) / 255.0;
-        for c in 0..3 {
-            o[c] = f16::from_f32(if p[c].is_finite() { (p[c] + d).clamp(-60000.0, 60000.0) } else { 0.0 });
-        }
+        o[..3].copy_from_slice(&texel(p, d));
     });
     rgba
 }
@@ -597,11 +619,38 @@ pub fn note_image_rect(r: egui::Rect, ppp: f32) {
     }
 }
 
-/// After a screenshot (test hook): log what the float surface held in the image area (the PNG is 8 bit).
+/// After a screenshot (test hook): log what the float surface held in the image area (the PNG is 8 bit); with
+/// `GRAINEO_SCREENSHOT_P3=1` also write it as a Display P3 panel receives it ([`write_p3_capture`]).
 pub fn capture_note(path: &str) {
+    if crate::env::var("GRAINEO_SCREENSHOT_P3").as_deref() == Ok("1") && crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
+        write_p3_capture(path);
+    }
     let Some(rect) = IMAGE_RECT.lock().ok().and_then(|g| *g) else { return };
     if let Some((outside, bright, max)) = capture_stats(rect) {
         crate::log(&format!("testbild {path}: image area {}×{} px, outside sRGB {:.2} %, a component above 1 {:.2} %, largest value {max:.3}", rect[2], rect[3], outside * 100.0, bright * 100.0));
+    }
+}
+
+/// Test hook `GRAINEO_SCREENSHOT_P3=1`: the last float capture of the window as a Display P3 panel receives it – extended
+/// sRGB converted to P3 and each channel clipped to 0 … 1, as the system does – written beside the screenshot as
+/// `<name>.p3.png` (P3 values stored as they are, without a profile). The 8-bit screenshot clips in sRGB and cannot show
+/// what happens to colours beyond sRGB on a wide display (posterised streaks of out-of-gamut colours).
+fn write_p3_capture(path: &str) {
+    let Ok(guard) = egui_wgpu::capture::LAST_FLOAT_CAPTURE.lock() else { return };
+    let Some((w, h, v)) = guard.as_ref() else { return };
+    let Ok(m) = graineo_color::matrix(graineo_color::Space::Srgb, graineo_color::Space::DisplayP3) else { return };
+    let rgb: Vec<u8> = v
+        .chunks_exact(4)
+        .flat_map(|p| {
+            let lin = [p[0], p[1], p[2]].map(|c| graineo_color::srgb_decode_mirrored(if c.is_finite() { c } else { 0.0 }));
+            graineo_color::pixel(m, lin).map(|c| (graineo_color::srgb_encode(c.clamp(0.0, 1.0)) * 255.0 + 0.5) as u8)
+        })
+        .collect();
+    let out = format!("{}.p3.png", path.trim_end_matches(".png"));
+    match image::RgbImage::from_raw(*w, *h, rgb).map(|b| b.save(&out)) {
+        Some(Ok(())) => crate::log(&format!("testbild saved: {out} (Display P3 as the panel receives it)")),
+        Some(Err(e)) => crate::log(&format!("testbild {out}: {e}")),
+        None => {}
     }
 }
 
@@ -775,5 +824,35 @@ mod tests {
         let (rgba, peak) = hdr_detail_rgba(&rgb, 1600, 800, [0, 0, 1600, 800], &m, 0.5, full);
         assert!((peak - 2.0).abs() < 1e-3, "peak {peak}");
         assert!(rgba[(400 * 1600 + 1500) * 4].to_f32() > 1.0);
+    }
+
+    /// Bright cyan far beyond Display P3 (a Sigma label in the wide output: −7.8 encoded red, −0.6 linear) reaches the
+    /// texture on the edge of P3 in the surface's mirrored encoding, not as −124 linear that the system clips channel by
+    /// channel (dark rims, posterised patches); colours inside sRGB, HDR values and the dithered upload of merged photos
+    /// keep their values; a colour beyond sRGB inside P3 keeps its colour.
+    #[test]
+    fn texture_stays_inside_the_display_gamut() {
+        use graineo_color::{matrix, pixel, srgb_decode, srgb_decode_mirrored, srgb_encode, Space};
+        let to_p3 = matrix(Space::Srgb, Space::DisplayP3).unwrap();
+        let p3_green = pixel(matrix(Space::DisplayP3, Space::Srgb).unwrap(), [0.05, 0.7, 0.05]).map(srgb_encode);
+        let mut rgb = vec![-7.8f32, 0.96, 0.96, 0.4, 0.7, 0.2, 1.8, 1.2, 0.9];
+        rgb.extend_from_slice(&p3_green);
+        for rgba in [rgba_from_encoded(&rgb), rgba_from_encoded_dithered(&rgb)] {
+            let px: Vec<[f32; 3]> = rgba.chunks(4).map(|p| [0, 1, 2].map(|c| p[c].to_f32())).collect();
+            let surface = |p: [f32; 3]| pixel(to_p3, p.map(srgb_decode_mirrored));
+            let p3 = surface(px[0]);
+            assert!(p3.iter().all(|&v| v > -2e-3), "{p3:?}");
+            assert!(p3.iter().cloned().fold(f32::MAX, f32::min) < 0.01, "on the edge: {p3:?}");
+            assert!((px[0][1] - 0.96).abs() < 0.01);
+            for (i, p) in px.iter().enumerate().take(3).skip(1) {
+                for c in 0..3 {
+                    assert!((p[c] - rgb[i * 3 + c]).abs() < 0.006, "{p:?}");
+                }
+            }
+            // P3 green: the surface shows the same colour graineo computed
+            let want = pixel(to_p3, p3_green.map(srgb_decode));
+            let got = surface(px[3]);
+            assert!(want.iter().zip(got).all(|(a, b)| (a - b).abs() < 0.01), "{want:?} {got:?}");
+        }
     }
 }

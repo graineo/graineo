@@ -120,11 +120,15 @@ pub fn read_buffer(dev: &GpuDevice, buffer: &wgpu::Buffer, offset: u64, bytes: u
     Readback { staging, rx, index, errors_before, format }
 }
 
+/// A read back whose copy never reached the card (`Queue::submit` without index, wgpu 31).
+const NOT_SUBMITTED: &str = "read back: the copy did not reach the card";
+
 /// A read back in flight.
 pub struct Readback {
     staging: wgpu::Buffer,
     rx: mpsc::Receiver<bool>,
-    index: wgpu::SubmissionIndex,
+    /// `None`: the copy never reached the card (the mapping would see an unwritten buffer)
+    index: Option<wgpu::SubmissionIndex>,
     errors_before: u64,
     format: Format,
 }
@@ -132,6 +136,9 @@ pub struct Readback {
 impl Readback {
     /// Non-blocking: polls the device once; `None` while the card still works, else the bytes (or the error).
     pub fn try_take(&self, dev: &GpuDevice) -> Option<Result<Vec<u8>, GpuError>> {
+        if self.index.is_none() {
+            return Some(Err(GpuError::Failed(NOT_SUBMITTED.into())));
+        }
         let _ = dev.device.poll(wgpu::PollType::Poll);
         match self.rx.try_recv() {
             Ok(ok) => Some(self.finish(ok)),
@@ -142,7 +149,8 @@ impl Readback {
 
     /// Blocking, for worker threads only: waits at most `patience` for this submit (not for other paths' work).
     pub fn wait(self, dev: &GpuDevice, patience: Duration) -> Result<Vec<u8>, GpuError> {
-        crate::gpu_queue::wait_for(&dev.device, &self.index, patience, "read back")?;
+        let index = self.index.as_ref().ok_or_else(|| GpuError::Failed(NOT_SUBMITTED.into()))?;
+        crate::gpu_queue::wait_for(&dev.device, index, patience, "read back")?;
         let ok = self.rx.recv_timeout(patience).unwrap_or(false);
         self.finish(ok)
     }

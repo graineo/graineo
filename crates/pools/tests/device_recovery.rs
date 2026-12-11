@@ -48,7 +48,7 @@ fn job(input: &[f32]) -> Option<(Vec<f32>, u64)> {
         pass.dispatch_workgroups((input.len() as u32).div_ceil(64), 1, 1);
     }
     enc.copy_buffer_to_buffer(&buf, 0, &read, 0, bytes);
-    let index = dev.queue.submit([enc.finish()]);
+    let index = dev.queue.submit([enc.finish()])?;
     pools::gpu_queue::map_read(&dev.device, read.slice(..), &index, Duration::from_secs(20), "recovery test").ok()?;
     if pools::gpu_errors() != errors {
         return None;

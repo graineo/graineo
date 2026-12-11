@@ -1375,21 +1375,50 @@ fn tiff_with(data: &[u8], f: &OwnFields, xmp: Option<&str>) -> Result<Vec<u8>, S
 /// Writes to a side file first, then replaces the target. Returns: short report.
 pub fn write_own(target: &Path, f: &OwnFields) -> Result<String, String> {
     let data = std::fs::read(target).map_err(|e| e.to_string())?;
-    let exif = exif_block(f);
-    let xmp = xmp_packet(f);
-    let out = if data.starts_with(&[0xFF, 0xD8]) {
-        jpeg_with(&data, &exif, xmp.as_deref())?
-    } else if data.starts_with(b"\x89PNG") {
-        png_with(&data, Some(&exif), xmp.as_deref())?
-    } else if is_jxl(&data) {
-        jxl_with(&data, Some(&exif), xmp.as_deref())?
-    } else if is_webp(&data) {
-        webp_with(&data, Some(&exif), xmp.as_deref())?
-    } else {
-        tiff_with(&data, f, xmp.as_deref())?
-    };
+    let out = own_bytes(&data, f)?;
     replace_file(target, &out)?;
     Ok(own_report(f))
+}
+
+/// The file `data` (JPEG, PNG, JPEG XL, WebP or TIFF) with the metadata of the own writer ([`write_own`]).
+pub fn own_bytes(data: &[u8], f: &OwnFields) -> Result<Vec<u8>, String> {
+    let exif = exif_block(f);
+    let xmp = xmp_packet(f);
+    if data.starts_with(&[0xFF, 0xD8]) {
+        jpeg_with(data, &exif, xmp.as_deref())
+    } else if data.starts_with(b"\x89PNG") {
+        png_with(data, Some(&exif), xmp.as_deref())
+    } else if is_jxl(data) {
+        jxl_with(data, Some(&exif), xmp.as_deref())
+    } else if is_webp(data) {
+        webp_with(data, Some(&exif), xmp.as_deref())
+    } else {
+        tiff_with(data, f, xmp.as_deref())
+    }
+}
+
+/// [`write`] for an exported JPEG still in memory, where graineo writes the metadata itself (Windows, Linux): the JPEG
+/// with its metadata and the report, the same bytes [`write`] leaves in the file, without reading the file back and
+/// writing it a second time. `None` on macOS, where ImageIO writes the metadata into the file: write it first, then
+/// [`write`].
+pub fn jpeg_in_memory(data: &[u8], original: &Path, fields: &ExportFields) -> Option<Result<(Vec<u8>, String), String>> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    Some(own_jpeg(data, original, fields))
+}
+
+/// The own writer's part of [`jpeg_in_memory`] (also on macOS, for tests).
+fn own_jpeg(data: &[u8], original: &Path, fields: &ExportFields) -> Result<(Vec<u8>, String), String> {
+    let mut f = fields.clone();
+    if has_extension(original, &["x3f", "x3i"]) {
+        f.shot = Shot::from_x3f(original).or(f.shot);
+    } else {
+        from_original(original, &mut f);
+    }
+    let (width, height) = image::ImageReader::with_format(std::io::Cursor::new(data), image::ImageFormat::Jpeg).into_dimensions().unwrap_or((0, 0));
+    let own = OwnFields { fields: f, width, height };
+    Ok((own_bytes(data, &own)?, own_report(&own)))
 }
 
 /// Short report of the own writer.
@@ -1549,6 +1578,23 @@ mod tests {
     fn png_bytes() -> Vec<u8> {
         let ihdr = [0, 0, 0, 4, 0, 0, 0, 3, 8, 2, 0, 0, 0];
         [&b"\x89PNG\r\n\x1a\n"[..], &png_chunk(b"IHDR", &ihdr), &png_chunk(b"IEND", &[])].concat()
+    }
+
+    /// The JPEG in memory gets the bytes the file writer leaves on disk (Windows/Linux export, one write).
+    #[test]
+    fn jpeg_in_memory_matches_the_file_writer() {
+        let data = jpeg_bytes();
+        let fields = ExportFields { copyright: Some("© test".into()), creator: Some("A".into()), shot: Some(shot()), ..Default::default() };
+        let original = std::path::Path::new("/nonexistent/original.jpg");
+        let (memory, report) = own_jpeg(&data, original, &fields).unwrap();
+        let dir = std::env::temp_dir().join(format!("graineo-meta-mem-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("out.jpg");
+        std::fs::write(&file, &data).unwrap();
+        let file_report = write_own(&file, &OwnFields { fields, width: 16, height: 8 }).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), memory);
+        assert_eq!(report, file_report);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn jpeg_bytes() -> Vec<u8> {

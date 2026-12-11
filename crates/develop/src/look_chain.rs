@@ -103,7 +103,8 @@ impl<'s> Chain<'s> {
         if width * height < crate::look_pixel::GPU_MIN_PIXELS || width < 4 || height < 4 || !pools::gpu_allowed() || crate::look_gpu::cpu_disabled() || off() {
             return None;
         }
-        if crate::glow::previewing(s) {
+        // ⌥ on a slider: a grey picture of a step inside the stage, on the processor ([`crate::reveal`])
+        if crate::reveal::in_look(s) {
             return None;
         }
         let modern = crate::process::modern(s);

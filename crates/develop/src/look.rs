@@ -181,6 +181,7 @@ pub fn active(s: &Settings) -> bool {
             || s.sharpen > 0.0
             || s.lens_deblur > 0.0
             || crate::glow::active(s)
+            || crate::reveal::in_look(s)
             || s.vignette != 0.0
             || s.grain_amount > 0.0
             || s.grade_shadows[1] > 0.0
@@ -343,6 +344,14 @@ fn local_contrast(img: &mut Rgb16, clarity: f32, s: &Settings, geo: Geo) {
     // statistics of the whole photo, shared by preview, crops and export ([`crate::detail_stats`])
     let sharpen = crate::detail_sharpen::Params::from_settings(s, geo.scale);
     let stats = sharpen.uses_stats().then(|| crate::detail_stats::resolve(&target, w, h, s, sharpen.scale, geo.detail));
+    // ⌥ on "Maskieren"/"Rauschschwelle": the grey picture of where it acts instead of the sharpened photo
+    if crate::reveal::after_sharpening(s) {
+        let stats = stats.or_else(|| Some(crate::detail_stats::resolve(&target, w, h, s, sharpen.scale, geo.detail)));
+        if let Some(grey) = crate::detail_sharpen::reveal(&target, w, h, sharpen, blur, stats, crate::reveal::effective(s)) {
+            img.data.par_chunks_mut(3).zip(grey.par_iter()).for_each(|(p, &g)| p.fill((g.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16));
+        }
+        return;
+    }
     crate::detail_sharpen::apply(&mut target, w, h, sharpen, blur, stats);
     img.data.par_chunks_mut(3).zip(luma.par_iter().zip(target.par_iter())).for_each(|(p, (&l, &t))| {
         if l <= 1e-5 {
@@ -364,7 +373,7 @@ fn luminance_block(img: &mut Rgb16, s: &Settings, geo: Geo) {
         crate::local_contrast::apply_u16(&mut img.data, img.width, img.height, s.clarity, texture, geo.full_w.max(geo.full_h) as f32, geo.scale, crate::process::mid_texture(s), geo.origin());
     }
     let clarity = if modern { 0.0 } else { s.clarity };
-    if clarity != 0.0 || s.sharpen > 0.0 || s.lens_deblur > 0.0 {
+    if clarity != 0.0 || s.sharpen > 0.0 || s.lens_deblur > 0.0 || crate::reveal::after_sharpening(s) {
         local_contrast(img, clarity, s, geo);
     }
 }
@@ -383,18 +392,23 @@ pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
         return;
     }
     // the whole rest of the stage resident on the graphics card when it can ([`crate::look_chain`], from the colour
-    // fringes on); the processor computes everything when the card cannot
-    if crate::look_chain::Chain::plan(s, geo, img.width, img.height).is_some_and(|chain| chain.run(img)) {
+    // fringes on), in tiles when the whole image does not fit its budget ([`crate::look_tiles`]); the processor
+    // computes everything when the card cannot
+    if crate::look_tiles::run(img, s, geo) || crate::look_chain::Chain::plan(s, geo, img.width, img.height).is_some_and(|chain| chain.run(img)) {
         return;
     }
     // Remove colour fringes before all look steps (own detection on the output of the
     // Sigma tone curve, see there); no effect without an amount
     crate::defringe::apply(img, s, geo);
     luminance_block(img, s, geo);
+    // ⌥ on a sharpening slider: its grey picture is shown as it is ([`crate::reveal`])
+    if crate::reveal::after_sharpening(s) {
+        return;
+    }
     // glow of bright areas (1.8, linear light, [`crate::glow`]) before the tone curve: an optical effect of the scene
     crate::glow::apply_rgb16(img, s, &geo);
     // ⌥ on a glow slider: its grey preview is shown as it is
-    if crate::glow::previewing(s) {
+    if crate::reveal::after_glow(s) {
         return;
     }
     // Tone curve as a table (None = diagonal, step skipped). It acts as the first

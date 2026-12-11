@@ -414,9 +414,32 @@ impl Default for WgpuConfiguration {
     }
 }
 
-/// graineo: test hook – when set, the next frame is handled as if `get_current_texture` had reported a validation
-/// error (surface invalid or not configured); the flag clears itself.
-pub static TEST_SURFACE_INVALID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// graineo: test hook – when not [`TEST_SURFACE_NONE`], the next frame is handled as if `get_current_texture` had
+/// reported this status ([`TEST_SURFACE_VALIDATION`]: surface invalid or not configured, [`TEST_SURFACE_TIMEOUT`],
+/// [`TEST_SURFACE_OCCLUDED`]); the value clears itself.
+pub static TEST_SURFACE_STATUS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(TEST_SURFACE_NONE);
+pub const TEST_SURFACE_NONE: u8 = 0;
+pub const TEST_SURFACE_VALIDATION: u8 = 1;
+pub const TEST_SURFACE_TIMEOUT: u8 = 2;
+pub const TEST_SURFACE_OCCLUDED: u8 = 3;
+
+/// graineo: where the painter of the window is (`winit::Painter::paint_and_update_textures`), for a watchdog on
+/// another thread: [`PAINT_IDLE`] outside of it, else the step it is in. A UI thread that hangs in one of these steps
+/// hangs in the graphics driver; one that hangs with [`PAINT_IDLE`] outside the app's frame code waits in the event
+/// loop.
+pub static PAINT_STAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(PAINT_IDLE);
+pub const PAINT_IDLE: u8 = 0;
+/// uploading textures and buffers, recreating or configuring the surface
+pub const PAINT_PREPARE: u8 = 1;
+/// `Surface::get_current_texture` (waits for a free swap chain image)
+pub const PAINT_ACQUIRE: u8 = 2;
+/// encoding and `Queue::submit`
+pub const PAINT_SUBMIT: u8 = 3;
+/// `Queue::present`
+pub const PAINT_PRESENT: u8 = 4;
+
+/// graineo: frames presented to a window so far (a watchdog tells a window that draws from one that skips frames).
+pub static FRAMES_PRESENTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// graineo: prefer an `Rgba16Float` window surface (set before the window is created). The surface
 /// is then configured with [`wgpu::SurfaceColorSpace::ExtendedSrgb`]: values are sRGB-encoded as on

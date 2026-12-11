@@ -376,6 +376,7 @@ impl Painter {
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                             | wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[depth_format],
+                        texture_binding_view_dimension: None,
                     })
                     .create_view(&wgpu::TextureViewDescriptor::default()),
             );
@@ -403,6 +404,7 @@ impl Painter {
                         format: texture_format,
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                         view_formats: &[texture_format],
+                        texture_binding_view_dimension: None,
                     })
                     .create_view(&wgpu::TextureViewDescriptor::default()),
             );
@@ -523,6 +525,17 @@ impl Painter {
             }
         }
 
+        // graineo: the step the painter is in, for the UI watchdog (back to idle on every return)
+        struct StageGuard;
+        impl Drop for StageGuard {
+            fn drop(&mut self) {
+                crate::PAINT_STAGE.store(crate::PAINT_IDLE, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let stage = |s: u8| crate::PAINT_STAGE.store(s, std::sync::atomic::Ordering::Relaxed);
+        stage(crate::PAINT_PREPARE);
+        let _stage_guard = StageGuard;
+
         let capture = !capture_data.is_empty();
         let mut vsync_sec = 0.0;
 
@@ -597,14 +610,16 @@ impl Painter {
             profiling::scope!("get_current_texture");
             // This is what vsync-waiting happens on my Mac.
             let start = web_time::Instant::now();
+            stage(crate::PAINT_ACQUIRE);
             let output_frame = surface_state.surface.get_current_texture();
+            stage(crate::PAINT_PREPARE);
             vsync_sec += start.elapsed().as_secs_f32();
-            // graineo: test hook – this frame behaves as if the surface were not configured (validation error)
-            if crate::TEST_SURFACE_INVALID.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                drop(output_frame);
-                wgpu::CurrentSurfaceTexture::Validation
-            } else {
-                output_frame
+            // graineo: test hook – this frame behaves as if the surface had reported another status
+            match crate::TEST_SURFACE_STATUS.swap(crate::TEST_SURFACE_NONE, std::sync::atomic::Ordering::Relaxed) {
+                crate::TEST_SURFACE_VALIDATION => wgpu::CurrentSurfaceTexture::Validation,
+                crate::TEST_SURFACE_TIMEOUT => wgpu::CurrentSurfaceTexture::Timeout,
+                crate::TEST_SURFACE_OCCLUDED => wgpu::CurrentSurfaceTexture::Occluded,
+                _ => output_frame,
             }
         };
 
@@ -765,9 +780,11 @@ impl Painter {
             profiling::scope!("Queue::submit");
             // wgpu doesn't document where vsync can happen. Maybe here?
             let start = web_time::Instant::now();
+            stage(crate::PAINT_SUBMIT);
             render_state
                 .queue
                 .submit(core::iter::chain(user_cmd_bufs, [encoded]));
+            stage(crate::PAINT_PREPARE);
             vsync_sec += start.elapsed().as_secs_f32();
         };
 
@@ -797,7 +814,9 @@ impl Painter {
             profiling::scope!("present");
             // wgpu doesn't document where vsync can happen. Maybe here?
             let start = web_time::Instant::now();
+            stage(crate::PAINT_PRESENT);
             render_state.queue.present(output_frame);
+            crate::FRAMES_PRESENTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             vsync_sec += start.elapsed().as_secs_f32();
         }
 

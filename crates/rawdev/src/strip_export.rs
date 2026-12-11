@@ -124,8 +124,7 @@ impl Plan {
         // a rectangle wholly outside the image (perspective) gets the outside colour from the resampling with any source
         let src_rect = geometry::source_rect(&self.frame, self.full, rect).unwrap_or([0, 0, 1, 1]);
         let src = self.region(doc, s, src_rect)?;
-        let mut data = vec![0u16; rect[2] * rect[3] * 3];
-        geometry::resample_rect(&self.frame, &geometry::Window { data: &src.data, rect: src_rect, full: self.full }, rect, &mut data);
+        let data = geometry::render_rect(&self.frame, &geometry::Window { data: &src.data, rect: src_rect, full: self.full }, rect);
         Ok(Rgb16 { width: rect[2], height: rect[3], data })
     }
 
@@ -154,27 +153,27 @@ impl Plan {
         Ok(())
     }
 
-    /// Develop and write the image (`format` as accepted by [`plan`]).
-    pub fn write(&self, doc: &RawDoc, s: &Settings, format: Format, path: &Path) -> Result<(), String> {
+    /// Develop and write the image (`format` as accepted by [`plan`]). For a JPEG its SDR luminance at half size, made
+    /// from the 8-bit pixels it was encoded from (as the whole-image path, [`crate::export::export_color_sdr`]), so the
+    /// gain map does not decode the file again.
+    pub fn write(&self, doc: &RawDoc, s: &Settings, format: Format, path: &Path) -> Result<Option<crate::export::SdrLuminance>, String> {
         crate::film_profiles::check(s)?;
         let (w, h) = self.out;
         let icc = develop::export::output_icc(self.space);
-        eprintln!("export in strips: {w}×{h}, {} strips, {}, {:?}", self.strips().len(), self.space.name(), format);
+        if !matches!(format, Format::Jpeg { .. }) {
+            eprintln!("export in strips: {w}×{h}, {} strips, {}, {:?}", self.strips().len(), self.space.name(), format);
+        }
         match format {
             Format::Jpeg { quality } => {
-                // the JPEG encoder needs the whole image: collected as 8 bit (3 bytes per pixel)
                 let (jw, jh) = develop::export::jpeg_dimensions(w, h).map_err(io)?;
-                let mut rgb = Vec::with_capacity(w * h * 3);
-                self.each_strip(doc, s, |img| {
-                    rgb.extend_from_slice(&img.to_rgb8());
-                    Ok(())
-                })?;
-                develop::export::write_jpeg_rgb8(&rgb, path, quality, jw, jh, icc.as_deref()).map_err(io)
+                let rgb = self.render_rgb8(doc, s)?;
+                develop::export::write_jpeg_rgb8(&rgb, path, quality, jw, jh, icc.as_deref()).map_err(io)?;
+                Ok(Some(gainmap::sdr_luminance_half(&rgb, w, h)))
             }
             Format::Png16 => {
                 let mut png = develop::png16::Stream::new(create(path)?, w, h, icc.as_deref().map(|p| (self.space.name(), p))).map_err(io)?;
                 self.each_strip(doc, s, |img| png.rows(&img.data).map_err(io))?;
-                develop::export::finish_file(png.finish().map_err(io)?).map_err(io)
+                develop::export::finish_file(png.finish().map_err(io)?).map_err(io).map(|_| None)
             }
             Format::Tiff16 if self.tiff_compression == tiffw::Compression::None => {
                 let mut tags = develop::export::tiff16_image_tags(w, h, icc);
@@ -183,11 +182,26 @@ impl Plan {
                 let mut file = create(path)?;
                 file.write_all(&header).map_err(io)?;
                 self.each_strip(doc, s, |img| file.write_all(&le_bytes(&img.data)).map_err(io))?;
-                develop::export::finish_file(file).map_err(io)
+                develop::export::finish_file(file).map_err(io).map(|_| None)
             }
-            Format::Tiff16 => self.write_compressed_tiff(doc, s, path, icc),
+            Format::Tiff16 => self.write_compressed_tiff(doc, s, path, icc).map(|_| None),
             _ => Err("no format for the strip export".into()),
         }
+    }
+
+    /// The whole image as 8-bit RGB for the JPEG encoder, which needs it at once (3 bytes per pixel): rendered strip by
+    /// strip. Checks the JPEG size limit first (nothing is rendered for an image JPEG cannot hold).
+    pub fn render_rgb8(&self, doc: &RawDoc, s: &Settings) -> Result<Vec<u8>, String> {
+        crate::film_profiles::check(s)?;
+        let (w, h) = self.out;
+        develop::export::jpeg_dimensions(w, h).map_err(io)?;
+        eprintln!("export in strips: {w}×{h}, {} strips, {}, JPEG", self.strips().len(), self.space.name());
+        let mut rgb = Vec::with_capacity(w * h * 3);
+        self.each_strip(doc, s, |img| {
+            rgb.extend_from_slice(&img.to_rgb8());
+            Ok(())
+        })?;
+        Ok(rgb)
     }
 
     /// 16-bit TIFF with LZW/Deflate: the rows of the render strips are regrouped into TIFF strips of a fixed height

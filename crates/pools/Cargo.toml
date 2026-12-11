@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 rayon = "1"
 # GPU buffers filled without a panic (gpu::buffer_init); same wgpu as develop, rawdev and masks
-wgpu = { version = "30", features = ["wgsl"] }
+wgpu = { version = "31", features = ["wgsl"] }
 # listing the adapters once at the start (adapter_select)
 pollster = "0.4"
 # resident images and stages (gpu_image, gpu_stage)
@@ -23,18 +23,18 @@ libc = "0.2"
 # failed Metal command buffers and the card memory of a device (patched wgpu-hal, third_party/wgpu-hal/MODIFICATIONS.md),
 # see gpu::gpu_errors and gpu_device::card_memory
 [target.'cfg(target_os = "macos")'.dependencies]
-wgpu-hal = { version = "30", features = ["metal"] }
+wgpu-hal = { version = "31", features = ["metal"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
-wgpu-hal = { version = "30", features = ["dx12", "vulkan"] }
+wgpu-hal = { version = "31", features = ["dx12", "vulkan"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-wgpu-hal = { version = "30", features = ["vulkan"] }
+wgpu-hal = { version = "31", features = ["vulkan"] }
 
 [dev-dependencies]
 # the shader of the example stage is checked to parse and validate (gpu_stage)
-naga = { version = "30", features = ["wgsl-in"] }
+naga = { version = "31", features = ["wgsl-in"] }
 
 [features]
 # Measurement only (macOS): wgpu's Vulkan backend through the Vulkan loader, so the window can draw with lavapipe

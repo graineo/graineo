@@ -44,7 +44,7 @@ spektrafilm-math = { path = "../../third_party/spektrafilm-rs/crates/spektrafilm
 serde_json = "1"
 legacy_names = { path = "../legacy_names" }
 # export scaling (resize_gpu.rs) and Quattro preparation (window filters) on the GPU; same wgpu as film simulation, masks and rawdev
-wgpu = { version = "30", features = ["wgsl"] }
+wgpu = { version = "31", features = ["wgsl"] }
 pollster = "0.4"
 bytemuck = "1.25"
 
@@ -64,7 +64,7 @@ film-f64 = ["spektrafilm-core/precision-f64"]
 [dev-dependencies]
 serde_json = "1"
 # the look-stage shaders (look_gpu.rs) are checked to translate for Metal, D3D12 (HLSL) and Vulkan (SPIR-V); the naga of wgpu 30
-naga = { version = "30", features = ["wgsl-in", "hlsl-out", "spv-out", "msl-out"] }
+naga = { version = "31", features = ["wgsl-in", "hlsl-out", "spv-out", "msl-out"] }
 # only for the examples (resize_study decodes JPEG and writes PNG)
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # reference decoder for the WebP tests (pure Rust, MIT OR Apache-2.0, already in the tree)

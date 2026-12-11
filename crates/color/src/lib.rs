@@ -3,6 +3,7 @@
 //! no Adobe profile files are read, copied or bundled. ICC PCS matrices use D50.
 pub mod cube;
 pub mod display;
+pub mod gamut;
 use moxcms::{ColorProfile, DataColorSpace, ParsingOptions, ToneReprCurve};
 use rayon::prelude::*;
 use serde::{Deserialize,Serialize};
@@ -26,6 +27,12 @@ impl Space {
 fn pad_icc(mut b:Vec<u8>)->Vec<u8>{if b.len()>=4&&b.len()%4!=0{b.resize(b.len().div_ceil(4)*4,0);let n=b.len() as u32;b[..4].copy_from_slice(&n.to_be_bytes());}b}
 /// Extended sRGB transfer: the linear branch retains negative out-of-gamut components.
 pub fn srgb_decode(x:f32)->f32 {if x<=0.04045{x/12.92}else{((x+0.055)/1.055).powf(2.4)}}
+/// Extended sRGB as macOS defines it for a window surface (`kCGColorSpaceExtendedSRGB`, also CSS): the transfer curve
+/// mirrored for negative values, `sign(x) · f(|x|)`. Differs from [`srgb_encode`] (the encoding graineo's stages and
+/// exports carry) only below −0.0031308 linear; convert at the surface, never in between.
+pub fn srgb_encode_mirrored(x:f32)->f32 {x.signum()*srgb_encode(x.abs())}
+/// Inverse of [`srgb_encode_mirrored`].
+pub fn srgb_decode_mirrored(x:f32)->f32 {x.signum()*srgb_decode(x.abs())}
 pub fn srgb_encode(x:f32)->f32 {if x<=0.0031308{x*12.92}else{1.055*x.powf(1.0/2.4)-0.055}}
 pub type Matrix=[[f64;3];3];
 fn pcs(p:&ColorProfile)->Matrix {let (r,g,b)=(p.red_colorant,p.green_colorant,p.blue_colorant);[[r.x,g.x,b.x],[r.y,g.y,b.y],[r.z,g.z,b.z]]}
@@ -36,8 +43,18 @@ pub fn pixel(m:Matrix,p:[f32;3])->[f32;3]{m.map(|r|(r[0]*p[0] as f64+r[1]*p[1] a
 fn check(data:&[f32])->Result<()>{if !data.len().is_multiple_of(3)||!data.iter().all(|x|x.is_finite()){return Err("Invalid RGB samples".into())}Ok(())}
 /// Convert linear RGB without clipping, including negative and above-white samples.
 pub fn convert_linear(data:&[f32],from:Space,to:Space)->Result<Vec<f32>>{check(data)?;let m=matrix(from,to)?;let mut out=vec![0.;data.len()];out.par_chunks_mut(3).zip(data.par_chunks(3)).for_each(|(o,p)|o.copy_from_slice(&pixel(m,[p[0],p[1],p[2]])));Ok(out)}
-/// The only quantization/gamut clipping boundary for a new export path.
-pub fn encode_rgb16(linear_srgb:&[f32],to:Space)->Result<Vec<u16>>{let linear=convert_linear(linear_srgb,Space::Srgb,to)?;Ok(linear.par_iter().map(|&x|(to.encode(x)*65535.0).round() as u16).collect())}
+/// The only quantization/gamut clipping boundary for a new export path: colours beyond `to` are brought onto its edge
+/// ([`gamut::Limit`], no channel-wise clip below 0), values above white are clipped.
+pub fn encode_rgb16(linear_srgb:&[f32],to:Space)->Result<Vec<u16>>{
+    check(linear_srgb)?;
+    let (m,limit)=(matrix(Space::Srgb,to)?,gamut::Limit::new(to));
+    let mut out=vec![0u16;linear_srgb.len()];
+    out.par_chunks_mut(3).zip(linear_srgb.par_chunks(3)).for_each(|(o,p)|{
+        let q=pixel(m,limit.linear([p[0],p[1],p[2]]));
+        for c in 0..3{o[c]=(to.encode(q[c])*65535.0).round() as u16}
+    });
+    Ok(out)
+}
 /// Convert an existing encoded sRGB image. Does not claim to recover already-clipped colors.
 pub fn transcode_srgb16(data:&[u16],to:Space)->Result<Vec<u16>>{if to==Space::Srgb{return Ok(data.to_vec())}let linear:Vec<f32>=data.par_iter().map(|&v|srgb_decode(v as f32/65535.0)).collect();encode_rgb16(&linear,to)}
 /// Decode an embedded RGB ICC profile to extended linear sRGB. Missing ICC is a separate caller policy.

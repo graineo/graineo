@@ -33,9 +33,11 @@ pub struct DisplayRender {
 }
 
 impl DisplayRender {
-    /// Prepares a render of `width` × `height` taken through `frame` (on the worker, never on the UI thread);
-    /// `live_thumb`: with the live thumbnail.
-    pub fn build(rgb: Vec<u8>, width: usize, height: usize, frame: &Frame, live_thumb: bool) -> Self {
+    /// Prepares a render of `width` × `height` taken through `frame` (on the worker, never on the UI thread) with the
+    /// picture of a slider dragged with ⌥ in effect for its settings (`reveal`, [`develop::reveal::effective`]); `live_thumb`: with the live thumbnail. A slider dragged with ⌥ whose picture is
+    /// a mapping of the finished pixels ([`develop::reveal::display_rgb8`]) changes the photo texture only: histogram,
+    /// scopes and the clipping mask keep the real picture.
+    pub fn build(rgb: Vec<u8>, width: usize, height: usize, frame: &Frame, live_thumb: bool, reveal: develop::reveal::Reveal) -> Self {
         let rgb = Arc::new(rgb);
         // independent of each other, so side by side: each takes 2–10 ms on a preview, one after the other they added
         // 17–26 ms between a slider step and the picture (side by side 11–16 ms)
@@ -48,7 +50,7 @@ impl DisplayRender {
             || {
                 rayon::join(
                     || clipping_mask(&rgb, width, height),
-                    || rayon::join(|| ColorImage::from_rgb([width, height], &rgb), || live_thumb.then(|| crate::frame_thumb(&rgb, width, height, frame, LIVE_THUMB_EDGE))),
+                    || rayon::join(|| ColorImage::from_rgb([width, height], develop::reveal::display_rgb8(reveal, &rgb).as_deref().unwrap_or(&rgb)), || live_thumb.then(|| crate::frame_thumb(&rgb, width, height, frame, LIVE_THUMB_EDGE))),
                 )
             },
         );
@@ -82,12 +84,18 @@ mod tests {
         let (w, h) = (37, 23);
         let rgb: Vec<u8> = (0..w * h * 3).map(|i| ((i * 7919) % 256) as u8).collect();
         let frame = Frame::from_settings(&develop::Settings::default(), w, h, 1);
-        let d = DisplayRender::build(rgb.clone(), w, h, &frame, true);
+        let d = DisplayRender::build(rgb.clone(), w, h, &frame, true, develop::reveal::Reveal::Off);
         assert_eq!(d.image.pixels, ColorImage::from_rgb([w, h], &rgb).pixels);
         assert_eq!(d.clip.pixels.iter().filter(|c| **c == Color32::from_rgb(255, 40, 40)).count(), rgb.chunks_exact(3).filter(|p| p.iter().any(|&v| v >= 254)).count());
         assert_eq!(d.hist[1].iter().sum::<u32>() as usize, w * h);
         assert_eq!(*d.rgb, rgb);
         assert!(d.thumb.is_some());
-        assert!(DisplayRender::build(rgb.clone(), w, h, &frame, false).thumb.is_none());
+        assert!(DisplayRender::build(rgb.clone(), w, h, &frame, false, develop::reveal::Reveal::Off).thumb.is_none());
+        // ⌥ on exposure: the texture shows the clipped pixels only, histogram and mask stay those of the photo
+        let r = DisplayRender::build(rgb.clone(), w, h, &frame, false, develop::reveal::Reveal::HighlightClip);
+        assert_eq!(r.hist, d.hist);
+        assert_eq!(r.clip.pixels, d.clip.pixels);
+        assert!(r.image.pixels.iter().all(|c| [c.r(), c.g(), c.b()].iter().all(|&v| v == 0 || v == 255)));
+        assert_ne!(r.image.pixels, d.image.pixels);
     }
 }

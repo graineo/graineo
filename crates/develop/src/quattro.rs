@@ -351,7 +351,7 @@ fn shared_rebuild(file: &Path, xs: &mut [Vec<f32>; 3], w: usize, h: usize, sat: 
     };
     let mut computed = None;
     let saved = cell.get_or_init(|| {
-        let out = crate::highlight_rebuild::rebuild_layer_with(xs, w, h, sat, 2, crate::highlight_rebuild::variant(), true, neutral);
+        let out = crate::highlight_rebuild::rebuild_layer_with(xs, w, h, sat, 2, crate::highlight_rebuild::variant(), crate::highlight_rebuild::Options { knee: true, neutral, grey: neutral, no_evidence: None });
         let values = out.as_ref().map(|o| o.weight.iter().map(|&(i, _)| std::array::from_fn(|c| xs[c][i as usize])).collect());
         computed = Some(());
         out.zip(values)
@@ -615,13 +615,16 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind) -> Result<Prepared, St
     // digital gain per layer): cells with a clipped top pixel lose their colour below (`neutral_clipped_cells`)
     // (with a digital gain per layer the layers saturate below the stored range in any case: a few clipped pixels are
     // enough to read the level)
-    let digital_gain = camf.matrix("DigitalISOGain").ok().map(|m| m.as_f64()).is_some_and(|v| v.iter().any(|g| *g > 1.0));
-    let few = digital_gain.then_some(SAT_FEW);
+    // where each layer can saturate below the stored range at all: only with a digital gain per layer, and only near
+    // the level that gain gives (anything else is a pile-up of the scene, not saturation)
+    let digital = camf.matrix("DigitalISOGain").ok().map(|m| m.as_f64());
+    let expect = expected_saturation(digital.as_deref());
+    let few = (expect != [1.0; 3]).then_some(SAT_FEW);
     let top_clip = (!file.is_classic() && replacement.is_none() && !x3i && crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_CLIPCELLS").map_or(true, |v| v != "0"))
-        .then(|| saturation_of_values_min(&xs[2], 1.0, few))
+        .then(|| saturation_of_values_min(&xs[2], 1.0, few, expect[2]))
         .flatten();
     // the saturation of all layers before that treatment (it removes the pile-up the level is read from)
-    let sat_before = top_clip.map(|t| [saturation_of_values_min(&xs[0], 1.0, few).unwrap_or(1.0), saturation_of_values_min(&xs[1], 1.0, few).unwrap_or(1.0), t]);
+    let sat_before = top_clip.map(|t| [saturation_of_values_min(&xs[0], 1.0, few, expect[0]).unwrap_or(1.0), saturation_of_values_min(&xs[1], 1.0, few, expect[1]).unwrap_or(1.0), t]);
     // grids with peaks far above their surroundings are enlarged without over- and undershoot
     let peaks = replacement.is_some() || top_clip.is_some();
     // own rebuild of a clipped top layer from the valid lower layers (opt-in, `crate::highlight_rebuild`); where it
@@ -631,7 +634,7 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind) -> Result<Prepared, St
     let mut rebuilt_sat = None;
     let rebuilt = (!file.is_classic() && replacement.is_none() && !x3i && crate::highlight_rebuild::enabled_quattro())
         .then(|| {
-            let sat: [f32; 3] = std::array::from_fn(|c| saturation_of_values_min(&xs[c], 1.0, few).unwrap_or(1.0));
+            let sat: [f32; 3] = std::array::from_fn(|c| saturation_of_values_min(&xs[c], 1.0, few, expect[c]).unwrap_or(1.0));
             rebuilt_sat = Some(sat);
             if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
                 eprintln!("Quattro highlight rebuild: layer saturation {sat:?}");
@@ -952,7 +955,7 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind) -> Result<Prepared, St
     } else if !x3i {
         // a merged bracket has its own treatment of clipped highlights (`crate::sfd`); its range is not one exposure's
         if grid_merge.is_none() {
-            layer_sat = sat_before.unwrap_or_else(|| layer_saturation(&planes));
+            layer_sat = sat_before.unwrap_or_else(|| layer_saturation(&planes, expect));
         }
         if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
             eprintln!("Quattro layer saturation {layer_sat:?}");
@@ -1859,8 +1862,19 @@ const SAT_BIN: f32 = 0.0025;
 const SAT_MIN: f32 = 0.2;
 /// Rise of the histogram over the density below it that marks the onset of saturation ([`saturation_onset`]).
 const ONSET_RISE: f64 = 6.0;
-/// Smallest pile-up of [`saturation_of_values_min`] for files with a digital gain per layer (pixels).
+/// Smallest pile-up of [`saturation_of_values_min`] for files with a digital gain per layer (pixels); larger layers
+/// need [`SAT_FEW_SHARE`] of their pixels.
 const SAT_FEW: u32 = 8;
+/// Share of a layer's pixels that a small pile-up needs at least ([`SAT_FEW`]): one per two million (15 pixels of the
+/// 30 MP top layer of the sd Quattro H, 8 of its grid).
+const SAT_FEW_SHARE: f64 = 5e-7;
+/// Saturation level per unit of the digital gain of a layer (normalised units), measured on the sd Quattro H at
+/// ISO 100 with `DigitalISOGain` 4/4/2: bottom ≈ 0.455, middle ≈ 0.43, top ≈ 0.535 (14 single exposures and three
+/// brackets: 0.4525–0.474, 0.4225–0.44, 0.53–0.549). Only that gain has been seen; other gains scale linearly.
+const SAT_PER_GAIN: [f32; 3] = [0.455 / 4.0, 0.43 / 4.0, 0.535 / 2.0];
+/// Band around the expected level ([`expected_saturation`]) in which a pile-up counts as saturation (± share).
+/// Pile-ups of the scene found before lay 17 % and more below it (0.30 and 0.3575 instead of 0.455 / 0.43).
+const SAT_BAND: f32 = 0.12;
 /// A pile-up at or above this level counts as saturation at the top of the stored range (1, as assumed so far).
 const SAT_FULL: f32 = 0.9;
 
@@ -1874,21 +1888,48 @@ const SAT_FULL: f32 = 0.9;
 /// is searched from the top down: a local peak with enough pixels, far above the density just below it, and with
 /// little above it. The level returned is the lower half-maximum edge of the peak (most saturated pixels lie above
 /// it). Layers without such a pile-up, or with it at [`SAT_FULL`] or higher, keep 1.
-pub fn layer_saturation(planes: &[Vec<u16>; 3]) -> [f32; 3] {
-    std::array::from_fn(|c| saturation_from_histogram(&layer_histogram(&planes[c]), planes[c].len(), None).unwrap_or(1.0))
+/// `expect`: the level each layer can saturate at ([`expected_saturation`]); a layer expected at the top of the range
+/// keeps 1 whatever its histogram shows (a pile-up of the scene, e.g. a bright uniform area, is no saturation).
+pub fn layer_saturation(planes: &[Vec<u16>; 3], expect: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|c| saturation_from_histogram(&layer_histogram(&planes[c]), planes[c].len(), None, expect[c]).unwrap_or(1.0))
+}
+
+/// Level at which each layer is expected to saturate (normalised units, 1 = top of the stored range): below 1 only
+/// with a digital gain per layer above 1 (`DigitalISOGain`, sd Quattro H), there [`SAT_PER_GAIN`] times the gain;
+/// 1 for missing, implausible or unit gains and where the expectation reaches [`SAT_FULL`].
+pub(crate) fn expected_saturation(digital: Option<&[f64]>) -> [f32; 3] {
+    let Some(d) = digital.filter(|d| d.len() == 3 && d.iter().all(|g| g.is_finite() && *g >= 1.0) && d.iter().any(|g| *g > 1.0)) else {
+        return [1.0; 3];
+    };
+    std::array::from_fn(|c| {
+        let level = SAT_PER_GAIN[c] * d[c] as f32;
+        if level < SAT_FULL { level } else { 1.0 }
+    })
+}
+
+/// Search range of a pile-up for the expected level `expect` (histogram bins of [`layer_histogram`]); `None` where the
+/// layer is expected to saturate at the top of the stored range.
+fn expected_bins(expect: f32, len: usize) -> Option<(usize, usize)> {
+    if !(expect < SAT_FULL) || expect <= SAT_MIN {
+        return None;
+    }
+    let bin = |x: f32| (((x - SAT_MIN) / SAT_BIN).max(0.0) as usize).min(len);
+    Some((bin(expect * (1.0 - SAT_BAND)), bin(expect * (1.0 + SAT_BAND)) + 1))
 }
 
 /// [`layer_saturation`] for values that are not stored as a layer (`values`: normalised to the full stored range):
-/// the level of the pile-up, `None` without one below [`SAT_FULL`].
-pub(crate) fn saturation_of_values(values: &[f32], scale: f32) -> Option<f32> {
-    saturation_of_values_min(values, scale, None)
+/// the level of the pile-up near `expect`, `None` without one.
+pub(crate) fn saturation_of_values(values: &[f32], scale: f32, expect: f32) -> Option<f32> {
+    saturation_of_values_min(values, scale, None, expect)
 }
 
 /// [`saturation_of_values`] with a smallest pile-up of `min_count` pixels instead of one per 50 000 (at least 200).
 /// For files whose layers are known to saturate below the stored range (a digital gain per layer): a short exposure
 /// clips only at small specular highlights, too few pixels for the general search, and without the level the cells
 /// around them kept the colour of their clipped top layer (coloured single pixels at glints).
-pub(crate) fn saturation_of_values_min(values: &[f32], scale: f32, min_count: Option<u32>) -> Option<f32> {
+pub(crate) fn saturation_of_values_min(values: &[f32], scale: f32, min_count: Option<u32>, expect: f32) -> Option<f32> {
+    expected_bins(expect, usize::MAX)?;
+    let min_count = min_count.map(|m| m.max((values.len() as f64 * SAT_FEW_SHARE) as u32));
     let n = ((1.2 - SAT_MIN) / SAT_BIN) as usize;
     let h = values
         .par_chunks(1 << 16)
@@ -1911,17 +1952,18 @@ pub(crate) fn saturation_of_values_min(values: &[f32], scale: f32, min_count: Op
             a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
             a
         });
-    saturation_from_histogram(&h, values.len(), min_count).or_else(|| min_count.and_then(|m| saturation_onset(&h, m)))
+    saturation_from_histogram(&h, values.len(), min_count, expect).or_else(|| min_count.and_then(|m| saturation_onset(&h, m, expect)))
 }
 
 /// Saturation of a layer that clips at only a few pixels: the processed values above the clip spread out, so there is
 /// no sharp pile-up, only an abrupt rise of the histogram where the clipped pixels begin. The lowest bin with at least
 /// `min_count` pixels, [`ONSET_RISE`] times the density 0.04–0.10 below it and 3 times the bin 0.0075 below, followed by
-/// a bin as high; `None` without one below [`SAT_FULL`]. Only for layers known to saturate below the stored range.
-fn saturation_onset(h: &[u32], min_count: u32) -> Option<f32> {
+/// a bin as high; searched only in the band around the expected level `expect` ([`expected_bins`]). Only for layers
+/// known to saturate below the stored range.
+fn saturation_onset(h: &[u32], min_count: u32, expect: f32) -> Option<f32> {
     let sum = |a: usize, b: usize| -> u64 { h[a.min(h.len())..b.min(h.len())].iter().map(|&v| v as u64).sum() };
-    let first = ((0.3 - SAT_MIN) / SAT_BIN) as usize;
-    let last = (((SAT_FULL - SAT_MIN) / SAT_BIN) as usize).min(h.len() - 2);
+    let (first, last) = expected_bins(expect, h.len())?;
+    let last = last.min(h.len() - 2);
     (first.max(40)..last)
         .find(|&i| {
             let below = sum(i - 40, i - 16) as f64 / 24.0;
@@ -1958,12 +2000,13 @@ fn layer_histogram(plane: &[u16]) -> Vec<u32> {
         })
 }
 
-/// Saturation level from a layer histogram ([`layer_histogram`]) of `n` pixels; `None` without a clear pile-up below
-/// [`SAT_FULL`].
-fn saturation_from_histogram(h: &[u32], n: usize, min_count: Option<u32>) -> Option<f32> {
+/// Saturation level from a layer histogram ([`layer_histogram`]) of `n` pixels; `None` without a clear pile-up in the
+/// band around the expected level `expect` ([`expected_bins`]; none at all where it is 1).
+fn saturation_from_histogram(h: &[u32], n: usize, min_count: Option<u32>, expect: f32) -> Option<f32> {
     let min_count = min_count.unwrap_or((n as f64 / 50_000.0).max(200.0) as u32);
     let sum = |a: usize, b: usize| -> u64 { h[a.min(h.len())..b.min(h.len())].iter().map(|&v| v as u64).sum() };
-    for i in (40..h.len() - 2).rev() {
+    let (first, last) = expected_bins(expect, h.len())?;
+    for i in (first.max(40)..last.min(h.len() - 2)).rev() {
         let c = h[i];
         if c < min_count || c < h[i - 1] || c < h[i + 1] || c < h[i - 2] || c < h[i + 2] {
             continue;
@@ -1982,8 +2025,48 @@ fn saturation_from_histogram(h: &[u32], n: usize, min_count: Option<u32>) -> Opt
         while lo > 0 && h[lo - 1] * 2 >= c {
             lo -= 1;
         }
-        let level = SAT_MIN + lo as f32 * SAT_BIN;
-        return (level < SAT_FULL).then_some(level);
+        // the edge of the peak must lie in the band as well
+        if lo < first {
+            continue;
+        }
+        return Some(SAT_MIN + lo as f32 * SAT_BIN);
+    }
+    narrow_peak(h, first, last, min_count)
+}
+
+/// Rise of a narrow peak over the histogram on both sides of it ([`narrow_peak`]).
+const PEAK_RISE: f64 = 3.0;
+/// Largest half-maximum width of a narrow peak (bins of [`SAT_BIN`]: 0.0125).
+const PEAK_WIDTH: usize = 5;
+
+/// A saturation pile-up on top of a dense scene (many bright pixels just below the level, e.g. a backlit scene): the
+/// density 0.04–0.10 below is as high as the pile-up, so the test of [`saturation_from_histogram`] misses it (sd
+/// Quattro H: top layer at 0.0 and +2 EV of a bracket, 14 286 pixels in the peak bin over 7 000 below). In the band
+/// around the expected level a pile-up is still unmistakable: a local maximum with at least `min_count` pixels,
+/// [`PEAK_RISE`] times the bins 0.01–0.025 below and above it, at most [`PEAK_WIDTH`] bins wide at half its height.
+/// Returns the lower half-maximum edge, as [`saturation_from_histogram`].
+fn narrow_peak(h: &[u32], first: usize, last: usize, min_count: u32) -> Option<f32> {
+    let mean = |a: usize, b: usize| -> f64 { h[a.min(h.len())..b.min(h.len())].iter().map(|&v| v as f64).sum::<f64>() / (b.min(h.len()) - a.min(h.len())).max(1) as f64 };
+    for i in (first.max(12)..last.min(h.len().saturating_sub(12))).rev() {
+        let c = h[i];
+        if c < min_count || c < h[i - 1] || c < h[i + 1] || c < h[i - 2] || c < h[i + 2] {
+            continue;
+        }
+        let c = c as f64;
+        if c < PEAK_RISE * mean(i - 10, i - 4).max(1.0) || c < PEAK_RISE * mean(i + 5, i + 11).max(1.0) {
+            continue;
+        }
+        let (mut lo, mut hi) = (i, i);
+        while lo > 0 && h[lo - 1] as f64 * 2.0 >= c {
+            lo -= 1;
+        }
+        while hi + 1 < h.len() && h[hi + 1] as f64 * 2.0 >= c {
+            hi += 1;
+        }
+        if hi - lo + 1 > PEAK_WIDTH || lo < first {
+            continue;
+        }
+        return Some(SAT_MIN + lo as f32 * SAT_BIN);
     }
     None
 }
@@ -2986,17 +3069,37 @@ mod highlight_tests {
             .collect()
     }
 
+    /// Expected levels of the sd Quattro H at ISO 100 (`DigitalISOGain` 4/4/2).
+    fn h() -> [f32; 3] {
+        expected_saturation(Some(&[4.0, 4.0, 2.0]))
+    }
+
+    #[test]
+    fn expected_level_from_the_digital_gain() {
+        let e = h();
+        for (got, want) in e.iter().zip([0.455, 0.43, 0.535]) {
+            assert!((got - want).abs() < 1e-6, "{e:?}");
+        }
+        // no gain, unit gains, implausible gains: saturation at the top of the stored range
+        for d in [None, Some(&[1.0, 1.0, 1.0][..]), Some(&[f64::NAN, 4.0, 2.0][..]), Some(&[0.0, 4.0, 2.0][..]), Some(&[4.0, 2.0][..])] {
+            assert_eq!(expected_saturation(d), [1.0; 3], "{d:?}");
+        }
+        // a gain that brings the level to the top of the range keeps 1 there
+        let e = expected_saturation(Some(&[8.0, 8.0, 4.0]));
+        assert!(e[0] == 1.0 && (e[1] - 0.86).abs() < 1e-6 && e[2] == 1.0, "{e:?}");
+    }
+
     #[test]
     fn saturation_found_below_the_stored_range() {
         // sd Quattro H with digital gain 4/4/2: the layers saturate at ≈ 0.455 / 0.43 / 0.535
         let n = 400_000;
-        let s = layer_saturation(&[layer(n, 0.6, 0.455, 0.4), layer(n, 0.6, 0.43, 0.38), layer(n, 0.6, 0.535, 0.5)]);
+        let s = layer_saturation(&[layer(n, 0.6, 0.455, 0.4), layer(n, 0.6, 0.43, 0.38), layer(n, 0.6, 0.535, 0.5)], h());
         for (got, want) in s.iter().zip([0.455, 0.43, 0.535]) {
             assert!((want - 0.012..=want).contains(got), "{s:?}");
         }
         // few clipped pixels (0.1 % of a 4 MP layer) are found as well
         let n = 4_000_000;
-        let s = layer_saturation(&[layer(n, 0.001, 0.455, 0.3), layer(n, 0.0, 0.0, 0.3), layer(n, 0.0, 0.0, 0.3)]);
+        let s = layer_saturation(&[layer(n, 0.001, 0.455, 0.3), layer(n, 0.0, 0.0, 0.3), layer(n, 0.0, 0.0, 0.3)], h());
         assert!((0.443..=0.455).contains(&s[0]) && s[1] == 1.0 && s[2] == 1.0, "{s:?}");
     }
 
@@ -3004,9 +3107,64 @@ mod highlight_tests {
     fn no_saturation_without_pile_up_or_at_the_top_of_the_range() {
         let n = 400_000;
         // spread bright values without a pile-up
-        assert_eq!(layer_saturation(&[layer(n, 0.0, 0.0, 0.7), layer(n, 0.0, 0.0, 1.1), layer(n, 0.0, 0.0, 0.5)]), [1.0; 3]);
+        assert_eq!(layer_saturation(&[layer(n, 0.0, 0.0, 0.7), layer(n, 0.0, 0.0, 1.1), layer(n, 0.0, 0.0, 0.5)], h()), [1.0; 3]);
         // saturation at the top of the stored range (dp Quattro, sd Quattro): unchanged 1
-        assert_eq!(layer_saturation(&[layer(n, 0.3, 1.0, 0.8), layer(n, 0.3, 0.995, 0.8), layer(n, 0.3, 1.0, 0.8)]), [1.0; 3]);
+        assert_eq!(layer_saturation(&[layer(n, 0.3, 1.0, 0.8), layer(n, 0.3, 0.995, 0.8), layer(n, 0.3, 1.0, 0.8)], [1.0; 3]), [1.0; 3]);
+    }
+
+    #[test]
+    fn scene_pile_up_is_no_saturation() {
+        let n = 400_000;
+        // a camera without digital gain (sd Quattro at ISO 400): a bright uniform area piles up the top layer at 0.33;
+        // it saturates at the top of the stored range, so it keeps 1 (it was read as 0.3325 before: highlights from
+        // 0.28 on glided to neutral)
+        assert_eq!(layer_saturation(&[layer(n, 0.0, 0.0, 0.3), layer(n, 0.0, 0.0, 0.3), layer(n, 0.5, 0.335, 0.3)], [1.0; 3]), [1.0; 3]);
+        // sd Quattro H: pile-ups of the scene far below the expected level (0.30 and 0.3575 against 0.455 / 0.43) are
+        // not taken; the real pile-up of the top layer is
+        let s = layer_saturation(&[layer(n, 0.5, 0.30, 0.25), layer(n, 0.5, 0.3575, 0.3), layer(n, 0.5, 0.535, 0.5)], h());
+        assert!(s[0] == 1.0 && s[1] == 1.0 && (0.523..=0.535).contains(&s[2]), "{s:?}");
+    }
+
+    #[test]
+    fn pile_up_on_a_dense_scene_is_found() {
+        // sd Quattro H, top layer of a backlit exposure (histogram measured on SDQH1644 at 0 EV, bins of 0.0025 from
+        // 0.4708): many bright pixels just below the saturation, the pile-up only twice the density 0.04–0.10 below it
+        let band = [8132u32, 8054, 8026, 8238, 7954, 7892, 7682, 7551, 7343, 7324, 7044, 6714, 6457, 6148, 6062, 5754, 5381, 5023, 4782, 4447, 4130, 3881, 3575, 3350, 3070, 2878, 2943, 3277, 6053, 14286, 12925, 5399, 3633, 3689, 3267, 2679, 1843, 1293, 939, 817, 626, 475, 410, 319, 245, 207, 189, 151, 121, 96, 76, 43];
+        let mut h = vec![0u32; ((1.2 - SAT_MIN) / SAT_BIN) as usize];
+        let (first, _) = expected_bins(0.535, h.len()).unwrap();
+        for (k, v) in h.iter_mut().enumerate().take(first) {
+            *v = 5000 + (k as u32 % 7) * 400;
+        }
+        h[first..first + band.len()].copy_from_slice(&band);
+        let l = saturation_from_histogram(&h, 25_560_576, Some(12), 0.535).unwrap();
+        assert!((0.535..=0.545).contains(&l), "{l}");
+        // a broad hump in the band (bright scene, no saturation) is not taken
+        let mut h2 = h.clone();
+        for (k, v) in h2[first..first + band.len()].iter_mut().enumerate() {
+            *v = 8000 - (k as i32 - 26).unsigned_abs() * 200;
+        }
+        assert_eq!(saturation_from_histogram(&h2, 25_560_576, Some(12), 0.535), None);
+    }
+
+    #[test]
+    fn few_clipped_pixels_need_a_share_of_large_layers() {
+        // 30 MP top layer of the sd Quattro H: 10 values piled up at the level are noise, not saturation (the smallest
+        // pile-up grows with the layer: 15 pixels there); 60 are a small glint
+        let n = 30_000_000;
+        let base: Vec<f32> = (0..n).map(|i| ((i as u32).wrapping_mul(2_654_435_761) >> 8) as f32 / (1u32 << 24) as f32 * 0.3).collect();
+        let with = |k: usize| {
+            let mut v = base.clone();
+            for (j, x) in v.iter_mut().take(k).enumerate() {
+                *x = 0.535 + (j % 3) as f32 * 0.001;
+            }
+            saturation_of_values_min(&v, 1.0, Some(SAT_FEW), 0.535)
+        };
+        assert_eq!(with(10), None);
+        assert!(with(60).is_some_and(|l| (0.52..=0.54).contains(&l)), "{:?}", with(60));
+        // and only near the expected level: the same glint at 0.40 does not count for an expected 0.535
+        let mut v = base.clone();
+        v.iter_mut().take(60).for_each(|x| *x = 0.40);
+        assert_eq!(saturation_of_values_min(&v, 1.0, Some(SAT_FEW), 0.535), None);
     }
 
     #[test]

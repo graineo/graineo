@@ -365,11 +365,17 @@ pub fn overlay(ui: &Ui, resp: &egui::Response, painter: &egui::Painter, rect: eg
     };
     // Scale: image width in screen points (unrotated image: width corresponds to full[0])
     let points_per_width = (to_screen([1.0, 0.5]) - to_screen([0.0, 0.5])).length();
-    // Keys: Esc ends tool and selection, ⌫/Del deletes the selected element
+    // Keys: Esc ends the selection first, only then (next Esc) the tool – one layer per Esc as in Masks;
+    // ⌫/Del deletes the selected element
     if !ctx.egui_wants_keyboard_input() {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            z.tool = Tool::Off;
-            z.selected = None;
+            if z.selected.is_some() {
+                z.selected = None;
+                crate::escape_guard::trace("retouch selection");
+            } else if z.tool != Tool::Off {
+                z.tool = Tool::Off;
+                crate::escape_guard::trace("retouch tool");
+            }
             z.dragging = None;
         }
         if ui.input(|i| (i.key_pressed(egui::Key::Backspace) || i.key_pressed(egui::Key::Delete)) && !i.modifiers.command) {
@@ -627,9 +633,13 @@ mod tests {
         click(&ctx, egui::pos2(60.0, 60.0), &mut spots, &mut eyes);
         assert_eq!(spots.len(), 1);
         assert_eq!(state(&ctx, 0).selected, Some(Sel::Spot(0)));
+        // one layer per Esc: first the selection, the tool stays …
+        press(&ctx, egui::Key::Escape, &mut spots, &mut eyes);
+        assert!(active(&ctx));
+        assert_eq!(state(&ctx, 0).selected, None);
+        // … then the tool
         press(&ctx, egui::Key::Escape, &mut spots, &mut eyes);
         assert!(!active(&ctx));
-        assert_eq!(state(&ctx, 0).selected, None);
         assert!(!overlays_visible(&ctx), "outside the tool hidden again");
         // hidden circles cannot be hit
         click(&ctx, egui::pos2(60.0, 60.0), &mut spots, &mut eyes);

@@ -981,7 +981,7 @@ impl crate::App {
 /// `current`: a step brings back what is stored, nothing else.
 fn with_unsaved(mut s: Settings, current: &Settings) -> Settings {
     s.tone_eq_mask = current.tone_eq_mask;
-    s.glow_preview = current.glow_preview;
+    s.reveal = current.reveal;
     s.view_rescue = current.view_rescue;
     s.output_size = current.output_size;
     s.raw.upright_from_lr = current.raw.upright_from_lr;

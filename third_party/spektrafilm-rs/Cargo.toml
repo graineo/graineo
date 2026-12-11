@@ -29,7 +29,7 @@ rand = "0.9"
 rand_distr = "0.5"
 image = { version = "0.25", default-features = false, features = ["tiff", "png", "jpeg"] }
 # graineo: ported to wgpu 30 (same as egui in the main project), original: wgpu 24
-wgpu = "30"
+wgpu = "31"
 tracing = "0.1"
 thiserror = "2"
 byteorder = "1"

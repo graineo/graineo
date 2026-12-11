@@ -16,6 +16,8 @@
 
 use rayon::prelude::*;
 
+use crate::reveal::Reveal;
+
 /// Glow settings; stored only when they differ from the default.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -38,22 +40,6 @@ impl Glow {
     pub fn is_default(&self) -> bool {
         *self == Glow::default()
     }
-}
-
-/// Grey preview of the glow while a slider is dragged with ⌥ (display only): black = unaffected, white = full.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Preview {
-    #[default]
-    Off,
-    /// "Schwelle": how strongly each pixel counts as bright (the soft knee around the threshold)
-    Threshold,
-    /// "Größe": how far the glow spreads (the blurred bright light, brightest = white)
-    Size,
-}
-
-/// Is a grey preview of the glow shown instead of the image? The steps after the glow are skipped then.
-pub fn previewing(s: &crate::Settings) -> bool {
-    s.glow_preview != Preview::Off && active(s)
 }
 
 /// Does the glow change anything for these settings?
@@ -105,12 +91,13 @@ pub fn apply_encoded(data: &mut [f32], w: usize, h: usize, s: &crate::Settings, 
     let lin: Vec<f32> = data.par_iter().map(|&v| decode(v)).collect();
     // knee weight per pixel: how far it is above the threshold
     let knee: Vec<f32> = lin.par_chunks(3).map(|c| smoothstep(k0, k1, 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2])).collect();
-    if s.glow_preview == Preview::Threshold {
+    let reveal = crate::reveal::effective(s);
+    if reveal == Reveal::GlowThreshold {
         grey(data, &knee);
         return;
     }
     if knee.iter().all(|&k| k == 0.0) {
-        if s.glow_preview == Preview::Size {
+        if reveal == Reveal::GlowSize {
             grey(data, &knee);
         }
         return;
@@ -118,7 +105,7 @@ pub fn apply_encoded(data: &mut [f32], w: usize, h: usize, s: &crate::Settings, 
     let bright: Vec<f32> = lin.par_chunks(3).zip(knee.par_iter()).flat_map_iter(|(c, &k)| [c[0].max(0.0) * k, c[1].max(0.0) * k, c[2].max(0.0) * k]).collect();
     let r = radius_full(&g, geo.full_w, geo.full_h) / geo.scale.max(1.0);
     let spread = spread(&bright, w, h, r, geo.origin());
-    if s.glow_preview == Preview::Size {
+    if reveal == Reveal::GlowSize {
         // the spread light as luminance, the brightest point white (shape and reach, independent of the strength)
         let l: Vec<f32> = spread.par_chunks(3).map(|c| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).collect();
         let max = l.iter().copied().fold(0.0f32, f32::max).max(1e-6);
@@ -335,12 +322,12 @@ mod tests {
         let at = |v: &[f32], x: usize, y: usize| v[(y * w + x) * 3];
         let mut t = scene.clone();
         let mut s = settings(0.5);
-        s.glow_preview = Preview::Threshold;
-        assert!(previewing(&s));
+        s.reveal = Reveal::GlowThreshold;
+        assert!(crate::reveal::after_glow(&s));
         apply_encoded(&mut t, w, h, &s, &geo);
         assert_eq!((at(&t, 60, 60), at(&t, 150, 60)), (1.0, 0.0));
         let mut z = scene.clone();
-        s.glow_preview = Preview::Size;
+        s.reveal = Reveal::GlowSize;
         s.glow.size = 1.0;
         apply_encoded(&mut z, w, h, &s, &geo);
         assert!(at(&z, 60, 60) > 0.9 && at(&z, 68, 60) > at(&z, 76, 60) && at(&z, 76, 60) > 0.0 && at(&z, 190, 110) < 0.01);
@@ -349,8 +336,8 @@ mod tests {
         let mut dark = vec![0.3f32; w * h * 3];
         apply_encoded(&mut dark, w, h, &s, &geo);
         assert!(dark.iter().all(|&v| v == 0.0));
-        s.glow_preview = Preview::Off;
-        assert!(!previewing(&s));
+        s.reveal = Reveal::Off;
+        assert!(!crate::reveal::after_glow(&s));
     }
 
     #[test]

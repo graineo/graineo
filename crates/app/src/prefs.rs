@@ -1235,6 +1235,30 @@ fn library(ui: &mut egui::Ui) {
                 }
             }
         });
+        // the develop settings also as Camera Raw settings (Lightroom, Camera Raw; `library::xmp_crs`), only with
+        // sidecars on; switching writes every sidecar once more (through the queue of the background writer)
+        let sidecars = library::store::write_sidecars();
+        row_wide(ui, crate::tr("Entwicklung auch als Camera-Raw-Einstellungen in die XMP schreiben"), |ui| {
+            // the card of the sidecars explains what is carried over (and it keeps the switch under the one above)
+            crate::help::info(ui, "prefs-crs", crate::tr("Begleitdateien"), &crate::help::SIDECARS);
+            let mut on = library::xmp_crs::enabled();
+            let r = ui.add_enabled_ui(sidecars, |ui| toggle(ui, &mut on));
+            let tip = if sidecars { crate::tr("Für Lightroom und Camera Raw: Grundeinstellungen, Farbe, Details, Effekte, Freistellen. Fremde Werte bleiben.") } else { crate::tr("Erst Begleitdateien einschalten.") };
+            let hover = ui.interact(r.response.rect, ui.id().with("crs-tip"), egui::Sense::hover());
+            crate::lr::hover_tip(ui, &hover, tip);
+            if r.inner {
+                match library::xmp_crs::set_enabled(on) {
+                    Ok(()) => {
+                        std::thread::spawn(|| {
+                            if let Err(e) = library::db::Db::standard().map_err(|e| e.to_string()).and_then(|db| library::store::queue_all(&db)) {
+                                crate::log(&format!("writeCameraRawSettings: {e}"));
+                            }
+                        });
+                    }
+                    Err(e) => crate::log(&format!("writeCameraRawSettings: {e}")),
+                }
+            }
+        });
         sidecar_question(ui.ctx());
         restore_question(ui.ctx());
         separator(ui);

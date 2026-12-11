@@ -1,11 +1,11 @@
 //! Own aspect ratios of the crop tool ("Eigenes Format …"): entered as number:number, kept in `settings.json`
-//! (`cropCustomRatios`, a list of "w:h" in landscape form), shown after the built-in formats and removable from
-//! their context menu. This module owns the list; the crop panel only reads it and asks for changes.
+//! (`cropCustomRatios`, a list of "w:h" in landscape form), shown after the built-in formats in the format menu
+//! (`crop_format_menu`) and removable there. This module owns the list; the crop panel only reads it and asks for changes.
 
 use std::sync::Mutex;
 
 const KEY: &str = "cropCustomRatios";
-/// More would push the format grid beyond three rows.
+/// Keeps the format menu short.
 const MAX: usize = 10;
 
 /// The list, read once from the settings (the panel draws every frame).
@@ -56,43 +56,6 @@ pub fn remove(i: usize) {
         list.remove(i);
         save(list);
     }
-}
-
-/// Row under the format grid: "Eigenes Format …" opens a field for number:number. Returns the ratio just made (to
-/// select it at once).
-pub fn editor(ui: &mut egui::Ui, built_in: &[f32]) -> Option<f32> {
-    let id = ui.id().with("crop-custom-format");
-    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    let mut text = ui.data(|d| d.get_temp::<String>(id.with("text"))).unwrap_or_default();
-    let mut made = None;
-    ui.horizontal(|ui| {
-        if !open {
-            if crate::lr::secondary_button(ui, None, crate::tr("Eigenes Format …")).clicked() {
-                open = true;
-                text.clear();
-            }
-            return;
-        }
-        let parsed = parse(&text);
-        let r = crate::lr::text_field(ui, egui::TextEdit::singleline(&mut text).hint_text("4:5").desired_width(64.0));
-        r.request_focus();
-        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let add_clicked = ui.add_enabled_ui(parsed.is_some(), |ui| crate::lr::secondary_button(ui, None, crate::tr("Anlegen"))).inner.clicked();
-        if (add_clicked || enter) && parsed.is_some() {
-            let p = parsed.unwrap_or((1, 1));
-            add(p, built_in);
-            made = Some(p.0 as f32 / p.1 as f32);
-            open = false;
-        }
-        if crate::lr::secondary_button(ui, None, crate::tr("Abbrechen")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            open = false;
-        }
-    });
-    ui.data_mut(|d| {
-        d.insert_temp(id, open);
-        d.insert_temp(id.with("text"), text);
-    });
-    made
 }
 
 #[cfg(test)]

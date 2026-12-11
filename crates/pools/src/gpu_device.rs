@@ -120,6 +120,7 @@ impl GpuDevice {
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 trace: wgpu::Trace::Off,
+                default_queue: wgpu::QueueDescriptor { label: Some("graineo compute") },
             }))
             .map(|d| (d, cache_file))
         };
@@ -171,6 +172,14 @@ impl GpuDevice {
             crate::compute_path::note_fallback(crate::compute_path::Reason::Memory);
         }
         ok
+    }
+
+    /// Could a job of `bytes` (largest buffer `largest_buffer`, image of `pixels`) fit the card at all: below the largest
+    /// buffer, the budget of one job ([`crate::gpu_job_fits`]) and the whole budget? A plain question for a planner
+    /// that has a smaller way on the card when the answer is no (the geometry in bands): nothing is counted, nothing is
+    /// given back; what is booked now is left to [`Self::fits`].
+    pub fn would_fit(&self, bytes: u64, largest_buffer: u64, pixels: usize) -> bool {
+        largest_buffer <= self.max_buffer && crate::gpu_job_fits(pixels) && bytes <= self.ledger.budget()
     }
 
     /// Does the device read mapped primary buffers directly (integrated cards)?

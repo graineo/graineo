@@ -61,6 +61,8 @@ pub struct Stage {
     /// the smooth part of that map for the whole image, from this (preview) stage – for parts at full resolution
     /// ([`RawDoc::region_input`]); computed on demand
     view_grid: std::sync::OnceLock<MaskGrid>,
+    /// the smooth part of this stage's own map ([`Self::mask`], and the output on the card in parts) – on demand
+    grid: std::sync::OnceLock<MaskGrid>,
     /// dehaze and tone equalizer analyses of this stage – computed on demand (`develop::companions`)
     companions: develop::companions::Companions,
     /// base layer for the noise brake (interleaved RGB) – computed on demand
@@ -80,6 +82,7 @@ impl Stage {
             profile,
             mask: std::sync::OnceLock::new(),
             view_grid: std::sync::OnceLock::new(),
+            grid: std::sync::OnceLock::new(),
             companions: develop::companions::Companions::new(),
             brake_base: std::sync::OnceLock::new(),
             gpu_renders: std::sync::atomic::AtomicU32::new(0),
@@ -90,6 +93,9 @@ impl Stage {
     /// Output stage on the GPU for this stage; from the second call on a preview-sized stage stays on the GPU (see
     /// `gpu_resident`).
     fn gpu_output(&self, out_data: &crate::gpu::OutputData) -> Option<crate::gpu::Developed> {
+        if !crate::gpu::whole_fits(self.w * self.h) {
+            return self.output_on_card([0, 0, self.w, self.h], out_data, false);
+        }
         let resident = {
             let mut g = self.gpu_resident.lock().unwrap_or_else(|e| e.into_inner());
             // preview sizes only: a full-resolution stage (≈ 300 MB at 24 MP) is not kept twice
@@ -103,6 +109,52 @@ impl Stage {
             Some(r) => crate::gpu::output_resident(&r, out_data),
             None => crate::gpu::output(&self.px, self.w, self.h, out_data),
         }
+    }
+
+    /// The output stage of the rectangle `rect` (x, y, w, h) of this whole stage on the card from its own pixels
+    /// ([`crate::gpu::output_window`]), for a stage that is not on the card (too large for it, or computed on the
+    /// processor). A rectangle that fits the card goes up in one piece (left there with `keep`); a larger one in bands
+    /// of rows, each read back (then not with the X-Trans false colours, whose neighbourhood would cross the bands).
+    /// The smooth luminance map comes from the whole stage ([`Self::mask_grid`]). `None`: no card, the noise brake
+    /// (its base layer is made of the whole stage), a part failed – the processor computes.
+    fn output_on_card(&self, rect: [usize; 4], out_data: &crate::gpu::OutputData, keep: bool) -> Option<crate::gpu::Developed> {
+        use crate::gpu::Developed;
+        let [x, y, rw, rh] = rect;
+        if out_data.brake.is_some() || rw == 0 || rh == 0 {
+            return None;
+        }
+        let full = [self.w, self.h];
+        let grid = (out_data.toneq.is_none() && (out_data.shadows != 0.0 || out_data.highlights != 0.0)).then(|| self.mask_grid(out_data.camera_lum));
+        let window = |r: [usize; 4]| -> std::borrow::Cow<'_, [[f32; 3]]> {
+            if r[0] == 0 && r[2] == self.w {
+                std::borrow::Cow::Borrowed(&self.px[r[1] * self.w..(r[1] + r[3]) * self.w])
+            } else {
+                std::borrow::Cow::Owned(raw::bands::cut(&self.px, self.w, 0, 0, r))
+            }
+        };
+        if crate::gpu::whole_fits(rw * rh) {
+            return crate::gpu::output_window(&window(rect), rect, full, grid, out_data, keep);
+        }
+        if out_data.false_color.is_some() {
+            return None;
+        }
+        let rows = crate::gpu::band_rows(rw, 0)?.min(BAND_PIXELS / rw).max(16);
+        let t = std::time::Instant::now();
+        let (mut enc, mut floats) = (Vec::new(), Vec::new());
+        for y0 in (y..y + rh).step_by(rows) {
+            let band = [x, y0, rw, rows.min(y + rh - y0)];
+            match crate::gpu::output_window(&window(band), band, full, grid, out_data, false)? {
+                Developed::Encoded(v) => enc.extend_from_slice(&v),
+                Developed::Scene(v) | Developed::Wide(v) => floats.extend_from_slice(&v),
+                Developed::Card(_) => return None,
+            }
+        }
+        crate::timings::lap("GPU Ausgabe in Bändern", t.elapsed());
+        Some(match out_data.kind {
+            crate::gpu::OutKind::Encoded => Developed::Encoded(enc),
+            crate::gpu::OutKind::Scene => Developed::Scene(floats),
+            crate::gpu::OutKind::Wide => Developed::Wide(floats),
+        })
     }
 
     /// Release the copy on the GPU (switching images).
@@ -146,9 +198,16 @@ impl Stage {
             let _t = crate::timings::Stage::new("CPU Helligkeitskarte");
             let (w, h) = (self.w, self.h);
             let l = log_luminance(&self.px, lum);
-            let grid = MaskGrid::of(&l, w, h);
-            grid.expand(&l, w, h, [0, 0])
+            self.grid.get_or_init(|| MaskGrid::of(|i| l[i], w, h)).expand(&l, w, h, [0, 0])
         })
+    }
+
+    /// The smooth part of [`Self::mask`] alone (⌈w/k⌉ × ⌈h/k⌉ cells, row by row; the same values the card computes
+    /// for the whole stage): what the output stage of a part of this stage on the card reads of the whole one
+    /// ([`crate::gpu::output_window`]). Computed without the per-pixel map.
+    pub(crate) fn mask_grid(&self, lum: [f32; 3]) -> &[f32] {
+        let px = &self.px;
+        &self.grid.get_or_init(|| MaskGrid::of(|i| log_lum(px[i], lum), self.w, self.h)).b
     }
 
     /// The smooth part of the luminance map of the whole image of `full` pixels, from this stage (a preview of it):
@@ -163,7 +222,13 @@ impl Stage {
 
 /// log2 luminance of a stage (the input of the luminance map).
 fn log_luminance(px: &[[f32; 3]], lum: [f32; 3]) -> Vec<f32> {
-    px.par_iter().map(|p| (lum[0] * p[0] + lum[1] * p[1] + lum[2] * p[2]).max(1e-7).log2()).collect()
+    px.par_iter().map(|p| log_lum(*p, lum)).collect()
+}
+
+/// log2 luminance of one pixel (the input of the luminance map).
+#[inline]
+fn log_lum(p: [f32; 3], lum: [f32; 3]) -> f32 {
+    (lum[0] * p[0] + lum[1] * p[1] + lum[2] * p[2]).max(1e-7).log2()
 }
 
 /// The smooth part of the luminance map: the log luminance averaged into cells of `k` pixels (≈ 128 cells on the long
@@ -189,8 +254,8 @@ impl MaskGrid {
         MaskGrid { b, sw, sh, k }
     }
 
-    /// From the log luminance `l` of the whole stage (`w × h`).
-    fn of(l: &[f32], w: usize, h: usize) -> MaskGrid {
+    /// From the log luminance `l` (by pixel index) of the whole stage (`w × h`).
+    fn of(l: impl Fn(usize) -> f32 + Sync, w: usize, h: usize) -> MaskGrid {
         let (k, sw, sh) = Self::cell(w, h);
         let mut small = vec![0f32; sw * sh];
         small.par_chunks_mut(sw).enumerate().for_each(|(by, row)| {
@@ -198,7 +263,7 @@ impl MaskGrid {
                 let (mut s, mut n) = (0f32, 0f32);
                 for y in by * k..((by + 1) * k).min(h) {
                     for x in bx * k..((bx + 1) * k).min(w) {
-                        s += l[y * w + x];
+                        s += l(y * w + x);
                         n += 1.0;
                     }
                 }
@@ -263,6 +328,10 @@ impl MaskGrid {
         out
     }
 }
+
+/// Most pixels of one band of the output stage on the card ([`Stage::output_on_card`]): short jobs (a display driver
+/// resets a card whose job runs for seconds), few enough calls to cost nothing.
+const BAND_PIXELS: usize = 16_000_000;
 
 /// Reach (pixels) of the noise brake's base layer (`develop::lift::base_layer`, radius 6, at half size on large
 /// images) with room for its interpolation: a part of the detail stage holds this much around the crop's margin.
@@ -1647,7 +1716,7 @@ impl RawDoc {
             // the stage stays on the card as well when the output runs there (crops and whole renderings of this
             // state); otherwise only its values come back
             let keep = self.keeps_full_on_card();
-            let computed = fits.then(|| if keep { crate::gpu::detail_resident(&base.px, w, h, &job).map(|(px, r)| (px, Some(r))) } else { crate::gpu::detail(&base.px, w, h, &job).map(|px| (px, None)) }).flatten();
+            let computed = (fits && crate::gpu::whole_fits(w * h)).then(|| if keep { crate::gpu::detail_resident(&base.px, w, h, &job).map(|(px, r)| (px, Some(r))) } else { crate::gpu::detail(&base.px, w, h, &job).map(|px| (px, None)) }).flatten();
             if let Some((px, resident)) = computed {
                 lap_time("GPU: Rauschminderung, Grundschärfe, Objektiv");
                 if let Some(r) = resident {
@@ -1656,12 +1725,24 @@ impl RawDoc {
                 return Stage::new(px, w, h, None);
             }
         }
-        // very large images: the noise reduction in bands (same pixels, its temporary planes for one band only)
+        // the whole stage does not fit the card: noise reduction and base sharpening in bands on the card, the lens
+        // correction on the processor below
         let profile = self.noise_profile(base, key);
-        let banded = w * h >= crate::strip_export::FROM_PIXELS && key.noise().active() && profile.is_some();
-        let mut px = if banded { vec![[0.0; 3]; w * h] } else { base.px.clone() };
+        let sharpen = full && !self.finished && key.sharpen;
+        let on_card = if full { self.detail_bands_on_card(base, key, profile.as_ref(), sharpen) } else { None };
+        if on_card.is_some() {
+            lap_time("GPU in Bändern: Rauschminderung, Grundschärfe");
+        }
+        let card = on_card.is_some();
+        // very large images: the noise reduction in bands (same pixels, its temporary planes for one band only)
+        let banded = !card && w * h >= crate::strip_export::FROM_PIXELS && key.noise().active() && profile.is_some();
+        let mut px = match on_card {
+            Some(px) => px,
+            None if banded => vec![[0.0; 3]; w * h],
+            None => base.px.clone(),
+        };
         lap_time("kopieren");
-        if let Some(p) = &profile {
+        if let Some(p) = profile.as_ref().filter(|_| !card) {
             let _t = crate::timings::Stage::new(if full { "CPU Rauschminderung" } else { "CPU Rauschminderung (Vorschau)" });
             if banded {
                 noise::apply_banded(&base.px, &mut px, w, h, p, &key.noise(), self.keep_luminance(key), NOISE_BAND_PIXELS / w);
@@ -1670,7 +1751,7 @@ impl RawDoc {
             }
             lap_time("Rauschminderung");
         }
-        if full && !self.finished && key.sharpen {
+        if sharpen && !card {
             let _t = crate::timings::Stage::new("CPU Schärfe");
             raw::sharpness::apply(&mut px, w, h, &raw::sharpness::Sharpness::default(), self.sharpen_clip());
             lap_time("Grundschärfe");
@@ -1683,6 +1764,22 @@ impl RawDoc {
             }
         }
         Stage::new(px, w, h, None)
+    }
+
+    /// Noise reduction and base sharpening of a full-resolution `base` on the card in bands of rows
+    /// ([`crate::gpu::detail_in_bands`]), for a stage that does not fit the card as a whole; `None` when there is
+    /// nothing to do there, no card, or a band failed (the processor computes the whole stage).
+    fn detail_bands_on_card(&self, base: &Stage, key: DetailKey, profile: Option<&noise::Profile>, sharpen: bool) -> Option<Vec<[f32; 3]>> {
+        let (w, h) = (base.w, base.h);
+        let noise = profile.and_then(|p| raw::noise::parameter(p, &key.noise(), w, h, self.keep_luminance(key)));
+        if (noise.is_none() && !sharpen) || crate::gpu::whole_fits(w * h) {
+            return None;
+        }
+        let sch = raw::sharpness::Sharpness::default();
+        let job = crate::gpu::Job { noise, sharpen: sharpen.then(|| (sch.strength, raw::sharpness::kernel(sch.sigma), sch.iterations, sch.threshold, self.sharpen_clip())), lens: None };
+        let m = raw::bands::Margins::SAFE;
+        let margin = if job.noise.is_some() { m.noise } else { 0 } + if sharpen { m.sharpen } else { 0 };
+        crate::gpu::detail_in_bands(&base.px, w, h, &job, margin)
     }
 
     /// Preview after noise reduction/lens correction (cached per slider state).
@@ -2275,13 +2372,13 @@ impl RawDoc {
         // local adjustments: crop plus their filter reach (`local::margin`); retouching needs the whole image
         if develop::local::active(s) && !develop::local::region_possible(s) {let full=self.render_full(s)?;return Ok(develop::local::crop(&full,region));}
         // the detail stage of this state is on the card: output, look and crop there
-        if let Some(img) = self.render_region_gpu(s, region) {
+        if let Some(img) = self.render_region_gpu(s, region, None) {
             return Ok(img);
         }
         // first crop of this detail state: computing the stage leaves it on the card (`gpu::detail_resident`), so
         // the crop's output runs there as for every later crop
         let st = self.full_stage(s)?;
-        if let Some(img) = self.render_region_gpu(s, region) {
+        if let Some(img) = self.render_region_gpu(s, region, Some(&st)) {
             return Ok(img);
         }
         Ok(self.render_region_cpu(&st, [0, 0], s, region))
@@ -2326,13 +2423,15 @@ impl RawDoc {
         ([x, y, w, h], [ex, ey, (x + w + m).min(full[0]) - ex, (y + h + m).min(full[1]) - ey])
     }
 
-    /// [`Self::render_region`] on the GPU from the detail stage kept there ([`Self::region_developed`]): output stage of
+    /// [`Self::render_region`] on the GPU from the detail stage kept there ([`Self::region_developed`]) or else, given
+    /// the whole stage `st` on the processor, from the crop of it ([`Self::region_developed_window`]): output stage of
     /// the crop with its margin, look chain on the card (or the steps that need the processor after reading it back, as
     /// [`Self::finish_fused`]), margin cut off. `None`: not on the card – the processor computes.
-    fn render_region_gpu(&self, s: &Settings, region: [usize; 4]) -> Option<Rgb16> {
+    fn render_region_gpu(&self, s: &Settings, region: [usize; 4], st: Option<&Stage>) -> Option<Rgb16> {
         let eff = self.effective_settings(s);
         let se = &*eff;
-        let crop = self.region_developed(s, se, region, crate::gpu::OutKind::Encoded, self.look_on_card(se))?;
+        let (kind, keep) = (crate::gpu::OutKind::Encoded, self.look_on_card(se));
+        let crop = self.region_developed(s, se, region, kind, keep).or_else(|| self.region_developed_window(st?, se, region, kind, keep))?;
         let [ex, ey, ew, eh] = crop.ext;
         let [x, y, w, h] = crop.inner;
         let (img, _) = self.finish_fused(se, crop.developed, ew, eh, crop.geo, None)?;
@@ -2531,10 +2630,11 @@ impl RawDoc {
         Geo { full_w: self.full_size[0], full_h: self.full_size[1], off_x: 0, off_y: 0, scale: self.full_size[0] as f32 / w as f32, camera: self.orientation, detail: self.detail_for(se, Some((w, h))) }
     }
 
-    /// May the output stage run on the GPU for these settings at all (not for finished images, `GRAINEO_GPU_FUSION=0`,
-    /// without a GPU)?
+    /// May the output stage run on the GPU at all (not with `GRAINEO_GPU_FUSION=0` or without a GPU)? Finished images
+    /// too since 1.9.2: their contrast around middle gray takes the place of the tone curve in the same kernels
+    /// ([`crate::gpu::OutputData::finished`]).
     fn gpu_output_possible(&self) -> bool {
-        !self.finished && !OUTPUT_ON_PROCESSOR.load(std::sync::atomic::Ordering::Relaxed) && pools::exec::stage(pools::Stage::RawFusion) && crate::gpu::gpu().is_some()
+        !OUTPUT_ON_PROCESSOR.load(std::sync::atomic::Ordering::Relaxed) && pools::exec::stage(pools::Stage::RawFusion) && crate::gpu::gpu().is_some()
     }
 
     /// The output stage of the whole image at full resolution on the GPU, delivering `kind` (left on the card with
@@ -2581,13 +2681,17 @@ impl RawDoc {
         let (w, h) = (b.w, b.h);
         let sch = raw::sharpness::Sharpness::default();
         let corr_opt = if key.lens.is_some() { self.correction(key).0 } else { None };
-        if !corr_opt.as_ref().is_none_or(|k| (k.width, k.height) == (w, h)) {
+        // the whole job must fit the card; else the detail stage comes in bands ([`Self::detail`]) and the output from
+        // it in bands or windows
+        if !corr_opt.as_ref().is_none_or(|k| (k.width, k.height) == (w, h)) || !crate::gpu::whole_fits(w * h) {
             return Ok(None);
         }
         let grid = corr_opt.as_ref().map(|k| k.grid(lens_grid_step()));
+        // the same steps as [`Self::detail`]: a finished image's noise profile is estimated from its pixels, and it
+        // has no capture sharpening
         let job = crate::gpu::Job {
-            noise: b.profile.as_ref().and_then(|p| raw::noise::parameter(p, &key.noise(), w, h, self.keep_luminance(key))),
-            sharpen: key.sharpen.then(|| (sch.strength, raw::sharpness::kernel(sch.sigma), sch.iterations, sch.threshold, self.sharpen_clip())),
+            noise: self.noise_profile(&b, key).and_then(|p| raw::noise::parameter(&p, &key.noise(), w, h, self.keep_luminance(key))),
+            sharpen: (!self.finished && key.sharpen).then(|| (sch.strength, raw::sharpness::kernel(sch.sigma), sch.iterations, sch.threshold, self.sharpen_clip())),
             lens: grid.as_ref(),
         };
         let Some(od) = out_data(w, h) else { return Ok(None) };
@@ -2608,22 +2712,57 @@ impl RawDoc {
     /// of the whole stage), delivered as `kind` (left on the card with `keep`). `None`: no detail stage of this state
     /// on the GPU, or a slider state only the CPU can do – the caller computes the crop on the processor.
     pub(crate) fn region_developed(&self, s: &Settings, se: &Settings, region: [usize; 4], kind: crate::gpu::OutKind, keep: bool) -> Option<RegionOutput> {
-        if !self.gpu_output_possible() || se.film.is_active() || std::env::var("GRAINEO_RAW_REGION_CARD").as_deref() == Ok("0") {
+        if !self.region_on_card(se) {
             return None;
         }
         let r = self.full_resident(self.detail_key(s))?;
         let (inner, ext) = Self::region_extent(se, [r.w, r.h], region);
-        let mut od = crate::render::Params::new(self, se).gpu_data(self.lum())?;
-        od.haze = self.gpu_haze(se);
-        od.toneq = self.gpu_toneq(se, r.w, r.h);
-        od.kind = kind;
-        od.keep = keep;
-        od.false_color = self.false_color_strength(se, true);
+        let od = self.region_out_data(se, [r.w, r.h], kind, keep)?;
         let t = std::time::Instant::now();
         let developed = crate::gpu::output_resident_region(&r, Some(ext), &od)?;
         crate::timings::lap("GPU Ausgabe Ausschnitt auf gehaltener Detailstufe", t.elapsed());
-        let geo = Geo { full_w: r.w, full_h: r.h, off_x: ext[0], off_y: ext[1], scale: 1.0, camera: self.orientation, detail: self.detail_for(se, None) };
-        Some(RegionOutput { developed, inner, ext, geo })
+        Some(RegionOutput { developed, inner, ext, geo: self.region_geo(se, [r.w, r.h], ext) })
+    }
+
+    /// [`Self::region_developed`] for a whole stage `st` that is on the processor only (too large for the card, or a
+    /// finished image whose stage is its decoded pixels): the crop with its margin goes up alone
+    /// ([`crate::gpu::output_window`]), with what the output reads of the whole stage (the smooth luminance map, tone
+    /// equalizer, dehaze). The same pixels as the crop of the stage on the card. `None`: not on the card (also with the
+    /// noise brake, whose base layer is made of the whole stage) – the processor computes.
+    fn region_developed_window(&self, st: &Stage, se: &Settings, region: [usize; 4], kind: crate::gpu::OutKind, keep: bool) -> Option<RegionOutput> {
+        if !self.region_on_card(se) || [st.w, st.h] != self.full_size {
+            return None;
+        }
+        let full = [st.w, st.h];
+        let (inner, ext) = Self::region_extent(se, full, region);
+        let od = self.region_out_data(se, full, kind, keep)?;
+        let t = std::time::Instant::now();
+        let developed = st.output_on_card(ext, &od, keep)?;
+        crate::timings::lap("GPU Ausgabe Ausschnitt (hochgeladen)", t.elapsed());
+        Some(RegionOutput { developed, inner, ext, geo: self.region_geo(se, full, ext) })
+    }
+
+    /// May a crop's output stage run on the card for these effective settings (not with film, not with
+    /// `GRAINEO_RAW_REGION_CARD=0`)?
+    fn region_on_card(&self, se: &Settings) -> bool {
+        self.gpu_output_possible() && !se.film.is_active() && std::env::var("GRAINEO_RAW_REGION_CARD").as_deref() != Ok("0")
+    }
+
+    /// The output parameters of a crop of the whole stage of `full` pixels (luminance map, tone equalizer of the whole
+    /// stage). `None`: a slider state only the processor can do.
+    fn region_out_data(&self, se: &Settings, full: [usize; 2], kind: crate::gpu::OutKind, keep: bool) -> Option<crate::gpu::OutputData> {
+        let mut od = crate::render::Params::new(self, se).gpu_data(self.lum())?;
+        od.haze = self.gpu_haze(se);
+        od.toneq = self.gpu_toneq(se, full[0], full[1]);
+        od.kind = kind;
+        od.keep = keep;
+        od.false_color = self.false_color_strength(se, true);
+        Some(od)
+    }
+
+    /// Geometry of the crop `ext` of the whole stage of `full` pixels for the look stage.
+    fn region_geo(&self, se: &Settings, full: [usize; 2], ext: [usize; 4]) -> Geo {
+        Geo { full_w: full[0], full_h: full[1], off_x: ext[0], off_y: ext[1], scale: 1.0, camera: self.orientation, detail: self.detail_for(se, None) }
     }
 
     /// Keep the detail stage computed on the GPU there for the next rendering of the same detail state (see
@@ -2636,7 +2775,7 @@ impl RawDoc {
     }
 
     /// Is a detail stage computed on the card kept there? Only where the output reads it there
-    /// ([`Self::gpu_output_possible`]: not for finished images, an output on the processor, without a GPU); not for
+    /// ([`Self::gpu_output_possible`]: not for an output on the processor, without a GPU); not for
     /// the Apple engine (its base changes with the white balance) or a merged photo. `GRAINEO_GPU_KEEP_DETAIL=0`:
     /// never (measurements).
     fn keeps_full_on_card(&self) -> bool {

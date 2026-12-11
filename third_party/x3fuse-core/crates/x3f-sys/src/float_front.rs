@@ -423,6 +423,9 @@ pub struct HighlightInput<'a> {
     pub valid: [usize; 4],
     /// Brightness threshold of the restoration (counts).
     pub threshold: f64,
+    /// graineo addition: pixels the camera's defect lists repaired (non-zero, `width × height`), or `None` when the
+    /// repair did not run. Their values are interpolated, not measured: no colour evidence.
+    pub repaired: Option<&'a [u8]>,
 }
 
 /// graineo addition: weight of the areas a [`HighlightHook`] rebuilt (valid rectangle: width, height, values 0…1).

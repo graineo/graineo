@@ -182,6 +182,14 @@ impl App {
                 });
             }).response.rect;
             self.darkroom.column_rects[0] = Some(r);
+        } else if !self.darkroom.image_only {
+            // collapsed: a narrow spine with the open button, as in the library and Develop (left_spine.rs)
+            let outer = egui::Margin { right: lr::GAP_I, bottom: bottom_gap, ..Default::default() };
+            egui::Panel::left("dk-spine").show_separator_line(false).resizable(false).exact_size(lr::RAIL_W + lr::GAP).frame(lr::surface(outer, egui::Margin::symmetric(0, 8))).show(ui, |ui| {
+                if ui.vertical_centered(crate::left_spine::open_button).inner {
+                    self.darkroom.left_collapsed = false;
+                }
+            });
         }
         // the trays not shown: their sections moved under the films or detached stay on screen
         let rect = ui.max_rect();

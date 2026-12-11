@@ -63,6 +63,11 @@ fn open_state(ctx: &egui::Context) -> Open {
     ctx.data(|d| d.get_temp(open_id()).unwrap_or_default())
 }
 
+/// Is one of the filter's overlays open (it closes itself on Esc)?
+pub fn any_open(ctx: &egui::Context) -> bool {
+    open_state(ctx) != Open::None
+}
+
 fn set_open(ctx: &egui::Context, o: Open) {
     ctx.data_mut(|d| d.insert_temp(open_id(), o));
 }

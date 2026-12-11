@@ -817,8 +817,14 @@ extern "C" {
     static kCGImageAuxiliaryDataInfoDataDescription: CFTypeRef;
 }
 
-/// Read the gain map (ISO preferred, else Apple). None: none.
+/// Read the gain map (ISO preferred, else Apple). None: none. Where ImageIO names a map but hands out no pixels (Ultra
+/// HDR JPEGs with a colour gain map: description in 4:4:4 YCbCr, no data), the own reader as on the other systems.
 pub fn gain_map(path: &Path) -> Option<GainMap> {
+    system_gain_map(path).or_else(|| own_gain_map(path))
+}
+
+/// The gain map as ImageIO hands it out.
+fn system_gain_map(path: &Path) -> Option<GainMap> {
     let src = source(path)?;
     let md_value = |info: CFTypeRef, md_path: &str| -> Option<f32> {
         let md = unsafe { CFDictionaryGetValue(info, kCGImageAuxiliaryDataInfoMetadata) };

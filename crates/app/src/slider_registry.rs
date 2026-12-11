@@ -561,13 +561,12 @@ fn glow_amount(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool 
 }
 fn glow_size(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
     let on = !s.film.is_active() && s.glow.amount > 0.0;
-    let d = develop::glow::Glow::default();
-    enabled(ui, on, |ui| scaled(ui, "Größe", &mut s.glow.size, 1.0, 0.0..=1.0, d.size as f64, 0.01, crate::glow_ui::SIZE_HINT, None))
+    // the row of the Effects section: ⌥ while dragging shows the reach here as well
+    enabled(ui, on, |ui| crate::glow_ui::size_row(ui, s))
 }
 fn glow_threshold(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
     let on = !s.film.is_active() && s.glow.amount > 0.0;
-    let d = develop::glow::Glow::default();
-    enabled(ui, on, |ui| scaled(ui, "Schwelle", &mut s.glow.threshold, 1.0, 0.3..=1.0, d.threshold as f64, 0.01, crate::glow_ui::THRESHOLD_HINT, None))
+    enabled(ui, on, |ui| crate::glow_ui::threshold_row(ui, s))
 }
 /// HDR headroom as a favourite: the slider only (its switch stays at the original place in "Tonwert").
 fn hdr_headroom(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
@@ -669,11 +668,11 @@ pub fn find(id: &str) -> Option<&'static Entry> {
 /// the code, caught by the tests).
 pub fn draw(ui: &mut egui::Ui, id: &'static str, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
     let e = find(id).unwrap_or_else(|| panic!("unknown slider id {id}"));
-    at_origin(ui, e.id, |ui| (e.draw)(ui, s, doc))
+    at_origin(ui, e.id, |ui| crate::slider_reveal::row(ui, crate::slider_reveal::of(e.id), s, |ui, s| (e.draw)(ui, s, doc)))
 }
 
 /// A slider of the register drawn at its original place by its own code (`add`), where that place needs more than
-/// the register's drawing (a switch cell in the row, a preview while dragging): right-click and the twin's highlight
+/// the register's drawing (a switch cell in the row): right-click and the twin's highlight
 /// work there too. Notes whether the place is enabled (locks of the section, e.g. a Quattro below ISO 400), so the
 /// favourite is dimmed alike.
 pub fn at_origin<R>(ui: &mut egui::Ui, id: &'static str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
@@ -684,7 +683,7 @@ pub fn at_origin<R>(ui: &mut egui::Ui, id: &'static str, add: impl FnOnce(&mut e
 /// Draw the slider of `e` as a favourite (inside the section "Favoriten").
 pub fn draw_favorite(ui: &mut egui::Ui, e: &'static Entry, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
     let on = crate::favorites::enabled_at_origin(e.id);
-    crate::favorites::with_slider(e.id, true, || ui.add_enabled_ui(on, |ui| (e.draw)(ui, s, doc)).inner)
+    crate::favorites::with_slider(e.id, true, || ui.add_enabled_ui(on, |ui| crate::slider_reveal::row(ui, crate::slider_reveal::of(e.id), s, |ui, s| (e.draw)(ui, s, doc))).inner)
 }
 
 /// Set the slider of `e` back to neutral.

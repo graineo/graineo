@@ -620,10 +620,10 @@ pub struct Settings {
     /// Glow (1.8): soft glow of bright areas ([`crate::glow`]); stored only when it differs from the default
     #[serde(default, skip_serializing_if = "crate::glow::Glow::is_default")]
     pub glow: crate::glow::Glow,
-    /// Glow: with ⌥ held while dragging "Schwelle" or "Größe", the areas that glow or the reach of the glow in grey
-    /// instead of the image (display only, never stored, see [`crate::glow::Preview`])
+    /// What a slider dragged with ⌥ shows instead of the photo (clipping, sharpening mask, glow reach …; display
+    /// only, never stored, see [`crate::reveal`])
     #[serde(skip)]
-    pub glow_preview: crate::glow::Preview,
+    pub reveal: crate::reveal::Reveal,
     /// Colour mixer (HSL): per colour range (red, orange, yellow, green, aqua,
     /// blue, purple, magenta) [hue, saturation, luminance], each −1 … +1
     pub hsl: [[f32; 3]; 8],
@@ -1302,7 +1302,7 @@ impl Default for Settings {
             vignette: 0.0,
             vignette_mid: 0.5,
             glow: crate::glow::Glow::default(),
-            glow_preview: crate::glow::Preview::Off,
+            reveal: crate::reveal::Reveal::Off,
             hsl: [[0.0; 3]; 8],
             hsl_width: hsl_width_default(),
             skin_hue: 0.0,

@@ -205,7 +205,7 @@ impl Gpu {
         dispatch(&mut enc, 2, &base, &src, &out, ps);
         let read = job.buffer("masks readback", bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
         enc.copy_buffer_to_buffer(&out, 0, &read, 0, bytes);
-        let index = self.queue.submit([enc.finish()]);
+        let index = pools::gpu_queue::submit(&self.queue, [enc.finish()], "masks").map_err(|e| format!("{e:?}"))?;
         pools::gpu_queue::map_read(&self.device, read.slice(..bytes), &index, pools::gpu_stage::PATIENCE, "masks")
             .map_err(|e| format!("{e:?}"))?;
         if pools::gpu_errors() != errors_before {

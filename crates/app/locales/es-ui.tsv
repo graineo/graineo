@@ -694,9 +694,9 @@ Lupe (E)	Lupa (E)
 Vorher wird berechnet …	Calculando la vista Antes…
 Vorher/Nachher – Y zum Beenden	Antes/Después: Y para salir
 lädt …	cargando…
-Scrollen: 100 · 200 · 400 %   ·   O schließt die Lupe	Desplazar: 100 · 200 · 400 %   ·   O cierra la lupa
+Scrollen: 100 · 200 · 400 %   ·   Esc beendet (O)	Desplazar: 100 · 200 · 400 %   ·   Esc termina (O)
 Vorher (Standardeinstellungen) – \\ zum Umschalten	Antes (ajustes predeterminados): \\ para alternar
-Referenz: Kamera-JPEG – ⇧R zum Umschalten	Referencia: JPEG de la cámara – ⇧R para alternar
+Referenz: Kamera-JPEG · Esc beendet (⇧R)	Referencia: JPEG de la cámara · Esc termina (⇧R)
 Wird verfeinert …	Refinando…
 Weißabgleich-Pipette: neutrale Stelle anklicken · Esc bricht ab	Cuentagotas de balance de blancos: haz clic en un punto neutro · Esc cancela
 Sensoransicht aktiv – Regler wirken erst wieder in der Entwicklung.	Vista de sensor activa: los reguladores vuelven a actuar en Revelar.
@@ -727,10 +727,10 @@ Entwicklungseinstellungen kopieren (⌘⇧C)	Copiar ajustes de revelado (⌘⇧C
 Einfügen	Pegar
 Auf dieses Foto bzw. die Auswahl übertragen (⌘⇧V)	Aplicar a esta foto o a la selección (⌘⇧V)
 Alle Einstellungen zurücksetzen	Restablecer todos los ajustes
-Messfeld: Rechteck aufziehen · M beendet	Campo de medición: arrastra un rectángulo · M para terminar
+Messfeld: Rechteck aufziehen · Esc beendet (M)	Campo de medición: arrastra un rectángulo · Esc termina (M)
 Bildinformationen im Bild einblenden	Mostrar información sobre la imagen
-Zweiten Punkt anklicken (oder Maustaste loslassen) · Esc verwirft die Linie	Haz clic en el segundo punto (o suelta el botón del ratón) · Esc descarta la línea
-Ausrichten: Punkt am Horizont oder an einer Kante anklicken, dann den zweiten (oder ziehen) · Esc bricht ab	Enderezar: haz clic en un punto del horizonte o de un borde y luego en el segundo (o arrastra) · Esc cancela
+Zweiten Punkt anklicken (oder Maustaste loslassen) · Esc verwirft	Haz clic en el segundo punto (o suelta el botón del ratón) · Esc descarta
+Ausrichten: Punkt am Horizont oder an einer Kante anklicken, dann den zweiten (oder ziehen) · ↩ übernimmt · Esc verwirft	Enderezar: haz clic en un punto del horizonte o de un borde y luego en el segundo (o arrastra) · ↩ aplica · Esc descarta
 Negativ wird direkt gescannt – ohne Papier.	El negativo se escanea directamente, sin papel.
 Diafilm wird direkt gescannt – ohne Papier.	La diapositiva se escanea directamente, sin papel.
 Entwicklung	Revelado
@@ -3135,8 +3135,8 @@ Aktuell · {a}	Actual · {a}
 Standardentwicklung | Aktuell	Revelado predeterminado | Actual
 Standardentwicklung ↔ Aktuell (linke Seite wählbar)	Revelado predeterminado ↔ Actual (lado izquierdo seleccionable)
 Standardentwicklung | Aktuell nebeneinander	Revelado predeterminado | Actual lado a lado
-Y beendet den Vergleich	Y sale de la comparación
-{k} zum Umschalten	{k} para alternar
+Esc beendet den Vergleich (Y)	Esc sale de la comparación (Y)
+Vorher · Esc beendet ({k})	Antes · Esc termina ({k})
 Klick auf ein Feld übernimmt den Look · Esc beendet	Haz clic en un campo para aplicar el look · Esc para salir
 Höchstens drei Looks im Vergleich – erst einen herausnehmen	Máximo tres looks en la comparación: quita uno primero
 Looks vergleichen	Comparar looks
@@ -3270,7 +3270,7 @@ Hochfrequente Farbanteile nach dem Referenz-Demosaik (RCD bzw. Markesteijn 3). M
 • **Orange** – Helligkeitsabfall laut Profil (Kamera bzw. lensfun)\n• **Grünes Gitter** – Verzeichnung, wie die Korrektur sie aufheben würde	• **Naranja** – caída de brillo según el perfil (cámara o lensfun)\n• **Cuadrícula verde** – distorsión, tal como la anularía la corrección
 ## Untere Zeile\nFlaggen, mindestens n Sterne, Farbetiketten, Art (Fotos, Videos), RAW+JPEG als ein Foto. Ein zweiter Klick nimmt einen Filter weg.\n\n## Oben rechts\n• **Trichter** – Metadaten-Spalten (Kamera, Objektiv, Blende …) mit Trefferzahlen\n• **Sortierung** – und ihre Richtung\n• **Chips** unter der Leiste – aktive Filter; einzeln entfernen, zurücksetzen oder als Smart-Sammlung sichern\n\n## Suche\nFreie Wörter suchen in Dateiname, Ordner, Stichwörtern, KI-Beschreibung, Bildtext, Sammlungen, Kamera und Objektiv – auch Wortformen und Teile („5436“ findet DP2M5436).\n\n### Suchsyntax\n• a b – beide · a | b – eines · -wort – ohne · "…" – genau diese Folge\n• objektiv:, kamera:, blende:<=2.8, brennweite:20-35, iso:>=1600, zeit:<=1/60, jahr:, datum:>2020-05, stichwort:, ordner:, sterne:>=3, format:, etikett:rot, ki:gut\n• ↓/↑ und ↩ übernehmen einen Vorschlag	## Fila inferior\nMarcas, al menos n estrellas, etiquetas de color, tipo (fotos, vídeos), RAW+JPEG como una sola foto. Un segundo clic quita un filtro.\n\n## Arriba a la derecha\n• **Embudo** – columnas de metadatos (cámara, objetivo, apertura…) con número de resultados\n• **Orden** – y su dirección\n• **Chips** bajo la barra – filtros activos; quitar uno a uno, restablecer o guardar como colección inteligente\n\n## Búsqueda\nLas palabras libres buscan en nombre de archivo, carpeta, palabras clave, descripción de IA, texto de imagen, colecciones, cámara y objetivo – también formas de palabra y fragmentos (“5436” encuentra DP2M5436).\n\n### Sintaxis de búsqueda\n• a b – ambos · a | b – uno u otro · -palabra – sin · "…" – exactamente esta secuencia\n• objektiv:, kamera:, blende:<=2.8, brennweite:20-35, iso:>=1600, zeit:<=1/60, jahr:, datum:>2020-05, stichwort:, ordner:, sterne:>=3, format:, etikett:rot, ki:gut\n• ↓/↑ y ↩ aceptan una sugerencia
 • **Prüfen** – gleicht die Bibliothek mit den Ordnern ab: nimmt neue Fotos auf, meldet fehlende und nicht verbundene\n• **Neu aufbauen** – erzeugt die Bibliothek frisch aus Ordnern, Begleitdateien und Lightroom; die alte bleibt daneben liegen\n\nOhne Begleitdateien stecken die Bearbeitungen nur in der Bibliothek und ihren Sicherungen.	• **Comprobar** – sincroniza la biblioteca con las carpetas: incorpora fotos nuevas, avisa de las que faltan y de las no conectadas\n• **Reconstruir** – genera la biblioteca de nuevo a partir de carpetas, archivos sidecar y Lightroom; la antigua se conserva al lado\n\nSin archivos sidecar, las ediciones solo están en la biblioteca y sus copias de seguridad.
-graineo speichert alles in der Bibliothek. Mit diesem Schalter steht zusätzlich eine Kopie als XMP neben dem Foto – für andere Programme, und sie wandert mit dem Foto mit. Die Originale bleiben unverändert.\n• **Begleitdateien einlesen** – holt Änderungen anderer Programme aus diesen Dateien in die Bibliothek	graineo guarda todo en la biblioteca. Con este interruptor se deja además una copia como XMP junto a la foto: para otros programas, y viaja con la foto. Los originales no se modifican.\n• **Leer archivos sidecar** – trae a la biblioteca los cambios hechos por otros programas en estos archivos
+graineo speichert alles in der Bibliothek. Mit diesem Schalter steht zusätzlich eine Kopie als XMP neben dem Foto – für andere Programme, und sie wandert mit dem Foto mit. Die Originale bleiben unverändert.\n• **Begleitdateien einlesen** – holt Änderungen anderer Programme aus diesen Dateien in die Bibliothek\n• **Camera-Raw-Einstellungen** – schreibt die Entwicklung von RAWs zusätzlich so, dass Lightroom und Camera Raw sie lesen: Grundeinstellungen, Weißabgleich, Präsenz, Farbmischer, Schwarzweiß, Color Grading, Gradationskurve, Details, Objektiv, Effekte, Freistellen. Nicht übertragbar: Looks und Profile, Film, Dunkelkammer, Masken, Retusche, Perspektive und Sigma-Fotos. Werte, die ein anderes Programm geschrieben hat, bleiben unangetastet	graineo guarda todo en la biblioteca. Con este interruptor se deja además una copia como XMP junto a la foto: para otros programas, y viaja con la foto. Los originales no se modifican.\n• **Leer archivos sidecar** – trae a la biblioteca los cambios hechos por otros programas en estos archivos\n• **Ajustes de Camera Raw** – escribe además el revelado de los RAW de forma que Lightroom y Camera Raw lo lean: ajustes básicos, balance de blancos, presencia, mezclador de color, blanco y negro, gradación de color, curva de tonos, detalle, objetivo, efectos, recorte. No se transfieren: looks y perfiles, película, cuarto oscuro, máscaras, retoque, perspectiva y fotos Sigma. Los valores escritos por otra aplicación no se tocan
 Der Katalog wird nur gelesen; Lightroom und die Fotos bleiben unverändert.\n• **Erneut importieren** – holt spätere Änderungen aus Lightroom nach; was du seither in graineo geändert hast, bleibt\n• **Smart-Sammlungen** – kommen nur mit ihrem Namen	El catálogo solo se lee; Lightroom y las fotos no se modifican.\n• **Importar de nuevo** – recoge cambios posteriores de Lightroom; lo que hayas cambiado desde entonces en graineo se conserva\n• **Colecciones inteligentes** – llegan solo con su nombre
 Übernommen werden Entwicklung, Freistellen und Drehung, Masken und virtuelle Kopien. Danach braucht graineo den Katalog nicht mehr.\n• Eigene Einstellungen aus graineo bleiben; schon übernommene Fotos werden übersprungen.\n• **Abbrechen** hält nach dem aktuellen Foto an; ein neuer Lauf macht dort weiter.\n• Fotos auf nicht verbundenen Laufwerken folgen beim nächsten Lauf.\n\n### Tipp\nDas Protokoll liegt im Ordner „reports“ der Bibliothek.	Se importan revelado, recorte y giro, máscaras y copias virtuales. Después graineo ya no necesita el catálogo.\n• Los ajustes propios de graineo se conservan; las fotos ya importadas se omiten.\n• **Cancelar** se detiene tras la foto actual; una nueva ejecución continúa desde ahí.\n• Las fotos en unidades no conectadas se procesan en la siguiente ejecución.\n\n### Consejo\nEl registro está en la carpeta “reports” de la biblioteca.
 ## Links\n• **Ansicht** – Aktuell, Standardentwicklung | Aktuell (Y), Standardentwicklung (\\), Kamera-JPEG (⇧R); ein Klick auf das Schild links wählt den Vergleich (Standardentwicklung, Lightroom-Start, Kamera-JPEG, Version)\n• **Sterne, Markieren, Ablehnen** – 1–5, P, X\n\n## Rechts\n• **Freistellen** (R), **Clipping** (J)\n• **HDR** – Fotos mit Gain-Map heller als Weiß (nur auf HDR-Bildschirmen)\n• **Info-Einblendung** (I)\n• **Gesichter** – Rahmen mit Namen; Klick auf das Schild benennt, „?“ = Vorschlag\n• **Drehen** (⌘R / ⇧⌘R), **Zoom** (− / Stufe / +)\n• **!** – Zustand des Fotos (z. B. beschädigt); ein Klick erklärt ihn\n\n### Tasten\nZ oder Leertaste: Einpassen ↔ 100 %. Klick ins Bild: 100 % an dieser Stelle.	## Izquierda\n• **Vista** – Actual, Revelado estándar | Actual (Y), Revelado estándar (\\), JPEG de cámara (⇧R); un clic en la etiqueta izquierda elige la comparación (Revelado estándar, inicio de Lightroom, JPEG de cámara, versión)\n• **Estrellas, marcar, rechazar** – 1–5, P, X\n\n## Derecha\n• **Recorte** (R), **Clipping** (J)\n• **HDR** – fotos con gain map más brillantes que el blanco (solo en pantallas HDR)\n• **Información superpuesta** (I)\n• **Rostros** – marcos con nombres; clic en la etiqueta para nombrar, “?” = sugerencia\n• **Girar** (⌘R / ⇧⌘R), **Zoom** (− / nivel / +)\n• **!** – estado de la foto (p. ej. dañada); un clic lo explica\n\n### Teclas\nZ o barra espaciadora: Ajustar ↔ 100 %. Clic en la imagen: 100 % en ese punto.
@@ -7774,7 +7774,7 @@ Unterordner mit Fotos: {n}	Subcarpetas con fotos: {n}
 {t} · 1 Foto geändert	{t} · 1 foto cambiada
 Farben am Bild einstellen	Ajustar colores en la foto
 Neutral – keine Farbe	Neutro – sin color
-Temperatur · Klick: neutral · Rad: ändern · W: Tönung	Temperatura · clic: neutro · rueda: cambiar · W: matiz
+Temperatur · Klick: neutral · Rad: ändern · W: Tönung · Esc beendet	Temperatura · clic: neutro · rueda: cambiar · W: matiz · Esc termina
 Tönung · Klick: neutral · Rad: ändern · Esc beendet	Matiz · clic: neutro · rueda: cambiar · Esc termina
 Farben am Bild einstellen (Farbmischer: Mausrad oder Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Farbton → Sättigung → Luminanz → aus)	Ajustar colores en la foto (mezclador de color: la rueda o un arrastre cambia la gama de color bajo el puntero, ⇧ fino; C de nuevo: tono → saturación → luminancia → desactivado)
 Weißabgleich am Bild (Klick: neutral setzen; Mausrad oder Ziehen ändert, ⇧ fein; nochmal W: Temperatur → Tönung → aus)	Balance de blancos en la foto (clic: fijar neutro; la rueda o un arrastre cambia, ⇧ fino; W de nuevo: temperatura → matiz → desactivado)
@@ -7867,8 +7867,8 @@ Luminanz Schatten	Luminancia sombras
 Luminanz Mitte	Luminancia medios
 Luminanz Lichter	Luminancia luces
 Luminanz Global	Luminancia global
-Wie weit das Leuchten reicht; ⌥ beim Ziehen zeigt die Ausbreitung	Hasta dónde llega el resplandor; ⌥ al arrastrar muestra la difusión
-Nur was heller ist, leuchtet; ⌥ beim Ziehen zeigt die betroffenen Bereiche	Solo brilla lo que es más claro; ⌥ al arrastrar muestra las zonas afectadas
+Wie weit das Leuchten reicht; ⌥ beim Ziehen zeigt die Ausbreitung und verstellt fein	Hasta dónde llega el resplandor; ⌥ al arrastrar muestra la difusión y ajusta con precisión
+Nur was heller ist, leuchtet; ⌥ beim Ziehen zeigt die betroffenen Bereiche und verstellt fein	Solo brilla lo que es más claro; ⌥ al arrastrar muestra las zonas afectadas y ajusta con precisión
 Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⌥ fein) · Doppelklick: Standard · ein Klick ins Foto nimmt die Tiefe dort	Rango de profundidad: arrastrar el centro lo desplaza, los tiradores cambian núcleo y transición suave (⌥ fino) · doble clic: estándar · un clic en la foto toma la profundidad allí
 Nah	Cerca
 Fern	Lejos
@@ -8059,7 +8059,7 @@ Diese Fassung zeigen	Mostrar esta versión
 Beide Fassungen zeigen	Mostrar ambas versiones
 {n} Paare ausgewählt, verschieden	{n} pares seleccionados, distintos
 {n} Paare ausgewählt	{n} pares seleccionados
-Referenz: RAW – ⇧R zum Umschalten	Referencia: RAW – ⇧R para cambiar
+Referenz: RAW · Esc beendet (⇧R)	Referencia: RAW · Esc termina (⇧R)
 RAW+JPEG: andere Fassung zeigen (Auswahl: alle Paare)	RAW+JPEG: mostrar la otra versión (selección: todos los pares)
 Paar	Par
 Andere Fassung zeigen	Mostrar la otra versión
@@ -8476,3 +8476,17 @@ Jede Änderung am offenen Foto gilt auch für die übrigen ausgewählten Fotos (
 Auf {n} Fotos übertragen; {a} übersprungen: Original nicht erreichbar	Sincronizado con {n} fotos; {a} omitidas: original no accesible
 Auf {n} Fotos übertragen (⌘Z nimmt es zurück)	Sincronizado con {n} fotos (⌘Z lo deshace)
 Automatisch übertragen ein/aus (Entwickeln, mehrere Fotos ausgewählt)	Sincronización automática sí/no (Revelar, varias fotos seleccionadas)
+Eigenes Format	Propio
+Als Format merken	Guardar proporción
+Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt ausgefressene Lichter · ↑/↓ über dem Regler	Clic para escribir · arrastrar en horizontal para ajustar · doble clic: restablecer · ⌥ al arrastrar: fino, muestra las luces quemadas · ↑/↓ sobre el regulador
+Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt abgesoffene Tiefen · ↑/↓ über dem Regler	Clic para escribir · arrastrar en horizontal para ajustar · doble clic: restablecer · ⌥ al arrastrar: fino, muestra las sombras empastadas · ↑/↓ sobre el regulador
+Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt das Schärfen in Graustufen · ↑/↓ über dem Regler	Clic para escribir · arrastrar en horizontal para ajustar · doble clic: restablecer · ⌥ al arrastrar: fino, muestra el enfoque en escala de grises · ↑/↓ sobre el regulador
+Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt die Maske (weiß = wird geschärft) · ↑/↓ über dem Regler	Clic para escribir · arrastrar en horizontal para ajustar · doble clic: restablecer · ⌥ al arrastrar: fino, muestra la máscara (blanco = se enfoca) · ↑/↓ sobre el regulador
+Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt die Details über der Schwelle (weiß) · ↑/↓ über dem Regler	Clic para escribir · arrastrar en horizontal para ajustar · doble clic: restablecer · ⌥ al arrastrar: fino, muestra los detalles por encima del umbral (blanco) · ↑/↓ sobre el regulador
+Größe der Details, die geschärft werden, in Pixeln des ganzen Bildes. Bei Foveon-Fotos klein halten; größere Werte bilden an harten Kanten schneller Säume.\n\n### Tipp\n⌥ beim Ziehen zeigt das Foto in Graustufen: so sieht man das Schärfen ohne Farbe, am besten in 100 %.	Tamaño de los detalles que se enfocan, en píxeles de la imagen completa. Mantenlo pequeño en fotos Foveon; valores mayores forman antes halos en los bordes duros.\n\n### Consejo\n⌥ al arrastrar muestra la foto en escala de grises: el enfoque sin color, mejor al 100 %.
+Bei 0 wird überall geschärft. Höhere Werte beschränken das Schärfen auf deutliche Helligkeitskanten; glatte Flächen und ihr Rauschen bleiben ruhig.\n\n### Tipp\n⌥ beim Ziehen zeigt die Maske: Weiß wird geschärft, Schwarz bleibt unberührt.	Con 0 se enfoca todo. Valores más altos limitan el enfoque a bordes de luminosidad claros; las superficies lisas y su ruido quedan tranquilas.\n\n### Consejo\n⌥ al arrastrar muestra la máscara: lo blanco se enfoca, lo negro queda intacto.
+Schärft je Detailgröße nur, was über dem gemessenen Rauschen des Fotos liegt; gilt auch für „Objektiv-Unschärfe“.\n\n### Tipp\n⌥ beim Ziehen zeigt weiß die Details über der Schwelle (sie werden geschärft), schwarz das Rauschen darunter.	Enfoca, por tamaño de detalle, solo lo que está por encima del ruido medido de la foto; también se aplica a «Desenfoque del objetivo».\n\n### Consejo\n⌥ al arrastrar muestra en blanco los detalles por encima del umbral (se enfocan) y en negro el ruido por debajo.
+Entwicklung auch als Camera-Raw-Einstellungen in die XMP schreiben	Escribir también el revelado como ajustes de Camera Raw en el XMP
+Für Lightroom und Camera Raw: Grundeinstellungen, Farbe, Details, Effekte, Freistellen. Fremde Werte bleiben.	Para Lightroom y Camera Raw: ajustes básicos, color, detalle, efectos, recorte. Se conservan los valores de otras aplicaciones.
+Erst Begleitdateien einschalten.	Activa primero los archivos sidecar.
+Export konnte nicht starten	La exportación no pudo iniciarse

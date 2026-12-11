@@ -200,7 +200,7 @@ pub fn gpu_fits_memory(pixels: usize) -> bool {
     let need = (pixels as u64).saturating_mul(GPU_BYTES_PER_PIXEL);
     // the share of the machine's memory, and the card's budget (the memory book: what the card gives the process,
     // lowered by out-of-memory errors) – a job above it computes on the processor, this one only
-    let ok = fits(pixels, physical_memory()) && need <= crate::gpu_ledger::process_book().budget();
+    let ok = within_budget(pixels);
     if !ok {
         crate::compute_path::note_fallback(crate::compute_path::Reason::Memory);
     }
@@ -209,6 +209,26 @@ pub fn gpu_fits_memory(pixels: usize) -> bool {
         crate::gpu_buffers::make_room(need);
     }
     ok
+}
+
+/// Would a GPU job on an image of `pixels` pixels pass [`gpu_fits_memory`] and find room in the memory book now? The
+/// share of the machine's memory, and the card's budget (the memory book: what the card gives the process, lowered by
+/// out-of-memory errors) beside what is booked and cannot be given back – a job above it computes on the processor.
+/// A plain question: nothing is counted, no room is made (planners ask it before they cut a job into parts that fit,
+/// e.g. the look stage in tiles, `develop::look_tiles`).
+pub fn gpu_job_fits(pixels: usize) -> bool {
+    within_budget(pixels) && crate::gpu_ledger::process_book().could_make_room((pixels as u64).saturating_mul(GPU_BYTES_PER_PIXEL))
+}
+
+/// The rule of [`gpu_fits_memory`]: the share of the machine's memory and the card's budget.
+fn within_budget(pixels: usize) -> bool {
+    fits(pixels, physical_memory()) && (pixels as u64).saturating_mul(GPU_BYTES_PER_PIXEL) <= crate::gpu_ledger::process_book().budget()
+}
+
+/// The most pixels of a GPU job that [`gpu_job_fits`] lets pass now.
+pub fn gpu_job_pixels() -> usize {
+    let share = physical_memory().map_or(u64::MAX, |m| (m as f64 * GPU_MEMORY_SHARE) as u64);
+    (share.min(crate::gpu_ledger::process_book().budget()) / GPU_BYTES_PER_PIXEL).min(usize::MAX as u64) as usize
 }
 
 /// Size of the last job asked for in [`gpu_fits_memory`] (the one that most likely ran out of memory).

@@ -7,8 +7,8 @@
 //! a wrong result without noticing.
 //!
 //! Every submission now carries a [`SubmitCheck`] with all its command buffers. It is settled exactly once, before
-//! the submission's fence value becomes visible (in the completion handler of the signalling command buffer, or in
-//! `Fence::get_latest`, whichever comes first): command buffers that ended with an error are counted here. An
+//! the submission's fence value becomes visible (in the completion handler of the signalling command buffer, which
+//! is the only place wgpu-hal 31 advances a Metal fence): command buffers that ended with an error are counted here. An
 //! application compares [`command_buffer_failures`] before and after a job and discards the job's result when the
 //! count moved. The count is process-wide (all devices).
 //!
@@ -20,7 +20,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::{MTLCommandBuffer, MTLCommandBufferError, MTLCommandBufferStatus};
-use parking_lot::Mutex;
+use wgpu_sync::CondvarMutex as Mutex;
 
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static FAILED_OUT_OF_MEMORY: AtomicU64 = AtomicU64::new(0);

@@ -166,11 +166,30 @@ pub(crate) fn write_jpeg_bytes(img: &Rgb16, path: &Path, quality: u8, width: u16
 
 /// [`write_jpeg_bytes`] from 8-bit RGB (the streaming export collects only these, [`Rgb16::to_rgb8`] per strip).
 pub fn write_jpeg_rgb8(rgb: &[u8], path: &Path, quality: u8, width: u16, height: u16, icc: Option<&[u8]>) -> std::io::Result<()> {
+    write_file(path, &encode_jpeg_rgb8(rgb, quality, width, height, icc)?)
+}
+
+/// The JPEG file of [`write_jpeg_rgb8`] in memory (parallel strips, [`crate::jpeg_par`]): the batch export encodes it
+/// beside the next photo and adds metadata and gain map before the one write.
+pub fn encode_jpeg_rgb8(rgb: &[u8], quality: u8, width: u16, height: u16, icc: Option<&[u8]>) -> std::io::Result<Vec<u8>> {
+    crate::jpeg_par::encode_rgb(rgb, width, height, quality, icc).map_err(|e| std::io::Error::other(e.to_string()))
+}
+
+/// ICC profile a JPEG in `space` embeds (as [`write_jpeg`] and [`color::write_jpeg`] do): sRGB's own profile, else the
+/// space's profile (an error when it cannot be made).
+pub fn jpeg_icc(space: graineo_color::Space) -> std::io::Result<Option<Vec<u8>>> {
+    if space == graineo_color::Space::Srgb {
+        Ok(srgb_icc())
+    } else {
+        space.icc().map(Some).map_err(std::io::Error::other)
+    }
+}
+
+/// Write `bytes` as the whole file `path`, flushed to disk ([`finish_file`]).
+pub fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let to_io = |e: jpeg_encoder::EncodingError| std::io::Error::other(e.to_string());
-    let bytes = crate::jpeg_par::encode_rgb(rgb, width, height, quality, icc).map_err(to_io)?;
     let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    file.write_all(&bytes)?;
+    file.write_all(bytes)?;
     finish_file(file)
 }
 

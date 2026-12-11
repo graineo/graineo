@@ -116,6 +116,7 @@ pub mod move_folder;
 pub mod move_job;
 pub mod relink;
 pub mod xmp;
+pub mod xmp_crs;
 pub mod time_correction;
 pub mod preview;
 pub mod cache_limit;

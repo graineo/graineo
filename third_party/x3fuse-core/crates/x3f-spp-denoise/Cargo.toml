@@ -12,7 +12,7 @@ description = "Tiled noise reduction of the Merrill SPP pipeline (CPU, optional 
 gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck", "x3f-base/gpu"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-wgpu = { version = "30", optional = true, default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
+wgpu = { version = "31", optional = true, default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
 pollster = { version = "0.4", optional = true }
 bytemuck = { version = "1", optional = true }
 

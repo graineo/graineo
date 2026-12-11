@@ -292,8 +292,8 @@ fn oom_real() -> Result<Outcome> {
     for b in &buffers {
         enc.clear_buffer(b, 0, None);
     }
-    let index = dev.queue.submit([enc.finish()]);
-    let waited = pools::gpu_queue::poll_until(&dev.device, &index, Duration::from_secs(60), "oom test");
+    // `None`: the submission did not reach the card (wgpu 31)
+    let waited = dev.queue.submit([enc.finish()]).map(|index| pools::gpu_queue::poll_until(&dev.device, &index, Duration::from_secs(60), "oom test"));
     drop(buffers);
     println!("allocated {} MB of {} MB card memory: out-of-memory error {:?}; submission {:?}", total / MB, card_memory / MB, oom.map(|e| e.to_string()), waited);
     let (_, card) = small_job();

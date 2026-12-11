@@ -1236,6 +1236,61 @@ mod tests {
         assert_eq!(chips_fitting(&[], 50.0, 36.0), 0);
     }
 
+    /// The real clicks of the sort menus: open the drop-down, click "Weiteres Feld …" (press in one frame, release in
+    /// the next, as the window delivers them) – the chooser of the catalogue fields must open and stay open. Until
+    /// 1.9.1 the release of that click counted as a click outside the new chooser and closed it in its first frame.
+    #[test]
+    fn more_field_entry_opens_the_chooser() {
+        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let ctx = egui::Context::default();
+        lr::apply_theme(&ctx);
+        let mut library = LibraryView::new(&ctx);
+        // the view restores the sort order saved in the shared settings; other tests change it – start from the default
+        library.sort_order = crate::library_ui::SortOrder::CaptureTime;
+        // a restored viewed folder (state of other tests) would show "Dateiname" until an order was chosen
+        library.view_sort_chosen = true;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
+        // one frame with these events; returns the texts drawn and where
+        let mut frame = |library: &mut LibraryView, events: Vec<egui::Event>, strip: bool| -> Vec<(String, egui::Rect)> {
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let out = crate::ui_test::run(&ctx, input, |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::pos2(300.0, 20.0), egui::vec2(600.0, CTRL_H))), |ui| {
+                    if strip {
+                        library.strip_sort_fields(ui, CTRL_H);
+                    } else {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| library.sort_controls(ui, false));
+                    }
+                });
+            });
+            out.shapes.iter().filter_map(|s| match &s.shape { egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect())), _ => None }).collect()
+        };
+        let press = |p: egui::Pos2, down: bool| vec![egui::Event::PointerMoved(p), egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE }];
+        let find = |texts: &[(String, egui::Rect)], what: &str| texts.iter().find(|(t, _)| t == what).map(|(_, r)| r.center());
+        let more = crate::tr("Weiteres Feld …").to_string();
+        let search = crate::tr("Feld suchen …").to_string();
+        for (strip, button) in [(false, crate::tr("Aufnahme").to_string()), (true, crate::tr("Textfeld …").to_string())] {
+            let texts = frame(&mut library, vec![], strip);
+            let at = find(&texts, &button).unwrap_or_else(|| panic!("drop-down {button:?} not drawn: {texts:?}"));
+            frame(&mut library, press(at, true), strip);
+            let texts = frame(&mut library, press(at, false), strip);
+            let texts = if find(&texts, &more).is_some() { texts } else { frame(&mut library, vec![], strip) };
+            let entry = find(&texts, &more).unwrap_or_else(|| panic!("menu without {more:?} (strip {strip}): {texts:?}"));
+            frame(&mut library, press(entry, true), strip);
+            frame(&mut library, press(entry, false), strip);
+            for n in 0..3 {
+                let texts = frame(&mut library, vec![], strip);
+                assert!(find(&texts, &search).is_some(), "chooser closed again in frame {n} after the click (strip {strip}): {texts:?}");
+                assert!(find(&texts, &more).is_none(), "the menu closes when the chooser opens (strip {strip})");
+            }
+            // a press outside closes it
+            let outside = egui::pos2(1100.0, 850.0);
+            frame(&mut library, press(outside, true), strip);
+            frame(&mut library, press(outside, false), strip);
+            let texts = frame(&mut library, vec![], strip);
+            assert!(find(&texts, &search).is_none(), "a click outside closes the chooser (strip {strip})");
+        }
+    }
+
     /// Row 2 keeps its five quick-filter groups and the sort direction inside the width, never overlapping,
     /// from narrow to wide windows.
     #[test]

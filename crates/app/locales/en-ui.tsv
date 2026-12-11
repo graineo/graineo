@@ -699,9 +699,9 @@ Lupe (E)	Loupe (E)
 Vorher wird berechnet …	Rendering before view…
 Vorher/Nachher – Y zum Beenden	Before/After – press Y to exit
 lädt …	loading…
-Scrollen: 100 · 200 · 400 %   ·   O schließt die Lupe	Scroll: 100 · 200 · 400 %   ·   O closes the loupe
+Scrollen: 100 · 200 · 400 %   ·   Esc beendet (O)	Scroll: 100 · 200 · 400 %   ·   Esc exits (O)
 Vorher (Standardeinstellungen) – \\ zum Umschalten	Before (default settings) – \\ to toggle
-Referenz: Kamera-JPEG – ⇧R zum Umschalten	Reference: camera JPEG – ⇧R to toggle
+Referenz: Kamera-JPEG · Esc beendet (⇧R)	Reference: camera JPEG · Esc exits (⇧R)
 Wird verfeinert …	Refining…
 Weißabgleich-Pipette: neutrale Stelle anklicken · Esc bricht ab	White balance eyedropper: click a neutral area · Esc to cancel
 Sensoransicht aktiv – Regler wirken erst wieder in der Entwicklung.	Sensor view active – sliders only take effect again in Develop.
@@ -732,10 +732,10 @@ Entwicklungseinstellungen kopieren (⌘⇧C)	Copy develop settings (⌘⇧C)
 Einfügen	Paste
 Auf dieses Foto bzw. die Auswahl übertragen (⌘⇧V)	Apply to this photo or the selection (⌘⇧V)
 Alle Einstellungen zurücksetzen	Reset all settings
-Messfeld: Rechteck aufziehen · M beendet	Measurement area: drag a rectangle · M to finish
+Messfeld: Rechteck aufziehen · Esc beendet (M)	Measurement area: drag a rectangle · Esc exits (M)
 Bildinformationen im Bild einblenden	Show image information on the image
-Zweiten Punkt anklicken (oder Maustaste loslassen) · Esc verwirft die Linie	Click the second point (or release the mouse button) · Esc discards the line
-Ausrichten: Punkt am Horizont oder an einer Kante anklicken, dann den zweiten (oder ziehen) · Esc bricht ab	Straighten: click a point on the horizon or an edge, then a second one (or drag) · Esc cancels
+Zweiten Punkt anklicken (oder Maustaste loslassen) · Esc verwirft	Click the second point (or release the mouse button) · Esc discards
+Ausrichten: Punkt am Horizont oder an einer Kante anklicken, dann den zweiten (oder ziehen) · ↩ übernimmt · Esc verwirft	Straighten: click a point on the horizon or an edge, then a second one (or drag) · ↩ applies · Esc discards
 Negativ wird direkt gescannt – ohne Papier.	The negative is scanned directly – without paper.
 Diafilm wird direkt gescannt – ohne Papier.	Slide film is scanned directly – without paper.
 Entwicklung	Development
@@ -3149,8 +3149,8 @@ Aktuell · {a}	Current · {a}
 Standardentwicklung | Aktuell	Default rendering | Current
 Standardentwicklung ↔ Aktuell (linke Seite wählbar)	Default rendering ↔ Current (left side selectable)
 Standardentwicklung | Aktuell nebeneinander	Default rendering | Current side by side
-Y beendet den Vergleich	Y exits the comparison
-{k} zum Umschalten	{k} to toggle
+Esc beendet den Vergleich (Y)	Esc exits the comparison (Y)
+Vorher · Esc beendet ({k})	Before · Esc exits ({k})
 Klick auf ein Feld übernimmt den Look · Esc beendet	Click a pane to apply its look · Esc exits
 Höchstens drei Looks im Vergleich – erst einen herausnehmen	Up to three looks can be compared – remove one first
 Looks vergleichen	Compare looks
@@ -3285,7 +3285,7 @@ Hochfrequente Farbanteile nach dem Referenz-Demosaik (RCD bzw. Markesteijn 3). M
 • **Orange** – Helligkeitsabfall laut Profil (Kamera bzw. lensfun)\n• **Grünes Gitter** – Verzeichnung, wie die Korrektur sie aufheben würde	• **Orange** – brightness falloff according to the profile (camera or lensfun)\n• **Green grid** – distortion that the correction would remove
 ## Untere Zeile\nFlaggen, mindestens n Sterne, Farbetiketten, Art (Fotos, Videos), RAW+JPEG als ein Foto. Ein zweiter Klick nimmt einen Filter weg.\n\n## Oben rechts\n• **Trichter** – Metadaten-Spalten (Kamera, Objektiv, Blende …) mit Trefferzahlen\n• **Sortierung** – und ihre Richtung\n• **Chips** unter der Leiste – aktive Filter; einzeln entfernen, zurücksetzen oder als Smart-Sammlung sichern\n\n## Suche\nFreie Wörter suchen in Dateiname, Ordner, Stichwörtern, KI-Beschreibung, Bildtext, Sammlungen, Kamera und Objektiv – auch Wortformen und Teile („5436“ findet DP2M5436).\n\n### Suchsyntax\n• a b – beide · a | b – eines · -wort – ohne · "…" – genau diese Folge\n• objektiv:, kamera:, blende:<=2.8, brennweite:20-35, iso:>=1600, zeit:<=1/60, jahr:, datum:>2020-05, stichwort:, ordner:, sterne:>=3, format:, etikett:rot, ki:gut\n• ↓/↑ und ↩ übernehmen einen Vorschlag	## Bottom row\nFlags, at least n stars, color labels, kind (photos, videos), RAW+JPEG as one photo. A second click removes a filter.\n\n## Top right\n• **Funnel** – metadata columns (camera, lens, aperture…) with match counts\n• **Sort order** – and its direction\n• **Chips** below the bar – active filters; remove one by one, reset or save as a smart collection\n\n## Search\nPlain words search the file name, folder, keywords, AI description, caption, collections, camera and lens – also word forms and parts (“5436” finds DP2M5436).\n\n### Search syntax\n• a b – both · a | b – either · -word – without · "…" – exactly this sequence\n• lens:, camera:, aperture:<=2.8, focal:20-35, iso:>=1600, time:<=1/60, year:, date:>2020-05, keyword:, folder:, stars:>=3, format:, label:red, ai:good\n• ↓/↑ and ↩ take a suggestion
 • **Prüfen** – gleicht die Bibliothek mit den Ordnern ab: nimmt neue Fotos auf, meldet fehlende und nicht verbundene\n• **Neu aufbauen** – erzeugt die Bibliothek frisch aus Ordnern, Begleitdateien und Lightroom; die alte bleibt daneben liegen\n\nOhne Begleitdateien stecken die Bearbeitungen nur in der Bibliothek und ihren Sicherungen.	• **Check** – syncs the library with the folders: adds new photos, reports missing and disconnected ones\n• **Rebuild** – rebuilds the library from scratch from folders, sidecar files and Lightroom; the old one is kept alongside\n\nWithout sidecar files, edits exist only in the library and its backups.
-graineo speichert alles in der Bibliothek. Mit diesem Schalter steht zusätzlich eine Kopie als XMP neben dem Foto – für andere Programme, und sie wandert mit dem Foto mit. Die Originale bleiben unverändert.\n• **Begleitdateien einlesen** – holt Änderungen anderer Programme aus diesen Dateien in die Bibliothek	graineo stores everything in the library. With this option on, a copy is also saved as XMP next to the photo – for other apps, and it travels with the photo. The originals stay unchanged.\n• **Read sidecar files** – brings changes made in other apps from these files into the library
+graineo speichert alles in der Bibliothek. Mit diesem Schalter steht zusätzlich eine Kopie als XMP neben dem Foto – für andere Programme, und sie wandert mit dem Foto mit. Die Originale bleiben unverändert.\n• **Begleitdateien einlesen** – holt Änderungen anderer Programme aus diesen Dateien in die Bibliothek\n• **Camera-Raw-Einstellungen** – schreibt die Entwicklung von RAWs zusätzlich so, dass Lightroom und Camera Raw sie lesen: Grundeinstellungen, Weißabgleich, Präsenz, Farbmischer, Schwarzweiß, Color Grading, Gradationskurve, Details, Objektiv, Effekte, Freistellen. Nicht übertragbar: Looks und Profile, Film, Dunkelkammer, Masken, Retusche, Perspektive und Sigma-Fotos. Werte, die ein anderes Programm geschrieben hat, bleiben unangetastet	graineo stores everything in the library. With this option on, a copy is also saved as XMP next to the photo – for other apps, and it travels with the photo. The originals stay unchanged.\n• **Read sidecar files** – brings changes made in other apps from these files into the library\n• **Camera Raw settings** – also writes the development of RAWs in a form Lightroom and Camera Raw read: basic tone, white balance, presence, colour mixer, black & white, color grading, tone curve, detail, lens, effects, crop. Not carried over: looks and profiles, film, darkroom, masks, retouching, perspective and Sigma photos. Values written by another app are left untouched
 Der Katalog wird nur gelesen; Lightroom und die Fotos bleiben unverändert.\n• **Erneut importieren** – holt spätere Änderungen aus Lightroom nach; was du seither in graineo geändert hast, bleibt\n• **Smart-Sammlungen** – kommen nur mit ihrem Namen	The catalog is only read; Lightroom and the photos stay unchanged.\n• **Import again** – picks up later changes from Lightroom; anything you’ve changed in graineo since then is kept\n• **Smart collections** – only their names are imported
 Übernommen werden Entwicklung, Freistellen und Drehung, Masken und virtuelle Kopien. Danach braucht graineo den Katalog nicht mehr.\n• Eigene Einstellungen aus graineo bleiben; schon übernommene Fotos werden übersprungen.\n• **Abbrechen** hält nach dem aktuellen Foto an; ein neuer Lauf macht dort weiter.\n• Fotos auf nicht verbundenen Laufwerken folgen beim nächsten Lauf.\n\n### Tipp\nDas Protokoll liegt im Ordner „reports“ der Bibliothek.	Develop settings, crop and rotation, masks and virtual copies are imported. After that, graineo no longer needs the catalog.\n• Your own graineo settings are kept; photos already imported are skipped.\n• **Cancel** stops after the current photo; the next run picks up from there.\n• Photos on disconnected drives are handled on the next run.\n\n### Tip\nThe log is in the library’s “reports” folder.
 ## Links\n• **Ansicht** – Aktuell, Standardentwicklung | Aktuell (Y), Standardentwicklung (\\), Kamera-JPEG (⇧R); ein Klick auf das Schild links wählt den Vergleich (Standardentwicklung, Lightroom-Start, Kamera-JPEG, Version)\n• **Sterne, Markieren, Ablehnen** – 1–5, P, X\n\n## Rechts\n• **Freistellen** (R), **Clipping** (J)\n• **HDR** – Fotos mit Gain-Map heller als Weiß (nur auf HDR-Bildschirmen)\n• **Info-Einblendung** (I)\n• **Gesichter** – Rahmen mit Namen; Klick auf das Schild benennt, „?“ = Vorschlag\n• **Drehen** (⌘R / ⇧⌘R), **Zoom** (− / Stufe / +)\n• **!** – Zustand des Fotos (z. B. beschädigt); ein Klick erklärt ihn\n\n### Tasten\nZ oder Leertaste: Einpassen ↔ 100 %. Klick ins Bild: 100 % an dieser Stelle.	## Left\n• **View** – Current, Default development | Current (Y), Default development (\\), Camera JPEG (⇧R); a click on the left tag chooses the comparison (Default development, Lightroom start, Camera JPEG, version)\n• **Stars, flag, reject** – 1–5, P, X\n\n## Right\n• **Crop** (R), **Clipping** (J)\n• **HDR** – photos with a gain map brighter than white (HDR displays only)\n• **Info overlay** (I)\n• **Faces** – frames with names; click the tag to name, “?” = suggestion\n• **Rotate** (⌘R / ⇧⌘R), **Zoom** (− / step / +)\n• **!** – condition of the photo (e.g. damaged); a click explains it\n\n### Keys\nZ or space: Fit ↔ 100 %. Click in the image: 100 % at that spot.
@@ -7772,7 +7772,7 @@ Rauschminderung (Farbe)	Noise reduction (color)
 {t} · 1 Foto geändert	{t} · 1 photo changed
 Farben am Bild einstellen	Adjust colors on the photo
 Neutral – keine Farbe	Neutral – no color
-Temperatur · Klick: neutral · Rad: ändern · W: Tönung	Temperature · click: neutral · wheel: change · W: tint
+Temperatur · Klick: neutral · Rad: ändern · W: Tönung · Esc beendet	Temperature · click: neutral · wheel: change · W: tint · Esc ends
 Tönung · Klick: neutral · Rad: ändern · Esc beendet	Tint · click: neutral · wheel: change · Esc ends
 Farben am Bild einstellen (Farbmischer: Mausrad oder Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Farbton → Sättigung → Luminanz → aus)	Adjust colors on the photo (color mixer: mouse wheel or drag changes the color range under the pointer, ⇧ fine; C again: hue → saturation → luminance → off)
 Weißabgleich am Bild (Klick: neutral setzen; Mausrad oder Ziehen ändert, ⇧ fein; nochmal W: Temperatur → Tönung → aus)	White balance on the photo (click: set neutral; mouse wheel or drag changes it, ⇧ fine; W again: temperature → tint → off)
@@ -7865,8 +7865,8 @@ Luminanz Schatten	Shadows luminance
 Luminanz Mitte	Midtones luminance
 Luminanz Lichter	Highlights luminance
 Luminanz Global	Global luminance
-Wie weit das Leuchten reicht; ⌥ beim Ziehen zeigt die Ausbreitung	How far the glow reaches; ⌥ while dragging shows the spread
-Nur was heller ist, leuchtet; ⌥ beim Ziehen zeigt die betroffenen Bereiche	Only what is brighter glows; ⌥ while dragging shows the affected areas
+Wie weit das Leuchten reicht; ⌥ beim Ziehen zeigt die Ausbreitung und verstellt fein	How far the glow reaches; ⌥ while dragging shows the spread and adjusts finely
+Nur was heller ist, leuchtet; ⌥ beim Ziehen zeigt die betroffenen Bereiche und verstellt fein	Only what is brighter glows; ⌥ while dragging shows the affected areas and adjusts finely
 Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⌥ fein) · Doppelklick: Standard · ein Klick ins Foto nimmt die Tiefe dort	Depth range: drag the middle to move it, the handles change core and soft transition (⌥ fine) · double-click: default · a click into the photo takes the depth there
 Nah	Near
 Fern	Far
@@ -8057,7 +8057,7 @@ Diese Fassung zeigen	Show this version
 Beide Fassungen zeigen	Show both versions
 {n} Paare ausgewählt, verschieden	{n} pairs selected, mixed
 {n} Paare ausgewählt	{n} pairs selected
-Referenz: RAW – ⇧R zum Umschalten	Reference: RAW – ⇧R to switch
+Referenz: RAW · Esc beendet (⇧R)	Reference: RAW · Esc exits (⇧R)
 RAW+JPEG: andere Fassung zeigen (Auswahl: alle Paare)	RAW+JPEG: show the other version (selection: all pairs)
 Paar	Pair
 Andere Fassung zeigen	Show the other version
@@ -8466,3 +8466,17 @@ Jede Änderung am offenen Foto gilt auch für die übrigen ausgewählten Fotos (
 Auf {n} Fotos übertragen; {a} übersprungen: Original nicht erreichbar	Synced to {n} photos; {a} skipped: original not reachable
 Auf {n} Fotos übertragen (⌘Z nimmt es zurück)	Synced to {n} photos (⌘Z undoes it)
 Automatisch übertragen ein/aus (Entwickeln, mehrere Fotos ausgewählt)	Auto sync on/off (Develop, several photos selected)
+Eigenes Format	Custom
+Als Format merken	Save as ratio
+Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt ausgefressene Lichter · ↑/↓ über dem Regler	Click to type · drag horizontally to adjust · double-click: reset · ⌥ while dragging: fine adjustment, shows clipped highlights · ↑/↓ over the slider
+Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt abgesoffene Tiefen · ↑/↓ über dem Regler	Click to type · drag horizontally to adjust · double-click: reset · ⌥ while dragging: fine adjustment, shows crushed shadows · ↑/↓ over the slider
+Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt das Schärfen in Graustufen · ↑/↓ über dem Regler	Click to type · drag horizontally to adjust · double-click: reset · ⌥ while dragging: fine adjustment, shows the sharpening in greyscale · ↑/↓ over the slider
+Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt die Maske (weiß = wird geschärft) · ↑/↓ über dem Regler	Click to type · drag horizontally to adjust · double-click: reset · ⌥ while dragging: fine adjustment, shows the mask (white = sharpened) · ↑/↓ over the slider
+Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt die Details über der Schwelle (weiß) · ↑/↓ über dem Regler	Click to type · drag horizontally to adjust · double-click: reset · ⌥ while dragging: fine adjustment, shows the detail above the threshold (white) · ↑/↓ over the slider
+Größe der Details, die geschärft werden, in Pixeln des ganzen Bildes. Bei Foveon-Fotos klein halten; größere Werte bilden an harten Kanten schneller Säume.\n\n### Tipp\n⌥ beim Ziehen zeigt das Foto in Graustufen: so sieht man das Schärfen ohne Farbe, am besten in 100 %.	Size of the detail that is sharpened, in pixels of the whole image. Keep it small for Foveon photos; larger values form halos at hard edges sooner.\n\n### Tip\n⌥ while dragging shows the photo in greyscale: the sharpening without colour, best judged at 100 %.
+Bei 0 wird überall geschärft. Höhere Werte beschränken das Schärfen auf deutliche Helligkeitskanten; glatte Flächen und ihr Rauschen bleiben ruhig.\n\n### Tipp\n⌥ beim Ziehen zeigt die Maske: Weiß wird geschärft, Schwarz bleibt unberührt.	At 0, everything is sharpened. Higher values restrict sharpening to clear brightness edges; smooth areas and their noise stay calm.\n\n### Tip\n⌥ while dragging shows the mask: white is sharpened, black is left alone.
+Schärft je Detailgröße nur, was über dem gemessenen Rauschen des Fotos liegt; gilt auch für „Objektiv-Unschärfe“.\n\n### Tipp\n⌥ beim Ziehen zeigt weiß die Details über der Schwelle (sie werden geschärft), schwarz das Rauschen darunter.	Sharpens, per detail size, only what lies above the photo’s measured noise; also applies to “Lens Blur”.\n\n### Tip\n⌥ while dragging shows the detail above the threshold in white (it is sharpened), the noise below it in black.
+Entwicklung auch als Camera-Raw-Einstellungen in die XMP schreiben	Also write develop settings as Camera Raw settings to the XMP
+Für Lightroom und Camera Raw: Grundeinstellungen, Farbe, Details, Effekte, Freistellen. Fremde Werte bleiben.	For Lightroom and Camera Raw: basic tone, colour, detail, effects, crop. Existing values from other apps are kept.
+Erst Begleitdateien einschalten.	Turn on sidecar files first.
+Export konnte nicht starten	The export could not start

@@ -10,6 +10,21 @@
 //!   the whole image: share of identical pixels, largest difference, the criterion "visually indistinguishable", and
 //!   crops across strip boundaries at 1:1 and 3× (PNG) for looking at them
 //!
+//! - `big-export app <image> <out.jpg> [--settings=<file.json>]`: the export job of the app for one photo (open for
+//!   output, sRGB JPEG q92, HDR gain map when the photo has HDR on), with the times of its parts as in `timings.log`
+//!   and where it computed (card/cpu and why, `pools::compute_path`). `--settings`: develop settings as JSON (fields
+//!   as `graineo:DevelopSettings`) over the start values of a finished image. Budget of a small card:
+//!   `GRAINEO_GPU_BUDGET_MB` (with `GRAINEO_DATA_DIR`). `--laps`: the stage times collected on the way
+//!   (`rawdev::timings`), summed per stage.
+//!
+//! - `big-export preview <image> [--settings=<file.json>]`: what a tile of the filmstrip or grid costs after an edit
+//!   (open for the preview, editable preview, geometry), with the times of its parts and where it computed.
+//!
+//! - `big-export compare <a.tif> <b.tif>`: two 16-bit TIFFs of the same size (e.g. `run --whole` with and without
+//!   `GRAINEO_GPU_BUDGET_MB`): share of identical pixels, largest difference, ΔE00 and the verdict. `--at=x,y --out=<dir>`:
+//!   crops around that point (a tile corner) at 1:1 (256 px) and 3× (96 px), a | b | difference × 64, as PNG.
+//!
+//! `--settings=<file.json>` (run, check): develop settings as for `app` instead of the switches below.
 //! `--look` (or `--look=cdtm`, a choice): clarity, dehaze, tone equalizer, a radial mask with exposure (the stages with the widest reach).
 //! `--crop`: in addition a straightened crop (geometry with resampling).
 //! `--sharpen=screen|matte|glossy`: output sharpening (standard amount).
@@ -30,8 +45,11 @@ pub fn run(args: &[String]) -> Result<()> {
     match args.get(1).map(String::as_str) {
         Some("gen") => gen(args.get(2).context("output missing")?, args.get(3).context("width")?.parse()?, args.get(4).context("height")?.parse()?),
         Some("run") => export(args.get(2).context("image missing")?, args.get(3).context("output missing")?, &args[4..]),
+        Some("compare") => compare(args.get(2).context("first TIFF missing")?, args.get(3).context("second TIFF missing")?, &args[4..]),
+        Some("preview") => preview(args.get(2).context("image missing")?, &args[3..]),
+        Some("app") => app(args.get(2).context("image missing")?, args.get(3).context("output missing")?, &args[4..]),
         Some("check") => check(args.get(2).context("image missing")?, args.get(3).context("output folder missing")?, &args[4..]),
-        _ => bail!("big-export gen|run|check …"),
+        _ => bail!("big-export gen|run|app|check …"),
     }
 }
 
@@ -85,6 +103,9 @@ fn gen(out: &str, w: usize, h: usize) -> Result<()> {
 }
 
 fn settings(opts: &[String]) -> Settings {
+    if opt(opts, "--settings").is_some() {
+        return settings_json(opts).unwrap_or_else(|e| panic!("--settings: {e}"));
+    }
     let mut s = Settings::default();
     // `--look` = all four, `--look=cdtm` a choice (clarity, dehaze, tone equalizer, mask)
     let look = opts.iter().find_map(|a| if a == "--look" { Some("cdtm") } else { a.strip_prefix("--look=") }).unwrap_or("");
@@ -275,4 +296,167 @@ fn read_tiff16(path: &Path) -> Result<Vec<u16>> {
         tiff::decoder::DecodingResult::U16(v) => Ok(v),
         _ => bail!("not a 16-bit TIFF"),
     }
+}
+
+/// Develop settings of `--settings=<file.json>` over the start values of a finished image (missing fields keep them).
+fn settings_json(opts: &[String]) -> Result<Settings> {
+    let start = Settings::default().finished_start();
+    let Some(file) = opt(opts, "--settings") else { return Ok(start) };
+    fn merge(base: &mut serde_json::Value, over: serde_json::Value) {
+        match (base, over) {
+            (serde_json::Value::Object(b), serde_json::Value::Object(o)) => {
+                for (k, v) in o {
+                    merge(b.entry(k).or_insert(serde_json::Value::Null), v);
+                }
+            }
+            (b, o) => *b = o,
+        }
+    }
+    let mut v = serde_json::to_value(&start)?;
+    merge(&mut v, serde_json::from_str(&std::fs::read_to_string(file)?)?);
+    Ok(serde_json::from_value(v)?)
+}
+
+/// The app's export job for one photo (see the module text).
+fn app(input: &str, out: &str, opts: &[String]) -> Result<()> {
+    let s = settings_json(opts)?;
+    let laps = opts.iter().any(|a| a == "--laps");
+    rawdev::timings::collect(laps);
+    pools::card::with_purpose(pools::card::Purpose::Export, || -> Result<()> {
+        let watch = pools::compute_path::Watch::start();
+        let t = Instant::now();
+        let mut doc = rawdev::RawDoc::open_for_output(Path::new(input), &s, &|| true).map_err(anyhow::Error::msg)?.context("not opened")?;
+        rawdev::lightroom::apply_orientation(&mut doc);
+        let t_open = t.elapsed();
+        let t = Instant::now();
+        let format = Format::Jpeg { quality: 92 };
+        let sdr = rawdev::export::export_color_sdr(&doc, &s, format, Path::new(out), graineo_color::Space::Srgb, &Default::default()).map_err(anyhow::Error::msg)?;
+        let t_develop = t.elapsed();
+        let t = Instant::now();
+        let headroom = s.hdr.effective(rawdev::export::hdr_auto(&doc), s.film.is_active());
+        let mut map = "off".to_string();
+        if let Some(h) = headroom.filter(|_| rawdev::export::hdr_source(&doc)) {
+            let plan = rawdev::export::hdr_plan(&doc, &s).map_err(anyhow::Error::msg)?;
+            let kind = if matches!(plan, rawdev::export::HdrPlan::Original(_)) { "original" } else { "scene" };
+            let t_plan = t.elapsed();
+            let w = rawdev::export::write_gain_map_with(Path::new(out), &plan, h, sdr).map_err(anyhow::Error::msg)?;
+            map = format!("{kind} (plan {:.0} ms, {})", t_plan.as_secs_f64() * 1e3, w.map_or("nothing above white".into(), |w| format!("{}×{}", w.w, w.h)));
+        }
+        let t_gain = t.elapsed();
+        let o = watch.finish();
+        println!(
+            "{out}: {}×{} open_ms={:.0} develop_encode_ms={:.0} gain_map_ms={:.0} path={} reason={} gain_map={map} peak={:.0} MB",
+            doc.full_size[0],
+            doc.full_size[1],
+            t_open.as_secs_f64() * 1e3,
+            t_develop.as_secs_f64() * 1e3,
+            t_gain.as_secs_f64() * 1e3,
+            o.path(),
+            o.reason_keys(),
+            peak_mb()
+        );
+        if laps {
+            print_laps();
+        }
+        Ok(())
+    })
+}
+
+/// The stage times collected since `rawdev::timings::collect(true)`, summed per stage in the order they first came.
+fn print_laps() {
+    let mut sums: Vec<(String, f64, usize)> = Vec::new();
+    for (name, ms) in rawdev::timings::take_all() {
+        match sums.iter_mut().find(|(n, ..)| *n == name) {
+            Some(e) => {
+                e.1 += ms;
+                e.2 += 1;
+            }
+            None => sums.push((name, ms, 1)),
+        }
+    }
+    for (name, ms, n) in sums {
+        println!("  {ms:>9.0} ms  {name}{}", if n > 1 { format!(" (×{n})") } else { String::new() });
+    }
+}
+
+/// The preview of an edited photo as the filmstrip's tile is made (see the module text).
+fn preview(input: &str, opts: &[String]) -> Result<()> {
+    let s = settings_json(opts)?;
+    let watch = pools::compute_path::Watch::start();
+    let t = Instant::now();
+    let doc = rawdev::RawDoc::open_preview_for(Path::new(input), &s, &|| true).map_err(anyhow::Error::msg)?.context("not opened")?;
+    let t_open = t.elapsed();
+    let t = Instant::now();
+    let img = doc.render_preview(&s);
+    let t_render = t.elapsed();
+    let t = Instant::now();
+    let (w, h) = (img.width, img.height);
+    let img = develop::geometry::apply(img, &s, doc.orientation);
+    let t_geo = t.elapsed();
+    let o = watch.finish();
+    println!(
+        "{input}: preview {w}×{h} → {}×{} open_ms={:.0} render_ms={:.0} geometry_ms={:.0} path={} reason={} peak={:.0} MB",
+        img.width,
+        img.height,
+        t_open.as_secs_f64() * 1e3,
+        t_render.as_secs_f64() * 1e3,
+        t_geo.as_secs_f64() * 1e3,
+        o.path(),
+        o.reason_keys(),
+        peak_mb()
+    );
+    Ok(())
+}
+
+/// Two 16-bit TIFFs compared (see the module text).
+fn compare(a: &str, b: &str, opts: &[String]) -> Result<()> {
+    let read = |p: &str| -> Result<Rgb16> {
+        let mut d = tiff::decoder::Decoder::new(std::io::BufReader::new(std::fs::File::open(p)?))?.with_limits(tiff::decoder::Limits::unlimited());
+        let (w, h) = d.dimensions()?;
+        match d.read_image()? {
+            tiff::decoder::DecodingResult::U16(v) => Ok(Rgb16 { width: w as usize, height: h as usize, data: v }),
+            _ => bail!("{p}: not a 16-bit TIFF"),
+        }
+    };
+    let (a, b) = (read(a)?, read(b)?);
+    if (a.width, a.height) != (b.width, b.height) {
+        bail!("sizes differ: {}×{} and {}×{}", a.width, a.height, b.width, b.height);
+    }
+    let same = a.data.chunks_exact(3).zip(b.data.chunks_exact(3)).filter(|(x, y)| x == y).count();
+    let max = a.data.iter().zip(&b.data).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+    let mean = a.data.iter().zip(&b.data).map(|(x, y)| x.abs_diff(*y) as f64).sum::<f64>() / a.data.len().max(1) as f64;
+    let r = develop::visual_equivalence::compare(&a, &b).map_err(anyhow::Error::msg)?;
+    println!(
+        "{}×{}: identical pixels {:.4} %, largest difference {max} of 65535, mean {mean:.3}, ΔE00 mean {:.4} p99 {:.4} max {:.3}, verdict {:?}",
+        a.width,
+        a.height,
+        100.0 * same as f64 / (a.width * a.height) as f64,
+        r.de_mean,
+        r.de_p99,
+        r.de_max,
+        r.verdict(&develop::visual_equivalence::LIMITS)
+    );
+    if let (Some(at), Some(dir)) = (opt(opts, "--at"), opt(opts, "--out")) {
+        let (x, y) = at.split_once(',').context("--at=x,y")?;
+        let centre: (usize, usize) = (x.parse()?, y.parse()?);
+        std::fs::create_dir_all(dir)?;
+        for (size, zoom) in [(256usize, 1usize), (96, 3)] {
+            let (_, _, ca) = develop::visual_equivalence::crop8(&a, centre, size);
+            let (_, _, cb) = develop::visual_equivalence::crop8(&b, centre, size);
+            let mut out = image::RgbImage::new((3 * size * zoom + 8) as u32, (size * zoom) as u32);
+            for yy in 0..size * zoom {
+                for xx in 0..size * zoom {
+                    let i = ((yy / zoom) * size + xx / zoom) * 3;
+                    let d = |k: usize| (ca[i + k].abs_diff(cb[i + k]) as u32 * 64).min(255) as u8;
+                    out.put_pixel(xx as u32, yy as u32, image::Rgb([ca[i], ca[i + 1], ca[i + 2]]));
+                    out.put_pixel((size * zoom + 4 + xx) as u32, yy as u32, image::Rgb([cb[i], cb[i + 1], cb[i + 2]]));
+                    out.put_pixel((2 * size * zoom + 8 + xx) as u32, yy as u32, image::Rgb([d(0), d(1), d(2)]));
+                }
+            }
+            let p = Path::new(dir).join(format!("at-{}-{}-{zoom}x.png", centre.0, centre.1));
+            out.save(&p)?;
+            println!("{}", p.display());
+        }
+    }
+    Ok(())
 }

@@ -17,10 +17,7 @@ impl App {
         let mut open = false;
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
-            // the chevron at the place of the open panel's collapse chevron (same size and weight as the filmstrip's)
-            let r = lr::ghost_icon_button(ui, lr::Icon::CaretRight, BUTTON.y, lr::CHEVRON_GLYPH, false, true);
-            lr::tip_key(ui, &r, "Leiste ausklappen", "f7");
-            open |= r.clicked();
+            open |= open_button(ui);
             ui.add_space(4.0);
             let (r, _) = ui.allocate_exact_size(egui::vec2(20.0, 1.0), egui::Sense::hover());
             ui.painter().rect_filled(r, 0.0, lr::RULE());
@@ -63,6 +60,14 @@ impl App {
 
 /// One button of the spine: [`lr::TEXT_DIM`], on hover [`lr::HOVER_FILL`] and [`lr::TEXT_STRONG`], the shown source
 /// on [`lr::ICON_BTN_ON`].
+/// The spine's open button: the chevron at the place of the open panel's collapse chevron (same size and weight as
+/// the filmstrip's). Also the darkroom's spine (`darkroom_panel.rs`), so every module reopens its left panel alike.
+pub(crate) fn open_button(ui: &mut egui::Ui) -> bool {
+    let r = lr::ghost_icon_button(ui, lr::Icon::CaretRight, BUTTON.y, lr::CHEVRON_GLYPH, false, true);
+    lr::tip_key(ui, &r, "Leiste ausklappen", "f7");
+    r.clicked()
+}
+
 fn spine_button(ui: &mut egui::Ui, icon: lr::Icon, glyph: f32, on: bool, tip: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(BUTTON, egui::Sense::click());
     let hot = resp.hovered();

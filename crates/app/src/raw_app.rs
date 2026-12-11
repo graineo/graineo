@@ -80,15 +80,24 @@ pub fn register_raw(copy: &Path, photo: &Path) {
 
 /// Opening for the app (background thread).
 pub fn load(path: &Path, settings: &Settings, keep_going: &dyn Fn() -> bool) -> Result<Option<Loaded>, String> {
+    // a finished image is decoded whole only where the planner computes at full resolution ahead; elsewhere a large
+    // JPEG opens at a reduced size and other finished images give back their decoded full resolution
+    load_with(path, settings, keep_going, crate::detail_plan::keep_decoded_full(&crate::detail_plan::plan()))
+}
+
+/// [`load`] for a grid or filmstrip tile: a large JPEG is decoded at a reduced size whatever the planner says (the tile
+/// is a preview; 50 MP whole: 0.9–1.4 s on an M1 Pro).
+pub fn load_for_tile(path: &Path, settings: &Settings, keep_going: &dyn Fn() -> bool) -> Result<Option<Loaded>, String> {
+    load_with(path, settings, keep_going, false)
+}
+
+fn load_with(path: &Path, settings: &Settings, keep_going: &dyn Fn() -> bool, keep_full: bool) -> Result<Option<Loaded>, String> {
     let t0 = std::time::Instant::now();
     // Test hook (only with GRAINEO_DATA_DIR): GRAINEO_TEST_OPEN_DELAY_MS simulates a slow drive (e.g. the NAS)
     if let Some(ms) = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_TEST_OPEN_DELAY_MS").ok()).and_then(|v| v.parse::<u64>().ok()) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
     // engine of the raw stage from the settings (graineo, Apple, automatic fallback, see `rawdev::apple`)
-    // a finished image is decoded whole only where the planner computes at full resolution ahead; elsewhere a large
-    // JPEG opens at a reduced size and other finished images give back their decoded full resolution
-    let keep_full = crate::detail_plan::keep_decoded_full(&crate::detail_plan::plan());
     let opened = if keep_full { RawDoc::open_for(path, settings, keep_going)? } else { RawDoc::open_preview_for(path, settings, keep_going)? };
     let Some(mut doc) = opened else { return Ok(None) };
     if !keep_full {

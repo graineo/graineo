@@ -18,6 +18,7 @@ pub mod linear_highlights;
 pub mod looks;
 pub mod look_lut;
 pub mod lightroom;
+pub mod crs_out;
 pub mod merged;
 pub mod foveon_frames;
 pub mod lr_masks;

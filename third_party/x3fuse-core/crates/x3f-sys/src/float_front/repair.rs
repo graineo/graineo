@@ -145,6 +145,16 @@ struct Cluster<'a> {
 
 // Select records and validate them before any write. The native returns
 // from the whole call on the first selected record with invalid geometry.
+/// graineo addition: the pixels the cluster fill of [`fill_bad_pixel_clusters`] replaces (same arguments), without
+/// touching the image: the highlight hook must not take them as colour evidence.
+pub fn cluster_points(words: &[u16], width: usize, height: usize, badness: u32, request_margin: u32) -> Result<Vec<(usize, usize)>> {
+    Ok(plan_clusters(words, width, height, badness, request_margin)?
+        .iter()
+        .flat_map(|c| c.payload.iter().map(|&word| (c.x + usize::from((word >> 4) & 63), c.y + usize::from(word >> 10))))
+        .filter(|&(x, y)| x < width && y < height)
+        .collect())
+}
+
 fn plan_clusters<'a>(
     words: &'a [u16],
     width: usize,

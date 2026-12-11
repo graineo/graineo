@@ -18,8 +18,9 @@ pub const MAX_CHARS: usize = 24;
 
 /// Colour words (German = translation keys of the interface), index 1–5.
 pub const COLOR_WORDS: [&str; 6] = ["", "Rot", "Gelb", "Grün", "Blau", "Lila"];
-/// English colour words (read in XMP and search).
-const COLOR_WORDS_EN: [&str; 6] = ["", "Red", "Yellow", "Green", "Blue", "Purple"];
+/// English colour words: written to `xmp:Label` for the colours (the names of the default label sets of Lightroom
+/// and Bridge, which compare the text with their active set), read in XMP and search.
+pub const COLOR_WORDS_EN: [&str; 6] = ["", "Red", "Yellow", "Green", "Blue", "Purple"];
 /// Names of the set "workflow" (German = translation keys), index 1–5.
 pub const WORKFLOW_WORDS: [&str; 6] = ["", "Auswahl", "Zweite Wahl", "Freigegeben", "Prüfen", "Zu erledigen"];
 /// English names of the set "workflow" (must match `en-ui.tsv`).
@@ -126,12 +127,18 @@ impl LabelNames {
         }
     }
 
-    /// Text for `xmp:Label`: colours as before (German colour words), otherwise the name of the set. Empty for 0.
+    /// Text for `xmp:Label`: the colours (also an own name left empty) in English, as Lightroom and Bridge write
+    /// their default set ("Red" … "Purple"; until 1.9.1 the German words); the workflow names in the interface
+    /// language, own names as chosen. Empty for 0. Reading takes every one of them back ([`Self::from_text`]).
     pub fn xmp_text(&self, n: u8) -> &str {
         if self.set == Set::Workflow && (1..=5).contains(&n) && !self.words.workflow_shown[n as usize - 1].is_empty() {
             return &self.words.workflow_shown[n as usize - 1];
         }
-        self.raw(n).map(|(k, _)| k).unwrap_or("")
+        match self.raw(n) {
+            Some((k, true)) if COLOR_WORDS.contains(&k) => COLOR_WORDS_EN[n as usize],
+            Some((k, _)) => k,
+            None => "",
+        }
     }
 
     /// Sets an own name; switches to [`Set::Custom`] (the other names are taken over from the current set).
@@ -295,13 +302,13 @@ mod tests {
     #[test]
     fn names_per_set_and_language() {
         let cases: [(LabelNames, u8, &str, &str, &str); 8] = [
-            (LabelNames::default(), 1, "Rot", "Red", "Rot"),
-            (LabelNames::default(), 5, "Lila", "Purple", "Lila"),
+            (LabelNames::default(), 1, "Rot", "Red", "Red"),
+            (LabelNames::default(), 5, "Lila", "Purple", "Purple"),
             (LabelNames { set: Set::Workflow, ..Default::default() }, 1, "Auswahl", "Select", "Auswahl"),
             (LabelNames { set: Set::Workflow, ..Default::default() }, 5, "Zu erledigen", "To Do", "Zu erledigen"),
             (custom(["Kunde", "", "", "", ""]), 1, "Kunde", "Kunde", "Kunde"),
             // empty own name = colour word, translated
-            (custom(["Kunde", "", "", "", ""]), 2, "Gelb", "Yellow", "Gelb"),
+            (custom(["Kunde", "", "", "", ""]), 2, "Gelb", "Yellow", "Yellow"),
             (custom(["", "", "", "", "  Druck  "]), 5, "Druck", "Druck", "Druck"),
             (LabelNames::default(), 0, "", "", ""),
         ];
@@ -387,7 +394,10 @@ mod tests {
         for (t, want) in [("選択", Some(1)), ("Pendiente", Some(5)), ("Auswahl", Some(1)), ("Review", Some(4)), ("Unbekannt", None)] {
             assert_eq!(colours.from_text(t), want, "{t}");
         }
-        assert_eq!(colours.xmp_text(1), "Rot", "colours: German words as before");
+        assert_eq!(colours.xmp_text(1), "Red", "colours: the English words of Lightroom's and Bridge's default set");
+        assert_eq!(colours.xmp_text(3), "Green");
+        // the German words of 1.9.1 and earlier are still read
+        assert_eq!(colours.from_text("Lila"), Some(5));
         assert_eq!(LabelNames { set: Set::Workflow, ..Default::default() }.xmp_text(1), "Auswahl", "no words handed over");
     }
 

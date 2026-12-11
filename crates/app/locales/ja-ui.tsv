@@ -694,9 +694,9 @@ Lupe (E)	ルーペ（E）
 Vorher wird berechnet …	補正前を計算中…
 Vorher/Nachher – Y zum Beenden	補正前/補正後 – Y で終了
 lädt …	読み込み中…
-Scrollen: 100 · 200 · 400 %   ·   O schließt die Lupe	スクロール：100 · 200 · 400 %   ·   O でルーペを閉じる
+Scrollen: 100 · 200 · 400 %   ·   Esc beendet (O)	スクロール：100 · 200 · 400 %   ·   Esc で終了 (O)
 Vorher (Standardeinstellungen) – \\ zum Umschalten	補正前（初期設定）– \\ で切り替え
-Referenz: Kamera-JPEG – ⇧R zum Umschalten	リファレンス：カメラJPEG – ⇧R で切り替え
+Referenz: Kamera-JPEG · Esc beendet (⇧R)	リファレンス：カメラJPEG · Esc で終了 (⇧R)
 Wird verfeinert …	高画質で計算中…
 Weißabgleich-Pipette: neutrale Stelle anklicken · Esc bricht ab	ホワイトバランススポイト：ニュートラルな箇所をクリック · Esc で中止
 Sensoransicht aktiv – Regler wirken erst wieder in der Entwicklung.	センサー表示中 – スライダーは現像に戻るまで効きません。
@@ -727,10 +727,10 @@ Entwicklungseinstellungen kopieren (⌘⇧C)	現像設定をコピー（⌘⇧C�
 Einfügen	ペースト
 Auf dieses Foto bzw. die Auswahl übertragen (⌘⇧V)	この写真または選択した写真に適用（⌘⇧V）
 Alle Einstellungen zurücksetzen	すべての設定をリセット
-Messfeld: Rechteck aufziehen · M beendet	測定範囲：長方形をドラッグ · M で終了
+Messfeld: Rechteck aufziehen · Esc beendet (M)	測定範囲：長方形をドラッグ · Esc で終了 (M)
 Bildinformationen im Bild einblenden	画像情報を画像上に表示
-Zweiten Punkt anklicken (oder Maustaste loslassen) · Esc verwirft die Linie	2点目をクリック（またはマウスボタンを離す）· Esc で線を破棄
-Ausrichten: Punkt am Horizont oder an einer Kante anklicken, dann den zweiten (oder ziehen) · Esc bricht ab	角度補正：水平線または端の1点をクリックし、次に2点目をクリック（またはドラッグ）· Esc で中止
+Zweiten Punkt anklicken (oder Maustaste loslassen) · Esc verwirft	2点目をクリック（またはマウスボタンを離す）· Esc で破棄
+Ausrichten: Punkt am Horizont oder an einer Kante anklicken, dann den zweiten (oder ziehen) · ↩ übernimmt · Esc verwirft	角度補正：水平線または端の1点をクリックし、次に2点目をクリック（またはドラッグ）· ↩ で適用 · Esc で破棄
 Negativ wird direkt gescannt – ohne Papier.	ネガをペーパーを使わず直接スキャンします。
 Diafilm wird direkt gescannt – ohne Papier.	ポジフィルムをペーパーを使わず直接スキャンします。
 Entwicklung	現像
@@ -3135,8 +3135,8 @@ Aktuell · {a}	現在 · {a}
 Standardentwicklung | Aktuell	標準現像 | 現在
 Standardentwicklung ↔ Aktuell (linke Seite wählbar)	標準現像 ↔ 現在（左側を選択可能）
 Standardentwicklung | Aktuell nebeneinander	標準現像 | 現在を並べて表示
-Y beendet den Vergleich	Yで比較を終了
-{k} zum Umschalten	{k} で切り替え
+Esc beendet den Vergleich (Y)	Esc で比較を終了 (Y)
+Vorher · Esc beendet ({k})	補正前 · Esc で終了 ({k})
 Klick auf ein Feld übernimmt den Look · Esc beendet	枠をクリックでそのルックを適用 · Escで終了
 Höchstens drei Looks im Vergleich – erst einen herausnehmen	比較できるルックは最大3つです。先に1つ外してください
 Looks vergleichen	ルックを比較
@@ -3270,7 +3270,7 @@ Hochfrequente Farbanteile nach dem Referenz-Demosaik (RCD bzw. Markesteijn 3). M
 • **Orange** – Helligkeitsabfall laut Profil (Kamera bzw. lensfun)\n• **Grünes Gitter** – Verzeichnung, wie die Korrektur sie aufheben würde	• **オレンジ** – プロファイルに基づく明るさの低下（カメラまたは lensfun）\n• **緑のグリッド** – 補正で打ち消される歪曲
 ## Untere Zeile\nFlaggen, mindestens n Sterne, Farbetiketten, Art (Fotos, Videos), RAW+JPEG als ein Foto. Ein zweiter Klick nimmt einen Filter weg.\n\n## Oben rechts\n• **Trichter** – Metadaten-Spalten (Kamera, Objektiv, Blende …) mit Trefferzahlen\n• **Sortierung** – und ihre Richtung\n• **Chips** unter der Leiste – aktive Filter; einzeln entfernen, zurücksetzen oder als Smart-Sammlung sichern\n\n## Suche\nFreie Wörter suchen in Dateiname, Ordner, Stichwörtern, KI-Beschreibung, Bildtext, Sammlungen, Kamera und Objektiv – auch Wortformen und Teile („5436“ findet DP2M5436).\n\n### Suchsyntax\n• a b – beide · a | b – eines · -wort – ohne · "…" – genau diese Folge\n• objektiv:, kamera:, blende:<=2.8, brennweite:20-35, iso:>=1600, zeit:<=1/60, jahr:, datum:>2020-05, stichwort:, ordner:, sterne:>=3, format:, etikett:rot, ki:gut\n• ↓/↑ und ↩ übernehmen einen Vorschlag	## 下の行\nフラグ、n 個以上の星、カラーラベル、種類（写真、動画）、RAW+JPEG を 1 枚として扱う。もう一度クリックするとフィルターを解除します。\n\n## 右上\n• **ファンネル** – メタデータの列（カメラ、レンズ、絞り …）とヒット数\n• **並べ替え** – とその向き\n• **チップ** バーの下 – 有効なフィルター。個別に削除、リセット、またはスマートコレクションとして保存\n\n## 検索\n自由な語句で、ファイル名、フォルダー、キーワード、AI の説明、キャプション、コレクション、カメラ、レンズを検索します。語形や一部分にも対応（「5436」で DP2M5436 が見つかる）。\n\n### 検索構文\n• a b – 両方 · a | b – いずれか · -語 – 除外 · "…" – この並びのとおり\n• objektiv:、kamera:、blende:<=2.8、brennweite:20-35、iso:>=1600、zeit:<=1/60、jahr:、datum:>2020-05、stichwort:、ordner:、sterne:>=3、format:、etikett:rot、ki:gut\n• ↓/↑ と ↩ で候補を採用
 • **Prüfen** – gleicht die Bibliothek mit den Ordnern ab: nimmt neue Fotos auf, meldet fehlende und nicht verbundene\n• **Neu aufbauen** – erzeugt die Bibliothek frisch aus Ordnern, Begleitdateien und Lightroom; die alte bleibt daneben liegen\n\nOhne Begleitdateien stecken die Bearbeitungen nur in der Bibliothek und ihren Sicherungen.	• **チェック** – ライブラリをフォルダと同期します。新しい写真を追加し、見つからない写真と未接続の写真を報告します\n• **再構築** – フォルダ、サイドカーファイル、Lightroomからライブラリを新しく作成します。古いライブラリはそのまま残ります\n\nサイドカーファイルがない場合、現像設定はライブラリとそのバックアップにしか残りません。
-graineo speichert alles in der Bibliothek. Mit diesem Schalter steht zusätzlich eine Kopie als XMP neben dem Foto – für andere Programme, und sie wandert mit dem Foto mit. Die Originale bleiben unverändert.\n• **Begleitdateien einlesen** – holt Änderungen anderer Programme aus diesen Dateien in die Bibliothek	graineo はすべてをライブラリに保存します。このスイッチをオンにすると、他のプログラム向けに XMP のコピーも写真の横に置かれ、写真と一緒に移動します。元ファイルは変更されません。\n• **サイドカーファイルを読み込む** – 他のプログラムによる変更をこれらのファイルからライブラリへ取り込みます
+graineo speichert alles in der Bibliothek. Mit diesem Schalter steht zusätzlich eine Kopie als XMP neben dem Foto – für andere Programme, und sie wandert mit dem Foto mit. Die Originale bleiben unverändert.\n• **Begleitdateien einlesen** – holt Änderungen anderer Programme aus diesen Dateien in die Bibliothek\n• **Camera-Raw-Einstellungen** – schreibt die Entwicklung von RAWs zusätzlich so, dass Lightroom und Camera Raw sie lesen: Grundeinstellungen, Weißabgleich, Präsenz, Farbmischer, Schwarzweiß, Color Grading, Gradationskurve, Details, Objektiv, Effekte, Freistellen. Nicht übertragbar: Looks und Profile, Film, Dunkelkammer, Masken, Retusche, Perspektive und Sigma-Fotos. Werte, die ein anderes Programm geschrieben hat, bleiben unangetastet	graineo はすべてをライブラリに保存します。このスイッチをオンにすると、他のプログラム向けに XMP のコピーも写真の横に置かれ、写真と一緒に移動します。元ファイルは変更されません。\n• **サイドカーファイルを読み込む** – 他のプログラムによる変更をこれらのファイルからライブラリへ取り込みます\n• **Camera Raw 設定** – RAW の現像を Lightroom と Camera Raw が読める形でも書き込みます：基本補正、ホワイトバランス、外観、カラーミキサー、白黒、カラーグレーディング、トーンカーブ、ディテール、レンズ、効果、切り抜き。引き継がれないもの：ルックとプロファイル、フィルム、暗室、マスク、レタッチ、遠近補正、Sigma の写真。他のアプリが書いた値はそのまま残ります
 Der Katalog wird nur gelesen; Lightroom und die Fotos bleiben unverändert.\n• **Erneut importieren** – holt spätere Änderungen aus Lightroom nach; was du seither in graineo geändert hast, bleibt\n• **Smart-Sammlungen** – kommen nur mit ihrem Namen	カタログは読み取るだけです。Lightroom と写真は変更されません。\n• **再読み込み** – Lightroom でその後に加えた変更を取り込みます。それ以降に graineo で変更した内容は保持されます\n• **スマートコレクション** – 名前だけが取り込まれます
 Übernommen werden Entwicklung, Freistellen und Drehung, Masken und virtuelle Kopien. Danach braucht graineo den Katalog nicht mehr.\n• Eigene Einstellungen aus graineo bleiben; schon übernommene Fotos werden übersprungen.\n• **Abbrechen** hält nach dem aktuellen Foto an; ein neuer Lauf macht dort weiter.\n• Fotos auf nicht verbundenen Laufwerken folgen beim nächsten Lauf.\n\n### Tipp\nDas Protokoll liegt im Ordner „reports“ der Bibliothek.	現像設定、切り抜きと回転、マスク、仮想コピーが取り込まれます。その後、graineo はカタログを必要としません。\n• graineo での独自の設定は保持され、取り込み済みの写真はスキップされます。\n• **キャンセル**は現在の写真の後で停止し、次回の実行はそこから続きます。\n• 未接続のドライブにある写真は、次回の実行で取り込まれます。\n\n### ヒント\nログはライブラリの「reports」フォルダにあります。
 ## Links\n• **Ansicht** – Aktuell, Standardentwicklung | Aktuell (Y), Standardentwicklung (\\), Kamera-JPEG (⇧R); ein Klick auf das Schild links wählt den Vergleich (Standardentwicklung, Lightroom-Start, Kamera-JPEG, Version)\n• **Sterne, Markieren, Ablehnen** – 1–5, P, X\n\n## Rechts\n• **Freistellen** (R), **Clipping** (J)\n• **HDR** – Fotos mit Gain-Map heller als Weiß (nur auf HDR-Bildschirmen)\n• **Info-Einblendung** (I)\n• **Gesichter** – Rahmen mit Namen; Klick auf das Schild benennt, „?“ = Vorschlag\n• **Drehen** (⌘R / ⇧⌘R), **Zoom** (− / Stufe / +)\n• **!** – Zustand des Fotos (z. B. beschädigt); ein Klick erklärt ihn\n\n### Tasten\nZ oder Leertaste: Einpassen ↔ 100 %. Klick ins Bild: 100 % an dieser Stelle.	## 左\n• **表示** – 現在、標準現像 | 現在（Y）、標準現像（\\）、カメラ JPEG（⇧R）。左のタグをクリックすると比較対象を選択（標準現像、Lightroom 開始時、カメラ JPEG、バージョン）\n• **星、フラグ、除外** – 1–5、P、X\n\n## 右\n• **切り抜き**（R）、**クリッピング**（J）\n• **HDR** – ゲインマップ付きで白より明るい写真（HDR ディスプレイのみ）\n• **情報オーバーレイ**（I）\n• **顔** – 名前付きの枠。タグをクリックして名前を付ける、「?」= 候補\n• **回転**（⌘R / ⇧⌘R）、**ズーム**（− / 段階 / +）\n• **!** – 写真の状態（例: 破損）。クリックで説明\n\n### キー\nZ またはスペース: 全体表示 ↔ 100 %。画像をクリック: その位置を 100 % 表示。
@@ -7774,7 +7774,7 @@ Unterordner mit Fotos: {n}	写真のあるサブフォルダ: {n}
 {t} · 1 Foto geändert	{t} · 1枚を変更
 Farben am Bild einstellen	写真上で色を調整
 Neutral – keine Farbe	ニュートラル – 色なし
-Temperatur · Klick: neutral · Rad: ändern · W: Tönung	色温度 · クリック: ニュートラル · ホイール: 変更 · W: 色かぶり
+Temperatur · Klick: neutral · Rad: ändern · W: Tönung · Esc beendet	色温度 · クリック: ニュートラル · ホイール: 変更 · W: 色かぶり · Esc で終了
 Tönung · Klick: neutral · Rad: ändern · Esc beendet	色かぶり · クリック: ニュートラル · ホイール: 変更 · Esc で終了
 Farben am Bild einstellen (Farbmischer: Mausrad oder Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Farbton → Sättigung → Luminanz → aus)	写真上で色を調整（カラーミキサー：マウスホイールまたはドラッグでポインター下の色範囲を変更、⇧で微調整。もう一度C：色相 → 彩度 → 輝度 → オフ）
 Weißabgleich am Bild (Klick: neutral setzen; Mausrad oder Ziehen ändert, ⇧ fein; nochmal W: Temperatur → Tönung → aus)	写真上のホワイトバランス（クリック：ニュートラル設定、マウスホイールまたはドラッグで変更、⇧で微調整。もう一度W：色温度 → 色かぶり補正 → オフ）
@@ -7867,8 +7867,8 @@ Luminanz Schatten	シャドウの輝度
 Luminanz Mitte	中間調の輝度
 Luminanz Lichter	ハイライトの輝度
 Luminanz Global	グローバルの輝度
-Wie weit das Leuchten reicht; ⌥ beim Ziehen zeigt die Ausbreitung	光が広がる範囲。ドラッグ中に⌥で広がりを表示
-Nur was heller ist, leuchtet; ⌥ beim Ziehen zeigt die betroffenen Bereiche	これより明るい部分だけが光る。ドラッグ中に⌥で対象範囲を表示
+Wie weit das Leuchten reicht; ⌥ beim Ziehen zeigt die Ausbreitung und verstellt fein	光が広がる範囲。ドラッグ中に⌥で広がりを表示し、細かく調整
+Nur was heller ist, leuchtet; ⌥ beim Ziehen zeigt die betroffenen Bereiche und verstellt fein	これより明るい部分だけが光る。ドラッグ中に⌥で対象範囲を表示し、細かく調整
 Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⌥ fein) · Doppelklick: Standard · ein Klick ins Foto nimmt die Tiefe dort	深度範囲：中央をドラッグで移動、ハンドルでコアと柔らかい境界を変更（⌥で微調整）・ダブルクリック：標準・写真をクリックするとその位置の深度を取得
 Nah	近
 Fern	遠
@@ -8059,7 +8059,7 @@ Diese Fassung zeigen	このバージョンを表示
 Beide Fassungen zeigen	両方のバージョンを表示
 {n} Paare ausgewählt, verschieden	{n} ペアを選択、混在
 {n} Paare ausgewählt	{n} ペアを選択
-Referenz: RAW – ⇧R zum Umschalten	参照: RAW – ⇧R で切り替え
+Referenz: RAW · Esc beendet (⇧R)	リファレンス：RAW · Esc で終了 (⇧R)
 RAW+JPEG: andere Fassung zeigen (Auswahl: alle Paare)	RAW+JPEG: もう一方のバージョンを表示（選択: すべてのペア）
 Paar	ペア
 Andere Fassung zeigen	もう一方のバージョンを表示
@@ -8476,3 +8476,17 @@ Jede Änderung am offenen Foto gilt auch für die übrigen ausgewählten Fotos (
 Auf {n} Fotos übertragen; {a} übersprungen: Original nicht erreichbar	{n} 枚に同期しました。{a} 枚をスキップ: オリジナルにアクセスできません
 Auf {n} Fotos übertragen (⌘Z nimmt es zurück)	{n} 枚に同期しました（⌘Z で元に戻す）
 Automatisch übertragen ein/aus (Entwickeln, mehrere Fotos ausgewählt)	自動同期のオン/オフ（現像、複数の写真を選択時）
+Eigenes Format	カスタム
+Als Format merken	比率を保存
+Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt ausgefressene Lichter · ↑/↓ über dem Regler	クリックで入力 · 横にドラッグで調整 · ダブルクリック: リセット · ドラッグ中に ⌥: 微調整、白飛びした部分を表示 · スライダー上で ↑/↓
+Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt abgesoffene Tiefen · ↑/↓ über dem Regler	クリックで入力 · 横にドラッグで調整 · ダブルクリック: リセット · ドラッグ中に ⌥: 微調整、黒つぶれした部分を表示 · スライダー上で ↑/↓
+Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt das Schärfen in Graustufen · ↑/↓ über dem Regler	クリックで入力 · 横にドラッグで調整 · ダブルクリック: リセット · ドラッグ中に ⌥: 微調整、シャープニングをグレースケールでを表示 · スライダー上で ↑/↓
+Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt die Maske (weiß = wird geschärft) · ↑/↓ über dem Regler	クリックで入力 · 横にドラッグで調整 · ダブルクリック: リセット · ドラッグ中に ⌥: 微調整、マスク（白 = シャープ化）を表示 · スライダー上で ↑/↓
+Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt die Details über der Schwelle (weiß) · ↑/↓ über dem Regler	クリックで入力 · 横にドラッグで調整 · ダブルクリック: リセット · ドラッグ中に ⌥: 微調整、しきい値を超えるディテール（白）を表示 · スライダー上で ↑/↓
+Größe der Details, die geschärft werden, in Pixeln des ganzen Bildes. Bei Foveon-Fotos klein halten; größere Werte bilden an harten Kanten schneller Säume.\n\n### Tipp\n⌥ beim Ziehen zeigt das Foto in Graustufen: so sieht man das Schärfen ohne Farbe, am besten in 100 %.	シャープ化するディテールの大きさ（画像全体のピクセル単位）。Foveon の写真では小さく保ちます。大きな値ほど硬いエッジにハロが出やすくなります。\n\n### ヒント\nドラッグ中に ⌥ を押すと写真をグレースケールで表示します。色なしでシャープニングを確認でき、100 % で見るのが最適です。
+Bei 0 wird überall geschärft. Höhere Werte beschränken das Schärfen auf deutliche Helligkeitskanten; glatte Flächen und ihr Rauschen bleiben ruhig.\n\n### Tipp\n⌥ beim Ziehen zeigt die Maske: Weiß wird geschärft, Schwarz bleibt unberührt.	0 ではすべてをシャープ化します。値を上げると明るさのはっきりしたエッジだけに限定し、平坦な部分とそのノイズは落ち着いたままです。\n\n### ヒント\nドラッグ中に ⌥ を押すとマスクを表示します。白がシャープ化され、黒はそのままです。
+Schärft je Detailgröße nur, was über dem gemessenen Rauschen des Fotos liegt; gilt auch für „Objektiv-Unschärfe“.\n\n### Tipp\n⌥ beim Ziehen zeigt weiß die Details über der Schwelle (sie werden geschärft), schwarz das Rauschen darunter.	ディテールの大きさごとに、写真で測定したノイズを超える部分だけをシャープ化します。「レンズのぼけ」にも適用されます。\n\n### ヒント\nドラッグ中に ⌥ を押すと、しきい値を超えるディテール（シャープ化される）を白、その下のノイズを黒で表示します。
+Entwicklung auch als Camera-Raw-Einstellungen in die XMP schreiben	現像設定も Camera Raw 設定として XMP に書き込む
+Für Lightroom und Camera Raw: Grundeinstellungen, Farbe, Details, Effekte, Freistellen. Fremde Werte bleiben.	Lightroom と Camera Raw 用：基本補正、カラー、ディテール、効果、切り抜き。他のアプリの値は保持されます。
+Erst Begleitdateien einschalten.	先にサイドカーファイルをオンにしてください。
+Export konnte nicht starten	書き出しを開始できませんでした

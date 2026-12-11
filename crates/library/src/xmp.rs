@@ -3,7 +3,8 @@
 //!
 //! Only our fields are written; everything else is preserved character for character
 //! (e.g. `crs:` develop settings from Lightroom/Camera Raw):
-//! - `xmp:Rating` (0–5), `xmp:Label` (the name of the label in the active set, [`crate::label_names`]; colours: Rot, Gelb, Grün, Blau, Lila),
+//! - `xmp:Rating` (0–5, −1 = rejected without stars), `xmp:Label` (the name of the label in the active set,
+//!   [`crate::label_names`]; colours: Red, Yellow, Green, Blue, Purple as Lightroom and Bridge write them by default),
 //! - `dc:subject` (keywords, leaves) and `lr:hierarchicalSubject` ("Orte|Italien|Rom"),
 //! - own namespace `graineo:` (English names): `Flag` (pick flag, which Lightroom does not write to XMP), `RatingTime`/`KeywordsTime`
 //!   (timestamp per field group), `VirtualCopies` (JSON) and `DevelopSettings` (JSON).
@@ -361,6 +362,23 @@ fn matching_end(text: &str) -> Option<usize> {
     None
 }
 
+/// Value of `xmp:Rating`: the stars, or −1 (the XMP convention for "rejected", read by Bridge and Lightroom) for a
+/// rejected photo without stars. A rejected photo with stars keeps its stars here (nothing is lost); the rejection is in
+/// `graineo:Flag` either way. Reading takes −1 back as rejected with 0 stars.
+fn rating_value(w: &Values) -> i8 {
+    if w.flag == -1 && w.stars == 0 { -1 } else { w.stars.min(5) as i8 }
+}
+
+/// Position of the `</rdf:Description>` closing the outer description in `text` (the part after its opening tag).
+pub(crate) fn description_end(text: &str) -> Option<usize> {
+    matching_end(text)
+}
+
+/// `tag` without the attribute `name="…"` (with its leading whitespace).
+pub(crate) fn remove_attr(tag: &str, name: &str) -> String {
+    without_attr(tag, name)
+}
+
 /// Insert our fields into the XMP text (everything else stays).
 pub fn insert_into(old: &str, w: &Values) -> Option<String> {
     let d = old.find("<rdf:Description")?;
@@ -389,7 +407,7 @@ pub fn insert_into(old: &str, w: &Values) -> Option<String> {
             tag.push_str(&format!("\n    xmlns:{p}=\"{uri}\""));
         }
     }
-    tag.push_str(&format!("\n   xmp:Rating=\"{}\"", if w.flag == -1 && w.stars == 0 { 0 } else { w.stars }));
+    tag.push_str(&format!("\n   xmp:Rating=\"{}\"", rating_value(w)));
     if w.label > 0 {
         tag.push_str(&format!("\n   xmp:Label=\"{}\"", esc(crate::label_names::active().xmp_text(w.label))));
     }
@@ -948,6 +966,27 @@ pub fn lightroom_into(base: &str, lr: &Lightroom, copies_json: Option<&str>) -> 
 
 #[cfg(test)]
 mod tests {
+    /// Rejected without stars: `xmp:Rating="-1"` (XMP convention), read back as rejected with 0 stars; with stars the
+    /// stars stay and `graineo:Flag` carries the rejection.
+    #[test]
+    fn rejected_rating_minus_one() {
+        let base = super::new_file();
+        let rejected = super::Values { flag: -1, ..Default::default() };
+        let t = super::insert_into(&base, &rejected).unwrap();
+        assert!(t.contains("xmp:Rating=\"-1\"") && t.contains("graineo:Flag=\"-1\""), "{t}");
+        let v = super::read_text(&t).unwrap();
+        assert_eq!((v.stars, v.flag), (0, -1));
+        // a foreign file with only -1 (Bridge) is read as rejected
+        let v = super::read_text(&t.replace("\n   graineo:Flag=\"-1\"", "")).unwrap();
+        assert_eq!((v.stars, v.flag), (0, -1));
+        let starred = super::Values { flag: -1, stars: 3, ..Default::default() };
+        let t = super::insert_into(&base, &starred).unwrap();
+        assert!(t.contains("xmp:Rating=\"3\""), "{t}");
+        assert_eq!(super::read_text(&t).map(|v| (v.stars, v.flag)), Some((3, -1)));
+        let picked = super::Values { flag: 1, stars: 0, ..Default::default() };
+        assert!(super::insert_into(&base, &picked).unwrap().contains("xmp:Rating=\"0\""));
+    }
+
     #[test]
     fn oversized_sidecar_counts_as_broken() {
         let dir = std::env::temp_dir().join(format!("xmp-limit-{}", std::process::id()));

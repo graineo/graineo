@@ -65,9 +65,16 @@ fn timed_out(what: &str, patience: Duration) {
     }
 }
 
+/// Submits `commands`; `Err` when the submission never reached the driver (an invalid command buffer, a lost
+/// device: since wgpu 31 `Queue::submit` returns no index then, and nothing would ever signal one). The cause also
+/// reaches the device's error callback, which counts it ([`crate::gpu_errors`]).
+pub fn submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(queue: &wgpu::Queue, commands: I, what: &str) -> Result<wgpu::SubmissionIndex, GpuError> {
+    queue.submit(commands).ok_or_else(|| GpuError::Failed(format!("{what}: the submission did not reach the card")))
+}
+
 /// Submits `commands` and waits for exactly this submission ([`wait_for`]).
 pub fn submit_and_wait(device: &wgpu::Device, queue: &wgpu::Queue, commands: wgpu::CommandBuffer, patience: Duration, what: &str) -> Result<(), GpuError> {
-    let index = queue.submit([commands]);
+    let index = submit(queue, [commands], what)?;
     wait_for(device, &index, patience, what)
 }
 
@@ -150,7 +157,7 @@ mod tests {
         let dst = dev.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 4096, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let mut enc = dev.device.create_command_encoder(&Default::default());
         enc.copy_buffer_to_buffer(&src, 0, &dst, 0, 4096);
-        let index = dev.queue.submit([enc.finish()]);
+        let index = submit(&dev.queue, [enc.finish()], "test").expect("submitted");
         map_read(&dev.device, dst.slice(..), &index, Duration::from_secs(10), "test").expect("mapped");
         let got: Vec<u32> = bytemuck::cast_slice(&dst.slice(..).get_mapped_range().unwrap()).to_vec();
         assert_eq!(got, data);

@@ -424,13 +424,13 @@ fn with_look(w: &Values) -> Values {
 
 /// Lightroom settings → our settings (starting values). `base`: starting point (e.g. default).
 /// Tuning of the Lightroom sliders (process 2012) to our development: factor and exponent for highlights and shadows, factor for contrast and clarity.
-const LR_HIGHLIGHTS: (f64, f64) = (0.27, 0.39);
-const LR_SHADOWS: (f64, f64) = (0.75, 0.85);
-const LR_CONTRAST: f64 = 1.33;
-const LR_CLARITY: f64 = 0.125;
+pub(crate) const LR_HIGHLIGHTS: (f64, f64) = (0.27, 0.39);
+pub(crate) const LR_SHADOWS: (f64, f64) = (0.75, 0.85);
+pub(crate) const LR_CONTRAST: f64 = 1.33;
+pub(crate) const LR_CLARITY: f64 = 0.125;
 /// Lightroom Dehaze → `Settings::dehaze`. Checked against the only two reference exports with Dehaze in the user's catalog
 /// (+33, +49): ΔE00 mean 7.2 without, 6.24 at 0.8, 6.19 at 1.0, 6.29 at 1.2; mid tones closest at 1.0. Weak evidence (two photos).
-const LR_DEHAZE: f64 = 1.0;
+pub(crate) const LR_DEHAZE: f64 = 1.0;
 /// Tuning of the old process version (2003/2010): exposure offset, contrast factor, black offset, fill light factor.
 const PV10_EXPOSURE: f64 = 0.07;
 const PV10_CONTRAST: f64 = 2.0;

@@ -41,6 +41,7 @@ impl HighlightRestoration {
         sat: &mut [u8],
         valid: [i32; 4],
         hook: Option<super::HighlightHook>,
+        repaired: Option<&[u8]>,
         control: Control<'_>,
     ) -> Result<(HighlightStats, super::HighlightCapture)> {
         control.check()?;
@@ -65,7 +66,7 @@ impl HighlightRestoration {
         let threshold = self.threshold();
         // graineo addition: a reconstruction registered by the application replaces the steps below
         if let Some(hook) = hook {
-            let mut input = super::HighlightInput { data, width, height, row_stride, clipped: &clipped, valid: [left, top, right, bottom], threshold };
+            let mut input = super::HighlightInput { data, width, height, row_stride, clipped: &clipped, valid: [left, top, right, bottom], threshold, repaired };
             if let Some(capture) = hook(&mut input) {
                 return Ok((stats, Some(capture)));
             }

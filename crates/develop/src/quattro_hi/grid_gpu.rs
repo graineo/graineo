@@ -100,7 +100,8 @@ impl<'a> Run<'a> {
 
     fn submit(&mut self) {
         let encoder = std::mem::replace(&mut self.encoder, self.card.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None }));
-        self.last = Some(self.card.queue.submit([encoder.finish()]));
+        // `None` when the submission did not reach the card (wgpu 31); its error lands in the job's error scope
+        self.last = self.card.queue.submit([encoder.finish()]);
     }
 
     /// One pass of `grid.wgsl` over `groups` workgroups with the numbers `s` and the buffers `buffers` (rest spare).
@@ -216,7 +217,7 @@ pub(super) fn read(buffer: &wgpu::Buffer, cells: usize) -> Option<Vec<Px>> {
     let readback = card.device.create_buffer(&wgpu::BufferDescriptor { label: Some("quattro grid readback"), size: bytes, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     let mut encoder = card.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
     encoder.copy_buffer_to_buffer(buffer, 0, &readback, 0, bytes);
-    let index = card.queue.submit([encoder.finish()]);
+    let index = card.queue.submit([encoder.finish()])?;
     let slice = readback.slice(..bytes);
     super::gpu::wait_for(&card.device, &slice, index, scope, errors_before)?;
     let view = slice.get_mapped_range().ok()?;

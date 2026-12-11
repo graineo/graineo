@@ -313,11 +313,34 @@ impl Ledger {
         self.used().saturating_add(bytes) <= budget
     }
 
+    /// Could [`Self::make_room`] make room for `bytes` more (giving back every resting buffer)? A plain question: nothing
+    /// is given back.
+    pub fn could_make_room(&self, bytes: u64) -> bool {
+        let budget = self.budget();
+        if self.used().saturating_add(bytes) <= budget {
+            return true;
+        }
+        let resting: u64 = self.resting().iter().map(|(_, _, r)| r.bytes).sum();
+        self.used().saturating_sub(resting).saturating_add(bytes) <= budget
+    }
+
     /// Books `bytes` in `class` after making room; `None` when they do not fit (the caller computes on the processor).
     pub fn book(&self, class: Class, bytes: u64) -> Option<Booking> {
+        self.book_for(class, bytes, true)
+    }
+
+    /// [`Self::book`] for a buffer that is only kept for later (an idle buffer of a pool): `None` costs a new
+    /// allocation later, not work on the processor, so it is not counted as a processor fallback of the job.
+    pub fn book_idle(&self, class: Class, bytes: u64) -> Option<Booking> {
+        self.book_for(class, bytes, false)
+    }
+
+    fn book_for(&self, class: Class, bytes: u64, work: bool) -> Option<Booking> {
         if !self.make_room(bytes) {
             self.0.refused.fetch_add(1, Ordering::Relaxed);
-            crate::compute_path::note_fallback(crate::compute_path::Reason::Memory);
+            if work {
+                crate::compute_path::note_fallback(crate::compute_path::Reason::Memory);
+            }
             if crate::gpu_timing::enabled() {
                 eprintln!("[{}] gpu memory: refused {} MB {}; {}", crate::gpu_timing::stamp(), bytes >> 20, NAMES[class as usize], self.report());
             }

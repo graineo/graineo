@@ -123,6 +123,42 @@ pub fn apply(target: &mut [f32], w: usize, h: usize, p: Params, blur: Blur, stat
     }
 }
 
+/// The grey picture of the sharpening while "Maskieren" or "Rauschschwelle" is dragged with ⌥ ([`crate::reveal`]),
+/// one value 0 … 1 per pixel of the luminance `target` in front of the sharpening:
+/// - [`Reveal::SharpenMask`](crate::reveal::Reveal::SharpenMask): the edge mask, white = sharpened fully (all white
+///   without masking);
+/// - [`Reveal::NoiseThreshold`](crate::reveal::Reveal::NoiseThreshold): how far the detail lies above the threshold,
+///   white = clearly above (sharpened), black = within the noise (left alone). The ramp is half a noise σ wide, so at
+///   threshold 0 nearly everything (also the noise) shows white.
+///
+/// Also at amount 0: the picture shows where the sharpening would act. `None` for any other picture.
+pub fn reveal(target: &[f32], w: usize, h: usize, p: Params, blur: Blur, stats: Option<crate::detail_stats::DetailStats>, kind: crate::reveal::Reveal) -> Option<Vec<f32>> {
+    use crate::reveal::Reveal;
+    if w < 4 || h < 4 {
+        return None;
+    }
+    match kind {
+        Reveal::SharpenMask => Some(edge_weight(target, w, h, p.mask).unwrap_or_else(|| vec![1.0; w * h])),
+        Reveal::NoiseThreshold => {
+            let k = Kernel::new(p.radius, blur);
+            let st = stats.unwrap_or_else(|| crate::detail_stats::DetailStats::measure(target, w, h, p.scale));
+            let noise = NoiseLevel::from_model(st.noise_at(p.scale), &k, p.noise);
+            let base = k.blur(target, w, h);
+            Some(
+                target
+                    .par_iter()
+                    .zip(base.par_iter())
+                    .map(|(&t, &b)| {
+                        let sigma = noise.sigma(t);
+                        (((t - b).abs() - p.noise * sigma) / (0.5 * sigma).max(1e-4)).clamp(0.0, 1.0)
+                    })
+                    .collect(),
+            )
+        }
+        _ => None,
+    }
+}
+
 /// The detail blur of one pass: the look stage blur for whole radii (the export, bit-identical), three passes of a
 /// box with fractional radius for a reduced preview.
 #[derive(Clone, Copy)]

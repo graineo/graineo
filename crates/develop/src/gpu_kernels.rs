@@ -143,7 +143,7 @@ impl Kernels {
     /// Submits `enc` (one submit per call keeps every job far below the Windows watchdog) and checks for errors
     /// since `errors_before`; the index is for waiting on exactly this submission ([`pools::gpu_queue::wait_for`]).
     pub fn submit(dev: &GpuDevice, enc: wgpu::CommandEncoder, errors_before: u64, what: &str) -> Result<wgpu::SubmissionIndex, GpuError> {
-        let index = dev.queue.submit([enc.finish()]);
+        let index = pools::gpu_queue::submit(&dev.queue, [enc.finish()], what)?;
         if pools::gpu_errors() != errors_before {
             return Err(GpuError::Failed(format!("{what}: GPU error")));
         }

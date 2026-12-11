@@ -3217,12 +3217,24 @@ pub unsafe fn merrill_prepare_float_with(
     unsafe {
         x3f_get_camf_unsigned(x3f, c"SkipStepFlags".as_ptr().cast_mut(), &mut skip);
     }
+    // graineo addition: the pixels the repairs below replace, for the highlight hook (no colour evidence)
+    let mut repaired: Option<Vec<u8>> = None;
     if fix_bad && skip & (1 << 9) == 0 {
         let burst = unsafe { merrill_burst_exposure_adjust_included(x3f) };
         let (label, offset) = unsafe { merrill_badness_selection(x3f, burst, control)? }.ok_or(
             crate::Error::InvalidData("missing Merrill badness calibration"),
         )?;
         let listed = crate::float_front::ListedRepair::new(label, offset);
+        if highlight_hook.is_some() {
+            let mut mask = vec![0u8; width * height];
+            for r in primary.iter().chain(&jpeg).chain(&detected) {
+                let (x, y) = (r.column as usize, r.row as usize);
+                if (r.flags >> 12) & 7 != 0 && x < width && y < height {
+                    mask[y * width + x] = 1;
+                }
+            }
+            repaired = Some(mask);
+        }
         listed.apply(
             &mut data, width, height, row_stride, &primary, &overrides, control,
         )?;
@@ -3260,6 +3272,11 @@ pub unsafe fn merrill_prepare_float_with(
             } else {
                 label.wrapping_sub(cluster_offset)
             };
+            if let Some(mask) = repaired.as_mut() {
+                for (x, y) in repair::cluster_points(&words, width, height, badness, margin)? {
+                    mask[y * width + x] = 1;
+                }
+            }
             // graineo addition: the clusters are filled per channel from the outside in.
             let stats = repair::fill_bad_pixel_clusters(
                 &mut data, width, height, row_stride, &words, badness, margin, control,
@@ -3295,6 +3312,7 @@ pub unsafe fn merrill_prepare_float_with(
                 &mut sat,
                 highlight.valid,
                 highlight_hook,
+                repaired.as_deref(),
                 control,
             )?;
             capture = c;
